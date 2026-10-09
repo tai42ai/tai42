@@ -18,8 +18,9 @@ from unittest.mock import patch
 import mcp.types
 import pytest
 from langchain_core.tools import BaseTool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.tools.adapters.input_root import input_root
@@ -174,10 +175,9 @@ def _declared_names(func) -> set[str]:
     return {p.name for p in inspect.signature(func).parameters.values() if p.kind is not inspect.Parameter.VAR_KEYWORD}
 
 
-def test_build_signature_carries_field_default():
-    # A field WITH a default flows its default into the synthesized parameter
-    # (the non-PydanticUndefined branch of ``_build_signature``); a required
-    # field maps to ``Parameter.empty``.
+def test_build_signature_advertises_a_field_default_and_leaves_the_parameter_unset():
+    # A required field maps to ``Parameter.empty``; a field WITH a default maps to
+    # ``UNSET`` and carries its default on the parameter's advertised schema.
     from tai42_skeleton.tools.adapters.mcp_tool_to_func import _build_signature
 
     class _M(BaseModel):
@@ -186,7 +186,8 @@ def test_build_signature_carries_field_default():
 
     sig = _build_signature(input_root(_M, "t"), {}, 50)
     assert sig.parameters["q"].default is inspect.Parameter.empty
-    assert sig.parameters["n"].default == 7
+    assert sig.parameters["n"].default is UNSET
+    assert TypeAdapter(sig.parameters["n"].annotation).json_schema() == {"type": "integer", "default": 7}
 
 
 def test_build_input_value_applies_alias_and_drops_unset():

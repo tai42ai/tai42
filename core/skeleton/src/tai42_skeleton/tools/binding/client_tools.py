@@ -29,12 +29,12 @@ from tai42_contract.tools import ClientTool, ClientToolError, UndeclaredPauseErr
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.unset import UNSET, without_unset
+from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
+from tai42_skeleton.tools.binding.schema import _resolved_signature
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
@@ -55,20 +55,6 @@ class BoundClientTool:
     async def invoke(self, arguments: Mapping[str, Any]) -> Any:
         """Run the tool once with ``arguments``."""
         return await self._call(arguments)
-
-
-def _is_permissive(signature: inspect.Signature) -> bool:
-    """Whether a body takes the supplied keys as they are rather than a validated argument set.
-
-    A bare ``*args``/``**kwargs`` passthrough validates nothing of its own. A synthesized signature
-    that defaults its optional parameters to :data:`~tai42_kit.utils.unset.UNSET` (an agent run
-    tool's, and a branch runner's over an authored-schema transformed tool) hands its body only the
-    keys the caller supplied, and the body validates them (the agent's ``ToolInput``, the
-    transformed tool's own transform).
-    """
-    params = list(signature.parameters.values())
-    all_var = bool(params) and all(p.kind in _VAR_PARAM_KINDS for p in params)
-    return all_var or any(p.default is UNSET for p in params)
 
 
 @lru_cache(maxsize=2048)
@@ -236,11 +222,10 @@ class _ClientToolsMixin(_ResolutionMixin, _BranchBindingMixin):
                 "expected a FunctionTool or TransformedTool"
             )
         target = without_injected_parameters(tool_obj.fn)
-        permissive = _is_permissive(inspect.signature(target))
 
         async def run_function(tool_name: str, supplied: dict[str, Any]) -> Any:
             with bridge_context(fastmcp):
-                kwargs = supplied if permissive else _validated_arguments(tool_name, target, supplied)
+                kwargs = _validated_arguments(tool_name, target, supplied)
                 return await _invoke_tool_body(target, kwargs, tool_name)
 
         return run_function

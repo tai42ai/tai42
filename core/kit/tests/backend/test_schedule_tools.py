@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRowError
 
@@ -235,4 +236,40 @@ async def test_import_refuses_a_disabled_record_on_a_store_holding_none() -> Non
             "representation, so it was not created as an active schedule",
         }
     ]
+    assert store.writes == []
+
+
+async def test_import_writes_each_records_arguments_as_json_data(tools: SurfaceTools, store: FakeStore) -> None:
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    record = {
+        "name": "s1",
+        "tool": "t",
+        "args": [at],
+        "kwargs": {"window": IntervalCadence(every=5)},
+        "cadence": {"kind": "interval", "every": 60},
+        "enabled": True,
+    }
+    report = await tools["backend_import_schedules"]([record])
+    assert report["created"] == 1
+    (written,) = store.writes
+    assert written.args == ["2026-01-02T03:04:05Z"]
+    assert written.kwargs == {"window": {"kind": "interval", "every": 5.0, "relative": False}}
+
+
+async def test_import_refuses_a_record_whose_argument_has_no_faithful_json_form(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    record = {
+        "name": "s1",
+        "tool": "t",
+        "kwargs": {"token": SecretStr("plain-value")},
+        "cadence": {"kind": "interval", "every": 60},
+        "enabled": True,
+    }
+    report = await tools["backend_import_schedules"]([record])
+    (error,) = report["errors"]
+    assert error["name"] == "s1"
+    assert "JobArgumentError" in error["error"]
+    assert "'token'" in error["error"]
+    assert "plain-value" not in error["error"]
     assert store.writes == []

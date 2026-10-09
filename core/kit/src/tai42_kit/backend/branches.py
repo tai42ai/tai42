@@ -8,8 +8,10 @@
 - ``<tool>_schedule_task`` writes a recurring schedule firing the tool.
 
 A branch's signature is the tool's own parameters widened with the branch's options (built with
-makefun, so a tool caller sees real parameters). A backend supplies only its seams: the
-:class:`~tai42_contract.backend.dispatch.TaskDoor` its task branches queue through, and the
+makefun, so a tool caller sees real parameters). A task branch queues, and a schedule branch
+stores, the tool's arguments as the JSON data of :func:`~tai42_kit.backend.job_arguments.job_arguments`.
+A backend supplies only its seams: the :class:`~tai42_contract.backend.dispatch.TaskDoor` its
+task branches queue through, and the
 :class:`~tai42_contract.backend.schedule_store.ScheduleWriter` its schedule branch writes through.
 """
 
@@ -34,6 +36,7 @@ from tai42_contract.backend.scheduling import (
 from tai42_contract.extensions import ExtensionKind
 
 from tai42_kit.backend.callback import prepare_backend_kwargs
+from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.job_context import assert_not_in_job
 from tai42_kit.backend.schedule_writes import check_cadence_supported
 from tai42_kit.backend.settings import BackendDispatchSettings
@@ -72,7 +75,8 @@ def register_task_branches(
         kwargs = await prepare_backend_kwargs(func, settings().tool_name_arg, name, kwargs)
         options = split_task_options(kwargs, task_opts)
         callback = take_callback(options, kwargs)
-        return await door.submit(args, kwargs, read_task_timing(options), callback)
+        job_args, job_kwargs = job_arguments(args, kwargs)
+        return await door.submit(tuple(job_args), job_kwargs, read_task_timing(options), callback)
 
     def sync_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
         """Branch ``func`` into ``<name>_sync_task``: queue the call and wait for its result.
@@ -128,8 +132,9 @@ def register_task_branches(
             check_cadence_supported(schedules, cadence, label)
             # The record names the fired tool on its own; the writer stores it under the tool-name argument.
             del kwargs[tool_name_arg]
+            job_args, job_kwargs = job_arguments(args, kwargs)
             record = ScheduleRecord(
-                name=schedule_name, tool=name, args=list(args), kwargs=kwargs, cadence=cadence, enabled=True
+                name=schedule_name, tool=name, args=job_args, kwargs=job_kwargs, cadence=cadence, enabled=True
             )
             await schedules.write(record)
 
