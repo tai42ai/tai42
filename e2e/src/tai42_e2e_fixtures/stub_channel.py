@@ -7,10 +7,12 @@ plugin. Delivery is a no-op success that reports the send's own address and no
 message id: the question is persisted
 and its callback ticket minted before ``deliver`` is called, and the test bridges
 the human's reply back by POSTing that ticket to the public callback door itself —
-so the stub never has to reach an external medium.
+so the stub never has to reach an external medium. Like a real channel plugin it
+reads the deployment's public address at startup and refuses to start without it.
 
-Registering NO route keeps the fixture additive: it touches only the channel
-registry, never the ``/api/*`` route table other stacks' gates enumerate.
+Registering channels and a startup check but NO route keeps the fixture
+additive: it never touches the ``/api/*`` route table other stacks' gates
+enumerate.
 
 Beside the deliver-only stub, two working-signal stubs prove the skeleton's
 "working-on-it" refresh loop, shown while a reply is owed, end to end: ``stub_working`` advertises the
@@ -31,6 +33,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
 from tai42_kit.clients import RedisConnectionSettings
+from tai42_kit.settings import require
 
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
 
@@ -143,3 +146,9 @@ tai42_app.channels.register(
     WORKING_SIGNAL_OFF_STUB_CHANNEL_NAME,
     _CountingWorkingSignalChannel(working_signal_expiry_seconds=None),
 )
+
+
+@tai42_app.lifecycle.on_startup
+async def _require_public_base_url() -> None:
+    """Abort startup when the deployment declares no public address."""
+    require(tai42_app.http.public_base_url(), f"the {STUB_CHANNEL_NAME} channel", "TAI_PUBLIC_BASE_URL")
