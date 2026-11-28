@@ -8,7 +8,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.conversations import CrossTargetMergeError, NotLinkedError, Person, PersonAddress
+from tai42_contract.conversations import CrossTargetMergeError, NotLinkedError, Person, PersonAddress, door_channel
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget, _door_address_key
@@ -32,24 +32,20 @@ _TARGET = PairingTarget(target_kind="agent", target_name="assistant")
 
 
 async def _channel_person(store: ConversationPersonStore, address: str):
-    return await store.get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address=address
-    )
+    return await store.get_person(_TARGET, door="channel:twilio", our_identity="+15550001111", address=address)
 
 
 def _addr(
     address: str,
     *,
-    door: str = "channel",
+    door: str = "channel:twilio",
     routes: tuple[str, ...] = ("line",),
-    channel: str | None = "twilio",
     our_identity: str | None = "+15550001111",
 ) -> PersonAddress:
     return PersonAddress(
-        door=door,  # type: ignore[arg-type]
+        door=door,
         routes=list(routes),
-        channel=channel if door == "channel" else None,
-        our_identity=our_identity if door == "channel" else None,
+        our_identity=our_identity if door.startswith("channel:") else None,
         address=address,
         linked_at=datetime.now(UTC),
     )
@@ -62,9 +58,7 @@ def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
     fake._strings[settings.keyspace.person_key(person.person_id)] = person.model_dump_json()
     index_key = settings.keyspace.person_index_key(person.target_kind, person.target_name)
     for address in person.addresses:
-        dak = _door_address_key(
-            door=address.door, channel=address.channel, our_identity=address.our_identity, address=address.address
-        )
+        dak = _door_address_key(door=address.door, our_identity=address.our_identity, address=address.address)
         fake._hashes.setdefault(index_key, {})[dak] = person.person_id
 
 
@@ -124,13 +118,13 @@ async def test_get_person_miss_then_hit(monkeypatch):
 async def test_api_door_address_is_encoded_without_channel_identity(monkeypatch):
     fake = FakeRecordRedis()
     store = _store(monkeypatch, fake)
-    api = _addr("svc/enduser", door="api", routes=("api-route",))
+    api = _addr("svc/enduser", door="api:conversations-messages", routes=("api-route",))
 
     person, created = await store.ensure_provisional(_TARGET, api)
     assert created is True
-    assert person.addresses[0].channel is None
+    assert door_channel(person.addresses[0].door) is None
     assert person.addresses[0].our_identity is None
-    found = await store.get_person(_TARGET, door="api", channel=None, our_identity=None, address="svc/enduser")
+    found = await store.get_person(_TARGET, door="api:conversations-messages", our_identity=None, address="svc/enduser")
     assert found is not None
     assert found.person_id == person.person_id
 
@@ -222,9 +216,7 @@ async def test_three_way_transitive_merge_converges_to_one(monkeypatch):
     # A↔B, then (whoever now holds B's address)↔C — the redeem side always merges the
     # CURRENT persons, never a stale absorbed id.
     await store.merge("p-a", "p-b")
-    holder_of_b = await store.get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+2000"
-    )
+    holder_of_b = await store.get_person(_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000")
     assert holder_of_b is not None
     survivor = await store.merge(holder_of_b.person_id, "p-c")
     assert survivor.person_id == "p-a"
@@ -290,9 +282,7 @@ async def test_detach_splits_one_address_into_a_fresh_provisional(monkeypatch):
     store = _store(monkeypatch, fake)
     _seed_person(fake, _person("p-linked", [_addr("+1000", routes=("line-a", "line-b")), _addr("+2000")]))
 
-    fresh = await store.detach(
-        "p-linked", door="channel", channel="twilio", our_identity="+15550001111", address="+1000"
-    )
+    fresh = await store.detach("p-linked", door="channel:twilio", our_identity="+15550001111", address="+1000")
     assert fresh.person_id != "p-linked"
     assert [a.address for a in fresh.addresses] == ["+1000"]
     # The detached address kept its accumulated routes (aggregated read still enumerates them).
@@ -327,7 +317,7 @@ async def test_detach_preserves_the_persons_locale(monkeypatch):
     )
     _seed_person(fake, person)
 
-    fresh = await store.detach("p-loc", door="channel", channel="twilio", our_identity="+15550001111", address="+1000")
+    fresh = await store.detach("p-loc", door="channel:twilio", our_identity="+15550001111", address="+1000")
     # The detached address rides into a fresh person that keeps the original's stored locale, so the
     # split conversation still renders in the participant's language.
     assert fresh.locale == "fr-FR"
@@ -340,7 +330,7 @@ async def test_detach_refuses_the_only_address(monkeypatch):
     _seed_person(fake, _person("p-solo", [_addr("+1000")]))
 
     with pytest.raises(NotLinkedError):
-        await store.detach("p-solo", door="channel", channel="twilio", our_identity="+15550001111", address="+1000")
+        await store.detach("p-solo", door="channel:twilio", our_identity="+15550001111", address="+1000")
 
 
 @pytest.mark.asyncio
@@ -353,7 +343,7 @@ async def test_detach_address_not_on_this_person_raises_loudly(monkeypatch):
     # the legitimate single-address nothing-to-unlink case. It surfaces as a loud RuntimeError,
     # never the NotLinkedError that would mask the mismatch.
     with pytest.raises(RuntimeError, match="not owned by person"):
-        await store.detach("p-linked", door="channel", channel="twilio", our_identity="+15550001111", address="+9999")
+        await store.detach("p-linked", door="channel:twilio", our_identity="+15550001111", address="+9999")
 
 
 @pytest.mark.asyncio
@@ -361,7 +351,7 @@ async def test_detach_unknown_person_raises(monkeypatch):
     fake = FakeRecordRedis()
     store = _store(monkeypatch, fake)
     with pytest.raises(RuntimeError):
-        await store.detach("p-missing", door="channel", channel="twilio", our_identity="+15550001111", address="+1")
+        await store.detach("p-missing", door="channel:twilio", our_identity="+15550001111", address="+1")
 
 
 @pytest.mark.asyncio
@@ -381,7 +371,7 @@ async def test_index_naming_a_missing_row_raises_on_lookup_and_ensure(monkeypatc
     store = _store(monkeypatch, fake)
     settings = ConversationsSettings()
     # A dangling index entry (no such row) is corruption — both readers raise, never swallow.
-    dak = _door_address_key(door="channel", channel="twilio", our_identity="+15550001111", address="+1000")
+    dak = _door_address_key(door="channel:twilio", our_identity="+15550001111", address="+1000")
     fake._hashes.setdefault(settings.keyspace.person_index_key("agent", "assistant"), {})[dak] = "p-gone"
 
     with pytest.raises(RuntimeError):
@@ -390,11 +380,11 @@ async def test_index_naming_a_missing_row_raises_on_lookup_and_ensure(monkeypatc
         await store.ensure_provisional(_TARGET, _addr("+1000"))
 
 
-def test_door_address_key_refuses_mismatched_channel_identity():
-    with pytest.raises(ValueError, match="channel address must carry channel and our_identity"):
-        _door_address_key(door="channel", channel=None, our_identity="+1", address="+1000")
-    with pytest.raises(ValueError, match="api address carries no channel/our_identity"):
-        _door_address_key(door="api", channel="twilio", our_identity=None, address="svc/end")
+def test_door_address_key_refuses_mismatched_identity():
+    with pytest.raises(ValueError, match="a channel address must carry our_identity"):
+        _door_address_key(door="channel:twilio", our_identity=None, address="+1000")
+    with pytest.raises(ValueError, match="an api address carries no our_identity"):
+        _door_address_key(door="api:conversations-messages", our_identity="+1", address="svc/end")
 
 
 def test_person_store_refuses_without_the_redis_conversations_backend(monkeypatch):

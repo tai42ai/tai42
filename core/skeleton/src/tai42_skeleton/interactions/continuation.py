@@ -27,6 +27,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
@@ -61,6 +62,16 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import delivery_fire, resume_lineage, resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
+
+#: The door a parked or deferred run resumes through, under the identity it captured.
+CONTINUATION_DOOR = DoorDeclaration(
+    name="continuation",
+    identity="continuation",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page="interactions",
+    owner=__name__,
+)
 
 # The out-of-band delivery address the platform captured on a resumed interaction: the door that
 # started the run, or ``None`` for a receiver-less run.
@@ -142,6 +153,32 @@ async def _state_resumed(
     working_signal.resumed(run_id, interaction_id, medium_message_id=medium_message_id, pending=pending)
 
 
+def continuation_state(park_context: StateContext | None) -> StateContext:
+    """The context a park's continuation work runs under: the park's captured context under the ``continuation`` door.
+
+    The park's candidates, thread, actor, turn and inbound are kept; a park that captured no
+    context resumes with no subject, no thread and no actor.
+    """
+    if park_context is None:
+        return StateContext(door=CONTINUATION_DOOR.name, candidates=None, thread=None)
+    return park_context.model_copy(update={"door": CONTINUATION_DOOR.name})
+
+
+@asynccontextmanager
+async def continuation_frame(
+    identity: str, fingerprint: str | None, park_context: StateContext | None
+) -> AsyncIterator[None]:
+    """The ``continuation`` door's deposit: the park's identity rebound, its context under ``continuation``.
+
+    Every act that runs as the park's run enters it once, at its root — a resume's drive and a
+    give-up through :func:`_continuation_scope`, a kill's delivery of an addressed run's terminal
+    and a form's reaction handler directly.
+    """
+    async with bind_execution_identity(identity, bound_fingerprint=fingerprint or ""):
+        with state_context(continuation_state(park_context)):
+            yield
+
+
 @asynccontextmanager
 async def _continuation_scope(
     identity: str,
@@ -153,27 +190,25 @@ async def _continuation_scope(
     *,
     mark_detached: bool,
 ) -> AsyncIterator[None]:
-    """Bind the frame a park's continuation work runs in: its identity, origin, lineage, state context and landing.
+    """Bind the frame a park's continuation work runs in: its identity, door, origin, lineage and landing.
 
-    Rebinds the park's stored execution ``identity`` (never the answerer's), names
-    ``resume_origin(interaction_id)`` and deposits ``resume_lineage(chain_keys)`` — the chained
-    calls the park recorded it is nested under, whose chain-delivery fires the resume authorization
-    admits inside this frame — re-deposits the park's ``StateContext`` (so the resumed run's
-    writes complete their provenance from the SAME door the park entered through) and RE-ESTABLISHES
-    the park's caller-ask landing (so a re-ask is judged by the SAME door declaration the first ask
-    was). ``mark_detached`` flags the work detached so a set synchronous turn budget never cancels a
-    legitimately long out-of-band resume.
+    Each resume path to a park's continuation work enters this frame once, at its root. It enters
+    the ``continuation`` door's deposit (:func:`continuation_frame`: the park's stored execution
+    ``identity`` rebound, never the answerer's, and its captured ``StateContext`` re-deposited under
+    the ``continuation`` door, so the resumed run's writes land on the park's subject, its actor
+    kept), names ``resume_origin(interaction_id)``, deposits ``resume_lineage(chain_keys)`` — the
+    chained calls the park recorded it is nested under, whose chain-delivery fires the resume
+    authorization admits inside this frame — and RE-ESTABLISHES the park's caller-ask landing (so a
+    re-ask is judged by the SAME door declaration the first ask was). ``mark_detached`` flags the
+    work detached so a set synchronous turn budget never cancels a legitimately long out-of-band
+    resume.
     """
     detached_token = mark_detached_run() if mark_detached else None
     try:
-        park_ctx: AbstractContextManager[Any] = (
-            state_context(park_context) if park_context is not None else nullcontext()
-        )
-        async with bind_execution_identity(identity, bound_fingerprint=fingerprint or ""):
+        async with continuation_frame(identity, fingerprint, park_context):
             with (
                 resume_origin(interaction_id),
                 resume_lineage(chain_keys),
-                park_ctx,
                 declare_caller_ask_landing(caller_ask_landing),
             ):
                 yield
@@ -183,34 +218,28 @@ async def _continuation_scope(
 
 
 async def _run_continuation(
-    identity: str,
-    fingerprint: str | None,
     tool: str,
     interaction_id: str,
     answer: Any,
-    park_context: StateContext | None = None,
     park_asked_by: Sequence[str] = (),
-    caller_ask_landing: CallerAskLanding | None = None,
-    chain_keys: Sequence[str] = (),
     *,
     reply_to_medium_message_id: str | None,
     params: dict[str, str] | None,
-    mark_detached: bool = True,
 ) -> Any:
-    """Run ``tool`` with ``{interaction_id, ask_result}`` in the park's continuation frame.
+    """Run ``tool`` with ``{interaction_id, ask_result}`` inside the park's continuation frame its caller holds.
 
     ``ask_result`` is the value the parked call reads in place of the ask, always the
     :class:`~tai42_contract.interactions.AskAnswer` JSON a synchronous ask returns, its ``reply_to``
     resolved here from the ask's thread (so a redelivery reads the record as it is then). On an
     expiry its ``answer`` is the expiry marker and ``reply_to`` and ``params`` are null.
 
-    The frame (:func:`_continuation_scope`) binds ``resume_origin(interaction_id)`` UNCONDITIONALLY
-    (the origin names the interaction being resumed regardless of who receives the outcome); the
-    parking run's call chain is restored (passed as ``continues_chain`` so the continuation tool's
-    own name is not re-added), and the ``run_tool`` return value is ALWAYS taken and returned.
+    The frame (:func:`_continuation_scope`, entered by :func:`drive_and_deliver`) binds
+    ``resume_origin(interaction_id)`` UNCONDITIONALLY (the origin names the interaction being
+    resumed regardless of who receives the outcome); the parking run's call chain is restored
+    (passed as ``continues_chain`` so the continuation tool's own name is not re-added), and the
+    ``run_tool`` return value is ALWAYS taken and returned.
 
-    An inline resume under a live caller passes ``mark_detached=False`` to run under that caller's
-    budget. The run-DELIVERY context settle (re-establishing the stored context, or leaving the
+    The run-DELIVERY context settle (re-establishing the stored context, or leaving the
     resumer's own in place) is the caller's — :func:`drive_and_deliver` binds it around this drive
     by ``receives_outcome``, with the park's captured output stages.
 
@@ -219,21 +248,18 @@ async def _run_continuation(
     or a failure. A refusal ends the park through its driver's give-up handlers in this same
     frame (:func:`_give_up_on_answer_stage`); the continuation never runs.
     """
-    async with _continuation_scope(
-        identity, fingerprint, interaction_id, park_context, caller_ask_landing, chain_keys, mark_detached=mark_detached
-    ):
-        ask_result = await _ask_answer_json(interaction_id, answer, reply_to_medium_message_id, params)
-        stages = current_drive_output_stages()
-        if stages is not None and stages.answer and not _is_expiry_or_failure(answer):
-            refusal: PresetOutputError | None = None
-            try:
-                ask_result = await run_output_stages(stages.answer, ask_result)
-            except PresetOutputError as exc:
-                refusal = exc
-            if refusal is not None:
-                return await _give_up_on_answer_stage(interaction_id, refusal)
-        arguments = {"interaction_id": interaction_id, "ask_result": ask_result}
-        return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
+    ask_result = await _ask_answer_json(interaction_id, answer, reply_to_medium_message_id, params)
+    stages = current_drive_output_stages()
+    if stages is not None and stages.answer and not _is_expiry_or_failure(answer):
+        refusal: PresetOutputError | None = None
+        try:
+            ask_result = await run_output_stages(stages.answer, ask_result)
+        except PresetOutputError as exc:
+            refusal = exc
+        if refusal is not None:
+            return await _give_up_on_answer_stage(interaction_id, refusal)
+    arguments = {"interaction_id": interaction_id, "ask_result": ask_result}
+    return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
 
 
 def _is_expiry_or_failure(answer: Any) -> bool:
@@ -311,6 +337,10 @@ async def _deliver_terminal(
     per-interaction fallback id. A transient failure of the fire propagates, so the caller keeps the
     due record for the reaper.
 
+    It enters no frame of its own: it runs inside the continuation frame its caller holds
+    (:func:`_continuation_scope`), so the address rung's dispatch and every write it reaches carry
+    the ``continuation`` door.
+
     ``reply`` is the participant-facing text a target's failure carries
     (:class:`~tai42_contract.interactions.RunTerminalFailed` / :class:`RunFailed` ``reply``): the
     address fire carries it as the payload's ``reply`` key on a ``failed`` terminal, and the key is
@@ -328,9 +358,12 @@ async def _deliver_terminal(
         )
     completion_id = run_completion_id(run_delivery_id)
     if delivery is not None and delivery.tool is not None:
+        door_context = current_state_context()
+        if door_context is None:
+            raise RuntimeError(f"interaction {interaction_id!r} delivers its terminal outside its continuation frame")
         payload = {
             **(delivery.context or {}),
-            "thread_id": delivery.thread_id,
+            "thread_id": door_context.thread,
             "result": outcome,
             "completion_id": completion_id,
             "status": status,
@@ -458,7 +491,9 @@ async def drive_and_deliver(
 ) -> Any:
     """The ONE delivery chokepoint every continuation runs through — drive, then deliver its terminal.
 
-    Settles the run-DELIVERY context by ``receives_outcome`` and drives the continuation
+    The whole body — the drive, the deferred door-binding apply over the terminal and the terminal's
+    delivery — runs inside the park's continuation frame (:func:`_continuation_scope`), entered here
+    once. Settles the run-DELIVERY context by ``receives_outcome`` and drives the continuation
     (``_run_continuation``), then delivers what comes back:
 
     * WITHOUT a live receiver (``receives_outcome=False`` — the detached answer/expiry/reaper drive)
@@ -528,103 +563,107 @@ async def drive_and_deliver(
     # The run owes its user a reply while this receiver-less drive runs: hold its working signal
     # for the whole drive and delivery. A drive with a live receiver holds nothing; the receiver's
     # own signal covers it.
+    park_thread = park_context.thread if park_context is not None else None
     signal_ctx: AbstractContextManager[None] = (
         nullcontext()
-        if receives_outcome or run_delivery_id is None or delivery is None or delivery.thread_id is None
-        else working_signal.hold(run_completion_id(run_delivery_id), thread_id=delivery.thread_id)
+        if receives_outcome or run_delivery_id is None or delivery is None or park_thread is None
+        else working_signal.hold(run_completion_id(run_delivery_id), thread_id=park_thread)
     )
-    with signal_ctx:
-        await _state_resumed(
-            store,
-            interaction_id=interaction_id,
-            run_delivery_id=run_delivery_id,
-            receives_outcome=receives_outcome,
-            medium_message_id=medium_message_id,
-        )
-        park_failed: RunTerminalFailed | None = None
-        try:
-            with run_delivery_ctx, deferred_ctx, drive_output_stages(output_stages):
-                result = await _run_continuation(
-                    identity,
-                    fingerprint,
-                    tool,
-                    interaction_id,
-                    answer,
-                    park_context,
-                    park_asked_by,
-                    caller_ask_landing,
-                    chain_keys,
-                    reply_to_medium_message_id=reply_to_medium_message_id,
-                    params=params,
-                    mark_detached=not receives_outcome,
-                )
-                result = await apply_terminal_stages(output_stages, result)
-        except RunTerminalFailed as exc:
-            if receives_outcome:
-                # A live receiver owns the failure: clear the record and propagate it to the resumer.
-                await _clear_due(store, interaction_id)
-                raise
-            park_failed = exc
-            result = None
-        except ParkRunTakenDownError:
-            if receives_outcome:
-                # A live receiver learns the run was taken down: clear the record and propagate.
-                await _clear_due(store, interaction_id)
-                raise
-            # The kill's revoke already cleared this park's ticket: nothing is delivered or kept.
-            logger.info(
-                "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
-                interaction_id,
-            )
-            return None
-        except Exception:
-            # A PLAIN raise: a live receiver clears the record and the error propagates; a
-            # receiver-less drive KEEPS the record (never cleared here) and surfaces loudly, so the
-            # reaper redelivers idempotently — the only path that does not lose a receiver-less outcome.
-            if receives_outcome:
-                await _clear_due(store, interaction_id)
-            raise
-
-        if park_failed is not None:
-            await _deliver_receiverless_failure(
+    async with _continuation_scope(
+        identity,
+        fingerprint,
+        interaction_id,
+        park_context,
+        caller_ask_landing,
+        chain_keys,
+        mark_detached=not receives_outcome,
+    ):
+        with signal_ctx:
+            await _state_resumed(
                 store,
                 interaction_id=interaction_id,
-                failure=park_failed,
+                run_delivery_id=run_delivery_id,
+                receives_outcome=receives_outcome,
+                medium_message_id=medium_message_id,
+            )
+            park_failed: RunTerminalFailed | None = None
+            try:
+                with run_delivery_ctx, deferred_ctx, drive_output_stages(output_stages):
+                    result = await _run_continuation(
+                        tool,
+                        interaction_id,
+                        answer,
+                        park_asked_by,
+                        reply_to_medium_message_id=reply_to_medium_message_id,
+                        params=params,
+                    )
+                    result = await apply_terminal_stages(output_stages, result)
+            except RunTerminalFailed as exc:
+                if receives_outcome:
+                    # A live receiver owns the failure: clear the record and propagate it to the resumer.
+                    await _clear_due(store, interaction_id)
+                    raise
+                park_failed = exc
+                result = None
+            except ParkRunTakenDownError:
+                if receives_outcome:
+                    # A live receiver learns the run was taken down: clear the record and propagate.
+                    await _clear_due(store, interaction_id)
+                    raise
+                # The kill's revoke already cleared this park's ticket: nothing is delivered or kept.
+                logger.info(
+                    "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
+                    interaction_id,
+                )
+                return None
+            except Exception:
+                # A PLAIN raise: a live receiver clears the record and the error propagates; a
+                # receiver-less drive KEEPS the record (never cleared here) and surfaces loudly, so the
+                # reaper redelivers idempotently — the only path that does not lose a receiver-less outcome.
+                if receives_outcome:
+                    await _clear_due(store, interaction_id)
+                raise
+
+            if park_failed is not None:
+                await _deliver_receiverless_failure(
+                    store,
+                    interaction_id=interaction_id,
+                    failure=park_failed,
+                    delivery=delivery,
+                    run_delivery_id=run_delivery_id,
+                    candidates=candidates,
+                )
+                return None
+
+            if _is_nonterminal(result):
+                await _clear_due(store, interaction_id)
+                return result
+
+            if receives_outcome:
+                # A live inline receiver takes the run's outcome; nothing is fired. The run's deferred door
+                # updates apply over the terminal output before the record is cleared.
+                await apply_deferred_binding(
+                    deferred_binding=deferred_binding,
+                    run_input=run_input,
+                    door_id=door_id,
+                    output=result,
+                    run_delivery_id=run_delivery_id,
+                )
+                await _clear_due(store, interaction_id)
+                return result
+
+            await _deliver_receiverless_outcome(
+                store,
+                interaction_id=interaction_id,
+                result=result,
                 delivery=delivery,
                 run_delivery_id=run_delivery_id,
                 candidates=candidates,
-            )
-            return None
-
-        if _is_nonterminal(result):
-            await _clear_due(store, interaction_id)
-            return result
-
-        if receives_outcome:
-            # A live inline receiver takes the run's outcome; nothing is fired. The run's deferred door
-            # updates apply over the terminal output before the record is cleared.
-            await apply_deferred_binding(
                 deferred_binding=deferred_binding,
                 run_input=run_input,
                 door_id=door_id,
-                output=result,
-                run_delivery_id=run_delivery_id,
             )
-            await _clear_due(store, interaction_id)
-            return result
-
-        await _deliver_receiverless_outcome(
-            store,
-            interaction_id=interaction_id,
-            result=result,
-            delivery=delivery,
-            run_delivery_id=run_delivery_id,
-            candidates=candidates,
-            deferred_binding=deferred_binding,
-            run_input=run_input,
-            door_id=door_id,
-        )
-        return None
+            return None
 
 
 async def _deliver_run_outcome(

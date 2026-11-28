@@ -19,6 +19,7 @@ from tai42_contract.interactions.models import LocationElement, MediaItem
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 from tai42_kit.utils.data.form_text import render_form_text
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     correlation_key,
@@ -158,7 +159,7 @@ async def bridge_inbound(
     counted, naming the bound/key, never an opaque value) and bridges the turn without it — the
     participant's message is never lost to a params bound.
     """
-    params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door="whatsapp")
+    params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME)
     try:
         await tai42_app.conversations.accept(
             channel="whatsapp",

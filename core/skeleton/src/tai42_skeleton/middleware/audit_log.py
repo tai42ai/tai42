@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 ANONYMOUS = "anonymous"
 
 # The principal recorded on a refusal with NO authenticated caller (a 401 auth
-# failure, a 429 at the outer door): distinct from ``anonymous``, which the accept
+# failure, a 429 at the app's outer edge): distinct from ``anonymous``, which the accept
 # trail uses for a bound-less ADMITTED request.
 UNAUTHENTICATED = "unauthenticated"
 

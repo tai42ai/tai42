@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from tai42_contract.conversations import ConversationRoute, TurnSupersededError
+from tai42_contract.conversations import ConversationRoute, TurnSupersededError, conversation_door_kind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -172,7 +172,7 @@ async def _persist_overlap(store, record: ConversationRecord) -> int:
     ``answer_status`` and successor, delivered as a marker exactly as a ``silent`` outcome is.
     Returns 1 transitioned, 0 no longer at intake, -1 gone.
     """
-    if record.door == "channel":
+    if conversation_door_kind(record.door) == "channel":
         if record.delivery_status is DeliveryStatus.MERGED:
             return await store.merge_record(record)
         return await store.supersede_record(record)

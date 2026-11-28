@@ -185,6 +185,7 @@ class _StoreReaperDues(_StoreKeys):
         fields = {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
         raw_delivery = fields.get("delivery")
         raw_subjects = fields.get("subjects")
+        raw_context = fields.get("state_context")
         return KillDue(
             interaction_id=interaction_id,
             reason=fields.get("reason", ""),
@@ -198,6 +199,9 @@ class _StoreReaperDues(_StoreKeys):
             channel=fields.get("channel"),
             recipient=fields.get("recipient"),
             continuation_tool=fields.get("continuation_tool"),
+            identity=fields.get("identity"),
+            fingerprint=fields.get("fingerprint"),
+            state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
         )
 
     async def due_untaken_outcomes(self, r: Redis, now: datetime, horizon_seconds: int) -> list[str]:

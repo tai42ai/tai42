@@ -1,6 +1,8 @@
 """Branch coverage for ``InteractionStore``: the bytes-decoding normalizer, the
 shared-TTL extend on a second question in a group, a multi-question group that
-stays pending after one answer, the WATCH-conflict retry, and missing state.
+stays pending after one answer, the WATCH-conflict retry, missing state, the
+kill target read off a continuation-due record, and the kill-due record's
+continuation fields read back by its redelivery claim.
 """
 
 from __future__ import annotations
@@ -13,9 +15,19 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
 )
+from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import store as store_module
+from tai42_skeleton.interactions.store import KillDue
+
+# The context an async park captured: a subject, a thread and an actor.
+_PARK_CONTEXT = StateContext(
+    door="api:conversations-messages",
+    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"}),
+    thread="thread-1",
+    actor="alice",
+)
 
 
 def _request(interaction_id: str, group_id: str, store: InteractionStore) -> InteractionRequest:
@@ -28,6 +40,26 @@ def _request(interaction_id: str, group_id: str, store: InteractionStore) -> Int
         reply_to=store.reply_key(interaction_id),
         created_at=now,
         timeout_at=now + timedelta(seconds=60),
+    )
+
+
+def _async_request(interaction_id: str, group_id: str, store: InteractionStore) -> InteractionRequest:
+    now = datetime.now(UTC)
+    expiry = now + timedelta(hours=1)
+    return InteractionRequest(
+        interaction_id=interaction_id,
+        group_id=group_id,
+        question="proceed?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=store.reply_key(interaction_id),
+        created_at=now,
+        timeout_at=expiry,
+        mode="async",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        continuation_state_context=_PARK_CONTEXT,
+        expiry_at=expiry,
+        run_delivery_id="rd-1",
     )
 
 
@@ -131,3 +163,86 @@ async def test_record_answer_retries_on_watch_conflict(fake_redis):
 async def test_record_answer_on_missing_interaction_returns_false(fake_redis):
     store = InteractionStore("t:")
     assert await store.record_answer(fake_redis, _response("ghost"), "g", reply_ttl=60) is False
+
+
+async def test_kill_target_off_the_state_hash_carries_the_parks_continuation(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(
+        fake_redis,
+        _async_request("s1", "g", store),
+        idle_ttl=3600,
+        continuation_fingerprint="fp-1",
+        run_delivery_id="rd-1",
+    )
+
+    target = await store.read_kill_target(fake_redis, "s1")
+
+    assert target is not None
+    assert target.kind == "park"
+    assert target.identity == "svc-key"
+    assert target.fingerprint == "fp-1"
+    assert target.state_context == _PARK_CONTEXT
+
+
+async def test_kill_target_off_the_continuation_due_record_carries_the_parks_continuation(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(
+        fake_redis,
+        _async_request("i1", "g", store),
+        idle_ttl=3600,
+        continuation_fingerprint="fp-1",
+        run_delivery_id="rd-1",
+    )
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    assert await store.record_answer(
+        fake_redis,
+        _response("i1"),
+        "g",
+        reply_ttl=60,
+        continuation_due_ttl=3600,
+        continuation_first_attempt_at_ms=now_ms + 10_000,
+    )
+    # The state hash aged out; only the continuation-due record stands.
+    await fake_redis.delete(store.state_key("i1"))
+
+    target = await store.read_kill_target(fake_redis, "i1")
+
+    assert target is not None
+    assert target.kind == "running"
+    assert target.identity == "svc-key"
+    assert target.fingerprint == "fp-1"
+    assert target.state_context == _PARK_CONTEXT
+
+
+async def test_kill_due_record_keeps_the_parks_continuation_for_its_redelivery(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(fake_redis, _async_request("k1", "g", store), idle_ttl=3600, run_delivery_id="rd-1")
+    now = datetime.now(UTC)
+    now_ms = int(now.timestamp() * 1000)
+    assert (
+        await store.enqueue_kill(
+            fake_redis,
+            "k1",
+            "g",
+            delivery=None,
+            run_delivery_id="rd-1",
+            subjects=None,
+            chain_keys=[],
+            reason="cancelled",
+            kill_due_ttl=3600,
+            first_attempt_at_ms=now_ms,
+            deadline_ms=now_ms + 3_600_000,
+            continuation_tool="resume_tool",
+            identity="svc-key",
+            fingerprint="fp-1",
+            state_context=_PARK_CONTEXT,
+        )
+        == "pruned"
+    )
+
+    due = await store.claim_kill_retry(fake_redis, "k1", now, 1000, 60000)
+
+    assert isinstance(due, KillDue)
+    assert due.identity == "svc-key"
+    assert due.fingerprint == "fp-1"
+    assert due.state_context == _PARK_CONTEXT

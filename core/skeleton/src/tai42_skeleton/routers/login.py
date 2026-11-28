@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.backend import extract_credential_candidates
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
@@ -34,9 +36,32 @@ from tai42_skeleton.operations.login import exchange_claim_token as _exchange_cl
 from tai42_skeleton.operations.login import login_methods as _login_methods_op
 from tai42_skeleton.operations.login import logout as _logout_op
 
+#: The login family's pre-auth door: no caller yet.
+API_LOGIN_DOOR = DoorDeclaration(
+    name="api:login",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_LOGIN_DOOR)
+
+#: The login family's caller door: the signed-in caller's own acts.
+API_AUTH_DOOR = DoorDeclaration(
+    name="api:auth",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_AUTH_DOOR)
+
 login_methods = register_operation_route(
     tai42_app,
     operation_metadata_of(_login_methods_op),
+    door=API_LOGIN_DOOR.name,
     path="/api/login/methods",
     method="GET",
     authed=False,
@@ -49,6 +74,7 @@ login_methods = register_operation_route(
 exchange_claim_token = register_operation_route(
     tai42_app,
     operation_metadata_of(_exchange_claim_token_op),
+    door=API_LOGIN_DOOR.name,
     path="/api/login/claim",
     method="POST",
     authed=False,
@@ -68,6 +94,7 @@ async def _logout_candidates(request: Request) -> dict:
 logout = register_operation_route(
     tai42_app,
     operation_metadata_of(_logout_op),
+    door=API_AUTH_DOOR.name,
     path="/api/auth/logout",
     method="POST",
     context_extractor=_logout_candidates,

@@ -1,7 +1,7 @@
-"""The two mid-form reaction doors — the unauthenticated channel-callback sibling (under the
+"""The two mid-form reaction routes — the unauthenticated channel-callback sibling (under the
 ticket) and the authenticated in-app sibling (under the answer door's correlation) — both route
-every reaction through the ONE ``react`` chokepoint with the caps/correlation of the door they
-sibling, adding nothing."""
+every reaction through the ONE ``react`` chokepoint with the caps/correlation of the answer
+route each is a sibling of, adding nothing."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def _body(event, values) -> bytes:
     return json.dumps({"event": event, "values": values}).encode()
 
 
-# === the unauthenticated channel-callback reaction door =====================
+# === the unauthenticated channel-callback reaction route ====================
 
 
 async def test_callback_react_runs_the_chokepoint(wired, fake_client_ctx):

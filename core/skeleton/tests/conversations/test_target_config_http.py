@@ -145,6 +145,13 @@ def test_a_put_to_an_unknown_target_is_a_400(client):
     assert resp.json()["error"] == "conversation config target agent 'ghost' is not a registered agent"
 
 
+def test_a_put_to_a_session_target_is_a_501(client):
+    resp = client.put("/api/conversation-configs/session/s-1", json={"multichannel": True})
+    assert resp.status_code == 501
+    assert resp.json()["error"] == "conversation config target session 's-1': this deployment serves no session target"
+    assert client.get("/api/conversation-configs/session/s-1").status_code == 404
+
+
 def test_get_unknown_is_a_404(client):
     resp = client.get("/api/conversation-configs/agent/assistant")
     assert resp.status_code == 404

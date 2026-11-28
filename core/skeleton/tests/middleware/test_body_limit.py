@@ -13,6 +13,7 @@ import json
 import pytest
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError
@@ -216,6 +217,7 @@ def _uploads_surface() -> list:
             success_media_types={},
             action="write",
             max_body_bytes=30,
+            door=TEST_ROUTES_DOOR.name,
         ),
     ]
 
@@ -225,7 +227,7 @@ async def test_per_route_bound_honoured_for_declared_route(monkeypatch):
     # OWN bound; a route declaring none still enforces the global cap. Both guards honour the bound.
     _patch_cap(monkeypatch, 10)  # the app-wide default
     monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
-    body_limit._reset_body_limit_door_table_cache()
+    body_limit._reset_body_limit_route_matchers_cache()
     try:
         # 20 bytes: over the 10-byte global, under the route's 30-byte bound → accepted.
         inner = _Recorder()
@@ -257,7 +259,7 @@ async def test_per_route_bound_honoured_for_declared_route(monkeypatch):
         assert _status(sent) == 200
         assert inner2.completed is True
     finally:
-        body_limit._reset_body_limit_door_table_cache()
+        body_limit._reset_body_limit_route_matchers_cache()
 
 
 async def test_per_route_bound_matched_under_a_prefix_stripping_proxy(monkeypatch):
@@ -267,7 +269,7 @@ async def test_per_route_bound_matched_under_a_prefix_stripping_proxy(monkeypatc
     # is still found: a 20-byte body over the 10-byte global cap but under it is accepted.
     _patch_cap(monkeypatch, 10)
     monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
-    body_limit._reset_body_limit_door_table_cache()
+    body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {
             "type": "http",
@@ -282,7 +284,7 @@ async def test_per_route_bound_matched_under_a_prefix_stripping_proxy(monkeypatc
         assert _status(sent) == 200
         assert inner.completed is True
     finally:
-        body_limit._reset_body_limit_door_table_cache()
+        body_limit._reset_body_limit_route_matchers_cache()
 
 
 async def test_per_route_bound_matched_when_prefix_carried_in_path(monkeypatch):
@@ -293,7 +295,7 @@ async def test_per_route_bound_matched_when_prefix_carried_in_path(monkeypatch):
     # applies: a 20-byte body over the 10-byte global cap is accepted, a 40-byte one is 413.
     _patch_cap(monkeypatch, 10)
     monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
-    body_limit._reset_body_limit_door_table_cache()
+    body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {
             "type": "http",
@@ -312,7 +314,7 @@ async def test_per_route_bound_matched_when_prefix_carried_in_path(monkeypatch):
         sent = await _run(BodyLimitMiddleware(_Recorder()), dict(scope), [(b"y" * 40, False)])
         assert _status(sent) == 413
     finally:
-        body_limit._reset_body_limit_door_table_cache()
+        body_limit._reset_body_limit_route_matchers_cache()
 
 
 async def test_per_route_bound_not_applied_under_a_different_prefix(monkeypatch):
@@ -321,7 +323,7 @@ async def test_per_route_bound_not_applied_under_a_different_prefix(monkeypatch)
     # declared door and the app-wide 10-byte cap applies — a 20-byte body is 413.
     _patch_cap(monkeypatch, 10)
     monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
-    body_limit._reset_body_limit_door_table_cache()
+    body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {
             "type": "http",
@@ -334,7 +336,7 @@ async def test_per_route_bound_not_applied_under_a_different_prefix(monkeypatch)
         sent = await _run(BodyLimitMiddleware(_Recorder()), scope, [(b"x" * 20, False)])
         assert _status(sent) == 413
     finally:
-        body_limit._reset_body_limit_door_table_cache()
+        body_limit._reset_body_limit_route_matchers_cache()
 
 
 async def test_over_cap_413_inside_server_error_middleware(monkeypatch):

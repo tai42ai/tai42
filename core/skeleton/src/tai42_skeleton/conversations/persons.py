@@ -22,13 +22,13 @@ Its Redis keyspaces, all built ONLY by the
 The ``door_address_key`` is a deterministic JSON array, the SINGLE canonical encoding of one
 address, produced ONLY by :func:`_door_address_key`:
 
-- a channel address → ``[channel, our_identity, address]``;
-- an api address → ``["api", address]``.
+- a channel address → ``[door, our_identity, address]`` (its ``channel:<name>`` door carries the channel);
+- an api address → ``[door, address]``.
 
 Every part is charset-unconstrained (an address may carry ``:`` or quotes), so no hand-joined
 delimiter form is ever used; :mod:`tai42_skeleton.conversations.pair_codes` imports this one
 encoder rather than build its own, and no public store operation accepts a pre-built key — each
-takes structured fields (``door, channel, our_identity, address`` or a :class:`PersonAddress`)
+takes structured fields (``door, our_identity, address`` or a :class:`PersonAddress`)
 and derives the key internally, so no caller can ever encode divergently.
 
 Every multi-key mutation is ONE Lua script (marker-commented, in
@@ -54,12 +54,14 @@ from uuid import uuid4
 
 from tai42_contract.conversations import (
     ConversationDoor,
+    ConversationDoorKind,
     ConversationRoute,
     ConversationTargetKind,
     CrossTargetMergeError,
     NotLinkedError,
     Person,
     PersonAddress,
+    conversation_door_kind,
 )
 from tai42_contract.errors import UnavailableError
 from tai42_kit.clients import client_ctx
@@ -93,19 +95,20 @@ class PairingTarget:
     target_name: str
 
 
-def _door_address_key(*, door: ConversationDoor, channel: str | None, our_identity: str | None, address: str) -> str:
+def _door_address_key(*, door: ConversationDoor, our_identity: str | None, address: str) -> str:
     """The single canonical encoding of one address for the person index and the open-code pointer.
 
-    ``[channel, our_identity, address]`` for a channel address, ``["api", address]`` for an api
-    address. Deterministic JSON (no delimiter joining), so charset-unconstrained parts never collide.
+    ``[door, our_identity, address]`` for a channel address (its door name carries the channel),
+    ``[door, address]`` for an api address. Deterministic JSON (no delimiter joining), so
+    charset-unconstrained parts never collide.
     """
-    if door == "channel":
-        if channel is None or our_identity is None:
-            raise ValueError("a channel address must carry channel and our_identity")
-        return json.dumps([channel, our_identity, address], separators=(",", ":"))
-    if channel is not None or our_identity is not None:
-        raise ValueError("an api address carries no channel/our_identity")
-    return json.dumps(["api", address], separators=(",", ":"))
+    if conversation_door_kind(door) == "channel":
+        if our_identity is None:
+            raise ValueError("a channel address must carry our_identity")
+        return json.dumps([door, our_identity, address], separators=(",", ":"))
+    if our_identity is not None:
+        raise ValueError("an api address carries no our_identity")
+    return json.dumps([door, address], separators=(",", ":"))
 
 
 def thread_door(route: ConversationRoute, thread_id: str) -> str | None:
@@ -120,15 +123,21 @@ def thread_door(route: ConversationRoute, thread_id: str) -> str | None:
     if not isinstance(parsed, RouteThreadId):
         return None
     door_address_key = _door_address_key(
-        door=route.door, channel=route.channel, our_identity=route.our_identity, address=parsed.client_address
+        door=route.door, our_identity=route.our_identity, address=parsed.client_address
     )
     return json.dumps([route.target_kind, route.target_name, door_address_key], separators=(",", ":"))
 
 
 def _address_key_of(address: PersonAddress) -> str:
-    return _door_address_key(
-        door=address.door, channel=address.channel, our_identity=address.our_identity, address=address.address
-    )
+    return _door_address_key(door=address.door, our_identity=address.our_identity, address=address.address)
+
+
+def _required_kind(door: ConversationDoor) -> ConversationDoorKind:
+    """The door kind a person script matches an address by; a door of neither kind raises."""
+    kind = conversation_door_kind(door)
+    if kind is None:
+        raise ValueError(f"door {door!r} is no conversation door")
+    return kind
 
 
 def _as_str(value: Any) -> str:
@@ -185,7 +194,6 @@ class ConversationPersonStore:
         target: PairingTarget,
         *,
         door: ConversationDoor,
-        channel: str | None,
         our_identity: str | None,
         address: str,
     ) -> Person | None:
@@ -195,7 +203,7 @@ class ConversationPersonStore:
         row is corruption and raises. An owner whose erase is running also answers ``None``: its
         addresses are attributed as unlinked.
         """
-        dak = _door_address_key(door=door, channel=channel, our_identity=our_identity, address=address)
+        dak = _door_address_key(door=door, our_identity=our_identity, address=address)
         index_key = self.settings.keyspace.person_index_key(target.target_kind, target.target_name)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             result = await eval_script(
@@ -379,7 +387,7 @@ class ConversationPersonStore:
                 new_id,
                 person.model_dump_json(),
                 address_row.door,
-                address_row.channel or "",
+                _required_kind(address_row.door),
                 address_row.our_identity or "",
                 address_row.address,
                 json.dumps(address_row.routes, separators=(",", ":")),
@@ -514,7 +522,6 @@ class ConversationPersonStore:
         person_id: str,
         *,
         door: ConversationDoor,
-        channel: str | None,
         our_identity: str | None,
         address: str,
     ) -> Person:
@@ -527,7 +534,7 @@ class ConversationPersonStore:
         is running raises :class:`PersonErasingError` with nothing written.
         """
         new_id = str(uuid4())
-        dak = _door_address_key(door=door, channel=channel, our_identity=our_identity, address=address)
+        dak = _door_address_key(door=door, our_identity=our_identity, address=address)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             result = await eval_script(
                 r,
@@ -541,7 +548,7 @@ class ConversationPersonStore:
                 new_id,
                 datetime.now(UTC).isoformat(),
                 door,
-                channel or "",
+                _required_kind(door),
                 our_identity or "",
                 address,
             )

@@ -25,10 +25,23 @@ from __future__ import annotations
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.resources import ResourceGetQuery
 from tai42_skeleton.operations.resources import get_resource_by_id as _get_resource_by_id_op
+
+#: The resources family's door.
+API_RESOURCES_DOOR = DoorDeclaration(
+    name="api:resources",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_RESOURCES_DOOR)
 
 
 async def _extract_get_query(request: Request) -> dict:
@@ -50,6 +63,7 @@ async def _extract_get_query(request: Request) -> dict:
 fetch_resource = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_resource_by_id_op),
+    door=API_RESOURCES_DOOR.name,
     path="/api/resources/get",
     method="GET",
     context_extractor=_extract_get_query,
@@ -62,6 +76,7 @@ fetch_resource = register_operation_route(
 get_resource_by_id = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_resource_by_id_op),
+    door=API_RESOURCES_DOOR.name,
     path="/api/resources/get",
     method="POST",
     action="write",

@@ -122,6 +122,15 @@ async def test_set_refuses_an_unknown_tool(wired):
         await ops.set_conversation_config("tool", "ghost")
 
 
+async def test_set_refuses_a_session_target_as_not_served(wired):
+    with pytest.raises(
+        NotSupportedError, match=r"^conversation config target session 's-1': this deployment serves no session target$"
+    ):
+        await ops.set_conversation_config("session", "s-1")
+    with pytest.raises(NotFoundError, match="conversation config not found"):
+        await ops.get_conversation_config("session", "s-1")
+
+
 async def test_set_refuses_an_unknown_placeholder(wired):
     with pytest.raises(BadRequestError, match="pairing_code"):
         await ops.set_conversation_config("agent", "assistant", greeting_template="hi {name}")

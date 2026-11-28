@@ -317,7 +317,11 @@ async def test_subject_from_full_object_expression() -> None:
 
 
 async def test_scope_expr_false_skips_the_state_for_the_run() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={"n": 5}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -336,7 +340,11 @@ async def test_scope_expr_false_skips_the_state_for_the_run() -> None:
 
 
 async def test_scope_expr_true_engages_the_state() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={"n": 5}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -354,7 +362,11 @@ async def test_scope_expr_true_engages_the_state() -> None:
 
 
 async def test_scope_expr_non_boolean_is_loud() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -386,7 +398,11 @@ async def test_subject_key_with_no_scope_and_no_ambient_context_is_loud() -> Non
 
 
 async def test_subject_uses_ambient_context_scope_and_default_kind() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -410,7 +426,11 @@ async def test_subject_uses_ambient_context_scope_and_default_kind() -> None:
 
 
 async def test_subject_kind_key_object_takes_the_ambient_target() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -427,7 +447,11 @@ async def test_subject_kind_key_object_takes_the_ambient_target() -> None:
 
 
 async def test_subject_expr_yielding_null_is_refused_by_the_binding() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -458,7 +482,11 @@ async def test_subject_expr_yielding_null_is_refused_by_the_binding() -> None:
     ],
 )
 async def test_an_unresolvable_subject_is_the_platforms_subject_refusal(expr: str, message: str) -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -491,7 +519,11 @@ async def test_a_malformed_full_subject_object_is_a_subject_refusal() -> None:
 
 # -- injections ---------------------------------------------------------------
 async def test_named_injection_calls_eval_and_custom_runs_jq_over_record_and_input() -> None:
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     states = FakeStates(record={"count": 3}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -513,7 +545,7 @@ async def test_named_injection_calls_eval_and_custom_runs_jq_over_record_and_inp
 
 # -- updates ------------------------------------------------------------------
 async def test_named_update_adapts_input_and_custom_update_authors_ops() -> None:
-    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None)
     states = FakeStates(record={"last": None}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -551,7 +583,7 @@ async def test_named_update_adapts_input_and_custom_update_authors_ops() -> None
 
 
 async def test_two_updates_on_one_state_ride_one_batch() -> None:
-    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None)
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -576,7 +608,7 @@ async def test_two_updates_on_one_state_ride_one_batch() -> None:
 
 
 async def test_binding_spanning_two_states_lands_one_atomic_batch() -> None:
-    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None)
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -599,7 +631,7 @@ async def test_binding_spanning_two_states_lands_one_atomic_batch() -> None:
 
 
 async def test_two_custom_updates_read_the_node_entry_record_once() -> None:
-    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None)
     states = FakeStates(record={"seen": "original"}, ctx=ctx)
     b = StateBinding(
         states=[
@@ -622,7 +654,7 @@ async def test_two_custom_updates_read_the_node_entry_record_once() -> None:
 
 
 async def test_a_build_time_update_failure_applies_no_batch() -> None:
-    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(door="schedule", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None)
     states = FakeStates(record={}, ctx=ctx)
     b = StateBinding(
         states=[

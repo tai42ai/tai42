@@ -246,13 +246,13 @@ class _FakeStates:
                 WriteEntry(
                     seq=2.0,
                     at=datetime(2026, 1, 2, tzinfo=UTC),
-                    origin=CompletedOrigin(consumer="plugin_consumer", op_id="op-2", door="tool"),
+                    origin=CompletedOrigin(consumer="plugin_consumer", op_id="op-2", door="mcp"),
                     paths=[["a"], ["b", 0]],
                 ),
                 WriteEntry(
                     seq=1.0,
                     at=datetime(2026, 1, 1, tzinfo=UTC),
-                    origin=CompletedOrigin(door="api", actor="u-1"),
+                    origin=CompletedOrigin(door="api:tools", actor="u-1"),
                     paths=[["a"]],
                 ),
             ],
@@ -316,9 +316,9 @@ def test_writes_listing_pages_through_the_fake(monkeypatch: pytest.MonkeyPatch) 
     items = out["items"]
     assert [e["seq"] for e in items] == [2.0, 1.0]
     assert items[0]["origin"]["consumer"] == "plugin_consumer"
-    assert items[0]["origin"]["door"] == "tool"
+    assert items[0]["origin"]["door"] == "mcp"
     assert items[0]["paths"] == [["a"], ["b", 0]]
-    assert items[1]["origin"]["door"] == "api"
+    assert items[1]["origin"]["door"] == "api:tools"
 
 
 class _ServingStates:

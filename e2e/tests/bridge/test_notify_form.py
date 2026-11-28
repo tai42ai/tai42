@@ -5,7 +5,7 @@ submission enters the conversation as an ordinary structured participant message
 ``label: value`` text every consumer sees, plus the structured values under the tool
 payload's ``form`` key — never as an answer to anything.
 
-The web leg drives the channel's own public doors (the SSE stream carries the ONE
+The web leg drives the channel's own public routes (the SSE stream carries the ONE
 ``chat.form`` card; ``POST /forms/{token}`` is the submission door): resubmission is a
 second participant turn, a foreign or unknown token is ONE uniform 404, and the door never
 validates the values against the schema — schema-violating values bridge verbatim (the

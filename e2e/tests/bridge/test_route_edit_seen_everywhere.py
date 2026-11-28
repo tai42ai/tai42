@@ -43,7 +43,7 @@ async def _put_route(api: ApiClient, route_name: str, execution_key: str, body: 
     await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_extras_probe",
             "execution_key": execution_key,

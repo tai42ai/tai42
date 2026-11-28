@@ -4,7 +4,7 @@ import logging
 from types import MappingProxyType
 from typing import Any
 
-from tai42_contract.conversations import ConversationRoute, ConversationRouteBody
+from tai42_contract.conversations import ConversationRoute, ConversationRouteBody, conversation_door_kind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -27,35 +27,40 @@ logger = logging.getLogger(__name__)
 # ``ConversationsKeyspace``.
 #
 # put: KEYS[1]=names index, KEYS[2]=the route's own key, KEYS[3]=the route's thread index,
-# KEYS[4]=the table's version key; ARGV = route_name, route_json, door, token. Returns 1 when
-# the row already existed (a replace), 0 when it is newly created, or ``{held, stored_door}``
-# — writing nothing, token included — when the write would flip the door of a route that
-# still holds threads.
+# KEYS[4]=the table's version key, KEYS[5]=the route's stored door kind; ARGV = route_name,
+# route_json, door kind, token. Returns 1 when the row already existed (a replace), 0 when it is
+# newly created, or ``{held, stored_door}`` — writing nothing, token included — when the write
+# would flip the door kind of a route that still holds threads. A change of channel keeps the kind
+# and is no flip.
 _PUT_LUA = """
 -- conversations:route:put:atomic
-local names_key, route_key, threads_key, version_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
-local route_name, route_json, door, token = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+local names_key, route_key, threads_key, version_key, kind_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]
+local route_name, route_json, kind, token = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local existing = redis.call('GET', route_key)
 if existing then
-  local stored_door = cjson.decode(existing)['door']
+  local stored_kind = redis.call('GET', kind_key)
   local held = redis.call('ZCARD', threads_key)
-  if stored_door ~= door and held > 0 then return {held, stored_door} end
+  if stored_kind ~= kind and held > 0 then
+    return {held, cjson.decode(existing)['door']}
+  end
 end
 redis.call('SET', route_key, route_json)
+redis.call('SET', kind_key, kind)
 redis.call('SADD', names_key, route_name)
 redis.call('SET', version_key, token)
 if existing then return 1 end
 return 0
 """
 
-# delete: KEYS[1]=names index, KEYS[2]=the route's own key, KEYS[3]=the table's version key;
-# ARGV = route_name, token. Returns 1 when a row was removed, 0 when none existed; the token is
-# set either way.
+# delete: KEYS[1]=names index, KEYS[2]=the route's own key, KEYS[3]=the table's version key,
+# KEYS[4]=the route's stored door kind; ARGV = route_name, token. Returns 1 when a row was removed,
+# 0 when none existed; the token is set either way.
 _DELETE_LUA = """
 -- conversations:route:delete:atomic
-local names_key, route_key, version_key = KEYS[1], KEYS[2], KEYS[3]
+local names_key, route_key, version_key, kind_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local route_name, token = ARGV[1], ARGV[2]
 local removed = redis.call('DEL', route_key)
+redis.call('DEL', kind_key)
 redis.call('SREM', names_key, route_name)
 redis.call('SET', version_key, token)
 return removed
@@ -90,21 +95,26 @@ class RedisConversationsManager(BaseConversationsManager):
     async def put_route(self, route: ConversationRoute) -> bool:
         """Store ``route`` atomically; return whether it was newly created (vs a replace).
 
-        Raises :class:`DoorFlipRefusedError` when the write would flip the door of a route
-        that still holds threads.
+        Raises :class:`DoorFlipRefusedError` when the write would flip the door kind (``api`` ↔
+        ``channel``) of a route that still holds threads; the kind is the manager's own stored fact,
+        written beside the row.
         """
+        kind = conversation_door_kind(route.door)
+        if kind is None:
+            raise ValueError(f"conversation route {route.route_name!r} names door {route.door!r}, of no kind")
         async with client_ctx(RedisClient, self.settings.redis) as r:
             existed = await eval_script(
                 r,
                 _PUT_LUA,
-                4,
+                5,
                 self.settings.keyspace.route_names_key,
                 self.settings.keyspace.route_key(route.route_name),
                 self.settings.keyspace.route_threads_key(route.route_name),
                 self.settings.keyspace.route_version_key,
+                self.settings.keyspace.route_door_kind_key(route.route_name),
                 route.route_name,
                 route.model_dump_json(),
-                route.door,
+                kind,
                 new_write_token(),
             )
         # A list reply is the refusal: ``{held, stored_door}``, and nothing was written.
@@ -135,10 +145,11 @@ class RedisConversationsManager(BaseConversationsManager):
             removed = await eval_script(
                 r,
                 _DELETE_LUA,
-                3,
+                4,
                 self.settings.keyspace.route_names_key,
                 self.settings.keyspace.route_key(route_name),
                 self.settings.keyspace.route_version_key,
+                self.settings.keyspace.route_door_kind_key(route_name),
                 route_name,
                 new_write_token(),
             )

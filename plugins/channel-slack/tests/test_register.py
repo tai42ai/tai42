@@ -17,6 +17,7 @@ from tai42_channel_slack import SlackChannel
 def _import_register_module(stub_app) -> None:
     """(Re-)import the register module so its side-effects fire freshly."""
     stub_app.channels.registered.clear()
+    stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
     stub_app.lifecycle.startup_hooks.clear()
     sys.modules.pop("tai42_channel_slack.register", None)
@@ -55,6 +56,25 @@ def test_import_registers_the_interactivity_route(stub_app):
     assert route.authed is None
     assert route.summary
     assert route.tags == ["channels"]
+
+
+def test_every_route_registers_under_the_channel_door(stub_app):
+    _import_register_module(stub_app)
+
+    # Both routes are called by Slack itself, the channel's outside party.
+    assert {path: route.door for path, route in stub_app.http.routes.items()} == {
+        "/inbound": "channel:slack",
+        "/interactive": "channel:slack",
+    }
+
+
+def test_every_route_module_declares_the_channel_door(stub_app):
+    _import_register_module(stub_app)
+
+    assert sorted(stub_app.channels.declared_doors) == [
+        ("slack", "tai42_channel_slack.inbound.events"),
+        ("slack", "tai42_channel_slack.inbound.interactive"),
+    ]
 
 
 def test_import_registers_the_bot_user_id_boot_guard(stub_app):

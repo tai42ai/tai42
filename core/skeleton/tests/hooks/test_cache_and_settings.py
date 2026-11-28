@@ -12,6 +12,7 @@ from tai42_contract.hooks.models import HookParams
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs.models import HookRun
@@ -259,6 +260,7 @@ def _job(run_id: str) -> HookRun:
         attempts=0,
         next_attempt_at=0.0,
         created_at=0.0,
+        door=HOOK_DOOR.name,
     )
 
 

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 SIGNATURE_HEADER = "X-Hub-Signature-256"
 _SIGNATURE_PREFIX = "sha256="
-# Bound what an unauthenticated door reads into memory — loud 413, never truncation.
+# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
 

@@ -40,7 +40,7 @@ from tai42_contract.interactions.models.media import MEDIA_ID_RE, MEDIA_ROUTE_PR
 from tai42_contract.presets.models import PresetBody, PresetSeed
 from tai42_contract.settings_profiles.names import PreviousProfileName, SettingsProfileName
 from tai42_contract.states.binding import StateAttach, StateBinding, StateInjection, StateUpdate
-from tai42_contract.states.models import PERSON_KIND, StateDeclaration, StateTemplateDocument
+from tai42_contract.states.models import PERSON_KIND, THREAD_KIND, StateDeclaration, StateTemplateDocument
 
 #: The published served documents: an explicit, ordered ``published name -> contract
 #: model`` mapping for exactly the documents the operator surface serves and an editor
@@ -73,11 +73,12 @@ SERVED_DOCUMENTS: dict[str, type[BaseModel]] = {
     "PreviousProfileName": PreviousProfileName,
 }
 
-#: The served constants a consumer reads instead of re-spelling: the reserved person subject kind,
+#: The served constants a consumer reads instead of re-spelling: the person and thread subject kinds,
 #: the same-origin served-media route prefix, and the stored-media id grammar (a regular expression
 #: matched against the whole id).
 SERVED_CONSTANTS: Final[Mapping[str, str]] = {
     "PERSON_KIND": PERSON_KIND,
+    "THREAD_KIND": THREAD_KIND,
     "MEDIA_ROUTE_PREFIX": MEDIA_ROUTE_PREFIX,
     "MEDIA_ID_PATTERN": MEDIA_ID_RE.pattern,
 }

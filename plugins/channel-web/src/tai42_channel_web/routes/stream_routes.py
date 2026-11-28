@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import _MAX_IDENTITY_CHARS, _clean_identity
 from tai42_channel_web.routes.envelope import _NOSNIFF, _error
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
@@ -21,11 +22,14 @@ from tai42_channel_web.routes.session_access import (
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.stream import StreamLimitError, check_stream_admission, stream_transcript
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 
 @tai42_app.http.custom_route(
     "/stream",
+    door=CHANNEL_DOOR_NAME,
     methods=["GET"],
     summary="Stream the visitor's web conversation (backlog then live)",
     tags=["channels"],

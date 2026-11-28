@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
@@ -72,6 +73,7 @@ def _recorded_routes(paths: tuple[str, ...], action: RouteAction):
             response_model=None,
             no_body_reason="test fixture: response body not under test",
             action=action,
+            door=TEST_ROUTES_DOOR.name,
         )
     reset_route_index()
     try:

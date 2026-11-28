@@ -27,6 +27,7 @@ from tai42_contract.errors import OperationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.storage import ObjectStat, Storage
+from tests._route_door import TEST_ROUTES_DOOR
 from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.app import error_envelope
@@ -38,6 +39,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
@@ -157,7 +159,16 @@ def test_run_and_run_async_and_custom_route_forward():
     asyncio.run(a.run_async("http", show_banner=True, y=2))
     mcp.run_async.assert_awaited_once_with("http", True, y=2)
 
-    a.http.custom_route("/p", ["GET"], name="n", include_in_schema=False, summary="P", tags=["t"], response_model=None)
+    a.http.custom_route(
+        "/p",
+        ["GET"],
+        name="n",
+        include_in_schema=False,
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        door=TEST_ROUTES_DOOR.name,
+    )
     mcp.custom_route.assert_called_once_with("/p", ["GET"], "n", False)
 
 
@@ -272,12 +283,13 @@ def test_sse_app_builds_and_finalizes():
     # writer's exit first, so every reply the stack sends passes through it, then the audit
     # trail then the body-size cap: the cap must be in that list so an over-cap escape
     # becomes a 413 before any error handler can commit a 500, and the audit line wraps it
-    # so an over-cap 413 is audited like any other outcome.
+    # so an over-cap 413 is audited like any other outcome; the route's door deposit is innermost.
     assert [m.cls for m in mk.call_args.kwargs["middleware"]] == [
         WriterExitMiddleware,
         AuditLogMiddleware,
         BodyLimitMiddleware,
         TransportStreamDrainExemptMiddleware,
+        DoorDepositMiddleware,
     ]
     # The transport's stream (``GET /sse``) is the one exempted from the retire drain.
     assert mk.call_args.kwargs["middleware"][3].kwargs == {"stream_path": "/sse", "carries_replies": True}
@@ -297,12 +309,14 @@ def test_http_app_builds_and_finalizes():
     result = a.http_app(path="/mcp", transport="http")
     mcp.http_app.assert_called_once()
     # The writer's exit, the audit trail and the body-size cap are injected into the base
-    # app's own middleware list (inside ServerErrorMiddleware), the writer's exit outermost.
+    # app's own middleware list (inside ServerErrorMiddleware), the writer's exit outermost and the
+    # route's door deposit innermost.
     assert [m.cls for m in mcp.http_app.call_args.kwargs["middleware"]] == [
         WriterExitMiddleware,
         AuditLogMiddleware,
         BodyLimitMiddleware,
         TransportStreamDrainExemptMiddleware,
+        DoorDepositMiddleware,
     ]
     assert mcp.http_app.call_args.kwargs["middleware"][3].kwargs == {"stream_path": "/mcp", "carries_replies": False}
     _assert_sub_mcp_mounted(sentinel, a)
@@ -671,7 +685,7 @@ def test_middleware_decorator_class_and_factory():
 
 
 def test_rate_limit_middleware_registered_at_construction():
-    # The public-door flood limiter is always on: registered in __init__, not left
+    # The public-route flood limiter is always on: registered in __init__, not left
     # to a manifest opt-in an operator could forget.
     a = _fresh()
     classes = [mw.cls for mw in a._http_surface._middlewares.values()]

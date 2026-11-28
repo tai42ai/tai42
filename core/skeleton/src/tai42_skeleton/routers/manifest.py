@@ -39,6 +39,8 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
@@ -64,6 +66,17 @@ from tai42_skeleton.operations.manifest import set_mcp_secret_env as _set_mcp_se
 from tai42_skeleton.operations.manifest import set_mcp_tool_filter as _set_mcp_tool_filter_op
 from tai42_skeleton.operations.manifest import update_api_tools as _update_api_tools_op
 from tai42_skeleton.operations.manifest import update_manifest as _update_manifest_op
+
+#: The manifest family's door.
+API_MANIFEST_DOOR = DoorDeclaration(
+    name="api:manifest",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_MANIFEST_DOOR)
 
 
 async def _extract_mcp_config(request: Request) -> dict[str, Any]:
@@ -193,6 +206,7 @@ async def _extract_manifest_replace(request: Request) -> dict[str, Any]:
 get_manifest = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_manifest_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/manifest",
     method="GET",
     action="read",
@@ -201,6 +215,7 @@ get_manifest = register_operation_route(
 get_manifest_preserved = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_manifest_preserved_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/manifest/preserved",
     method="GET",
     action="read",
@@ -209,6 +224,7 @@ get_manifest_preserved = register_operation_route(
 update_manifest = register_operation_route(
     tai42_app,
     operation_metadata_of(_update_manifest_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/manifest/replace",
     method="POST",
     context_extractor=_extract_manifest_replace,
@@ -218,6 +234,7 @@ update_manifest = register_operation_route(
 set_mcp_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_mcp_config_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config",
     method="POST",
     context_extractor=_extract_mcp_config,
@@ -227,6 +244,7 @@ set_mcp_config = register_operation_route(
 add_mcp_entries = register_operation_route(
     tai42_app,
     operation_metadata_of(_add_mcp_entries_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/entries",
     method="POST",
     context_extractor=_extract_mcp_entries,
@@ -236,6 +254,7 @@ add_mcp_entries = register_operation_route(
 remove_mcp_entry = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_mcp_entry_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/entries/{title}",
     method="DELETE",
     action="write",
@@ -244,6 +263,7 @@ remove_mcp_entry = register_operation_route(
 set_mcp_tool_filter = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_mcp_tool_filter_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/entries/{title}/tool-filter",
     method="PUT",
     action="write",
@@ -252,6 +272,7 @@ set_mcp_tool_filter = register_operation_route(
 add_tools_entries = register_operation_route(
     tai42_app,
     operation_metadata_of(_add_tools_entries_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/tools-config/entries",
     method="POST",
     context_extractor=_extract_tools_entries,
@@ -261,6 +282,7 @@ add_tools_entries = register_operation_route(
 remove_tools_entry = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_tools_entry_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/tools-config/entries/{title}",
     method="DELETE",
     action="write",
@@ -269,6 +291,7 @@ remove_tools_entry = register_operation_route(
 add_agents_entries = register_operation_route(
     tai42_app,
     operation_metadata_of(_add_agents_entries_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/agents-config/entries",
     method="POST",
     context_extractor=_extract_agents_entries,
@@ -278,6 +301,7 @@ add_agents_entries = register_operation_route(
 remove_agents_entry = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_agents_entry_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/agents-config/entries/{title}",
     method="DELETE",
     action="write",
@@ -286,6 +310,7 @@ remove_agents_entry = register_operation_route(
 update_api_tools = register_operation_route(
     tai42_app,
     operation_metadata_of(_update_api_tools_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/api-tools",
     method="POST",
     context_extractor=_extract_api_tools_lists,
@@ -295,6 +320,7 @@ update_api_tools = register_operation_route(
 set_mcp_secret_env = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_mcp_secret_env_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/secret-env",
     method="POST",
     context_extractor=_extract_secret_env,
@@ -304,6 +330,7 @@ set_mcp_secret_env = register_operation_route(
 get_mcp_env_refs = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_mcp_env_refs_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/manifest/mcp-env-refs",
     method="GET",
     action="read",
@@ -312,6 +339,7 @@ get_mcp_env_refs = register_operation_route(
 get_mcp_config_schema = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_mcp_config_schema_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/schema",
     method="GET",
     action="read",
@@ -320,6 +348,7 @@ get_mcp_config_schema = register_operation_route(
 get_mcp_status = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_mcp_status_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status",
     method="GET",
     action="read",
@@ -328,6 +357,7 @@ get_mcp_status = register_operation_route(
 list_failed_mcps = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_failed_mcps_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status/failed",
     method="GET",
     context_extractor=_extract_failed_query,
@@ -337,6 +367,7 @@ list_failed_mcps = register_operation_route(
 reload_failed_mcps = register_operation_route(
     tai42_app,
     operation_metadata_of(_reload_failed_mcps_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status/reload-failed",
     method="POST",
     context_extractor=_extract_targets,
@@ -346,6 +377,7 @@ reload_failed_mcps = register_operation_route(
 reload_mcp = register_operation_route(
     tai42_app,
     operation_metadata_of(_reload_mcp_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status/{title}/reload",
     method="POST",
     context_extractor=_extract_targets,
@@ -355,6 +387,7 @@ reload_mcp = register_operation_route(
 list_mcp_advertised_tools = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_mcp_advertised_tools_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status/{title}/advertised-tools",
     method="GET",
     action="read",
@@ -363,6 +396,7 @@ list_mcp_advertised_tools = register_operation_route(
 deregister_mcp = register_operation_route(
     tai42_app,
     operation_metadata_of(_deregister_mcp_op),
+    door=API_MANIFEST_DOOR.name,
     path="/api/mcp-status/{title}/deregister",
     method="POST",
     context_extractor=_extract_targets,

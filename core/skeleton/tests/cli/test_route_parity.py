@@ -29,9 +29,9 @@ from tai42_skeleton.app.route_registry import load_api_routes
 # ``load_api_routes`` never enumerates them and they need no entry here.)
 ALLOWLIST: set[tuple[str, str]] = {
     ("POST", "/api/connectors/oauth/complete"),  # browser OAuth callback
-    ("GET", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer door
-    ("POST", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer door
-    ("POST", "/api/interactions/callback/{ticket}/react"),  # unauthenticated channel mid-form reaction door
+    ("GET", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
+    ("POST", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
+    ("POST", "/api/interactions/callback/{ticket}/react"),  # unauthenticated channel mid-form reaction route
     ("POST", "/api/interactions/{interaction_id}/react"),  # in-app Studio mid-form reaction door (browser)
     ("GET", "/api/interactions/media/{media_id}"),  # unauthenticated served-media capability url (browser/vendor)
     ("HEAD", "/api/interactions/media/{media_id}"),  # same capability url, headers-only probe (browser/vendor)

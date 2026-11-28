@@ -1,8 +1,8 @@
-"""``TAI_RATE_LIMIT_*`` config for the app-level public-door rate limiter.
+"""``TAI_RATE_LIMIT_*`` config for the app-level public-route rate limiter.
 
 The limiter's COVERAGE is not configured here: it is derived from the route
 registry, so every route registered ``authed=False`` is throttled and a new public
-door is protected the moment it registers. What this config holds is the BUDGET —
+route is protected the moment it registers. What this config holds is the BUDGET —
 a per-minute limit, a 10-second burst window, and an enable switch. The proxy-trust
 statement the client-address resolver reads is a deployment-wide fact owned by
 :mod:`tai42_kit.utils.client_address` (env ``TAI_RATE_LIMIT_TRUSTED_*``), read here
@@ -14,7 +14,7 @@ door family, else the budget the family's routes declare
 family is the door's own path stem (``trigger``, ``universal_webhook``,
 ``interactions_callback``, ``channels_web``, …) as
 :func:`tai42_skeleton.middleware.rate_limit.family_of` derives it, so families keep
-disjoint counters and a flood on one public door cannot exhaust another's budget.
+disjoint counters and a flood on one public route cannot exhaust another's budget.
 
 Settings are read at call time.
 """
@@ -97,7 +97,7 @@ class RateLimitSettings(TaiBaseSettings):
     key_prefix: str = "ratelimit:"
 
     # The budget every derived door family starts from — the flood backstop a public
-    # door gets with no configuration at all. Deliberately wide: it must not throttle
+    # route gets with no configuration at all. Deliberately wide: it must not throttle
     # a legitimate browser fan-out (one page load is the shell plus every asset) or a
     # busy vendor webhook, and a family that needs a tighter ceiling declares it on its
     # routes (or an operator sets it in ``families``). Must be positive.

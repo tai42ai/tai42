@@ -51,8 +51,9 @@ _ADDRESS = "+15550002222"
 _INTERACTION = "i-1"
 _GROUP = "g-1"
 _CALLER_CONTEXT = StateContext(
-    door="conversation",
+    door="api:conversations-messages",
     candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"}),
+    thread=None,
     actor="u-1",
     turn_id="t-1",
 )
@@ -813,10 +814,9 @@ def _ask_record(**update) -> dict:
     fields = {
         "message_id": "m-1",
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": route_thread_id("line", _ADDRESS),
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "send",
         "sent_by": "ask",

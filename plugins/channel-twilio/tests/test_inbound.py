@@ -1229,7 +1229,10 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     from tai42_channel_twilio import inbound as inbound_module
 
     def _dropped() -> float:
-        return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "twilio", "unit": "set"}) or 0.0
+        return (
+            REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:twilio", "unit": "set"})
+            or 0.0
+        )
 
     monkeypatch.setattr(inbound_module, "build_inbound_media_params", lambda **_: {f"k{i}": "v" for i in range(17)})
     before = _dropped()
@@ -1250,7 +1253,7 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     assert accept["text"] == "see this"
     assert accept["params"] is None
     assert _dropped() == before + 1
-    assert [r for r in caplog.records if "twilio entry params dropped" in r.getMessage()]
+    assert [r for r in caplog.records if "channel:twilio entry params dropped" in r.getMessage()]
 
 
 # --- the quoted message's id ----------------------------------------------------------------------

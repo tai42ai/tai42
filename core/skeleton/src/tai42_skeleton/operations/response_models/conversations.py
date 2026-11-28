@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Discriminator, RootModel, Tag
 from tai42_contract.conversations import (
     ApiConversationRouteCreate,
     ChannelConversationRouteCreate,
+    ConversationDoor,
     ConversationMode,
     ConversationTargetKind,
     TargetConversationConfig,
+    route_door_tag,
 )
 
 from tai42_skeleton.conversations.mode import ModeSource
@@ -35,8 +37,11 @@ class ChannelConversationRouteView(ChannelConversationRouteCreate):
     execution_key_fingerprint: str
 
 
-#: A stored conversation route as every read serves it, discriminated on ``door``.
-ConversationRouteView = Annotated[ApiConversationRouteView | ChannelConversationRouteView, Field(discriminator="door")]
+#: A stored conversation route as every read serves it, discriminated on its door's kind.
+ConversationRouteView = Annotated[
+    Annotated[ApiConversationRouteView, Tag("api")] | Annotated[ChannelConversationRouteView, Tag("channel")],
+    Discriminator(route_door_tag),
+]
 
 
 class ConversationRouteViewBody(RootModel[ConversationRouteView]):
@@ -72,12 +77,13 @@ class ConversationRecordView(ConversationRecord):
     """A conversation answer record as a read door serves it.
 
     An admin read carries every
-    field; the caller-scoped read withholds the route-key's internal detail — ``channel``,
+    field; the caller-scoped read withholds the route-key's internal detail — ``door``,
     ``our_identity``, ``provider_message_id``, ``callback_url``, ``error``, ``attempts``, the
     per-part ``sends`` and all of ``ask`` but ``sensitive`` and of ``ask_reply`` but ``answer``
     are present only for an admin caller and are absent from the caller_view subset.
     """
 
+    door: ConversationDoor | None = None
     attempts: int | None = None
     ask: AskSendView | None = None
     ask_reply: AskReplyView | None = None

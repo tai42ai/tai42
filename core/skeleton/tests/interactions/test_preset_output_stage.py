@@ -81,7 +81,7 @@ def _wire(monkeypatch, fake) -> SimpleNamespace:
 
 
 def _terminal_stub(output: Any):
-    async def _stub(identity, fingerprint, tool, interaction_id, answer, *args, **kwargs):
+    async def _stub(tool, interaction_id, answer, *args, **kwargs):
         return output
 
     return _stub

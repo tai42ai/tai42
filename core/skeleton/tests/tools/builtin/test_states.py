@@ -31,6 +31,7 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 
+from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
 from tai42_skeleton.tools.attribution import run_attribution
@@ -173,9 +174,10 @@ def app(bind_app, svc: StatesService):  # type: ignore[no-untyped-def]
 
 
 def _context(
-    door: str = "conversation",
+    door: str = API_CONVERSATIONS_MESSAGES_DOOR.name,
     *,
     by_kind: dict[str, str] | None = None,
+    thread: str | None = None,
     target_kind: ConversationTargetKind = "agent",
     target_name: str = "a",
     actor: str | None = None,
@@ -183,8 +185,9 @@ def _context(
     inbound_id: str | None = None,
 ) -> StateContext:
     return StateContext(
-        door=door,  # type: ignore[arg-type]
+        door=door,
         candidates=SubjectCandidates(target_kind=target_kind, target_name=target_name, by_kind=by_kind or {}),
+        thread=thread,
         actor=actor,
         turn_id=turn_id,
         inbound_id=inbound_id,
@@ -196,7 +199,7 @@ def _store(svc: StatesService) -> _FakeStore:
 
 
 async def test_ambient_resolution_from_conversation_door(app, svc: StatesService) -> None:
-    with state_context(_context(by_kind={"thread": "t-1"})):
+    with state_context(_context(thread="t-1")):
         await builtin_states.state_merge("notes", {"n": 1})
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t-1")
     view = await svc.read("notes", subject)
@@ -208,7 +211,7 @@ async def test_ambient_resolution_picks_default_subject_kind(app, svc: StatesSer
     # The ambient key is the candidate for the state's default_subject_kind — NOT just
     # any kind the door knows.
     _store(svc).declare(_declaration(default_subject_kind="session"))
-    with state_context(_context(by_kind={"thread": "t-1", "session": "sess-9"})):
+    with state_context(_context(door="hook", by_kind={"thread": "t-1", "session": "sess-9"})):
         await builtin_states.state_merge("notes", {"n": 2})
     on_session = await svc.read(
         "notes", StateSubject(target_kind="agent", target_name="a", kind="session", key="sess-9")
@@ -220,7 +223,7 @@ async def test_ambient_resolution_picks_default_subject_kind(app, svc: StatesSer
 
 
 async def test_explicit_full_subject_overrides_context(app, svc: StatesService) -> None:
-    with state_context(_context(by_kind={"thread": "t-1"})):
+    with state_context(_context(thread="t-1")):
         await builtin_states.state_merge(
             "notes",
             {"n": 3},
@@ -237,7 +240,7 @@ async def test_explicit_full_subject_overrides_context(app, svc: StatesService) 
 
 
 async def test_explicit_kind_key_takes_target_from_context(app, svc: StatesService) -> None:
-    with state_context(_context(target_kind="agent", target_name="a", by_kind={"thread": "t-1"})):
+    with state_context(_context(target_kind="agent", target_name="a", thread="t-1")):
         await builtin_states.state_merge("notes", {"n": 4}, subject={"kind": "session", "key": "s-7"})
     view = await svc.read("notes", StateSubject(target_kind="agent", target_name="a", kind="session", key="s-7"))
     assert view is not None
@@ -274,18 +277,18 @@ async def test_default_kind_missing_from_candidates_names_state_kind_door(app) -
 
 
 async def test_ambient_resolution_undeclared_state_raises_not_found(app) -> None:
-    with state_context(_context(by_kind={"thread": "t-1"})), pytest.raises(StateNotFoundError, match="ghost"):
+    with state_context(_context(thread="t-1")), pytest.raises(StateNotFoundError, match="ghost"):
         await builtin_states.state_read("ghost")
 
 
 async def test_state_read_returns_none_when_absent(app) -> None:
-    with state_context(_context(by_kind={"thread": "t-1"})):
+    with state_context(_context(thread="t-1")):
         assert await builtin_states.state_read("notes") is None
 
 
 async def test_origin_is_consumer_only_writes_row_stamped_by_platform(app, svc: StatesService) -> None:
     invocation_token = set_current_tool_invocation(ToolInvocation(tool_name="state_apply"))
-    ctx = _context(actor="user-7", turn_id="turn-9", inbound_id="inb-3", by_kind={"thread": "t-1"})
+    ctx = _context(actor="user-7", turn_id="turn-9", inbound_id="inb-3", thread="t-1")
     try:
         with run_attribution(RunAttribution(session_id="sess-42")), state_context(ctx):
             await builtin_states.state_apply("notes", [{"op": "set", "path": ["n"], "value": 9}], op_id="op-1")
@@ -302,7 +305,7 @@ async def test_origin_is_consumer_only_writes_row_stamped_by_platform(app, svc: 
     assert origin.op_id == "op-1"
     assert origin.meta is None
     # what the PLATFORM stamped from the deposited context
-    assert origin.door == "conversation"
+    assert origin.door == API_CONVERSATIONS_MESSAGES_DOOR.name
     assert origin.actor == "user-7"
     assert origin.turn_id == "turn-9"
     assert entries[0].paths == [["n"]]

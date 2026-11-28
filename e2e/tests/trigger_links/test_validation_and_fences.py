@@ -3,7 +3,7 @@ boundary for the trigger-link CRUD surface.
 
 The CRUD lives on the HOOKS feature: grantable ``read``/``write`` under the ``hooks``
 tag. A hooks-WRITE role manages links, a hooks-READ role lists them, a hooks-NONE
-role reaches none, and no credential is denied — while the resolver door stays
+role reaches none, and no credential is denied — while the resolver route stays
 public (proven in the fire suite)."""
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ async def test_verifier_bound_topic_refuses_links_both_ends(
 
 async def test_crud_requires_authentication(trigger_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """No credential is denied on every CRUD route (they resolve to a protected
-    scope); the public resolver door is the only unauthenticated surface."""
+    scope); the public resolver route is the only unauthenticated surface."""
     public = no_auth(trigger_stack)
     created = await public.request_raw(
         "POST", "/api/hooks/trigger-links", json={"topic": uniq("t").replace("_", "-"), "ttl_seconds": None}

@@ -123,9 +123,14 @@ def test_stamp_trace_noop_without_traced_paths() -> None:
     "origin",
     [
         CompletedOrigin(
-            consumer="probe", meta={"node": "n1"}, run_id="r1", door="conversation", turn_id="t1", inbound_id="i1"
+            consumer="probe",
+            meta={"node": "n1"},
+            run_id="r1",
+            door="api:conversations-messages",
+            turn_id="t1",
+            inbound_id="i1",
         ),
-        CompletedOrigin(consumer="probe", door="api"),
+        CompletedOrigin(consumer="probe", door="api:tools"),
     ],
 )
 def test_trace_stamp_carries_the_origin_in_the_traced_shape(origin: CompletedOrigin) -> None:

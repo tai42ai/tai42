@@ -510,9 +510,9 @@ async def test_spa_check_fails_on_templated_authed_route(monkeypatch: pytest.Mon
 
 
 async def test_spa_check_fails_on_unacknowledged_templated_public_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A TEMPLATED authed=False non-/api route (the webhook door, served POST and GET) is no
-    # longer skipped: unacknowledged, it halts boot exactly like a concrete public-by-declaration
-    # route — and now it is audited on every method, not its GET alone.
+    # A TEMPLATED authed=False non-/api route (the webhook route, served POST and GET) is not
+    # skipped: unacknowledged, it halts boot exactly like a concrete public-by-declaration
+    # route, and it is audited on every method, not its GET alone.
     _bind_spa_check(monkeypatch, [_meta("/universal_webhook/{topic}", ("POST", "GET"), False)], derived=set())
     with pytest.raises(RuntimeError, match=r"/universal_webhook/\{topic\}"):
         await check_spa_shell_public()
@@ -534,17 +534,17 @@ async def test_spa_check_passes_acknowledged_templated_route(monkeypatch: pytest
 
 
 async def test_spa_check_fails_on_unacknowledged_post_only_public_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A POST-only authed=False non-/api route serves NO GET, so the old GET-only audit never
-    # saw it. The audit now covers every method: an unacknowledged public POST door halts boot
-    # the same conscious-review step the GET doors require, which is what keeps the boot gate
-    # from weakening when the declared-public tier opens public POST doors.
+    # A POST-only authed=False non-/api route serves NO GET. The audit covers every method: an
+    # unacknowledged public POST route halts boot the same conscious-review step the GET routes
+    # require, which is what keeps the boot gate from weakening when the declared-public tier
+    # opens public POST routes.
     _bind_spa_check(monkeypatch, [_meta("/inbound", ("POST",), False)], derived=set())
     with pytest.raises(RuntimeError, match="/inbound"):
         await check_spa_shell_public()
 
 
 async def test_spa_check_passes_acknowledged_post_only_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The same POST-only public door, acknowledged by its registered template, passes boot.
+    # The same POST-only public route, acknowledged by its registered template, passes boot.
     _bind_spa_check(monkeypatch, [_meta("/inbound", ("POST",), False)], derived=set(), acknowledged=("/inbound",))
     await check_spa_shell_public()  # no raise
 

@@ -173,21 +173,25 @@ async def set_current_thread_mode(mode: str) -> ConversationMode:
     The feature body behind the ``set_conversation_mode`` builtin tool.
 
     Reads the turn-scoped bridge context an agent turn establishes and keys the mode override
-    on its ``thread_id`` (the same thread the turn ran on, and the next one reads). Called
+    on the thread of the turn's door context (the same thread the turn ran on, and the next one
+    reads). Called
     outside a bridge turn (no context) it raises :class:`NoBridgeTurnError`; a ``mode`` outside
     the vocabulary is a loud ``ValueError``.
     """
     checked = _validate_mode(mode)
     from tai42_skeleton.conversations.cache import get_conversations_manager
     from tai42_skeleton.conversations.turn_context import current_bridge_turn
+    from tai42_skeleton.states.context import current_state_context
 
-    context = current_bridge_turn()
-    if context is None:
+    if current_bridge_turn() is None:
         raise NoBridgeTurnError(
             "set_conversation_mode was called outside a bridge turn; there is no current conversation whose "
             "mode to set. Set a thread's mode through the PUT /thread/mode door instead."
         )
-    return await get_conversations_manager().modes.set_mode(context.thread_id, checked)
+    door_context = current_state_context()
+    if door_context is None or door_context.thread is None:
+        raise RuntimeError("set_conversation_mode: the bridge turn runs under no door context carrying its thread")
+    return await get_conversations_manager().modes.set_mode(door_context.thread, checked)
 
 
 __all__ = [

@@ -130,6 +130,9 @@ class HookRun:
     attempts: int
     next_attempt_at: float
     created_at: float
+    # The registry name of the door the event entered through: ``hook`` for a webhook or a
+    # platform event, ``trigger-link`` for a minted link's fire. Every attempt deposits it.
+    door: str
     tool_kwargs_override: dict[str, Any] | None = None
     dispatch_key: DispatchKey | None = None
     monitoring_disabled: bool = False
@@ -155,6 +158,7 @@ class HookRun:
             "attempts": str(self.attempts),
             "next_attempt_at": repr(self.next_attempt_at),
             "created_at": repr(self.created_at),
+            "door": self.door,
             "acted": self.acted,
         }
         optional: dict[str, str | None] = {
@@ -197,6 +201,7 @@ class HookRun:
             attempts=int(fields["attempts"]),
             next_attempt_at=float(fields["next_attempt_at"]),
             created_at=float(fields["created_at"]),
+            door=fields["door"],
             tool_kwargs_override=(
                 json.loads(fields["tool_kwargs_override"]) if "tool_kwargs_override" in fields else None
             ),

@@ -217,7 +217,7 @@ async def check_spa_shell_public() -> None:
     * consciously ACKNOWLEDGED public — its REGISTERED path (the template string for a
       templated route) is in ``acknowledged_public_routes``. This is a registry-level
       match: templates are ordinary keys. The operational probes, the webhook and trigger
-      ingress doors, and the SPA shell catch-all itself are the app's acknowledged public
+      ingress routes, and the SPA shell catch-all itself are the app's acknowledged public
       routes;
     * ``authed=True`` and visible to the GET-only shell fallback's derivation — a CONCRETE
       authed GET route is in the DERIVED reserved set (the shell fallback skips it). A
@@ -231,10 +231,10 @@ async def check_spa_shell_public() -> None:
       always-public authed refusal. An authed route that serves NO GET passes: the GET-only
       shell can never reach it, and the declared-protection tier protects it at runtime;
     * ``authed=False`` and NOT acknowledged → the boot FAILS on ANY method: a boot-log flag
-      is not a control; a publicly declared non-API door — a public GET page or a public
+      is not a control; a publicly declared non-API route — a public GET page or a public
       POST ingress — must be a consciously reviewed decision. This is what keeps the gate
-      from weakening when the verifier's declared-public tier opens public POST doors: such
-      a door exists only after a reviewer acknowledged it.
+      from weakening when the verifier's declared-public tier opens public POST routes: such
+      a route exists only after a reviewer acknowledged it.
 
     Control-plane routes (concrete and templated alike) are excluded: the SPA catch-all never
     matches them, so the shell tier can never reach them regardless of auth or templating. A
@@ -361,8 +361,8 @@ def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[
                 audit.invisible_authed.append(registered)
         else:
             # authed=False and not acknowledged: public by declaration with no conscious
-            # review — on ANY method. A public POST ingress door exists only after a reviewer
-            # acknowledged it, the same conscious step the public GET doors already require.
+            # review — on ANY method. A public POST ingress route exists only after a reviewer
+            # acknowledged it, the same conscious step the public GET routes already require.
             audit.unacknowledged.append(registered)
     return audit
 

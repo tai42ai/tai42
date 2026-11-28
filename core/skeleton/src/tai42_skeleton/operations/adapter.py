@@ -15,10 +15,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
 
 from fastmcp.utilities.types import Audio, File, Image
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Tag, ValidationError
 from pydantic_core import ErrorDetails
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -127,12 +127,22 @@ def _refusal(model: type[BaseModel], loc: tuple[int | str, ...], msg: str) -> st
 
 
 def _tagged_variant(model: type[BaseModel], tag: str) -> type[BaseModel] | None:
-    """The variant of a root discriminated union whose tag is ``tag``, else ``None``."""
+    """The variant of a root discriminated union whose tag is ``tag``, else ``None``.
+
+    A field discriminator's variant carries the tag in its field's literal; a callable
+    discriminator's variant carries it in its ``Tag``.
+    """
     root = model.model_fields.get("root")
-    if root is None or not isinstance(root.discriminator, str):
+    if root is None:
         return None
     for variant in get_args(root.annotation):
-        if not (isinstance(variant, type) and issubclass(variant, BaseModel)):
+        if get_origin(variant) is Annotated:
+            target, *metadata = get_args(variant)
+            if any(isinstance(meta, Tag) and meta.tag == tag for meta in metadata):
+                return target if isinstance(target, type) and issubclass(target, BaseModel) else None
+            continue
+        field_tagged = isinstance(variant, type) and issubclass(variant, BaseModel)
+        if not field_tagged or not isinstance(root.discriminator, str):
             continue
         tag_field = variant.model_fields.get(root.discriminator)
         if tag_field is not None and tag in get_args(tag_field.annotation):
@@ -335,6 +345,7 @@ def register_operation_route(
     *,
     path: str,
     method: str,
+    door: str,
     tags: list[str] | None = None,
     authed: bool = True,
     context_extractor: ContextExtractor | None = None,
@@ -378,7 +389,8 @@ def register_operation_route(
     submission (the background tool-run submit door), so that door answers
     ``202`` rather than ``200``.
 
-    ``self_service``, ``any_authenticated`` and ``pre_auth`` declare the route's reach and
+    ``door`` is the registry name of the door the route is entered through. ``self_service``,
+    ``any_authenticated`` and ``pre_auth`` declare the route's reach and
     pass through to ``custom_route`` unchanged (see :class:`tai42_contract.app.facets.AppHttp`).
     """
     method_upper = method.upper()
@@ -408,6 +420,7 @@ def register_operation_route(
         path,
         methods=[method_upper],
         name=op.name,
+        door=door,
         summary=op.summary,
         tags=route_tags,
         request_model=route_request_model,

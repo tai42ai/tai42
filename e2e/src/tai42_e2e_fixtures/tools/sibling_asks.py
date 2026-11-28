@@ -63,10 +63,12 @@ async def e2e_sibling_asks_park(
     from tai42_contract.interactions import get_park_completion
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
+    from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
     address = get_park_completion()
-    if address.tool is None or address.thread_id is None:
+    door_context = current_state_context()
+    if address.tool is None or door_context is None or door_context.thread is None:
         raise RuntimeError("e2e_sibling_asks_park ran with no park-completion binding from the conversation door")
 
     expiry_at = datetime.now(UTC) + timedelta(seconds=_SIBLING_ASKS_EXPIRY_SECONDS)

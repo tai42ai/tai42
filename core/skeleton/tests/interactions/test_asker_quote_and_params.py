@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -239,25 +238,20 @@ async def test_a_redelivery_fires_the_continuation_with_the_due_records_quote_id
 
 @pytest.fixture
 def ran(monkeypatch) -> list[dict]:
-    """The arguments of every ``run_tool`` a real ``_run_continuation`` makes, the identity bind faked."""
+    """The arguments of every ``run_tool`` a real ``_run_continuation`` makes."""
     seen: list[dict] = []
 
     async def _run_tool(tool, arguments, *, continues_chain=None):
         seen.append(arguments)
         return SuspendedInteraction(interaction_id="next")
 
-    @asynccontextmanager
-    async def _bind(identity, *, bound_fingerprint=""):
-        yield
-
     monkeypatch.setattr(continuation_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_run_tool)))
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
     return seen
 
 
 async def test_the_continuation_tool_runs_with_the_resolved_quote_and_the_params(wired, ran, resolved):
     await continuation_module._run_continuation(
-        "svc-key", None, "resume_tool", "c1", "yes", reply_to_medium_message_id="M-1", params=_PARAMS
+        "resume_tool", "c1", "yes", reply_to_medium_message_id="M-1", params=_PARAMS
     )
     assert ran == [
         {
@@ -270,7 +264,7 @@ async def test_the_continuation_tool_runs_with_the_resolved_quote_and_the_params
 
 async def test_a_continuation_with_no_quote_runs_with_null_reply_to_and_resolves_nothing(wired, ran, resolved):
     await continuation_module._run_continuation(
-        "svc-key", None, "resume_tool", "c2", "yes", reply_to_medium_message_id=None, params=None
+        "resume_tool", "c2", "yes", reply_to_medium_message_id=None, params=None
     )
     assert ran == [{"interaction_id": "c2", "ask_result": {"answer": "yes", "reply_to": None, "params": None}}]
     assert resolved == []

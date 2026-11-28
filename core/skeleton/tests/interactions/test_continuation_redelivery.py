@@ -13,13 +13,31 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.store import CONTINUATION_DROPPED
 from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.states.context import current_state_context
 
-from ._continuation_support import async_req, configure_interactions_store, drain, make_wired, seed_due
+from ._continuation_support import (
+    async_req,
+    configure_interactions_store,
+    drain,
+    make_wired,
+    record_frame_binds,
+    seed_due,
+)
+
+# A park that captured a subject and an actor, and the context its resumed run drives under.
+_CAPTURED = StateContext(
+    door="api:tools",
+    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "p-1"}),
+    thread=None,
+    actor="alice",
+)
+_RESUMED = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
 
 
 @pytest.fixture(autouse=True)
@@ -48,28 +66,26 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     attempts = {"n": 0}
 
     async def _flaky(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         attempts["n"] += 1
+        drives.append(current_state_context())
         if attempts["n"] == 1:
             raise RuntimeError("worker crashed mid-resume")
-        applied.append({"identity": identity, "tool": tool, "answer": answer})
+        applied.append({"identity": bound[-1][0], "tool": tool, "answer": answer})
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    drives: list[StateContext | None] = []
+    bound = record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _flaky)
-    await wired.store.add(wired.fake, async_req(wired.store, iid="d1"), idle_ttl=86400, continuation_fingerprint="fp-1")
+    request = async_req(wired.store, iid="d1", state_context=_CAPTURED)
+    await wired.store.add(wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1")
     caplog.set_level(logging.ERROR)
     assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
     await drain()
@@ -85,6 +101,8 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     await drain()
     assert len(applied) == 1
     assert applied[0] == {"identity": "svc-key", "tool": "resume_tool", "answer": "go"}
+    # The answer's detached drive and the redelivery off the due record both run as the park's run.
+    assert drives == [_RESUMED, _RESUMED]
 
     # The record is cleared; a further pass redelivers nothing (exactly once applied).
     assert await reaper_module.redeliver_due_continuations_once() == 0

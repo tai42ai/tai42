@@ -6,6 +6,7 @@ import sys
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.operations import (
@@ -18,6 +19,9 @@ from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.interactions import answer_interaction as _answer_interaction_op
 from tai42_skeleton.operations.interactions import cancel_interaction as _cancel_interaction_op
 from tai42_skeleton.operations.interactions import react_interaction as _react_interaction_op
+from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
+
+register_door(API_INTERACTIONS_DOOR)
 
 # This submodule's OWN package object (the one it was imported as part of), captured at
 # import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import interactions``,
@@ -48,6 +52,7 @@ async def _extract_answer(request: Request) -> dict:
 answer = register_operation_route(
     tai42_app,
     operation_metadata_of(_answer_interaction_op),
+    door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions/{interaction_id}/answer",
     method="POST",
     context_extractor=_extract_answer,
@@ -75,6 +80,7 @@ async def _extract_react(request: Request) -> dict:
 react = register_operation_route(
     tai42_app,
     operation_metadata_of(_react_interaction_op),
+    door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions/{interaction_id}/react",
     method="POST",
     context_extractor=_extract_react,
@@ -91,6 +97,7 @@ react = register_operation_route(
 cancel = register_operation_route(
     tai42_app,
     operation_metadata_of(_cancel_interaction_op),
+    door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions/{interaction_id}/cancel",
     method="POST",
     action="write",

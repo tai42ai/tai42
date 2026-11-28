@@ -15,7 +15,6 @@ def test_keyspace_helpers_are_distinct_greppable_segments():
     assert s.keyspace.outbound_index_key("twilio", "OB:2") == "conversations:outbound:twilio:OB:2"
     assert s.keyspace.route_key("chat-line") == "conversations:route:chat-line"
     assert s.keyspace.route_names_key == "conversations:route_names"
-    assert s.keyspace.route_key_prefix == "conversations:route:"
     assert s.keyspace.thread_index_key("chat-line", "bridge:chat-line:+1555") == (
         "conversations:thread:chat-line:bridge:chat-line:+1555"
     )

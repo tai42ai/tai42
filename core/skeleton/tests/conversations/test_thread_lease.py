@@ -455,11 +455,10 @@ async def _lease_held_by_a(thread_id: str):
 async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
     route = ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",  # pyright: ignore[reportArgumentType]
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
     )

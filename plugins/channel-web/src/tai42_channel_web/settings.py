@@ -2,7 +2,7 @@
 
 A ``TaiBaseSettings`` subclass reading the ``CHANNEL_WEB_`` env group through
 accessors cached by ``tai42_kit.settings.settings_cache`` (dropped on a soft
-restart). This channel holds no vendor secret: its doors are public and
+restart). This channel holds no vendor secret: its chat routes are public and
 authenticate the visitor by the session cookie alone, and the only backing store
 is a plugin-owned Redis holding the session registrations, the transcripts, and
 the pending-question records (``CHANNEL_WEB_REDIS_URL`` etc., falling back

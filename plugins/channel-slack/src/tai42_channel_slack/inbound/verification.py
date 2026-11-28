@@ -28,7 +28,7 @@ _SIGNATURE_PREFIX = "v0="
 _HEX_DIGEST_LEN = hashlib.sha256().digest_size * 2  # 64
 # Slack's replay window: reject a timestamp more than five minutes from now.
 _MAX_TIMESTAMP_SKEW_SECONDS = 300
-# Bound what an unauthenticated door reads into memory — loud 413, never truncation.
+# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
 

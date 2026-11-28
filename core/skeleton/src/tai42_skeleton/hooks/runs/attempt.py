@@ -286,6 +286,7 @@ class _Attempt:
                     hook,
                     job.payload,
                     job.tool_kwargs_override,
+                    door=job.door,
                     idempotency_key=job.id,
                     mark_acted=self._mark,
                 )

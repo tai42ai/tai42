@@ -43,7 +43,7 @@ from tai42_skeleton.states.service import StatesService
 
 from .fake_service_store import _FakeApp
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
@@ -221,7 +221,7 @@ async def test_update_program_applies_a_keyed_op_under_a_composing_regime_and_tr
     # The write ledger row carries the generic ``{"template_jq": ...}`` provenance.
     writes = await svc.writes(state, subject, limit=10, cursor=None)
     assert writes.items[0].origin.meta == {"template_jq": "add"}
-    assert writes.items[0].origin.door == "api"
+    assert writes.items[0].origin.door == "api:tools"
     # An input program reads the applied record back.
     view = await svc.eval_template_jq(state, subject, "ids", {})
     assert view.value == [1]

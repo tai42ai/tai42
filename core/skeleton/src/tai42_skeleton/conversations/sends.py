@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from tai42_contract.channels import Channel, ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart, current_conversation_turn
+from tai42_contract.conversations import AnswerPart, channel_door, current_conversation_turn, door_channel
 from tai42_contract.monitoring import MonitoringLevel
 
 from tai42_skeleton.channels.registry import resolve_channel
@@ -40,6 +40,7 @@ from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacemen
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.states.context import current_state_context
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import ConversationRoute
@@ -114,9 +115,6 @@ async def _thread_for(route: ConversationRoute, address: str) -> str:
 
     multichannel = await _multichannel_context(
         route,
-        door="channel",
-        channel=route.channel,
-        our_identity=route.our_identity,
         address=address,
         accountable=address,
     )
@@ -132,7 +130,13 @@ async def _attribute(store: ConversationRecordStore, route: ConversationRoute, a
     if turn is not None and turn.route_name == route.route_name:
         lead = await store.get_record(turn.message_id)
         if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
-            thread_id = turn.thread_id
+            context = current_state_context()
+            if context is None or context.thread is None:
+                raise RuntimeError(
+                    f"conversations: a send inside turn {turn.message_id!r} runs under no door context "
+                    "carrying its thread"
+                )
+            thread_id = context.thread
             turn_message_id = turn.message_id
     if route.our_identity is None:
         raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")
@@ -169,10 +173,9 @@ def _begin_record(
     return ConversationRecord(
         message_id=str(uuid4()),
         route_name=placement.route.route_name,
-        door="channel",
+        door=channel_door(channel),
         thread_id=placement.thread_id,
         client_address=placement.client_address,
-        channel=channel,
         our_identity=placement.our_identity,
         origin="send",
         sent_by=sent_by,
@@ -189,7 +192,7 @@ def _begin_record(
 
 
 def _who(record: ConversationRecord) -> str:
-    return f"send record {record.message_id} on {record.channel} to {record.client_address}"
+    return f"send record {record.message_id} on {door_channel(record.door)} to {record.client_address}"
 
 
 def _log_placement(record: ConversationRecord, placement: SendPlacement) -> None:

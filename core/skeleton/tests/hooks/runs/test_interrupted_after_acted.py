@@ -19,7 +19,7 @@ from .conftest import as_process, get_run, hook, operator, park_candidates
 
 DEAD = "dead-host:1:aaaa"
 _BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".who"))])
-_CONTEXT = StateContext(door="hook", candidates=park_candidates(), actor="k-hook", turn_id=None)
+_CONTEXT = StateContext(door="hook", candidates=park_candidates(), thread=None, actor="k-hook", turn_id=None)
 _START = StartSpec(tool="probe", input={"n": 1}, extras={"x": 1}, state_context=_CONTEXT, state_binding=_BINDING)
 
 

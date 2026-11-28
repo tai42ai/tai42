@@ -11,7 +11,7 @@ from tai42_skeleton.states.service import pending_saves as pending_mod
 
 from .conftest import OutboxBed, execute
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 @pytest.fixture

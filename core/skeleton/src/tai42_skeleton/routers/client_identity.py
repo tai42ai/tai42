@@ -15,9 +15,22 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.app import tai42_app
 from tai42_contract.app.facets.routing import DeclaredRouteMetadata
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.connectors.oauth.client_document import DOCUMENT_PATH, client_document, origin_for_host
 from tai42_skeleton.connectors.settings import connector_engine_config
+
+#: The client-identity family's door.
+CLIENT_IDENTITY_DOOR = DoorDeclaration(
+    name="client-identity",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(CLIENT_IDENTITY_DOOR)
 
 # Authorization servers cache the document by its HTTP caching headers.
 _CACHE_CONTROL = "max-age=300"
@@ -37,6 +50,7 @@ class ClientIdentityDocument(BaseModel):
 
 @tai42_app.http.custom_route(
     DOCUMENT_PATH,
+    door=CLIENT_IDENTITY_DOOR.name,
     methods=["GET"],
     summary="The platform's OAuth client-identity document",
     tags=["connectors"],

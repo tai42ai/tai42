@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteOwner, RouteRegistry
 
@@ -29,6 +30,7 @@ def _record(registry: RouteRegistry, path: str, name: str, owner: RouteOwner = C
         response_model=None,
         no_body_reason="test fixture: response body not under test",
         owner=owner,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 

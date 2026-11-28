@@ -256,10 +256,9 @@ async def test_channel_with_no_resolvable_split_cap_is_a_loud_failure(env, monke
     record = ConversationRecord(
         message_id="unmapped",
         route_name="line",
-        door="channel",
+        door="channel:not-in-the-map",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="not-in-the-map",
         our_identity="+15550001111",
         origin="client",
         inbound_text="ask hello",
@@ -298,10 +297,9 @@ async def test_a_routed_channel_that_is_not_registered_is_a_loud_failure(env, mo
         ConversationRecord(
             message_id="unregistered",
             route_name="line",
-            door="channel",
+            door="channel:twilio",
             thread_id="bridge:line:+15550002222",
             client_address="+15550002222",
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask hello",
@@ -339,7 +337,7 @@ async def test_channel_locale_composes_through_the_turn_into_a_rendered_variant(
     def _fn(kw: dict) -> str:
         ctx = current_state_context()
         seen["subject_block_locale"] = kw["turn"]["subject"]["locale"]
-        seen["ambient_locale"] = ctx.candidates.locale if ctx is not None else None
+        seen["ambient_locale"] = ctx.candidates.locale if ctx is not None and ctx.candidates is not None else None
         return "ok"
 
     _wire_tool(monkeypatch, _fn)

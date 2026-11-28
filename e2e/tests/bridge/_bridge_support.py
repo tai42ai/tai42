@@ -4,7 +4,7 @@ The bridge routes an inbound message — from an authed API caller or a register
 adapter — to an agent turn whose answer is durably stored and delivered back. Every leg
 drives one seam of that path end to end over the live ``bridge_stack`` (access control ON,
 the redis conversations backend, the twilio + whatsapp + web channel plugins — twilio and
-whatsapp on their in-process stubs, web on its own public doors — and the scripted LLM
+whatsapp on their in-process stubs, web on its own public routes — and the scripted LLM
 stub).
 
 Named ``_bridge_support`` (not ``_support``) so its module basename never collides with the
@@ -247,11 +247,10 @@ class BridgeHarness:
         expect: int = 200,
     ) -> Any:
         body: dict[str, Any] = {
-            "door": "channel",
+            "door": f"channel:{channel}",
             "target_kind": "agent",
             "target_name": agent,
             "execution_key": execution_key,
-            "channel": channel,
             "our_identity": our_identity,
         }
         # Omitted leaves the route on its ``agent`` default; a leg that wants a
@@ -290,11 +289,10 @@ class BridgeHarness:
         expect: int = 200,
     ) -> Any:
         body: dict[str, Any] = {
-            "door": "channel",
+            "door": f"channel:{channel}",
             "target_kind": "tool",
             "target_name": tool,
             "execution_key": execution_key,
-            "channel": channel,
             "our_identity": our_identity,
         }
         if start_expr is not None:
@@ -323,7 +321,7 @@ class BridgeHarness:
         expect: int = 200,
     ) -> Any:
         body: dict[str, Any] = {
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": agent,
             "execution_key": execution_key,
@@ -347,7 +345,7 @@ class BridgeHarness:
         expect: int = 200,
     ) -> Any:
         body: dict[str, Any] = {
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": tool,
             "execution_key": execution_key,

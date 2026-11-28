@@ -12,7 +12,7 @@ import logging
 import time
 
 from tai42_contract.channels import Channel, ChannelDeliveryError, ChannelInputError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart
+from tai42_contract.conversations import AnswerPart, door_channel
 
 from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notify_refusal
 from tai42_skeleton.conversations.ledger import ChannelSendLedger, LedgerInconsistentError, SentChunk
@@ -142,7 +142,7 @@ async def _channel_delivery_preconditions(
     from tai42_skeleton.conversations import delivery as _pkg
 
     settings = store.settings
-    channel_name = record.channel
+    channel_name = door_channel(record.door)
     if channel_name is None:
         raise RuntimeError(f"channel record {record.message_id!r} carries no channel to deliver on")
     if record.answer_status == "silent":

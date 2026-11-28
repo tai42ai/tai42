@@ -99,11 +99,13 @@ EXPECTED_FACADE = {
     # webhook_verifiers (2)
     "register",
     "get",
-    # channels (5) — ``register`` and ``get`` share their leaf names with
-    # webhook_verifiers above; ``names``, ``handle_inbound_answer`` (the shared
+    # channels (6) — ``register`` and ``get`` share their leaf names with
+    # webhook_verifiers above; ``names``, ``declare_door`` (a channel route module's door
+    # declaration), ``handle_inbound_answer`` (the shared
     # inbound-answer ladder) and ``record_send_receipt`` (the tier-2 send
     # delivery-receipt seam) channel plugins reach through the contract are distinct
     "names",
+    "declare_door",
     "handle_inbound_answer",
     "record_send_receipt",
     # conversations (7)
@@ -376,11 +378,11 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 182 (sub-protocol, member) pairs over 178 distinct names — ``store`` is exposed
+    # 183 (sub-protocol, member) pairs over 179 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), and
     # ``register``/``get`` by both AppWebhookVerifiers and AppChannels (one each).
-    assert len(union) == 178, f"union={len(union)}"
-    assert total == 182 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 179, f"union={len(union)}"
+    assert total == 183 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_six_namespaces():

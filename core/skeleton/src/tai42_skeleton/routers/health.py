@@ -22,11 +22,24 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_kit.clients import ClientSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app import instance
+
+#: The health family's door.
+HEALTH_DOOR = DoorDeclaration(
+    name="health",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(HEALTH_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +62,7 @@ class ReadinessStatus(BaseModel):
 
 @tai42_app.http.custom_route(
     "/health",
+    door=HEALTH_DOOR.name,
     methods=["GET"],
     summary="Liveness probe",
     tags=["health"],
@@ -107,6 +121,7 @@ async def _ping_connection(client_cls: type, settings: ClientSettings) -> Except
 
 @tai42_app.http.custom_route(
     "/ready",
+    door=HEALTH_DOOR.name,
     methods=["GET"],
     summary="Readiness probe",
     tags=["health"],

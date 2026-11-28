@@ -231,7 +231,7 @@ async def run_entry_drain() -> AsyncIterator[None]:
     A mark set by another task (a ``create_task``/``gather`` child inherits a copy of it) never skips a drain.
     """
     ctx = current_state_context()
-    keys = frozenset(subject_keys_of(ctx.candidates)) if ctx is not None and _states_on() else frozenset()
+    keys = frozenset(subject_keys_of(ctx.addressed_subjects())) if ctx is not None and _states_on() else frozenset()
     task = asyncio.current_task()
     if task is None:
         raise RuntimeError("run_entry_drain must run inside an asyncio task")

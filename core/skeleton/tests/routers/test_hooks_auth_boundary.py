@@ -2,10 +2,10 @@
 
 The ``/api/hooks`` management doors are AUTHED (list/register/unregister carry
 and mutate hook config); the ``/universal_webhook/{topic}`` ingress and the
-``/trigger/{token}`` door are PUBLIC BY DECLARATION (registered ``authed=False``),
+``/trigger/{token}`` route are PUBLIC BY DECLARATION (registered ``authed=False``),
 so external systems reach them with no Studio credential and no route-table pin.
 This asserts the split: a management call with no credential is rejected, while the
-ingress and trigger doors are reachable unauthenticated straight from their
+ingress and trigger routes are reachable unauthenticated straight from their
 registration — a bound topic's verifier, not access control, is the ingress door's
 only lock.
 """
@@ -40,7 +40,7 @@ from ._auth_boundary import wire_store_from_route_strings
 _VALID_KEY = "trigger-caller-key"
 
 # tier 1: path -> template key. The management doors (hooks + trigger-links) map to one
-# protected template. The public webhook ingress and trigger doors carry NO pattern and NO
+# protected template. The public webhook ingress and trigger routes carry NO pattern and NO
 # route row — they are public by their ``authed=False`` registration, which the verifier's
 # declared-public tier grants above the route table.
 _PATH_PATTERNS = {
@@ -299,7 +299,7 @@ def test_unsigned_post_is_refused_by_the_topic_verifier_not_access_control(locke
     )
     assert good.status_code == 200
     assert good.json() == {"status": "accepted", "topic": "locked"}
-    # An UNBOUND topic has no verifier, so the declared-public door accepts straight away.
+    # An UNBOUND topic has no verifier, so the declared-public route accepts straight away.
     unbound = locked_webhook_client.post("/universal_webhook/other", json={"any": "payload"})
     assert unbound.status_code == 200
     assert unbound.json() == {"status": "accepted", "topic": "other"}
@@ -318,16 +318,16 @@ def test_delete_trigger_link_rejected_without_auth(boundary_client):
     assert boundary_client.delete("/api/hooks/trigger-links/some-name").status_code in (401, 403)
 
 
-def test_trigger_door_reachable_unauthenticated(boundary_client):
-    # The public trigger-link door is reached (handler runs) with no credential —
-    # public by its ``authed=False`` registration, exactly like the webhook ingress door.
+def test_trigger_route_reachable_unauthenticated(boundary_client):
+    # The public trigger-link route is reached (handler runs) with no credential —
+    # public by its ``authed=False`` registration, exactly like the webhook ingress route.
     resp = boundary_client.get("/trigger/some-token")
     assert resp.status_code == 200
     assert resp.json() == {"status": "accepted"}
 
 
-def test_trigger_door_post_reachable_unauthenticated(boundary_client):
-    # The trigger door serves POST as well as GET, and POST is public by the same
+def test_trigger_route_post_reachable_unauthenticated(boundary_client):
+    # The trigger route serves POST as well as GET, and POST is public by the same
     # declaration — a curl POST reaches the handler with no credential.
     resp = boundary_client.post("/trigger/some-token", json={"any": "payload"})
     assert resp.status_code == 200
@@ -396,7 +396,7 @@ def test_topic_verifier_routes_are_fenced_at_every_grant_level():
 
 
 def test_trigger_door_validates_a_presented_credential(boundary_client):
-    # The trigger door is declared-public (not always-public), so the auth layer
+    # The trigger route is declared-public (not always-public), so the auth layer
     # still validates any PRESENTED credential and 401s a garbage one — the correct,
     # consistent posture with universal_webhook (a presented credential is never
     # silently ignored on a scope-resolved public route).

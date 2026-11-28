@@ -27,6 +27,7 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context, state_context
@@ -42,8 +43,9 @@ _CALLER_SPAN = "b" * 16
 _DEFERRED_SPAN = "c" * 16
 
 _CTX = StateContext(
-    door="conversation",
-    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+    door="api:conversations-messages",
+    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+    thread="t1",
     actor="alice",
 )
 
@@ -174,7 +176,8 @@ async def test_apply_runs_the_tool_under_the_captured_identity_and_context(
     assert run["extras"] == {"tai42/idempotency_key": "7:0"}
     assert run["identity"].user_id == "key-1"
     assert run["attribution"] == RunAttribution(user_id="u")
-    assert run["context"] == _CTX
+    # The captured context is re-deposited under the continuation door, the rest of it kept.
+    assert run["context"] == _CTX.model_copy(update={"door": CONTINUATION_DOOR.name})
     assert run["trace"] == TraceContext(trace_id=_TRACE, parent_span_id=_DEFERRED_SPAN)
     assert bound_binds == [("key-1", "fp-1")]
     assert get_execution_identity() is None

@@ -38,6 +38,8 @@ from .test_person_erase_absorbed import (
 from .test_person_erase_sends import scheduled  # noqa: F401  # the doors' turn scheduling, held
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _R, _S = "r0000002", "s0000001"
 _R1, _R2 = "+15550007001", "+15550007002"
 _S1, _S2 = "+15550008001", "+15550008002"

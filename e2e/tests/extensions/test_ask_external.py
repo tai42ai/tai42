@@ -12,7 +12,7 @@ delivers the answer.
 Observable effects asserted: (1) the branch tool's schema is the composed one
 (``callback_url`` hidden, the control params injected); (2) calling it opens a
 pending external interaction whose link is the one the WRAPPED TOOL built from the
-callback url; (3) answering through the public callback door wakes the blocked
+callback url; (3) answering through the public callback route wakes the blocked
 call with that answer."""
 
 from __future__ import annotations

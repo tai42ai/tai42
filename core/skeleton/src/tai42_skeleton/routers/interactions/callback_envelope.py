@@ -30,7 +30,7 @@ async def callback_post_size_guard(request: Request, settings: InteractionsSetti
     when either exceeds the cap, else the bounded body bytes — the one read of the body.
     Runs identically in the OFF gate and the configured POST path so an oversized
     POST answers the SAME 413 whether or not the store is configured — the public
-    door leaks no configured-vs-off oracle through the size cap.
+    route leaks no configured-vs-off oracle through the size cap.
     """
     if len(request.url.query.encode()) > settings.callback_max_body_bytes:
         return callback_json({"error": "payload too large"}, 413)

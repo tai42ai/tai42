@@ -23,7 +23,7 @@ from tai42_skeleton.states.outbox.keys import subject_key
 
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:
@@ -32,7 +32,9 @@ def _set(field: str, value: Any) -> dict[str, Any]:
 
 def _ctx(key: str) -> StateContext:
     return StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key}),
+        thread=None,
     )
 
 
@@ -147,8 +149,9 @@ async def test_the_entry_on_a_calls_row_behind_a_failed_row_raises_at_once(
     await bed.fail(failed)
     with state_context(
         StateContext(
-            door="api",
+            door="api:tools",
             candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "B", "person": "x"}),
+            thread=None,
         )
     ):
         calls_row = await bed.enqueue(calls=(("echo", {}),))

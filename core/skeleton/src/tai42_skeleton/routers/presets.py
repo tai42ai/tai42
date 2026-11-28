@@ -39,6 +39,8 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
@@ -87,6 +89,17 @@ from tai42_skeleton.operations.presets import (
 from tai42_skeleton.operations.presets import (
     validate_preset as _validate_preset_op,
 )
+
+#: The presets family's door.
+API_PRESETS_DOOR = DoorDeclaration(
+    name="api:presets",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="presets",
+    owner=__name__,
+)
+register_door(API_PRESETS_DOOR)
 
 # -- request-body readers (HTTP-edge parsing; raise the byte-stable 400) ------
 
@@ -249,6 +262,7 @@ async def _extract_version_tags(request: Request) -> dict[str, Any]:
 list_presets = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_presets_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets",
     method="GET",
     action="read",
@@ -257,6 +271,7 @@ list_presets = register_operation_route(
 create_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets",
     method="POST",
     context_extractor=_extract_create,
@@ -266,6 +281,7 @@ create_preset = register_operation_route(
 get_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}",
     method="GET",
     action="read",
@@ -274,6 +290,7 @@ get_preset = register_operation_route(
 list_versions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_versions_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/versions",
     method="GET",
     action="read",
@@ -282,6 +299,7 @@ list_versions = register_operation_route(
 get_version = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_version_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/versions/{version}",
     method="GET",
     action="read",
@@ -290,6 +308,7 @@ get_version = register_operation_route(
 save_version = register_operation_route(
     tai42_app,
     operation_metadata_of(_save_version_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/versions",
     method="POST",
     context_extractor=_extract_save_version,
@@ -299,6 +318,7 @@ save_version = register_operation_route(
 rollback_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_rollback_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/rollback",
     method="POST",
     context_extractor=_extract_rollback,
@@ -308,6 +328,7 @@ rollback_preset = register_operation_route(
 rename_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_rename_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/rename",
     method="POST",
     context_extractor=_extract_rename,
@@ -317,6 +338,7 @@ rename_preset = register_operation_route(
 delete_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}",
     method="DELETE",
     action="write",
@@ -325,6 +347,7 @@ delete_preset = register_operation_route(
 preset_referees = register_operation_route(
     tai42_app,
     operation_metadata_of(_preset_referees_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/referees",
     method="GET",
     action="read",
@@ -333,6 +356,7 @@ preset_referees = register_operation_route(
 validate_preset = register_operation_route(
     tai42_app,
     operation_metadata_of(_validate_preset_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/validate",
     method="POST",
     context_extractor=_extract_validate,
@@ -342,6 +366,7 @@ validate_preset = register_operation_route(
 set_preset_version_tags = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_preset_version_tags_op),
+    door=API_PRESETS_DOOR.name,
     path="/api/presets/{name}/versions/{version}/tags",
     method="PUT",
     context_extractor=_extract_version_tags,

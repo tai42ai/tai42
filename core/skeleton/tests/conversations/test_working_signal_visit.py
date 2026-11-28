@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -56,6 +57,12 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
     for module in (visit_module, continuation_module):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
+
+    @asynccontextmanager
+    async def _bind_nothing(identity, *, bound_fingerprint=""):
+        yield
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind_nothing)
     store = InteractionStore(settings.key_prefix)
     yield channel, sends, store, fake_redis
     await stop_all()
@@ -87,7 +94,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
         sends.ask_on(iid)
     seen: dict[str, tuple[int, int]] = {}
 
-    async def _drive(identity, fingerprint, tool, interaction_id, answer, *args, **kwargs):
+    async def _drive(tool, interaction_id, answer, *args, **kwargs):
         await settle()
         seen[interaction_id] = (len(actives(channel)), len(clears(channel)))
         return ResumeBuffered(remaining_ids=["q2"]) if interaction_id == "q1" else {"reply": "done"}
@@ -98,11 +105,10 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
     await settle()
     assert actives(channel) == [(True, TARGET[2], "wamid-1")]
 
-    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": turn.message_id}, thread_id=THREAD)
+    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": turn.message_id})
     try:
         await visit_module._drive_resumes(
             store,
-            None,
             None,
             [ResumeItem(id="q1", payload="a"), ResumeItem(id="q2", payload="b")],
             {},

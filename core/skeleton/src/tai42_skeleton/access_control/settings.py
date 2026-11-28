@@ -175,12 +175,12 @@ class AccessControlSettings(TaiBaseSettings):
     # method, that are ALLOWED to be public by DECLARATION. Deny-by-default: an
     # ``authed=False`` non-``/api`` route NOT listed here FAILS boot (a boot-log flag is not
     # a control; a reviewer must consciously add a path here before boot accepts it as a
-    # publicly declared non-API door — a public GET page or a public POST ingress alike).
+    # publicly declared non-API route — a public GET page or a public POST ingress alike).
     # Matched at REGISTRY level against each route's REGISTERED path, so a TEMPLATED public
     # route is acknowledged by its template STRING (an ordinary key). The app's intentional
     # public-by-declaration routes are so acknowledged by default: the operational probes
-    # (``/health``, ``/ready``), the webhook ingress door (``/universal_webhook/{topic}``),
-    # the trigger-link door (``/trigger/{token}``), the OAuth client-identity document
+    # (``/health``, ``/ready``), the webhook ingress route (``/universal_webhook/{topic}``),
+    # the trigger-link route (``/trigger/{token}``), the OAuth client-identity document
     # (``/oauth/client-metadata.json``), the MCP protected-resource metadata documents MCP
     # clients read before they sign in
     # (``/.well-known/oauth-protected-resource/{endpoint_path:path}``), and the SPA

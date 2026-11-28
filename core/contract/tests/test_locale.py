@@ -32,7 +32,7 @@ def test_normalize_optional_passes_none_through() -> None:
 
 
 def _address() -> PersonAddress:
-    return PersonAddress(door="api", routes=["r"], address="x", linked_at=datetime.now(UTC))
+    return PersonAddress(door="api:conversations-messages", routes=["r"], address="x", linked_at=datetime.now(UTC))
 
 
 def _person(locale: str | None) -> Person:

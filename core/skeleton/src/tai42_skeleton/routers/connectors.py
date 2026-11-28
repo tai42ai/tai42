@@ -54,7 +54,9 @@ from tai42_contract.connectors.models import (
     StartConnectRequest,
     StartReconnectRequest,
 )
+from tai42_contract.doors import DoorDeclaration
 from tai42_kit.db import component_store_configured
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -78,6 +80,17 @@ from tai42_skeleton.operations.connectors import patch_sub_services as _patch_su
 from tai42_skeleton.operations.connectors import reconnect as _reconnect_op
 from tai42_skeleton.operations.connectors import reencrypt_connector_tokens as _reencrypt_connector_tokens_op
 from tai42_skeleton.operations.connectors import start_connect as _start_connect_op
+
+#: The connections family's door.
+API_CONNECTIONS_DOOR = DoorDeclaration(
+    name="api:connections",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page="connections",
+    owner=__name__,
+)
+register_door(API_CONNECTIONS_DOOR)
 
 
 class OAuthComplete(BaseModel):
@@ -273,6 +286,7 @@ async def _extract_set_client(request: Request) -> dict:
 providers = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_connector_providers_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/providers",
     method="GET",
     action="read",
@@ -281,6 +295,7 @@ providers = register_operation_route(
 connections = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_connections_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections",
     method="GET",
     context_extractor=_extract_list_connections,
@@ -290,6 +305,7 @@ connections = register_operation_route(
 get_connection = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_connection_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections/{connection_id}",
     method="GET",
     action="read",
@@ -298,6 +314,7 @@ get_connection = register_operation_route(
 start_connect = register_operation_route(
     tai42_app,
     operation_metadata_of(_start_connect_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections/start",
     method="POST",
     context_extractor=_extract_start_connect,
@@ -307,6 +324,7 @@ start_connect = register_operation_route(
 disconnect = register_operation_route(
     tai42_app,
     operation_metadata_of(_disconnect_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections/{connection_id}",
     method="DELETE",
     action="write",
@@ -315,6 +333,7 @@ disconnect = register_operation_route(
 reconnect = register_operation_route(
     tai42_app,
     operation_metadata_of(_reconnect_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections/{connection_id}/reconnect",
     method="POST",
     context_extractor=_extract_reconnect,
@@ -324,6 +343,7 @@ reconnect = register_operation_route(
 patch_sub_services = register_operation_route(
     tai42_app,
     operation_metadata_of(_patch_sub_services_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/connections/{connection_id}/sub-services",
     method="PATCH",
     context_extractor=_extract_patch_sub_services,
@@ -333,6 +353,7 @@ patch_sub_services = register_operation_route(
 reencrypt_connector_tokens = register_operation_route(
     tai42_app,
     operation_metadata_of(_reencrypt_connector_tokens_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/tokens/reencrypt",
     method="POST",
     action="fenced",
@@ -344,6 +365,7 @@ reencrypt_connector_tokens = register_operation_route(
 discover_provider_server = register_operation_route(
     tai42_app,
     operation_metadata_of(_discover_connector_server_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/providers/discover",
     method="POST",
     context_extractor=_extract_discover,
@@ -353,6 +375,7 @@ discover_provider_server = register_operation_route(
 add_provider = register_operation_route(
     tai42_app,
     operation_metadata_of(_add_connector_provider_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/providers",
     method="POST",
     context_extractor=_extract_add_provider,
@@ -362,6 +385,7 @@ add_provider = register_operation_route(
 remove_provider = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_connector_provider_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/providers/{provider_id}",
     method="DELETE",
     action="fenced",
@@ -370,6 +394,7 @@ remove_provider = register_operation_route(
 set_provider_client = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_connector_client_op),
+    door=API_CONNECTIONS_DOOR.name,
     path="/api/connectors/providers/{provider_id}/client",
     method="PUT",
     context_extractor=_extract_set_client,
@@ -419,6 +444,7 @@ def _parse_completion(body: dict) -> tuple[str, str | None, str | None, str | No
 
 @http_surface().custom_route(
     "/api/connectors/oauth/complete",
+    door=API_CONNECTIONS_DOOR.name,
     methods=["POST"],
     summary="Complete an OAuth connection flow",
     tags=["connectors"],

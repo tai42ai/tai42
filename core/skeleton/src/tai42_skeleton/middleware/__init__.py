@@ -1,8 +1,8 @@
 """App-level ASGI middleware that ships with the skeleton.
 
-``RateLimitMiddleware`` (the public-door flood limiter) is registered at app
+``RateLimitMiddleware`` (the public-route flood limiter) is registered at app
 construction and is always on; it derives its coverage from the route registry, so
-every route registered ``authed=False`` is throttled — tune or disable a door
+every route registered ``authed=False`` is throttled — tune or disable a route
 family's budget via ``TAI_RATE_LIMIT_*``. ``AuditLogMiddleware`` (the
 one-line-per-request audit trail) and ``BodyLimitMiddleware`` (the body-size cap)
 are registered on the base app, INSIDE the access-control gate, so the audit line

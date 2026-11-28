@@ -17,9 +17,12 @@ from tai42_contract.interactions import (
     FormReactionRequestError,
     InteractionRequest,
 )
+from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     _declared_slots,
@@ -35,6 +38,7 @@ from tai42_skeleton.interactions.reaction import (
     react,
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.states.context import current_state_context
 
 _SCHEMA = {
     "type": "object",
@@ -69,6 +73,7 @@ def _reacting(
     reaction_tool: str | None = "react_tool",
     schema: dict | None = None,
     pages: list[dict] | None = None,
+    state_context: StateContext | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     future = now + timedelta(hours=1)
@@ -85,6 +90,7 @@ def _reacting(
             "continuation_identity": "svc-key",
             "expiry_at": future,
             "reaction_tool": reaction_tool,
+            "continuation_state_context": state_context,
         }
     return InteractionRequest(
         interaction_id=iid,
@@ -195,6 +201,42 @@ async def test_handler_receives_stored_identity_and_normalized_event(wired, monk
     assert captured["values"] == {"name": "x"}
 
 
+async def test_handler_runs_as_the_parks_run_under_the_continuation_door(wired, monkeypatch):
+    # The park entered through another door; its handler runs under ``continuation`` with the
+    # park's captured candidates, thread and actor, its stored identity rebound.
+    park_context = StateContext(
+        door="channel:web",
+        candidates=SubjectCandidates(target_kind="agent", target_name="probe-target", by_kind={"account": "acct-1"}),
+        thread="thread-1",
+        actor="alice",
+        turn_id="turn-1",
+    )
+    await wired.store.add(
+        wired.fake,
+        _reacting(wired.store, reactions={"field_changed": ["name"]}, state_context=park_context),
+        idle_ttl=86400,
+    )
+    bound: list[str] = []
+    seen: list[StateContext | None] = []
+
+    @asynccontextmanager
+    async def _bind(identity, *, bound_fingerprint=""):
+        bound.append(identity)
+        yield
+
+    async def _read_context(tool, args, continues_chain=None):
+        seen.append(current_state_context())
+        return {}
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_read_context)))
+
+    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+
+    assert bound == ["svc-key"]
+    assert seen == [park_context.model_copy(update={"door": CONTINUATION_DOOR.name})]
+
+
 # --- update validation ----------------------------------------------------------------
 
 
@@ -281,7 +323,7 @@ async def _fake_bind(identity, *, bound_fingerprint=""):
 
 
 async def _run_with_tool(monkeypatch, run_tool, *, deadline):
-    monkeypatch.setattr("tai42_skeleton.authz.execution.bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=run_tool)))
     return await reaction_module._run_reaction(
         reaction_tool="react_tool",

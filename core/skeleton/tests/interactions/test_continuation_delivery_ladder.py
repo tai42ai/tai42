@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
+from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
@@ -33,7 +34,7 @@ from tai42_contract.interactions import (
     RunTerminalFailed,
     SuspendedInteraction,
 )
-from tai42_contract.states import SubjectCandidates
+from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 
 from tai42_skeleton.interactions import authorization, giveup_delivery
@@ -42,8 +43,24 @@ from tai42_skeleton.interactions import continuation_dispatch as continuation_di
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue, serde
 from tai42_skeleton.runs.chokepoint import delivery_fire, resume_origin
+from tai42_skeleton.states.context import current_state_context
 
+from ..states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Postgres fixture)
 from ._continuation_support import configure_interactions_store, make_wired
+from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
+
+# The door a conversation turn that parked entered through; its thread is the park's thread.
+_PARK_DOOR = channel_door("web")
+
+# A park that captured a subject and an actor, and the context its run resumes under.
+_CAPTURED = StateContext(
+    door=_PARK_DOOR,
+    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "p-1"}),
+    thread="t1",
+    actor="alice",
+    turn_id="turn-1",
+)
+_RESUMED = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +96,7 @@ class _Tools:
                 "run_delivery_id": get_run_delivery_id(),
                 "run_delivery_address": get_run_delivery(),
                 "continues_chain": continues_chain,
+                "state_context": current_state_context(),
             }
         )
         handler = self.handlers.get(key)
@@ -109,6 +127,9 @@ async def _drive(
     candidates: SubjectCandidates | None = None,
     receives_outcome: bool = False,
     ticket: bool = True,
+    park_thread: str | None = "t1",
+    park_context: StateContext | None = None,
+    deferred_binding: StateBinding | None = None,
 ) -> Any:
     # A receiver-less drive runs under the continuation-due ticket the answer claim wrote with it;
     # ``ticket=False`` models a ticket the kill seam revoked while the resume drove.
@@ -124,12 +145,15 @@ async def _drive(
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,
-        park_context=None,
+        park_context=park_context or StateContext(door=_PARK_DOOR, candidates=None, thread=park_thread),
         park_asked_by=("main",),
         delivery=delivery,
         run_delivery_id=run_delivery_id,
         candidates=candidates,
         receives_outcome=receives_outcome,
+        deferred_binding=deferred_binding,
+        run_input={} if deferred_binding is not None else None,
+        door_id="door-1" if deferred_binding is not None else None,
     )
 
 
@@ -157,6 +181,51 @@ async def _due_present(wired, interaction_id: str) -> bool:
     return bool(raw)
 
 
+# --- the park's continuation frame ---------------------------------------------------------
+
+
+async def test_a_detached_drive_and_its_terminal_delivery_run_as_the_parks_run(wired, monkeypatch):
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 7}, "deliver_tool": lambda _a: None})
+    await _drive(
+        wired,
+        tool="resume_tool",
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
+        park_context=_CAPTURED,
+    )
+    assert [(c["key"], c["state_context"]) for c in tools.calls] == [
+        ("resume_tool", _RESUMED),
+        ("deliver_tool", _RESUMED),
+    ]
+
+
+async def test_an_inline_receivers_drive_runs_as_the_parks_run(wired, monkeypatch):
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 7}})
+    await _drive(wired, tool="resume_tool", delivery=None, park_context=_CAPTURED, receives_outcome=True)
+    assert [(c["key"], c["state_context"]) for c in tools.calls] == [("resume_tool", _RESUMED)]
+
+
+@pytest.mark.parametrize("receives_outcome", [False, True], ids=["detached", "inline"])
+async def test_the_deferred_binding_writes_through_the_states_chokepoint_as_the_parks_run(
+    wired,
+    monkeypatch,
+    pg: FakeStatesPg,  # noqa: F811
+    receives_outcome: bool,
+):
+    await serve_states_chokepoint(monkeypatch, pg)
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 7}, "deliver_tool": lambda _a: None})
+    await _drive(
+        wired,
+        tool="resume_tool",
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
+        park_context=_CAPTURED,
+        receives_outcome=receives_outcome,
+        deferred_binding=door_binding(),
+    )
+    assert [(origin["door"], origin["actor"]) for origin in completed_origins(pg)] == [
+        (continuation_module.CONTINUATION_DOOR.name, "alice")
+    ]
+
+
 # --- the ladder's terminal-fire rung ----------------------------------------------------
 
 
@@ -172,7 +241,7 @@ async def test_terminal_success_fires_the_address_with_the_run_completion_id(wir
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
 
@@ -180,7 +249,7 @@ async def test_terminal_success_fires_the_address_with_the_run_completion_id(wir
     # then the address fired ONCE, inside the fire context, carrying the run's completion id + result.
     drive_call = next(c for c in tools.calls if c["key"] == "resume_tool")
     assert drive_call["run_delivery_id"] == "rd-1"
-    assert drive_call["run_delivery_address"] == DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+    assert drive_call["run_delivery_address"] == DeliveryAddress(tool="deliver_tool", context=None)
     assert drive_call["delivery_fire"] is None
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
     assert fire["arguments"] == {
@@ -205,7 +274,7 @@ async def test_a_returned_value_is_fired_succeeded_without_status_inspection(wir
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -222,7 +291,7 @@ async def test_run_terminal_failed_delivers_failed_and_clears_due(wired, monkeyp
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -242,7 +311,7 @@ async def test_a_receiver_less_failure_carrying_a_reply_fires_it_beside_the_resu
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context={"route_name": "line"}, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context={"route_name": "line"}),
         run_delivery_id="rd-1",
     )
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -265,7 +334,7 @@ async def test_a_receiver_less_failure_without_a_reply_fires_no_reply_key(wired,
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -290,7 +359,7 @@ async def test_a_returned_run_failed_carrying_a_reply_fires_it_beside_the_result
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -308,7 +377,7 @@ async def test_a_reply_on_a_non_failed_terminal_is_a_loud_platform_bug(wired, mo
             outcome={"value": 1},
             status=PARK_COMPLETION_SUCCEEDED,
             reply="Sorry.",
-            delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+            delivery=DeliveryAddress(tool="deliver_tool", context=None),
             run_delivery_id="rd-1",
             candidates=None,
         )
@@ -325,7 +394,7 @@ async def test_plain_raise_keeps_the_due_record_and_fires_nothing(wired, monkeyp
         await _drive(
             wired,
             tool="resume_tool",
-            delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+            delivery=DeliveryAddress(tool="deliver_tool", context=None),
             run_delivery_id="rd-1",
         )
     # A receiver-less plain raise KEEPS the record for the reaper and fires no address.
@@ -345,7 +414,7 @@ async def test_address_delivery_drops_the_subject_index_membership(wired, monkey
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         candidates=candidates,
     )
@@ -417,13 +486,13 @@ async def test_redelivery_fires_the_same_completion_id(wired, monkeypatch):
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
@@ -444,7 +513,7 @@ async def test_reparked_suspended_interaction_delivers_nothing(wired, monkeypatc
     result = await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     assert isinstance(result, SuspendedInteraction)
@@ -462,7 +531,7 @@ async def test_resume_buffered_delivers_nothing(wired, monkeypatch):
     result = await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
     assert isinstance(result, ResumeBuffered)
@@ -474,7 +543,7 @@ async def test_resume_buffered_delivers_nothing(wired, monkeypatch):
 
 async def test_receiver_less_terminal_is_not_delivered_once_its_ticket_is_gone(wired, monkeypatch, caplog):
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"status": "success"}, "deliver_tool": lambda a: None})
-    address = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+    address = DeliveryAddress(tool="deliver_tool", context=None)
     # With the ticket standing the terminal is delivered and the ticket cleared.
     await _seed_due(wired, "iid-t")
     await _drive(wired, tool="resume_tool", interaction_id="iid-t", delivery=address, run_delivery_id="rd-t")
@@ -511,7 +580,7 @@ async def test_receiver_less_failed_terminal_is_not_delivered_once_its_ticket_is
         wired,
         tool="resume_tool",
         interaction_id="iid-f",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-f",
         ticket=False,
     )
@@ -543,7 +612,7 @@ async def test_inline_receiver_gets_the_outcome_and_nothing_is_fired(wired, monk
     result = await _drive(
         wired,
         tool="resume_tool",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         receives_outcome=True,
     )
@@ -565,7 +634,7 @@ async def test_inline_receiver_propagates_a_run_terminal_failed(wired, monkeypat
         await _drive(
             wired,
             tool="resume_tool",
-            delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+            delivery=DeliveryAddress(tool="deliver_tool", context=None),
             run_delivery_id="rd-1",
             receives_outcome=True,
         )
@@ -691,7 +760,7 @@ async def test_a_receiver_less_drive_of_a_taken_down_run_delivers_nothing_at_inf
 
     tools = _wire_tools(monkeypatch, {"resume_tool": _taken_down, "deliver_tool": lambda a: None})
     caplog.set_level(logging.INFO)
-    address = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+    address = DeliveryAddress(tool="deliver_tool", context=None)
 
     assert (
         await _drive(wired, tool="resume_tool", interaction_id="iid-x", delivery=address, run_delivery_id="rd-x")
@@ -752,7 +821,7 @@ async def test_permanent_giveup_delivers_failed_off_the_stored_delivery(wired, m
         continuation_identity="svc-key",
         expiry_at=datetime.now(UTC) + timedelta(hours=1),
         run_delivery_id="rd-g",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="tg"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
     )
     await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
@@ -788,7 +857,7 @@ async def test_persist_denormalizes_delivery_and_the_redelivery_fastpath_reads_i
     # hash carries both, and the answer path copies them onto the continuation-due record so the
     # reaper's DETACHED redelivery reconstructs the run's address + delivery identity without
     # re-reading the request.
-    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "r"}, thread_id="tp")
+    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "r"})
     request = _caller_ask(wired.store, iid="iid-p", run_delivery_id="rd-p", delivery=address)
     await wired.store.add(
         wired.fake,
@@ -824,16 +893,16 @@ async def test_persist_denormalizes_delivery_and_the_redelivery_fastpath_reads_i
     assert due.run_delivery_id == "rd-p"
 
 
-async def test_a_stored_address_lacking_its_thread_fails_to_decode_loudly(wired):
+async def test_a_stored_address_lacking_its_context_fails_to_decode_loudly(wired):
     # Every address field is required: a stored address of any other shape never decodes into a
-    # fire, so no delivery tool is reached with a guessed thread.
+    # fire, so no delivery tool is reached with a guessed routing context.
     await _seed_due(wired, "iid-old")
     await wired.fake.hset(
         wired.store.continuation_due_key("iid-old"),
-        mapping={"delivery": '{"tool": "deliver_tool", "context": {"route_name": "r"}}', "run_delivery_id": "rd-o"},
+        mapping={"delivery": '{"tool": "deliver_tool"}', "run_delivery_id": "rd-o"},
     )
 
-    with pytest.raises(ValidationError, match="thread_id"):
+    with pytest.raises(ValidationError, match="context"):
         await wired.store.claim_continuation_retry(
             wired.fake, "iid-old", datetime.now(UTC) + timedelta(hours=2), 1000, 1000
         )

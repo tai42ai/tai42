@@ -4,7 +4,7 @@
 # `docs/images/` tree, so the media-card shot is a committed plugin asset. On a push
 # to `main` that touches the media-card UI source (`plugins/channel-web/public-src/**`),
 # this boots a channel stack carrying the web channel, drives a media-card
-# notification into a real browser through the plugin's own public doors, screenshots
+# notification into a real browser through the plugin's own public routes, screenshots
 # the rendered card, and opens a PR if the PNG changed.
 #
 # Self-contained in this repo (boot + capture + commit-PR all here). Redis/Postgres run

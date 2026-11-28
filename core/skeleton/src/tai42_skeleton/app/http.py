@@ -21,6 +21,7 @@ from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, c
 from tai42_skeleton.app.raw_path_route import RawPathRoute, SpaFallbackRoute
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import CORE_OWNER, MOUNT_METHODS, RouteOwner, route_registry
+from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, current_writer_exit_scope
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
@@ -64,6 +65,7 @@ def record_sub_mcp_mount(prefix: str) -> None:
         path=f"{prefix.rstrip('/')}/{{path:path}}",
         methods=MOUNT_METHODS,
         name="sub_mcp_mount",
+        door=SUB_MCP_DOOR.name,
         summary="Sub-MCP app mount",
     )
 
@@ -149,6 +151,7 @@ class HttpSurface:
         name: str | None = None,
         include_in_schema: bool = True,
         *,
+        door: str,
         summary: str,
         tags: list[str],
         response_model: type[BaseModel] | None,
@@ -239,6 +242,7 @@ class HttpSurface:
                 path=resolved_path,
                 methods=methods,
                 name=name,
+                door=door,
                 handler=fn,
                 summary=summary,
                 tags=tags,

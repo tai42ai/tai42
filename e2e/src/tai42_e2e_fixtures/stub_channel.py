@@ -6,7 +6,7 @@ stack can drive a channel-delivered ``ask`` without loading a real medium
 plugin. Delivery is a no-op success that reports the send's own address and no
 message id: the question is persisted
 and its callback ticket minted before ``deliver`` is called, and the test bridges
-the human's reply back by POSTing that ticket to the public callback door itself —
+the human's reply back by POSTing that ticket to the public callback route itself —
 so the stub never has to reach an external medium. Like a real channel plugin it
 reads the deployment's public address at startup and refuses to start without it.
 

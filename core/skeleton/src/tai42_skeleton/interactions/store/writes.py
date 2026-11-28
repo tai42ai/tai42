@@ -18,6 +18,7 @@ from tai42_contract.interactions import (
     InteractionState,
     ParkRunTakenDownError,
 )
+from tai42_contract.states import SubjectCandidates
 
 from . import events, records, scripts, serde, ttl
 from .writes_base import AskTo, _StoreWritesBase
@@ -26,6 +27,12 @@ from .writes_base import AskTo, _StoreWritesBase
 # still-pending question; ``"answered"`` found an answered status (no writes);
 # ``"gone"`` found no state key at all (missing/expired, no writes).
 PruneResult = Literal["pruned", "answered", "gone"]
+
+
+def park_subject_candidates(request: InteractionRequest) -> SubjectCandidates | None:
+    """The subjects a park is indexed under: those its captured context addresses, ``None`` when it resolved none."""
+    context = request.continuation_state_context
+    return context.addressed_subjects() if context is not None else None
 
 
 def _continuation_denorm_fields(request: InteractionRequest) -> dict[str, str]:
@@ -234,10 +241,9 @@ class _StoreWrites(_StoreWritesBase):
         """
         if to != "user":
             state_mapping["to"] = to
-        if request.continuation_state_context is not None:
-            state_mapping["subjects"] = json.dumps(
-                records.subjects_descriptor(request.continuation_state_context.candidates)
-            )
+        park_candidates = park_subject_candidates(request)
+        if park_candidates is not None:
+            state_mapping["subjects"] = json.dumps(records.subjects_descriptor(park_candidates))
         if request.asked_by:
             state_mapping["asked_by"] = json.dumps(request.asked_by)
         if request.chain_keys:
@@ -379,13 +385,14 @@ class _StoreWrites(_StoreWritesBase):
             # the group stream, so each outlives the longest-lived park it indexes.
             pipe.expire(index_key, new_ttl, nx=True)
             pipe.expire(index_key, new_ttl, gt=True)
-        if request.continuation_state_context is not None:
+        park_candidates = park_subject_candidates(request)
+        if park_candidates is not None:
             # The subject index sets take the SAME set-or-extend-to-greater TTL, so they
             # outlive the longest-lived entry they index; drained empty they simply
             # expire. A waiting outcome re-extends them when it joins, past the park's
             # own horizon.
             for target_kind, target_name, kind, key in records.iter_subject_keys(
-                records.subjects_descriptor(request.continuation_state_context.candidates)
+                records.subjects_descriptor(park_candidates)
             ):
                 parks_key = self.subject_parks_key(target_kind, target_name, kind, key)
                 scopes_key = self.subject_scopes_key(kind, key)

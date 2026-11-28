@@ -48,6 +48,8 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.marketplace import marketplace_advisories as _marketplace_advisories_op
@@ -61,6 +63,17 @@ from tai42_skeleton.operations.marketplace import marketplace_search as _marketp
 from tai42_skeleton.operations.marketplace import marketplace_uninstall as _marketplace_uninstall_op
 from tai42_skeleton.operations.marketplace import marketplace_update as _marketplace_update_op
 from tai42_skeleton.operations.marketplace import marketplace_upgrade_all as _marketplace_upgrade_all_op
+
+#: The marketplace family's door.
+API_MARKETPLACE_DOOR = DoorDeclaration(
+    name="api:marketplace",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_MARKETPLACE_DOOR)
 
 # The single-valued search facets forwarded to the registry; ``tags`` is handled
 # separately as a multi-value param. Unknown query params are ignored (they never
@@ -91,6 +104,7 @@ async def _extract_search(request: Request) -> dict[str, Any]:
 marketplace_search = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_search_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/search",
     method="GET",
     context_extractor=_extract_search,
@@ -100,6 +114,7 @@ marketplace_search = register_operation_route(
 marketplace_plugin_detail = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_plugin_detail_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/plugins/{ns}/{name}",
     method="GET",
     action="read",
@@ -108,6 +123,7 @@ marketplace_plugin_detail = register_operation_route(
 marketplace_categories = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_categories_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/categories",
     method="GET",
     action="read",
@@ -116,6 +132,7 @@ marketplace_categories = register_operation_route(
 marketplace_kinds = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_kinds_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/kinds",
     method="GET",
     action="read",
@@ -124,6 +141,7 @@ marketplace_kinds = register_operation_route(
 marketplace_installed = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_installed_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/installed",
     method="GET",
     action="read",
@@ -132,6 +150,7 @@ marketplace_installed = register_operation_route(
 marketplace_install = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_install_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/install",
     method="POST",
     action="fenced",
@@ -140,6 +159,7 @@ marketplace_install = register_operation_route(
 marketplace_install_preview = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_install_preview_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/install/preview",
     method="POST",
     # A POST that mutates nothing, but part of the privileged install flow and it
@@ -151,6 +171,7 @@ marketplace_install_preview = register_operation_route(
 marketplace_uninstall = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_uninstall_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/uninstall",
     method="POST",
     action="fenced",
@@ -159,6 +180,7 @@ marketplace_uninstall = register_operation_route(
 marketplace_update = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_update_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/update",
     method="POST",
     action="fenced",
@@ -167,6 +189,7 @@ marketplace_update = register_operation_route(
 marketplace_upgrade_all = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_upgrade_all_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/upgrade-all",
     method="POST",
     # Fenced like install/uninstall/update: the batch mutation must never be
@@ -177,6 +200,7 @@ marketplace_upgrade_all = register_operation_route(
 marketplace_advisories = register_operation_route(
     tai42_app,
     operation_metadata_of(_marketplace_advisories_op),
+    door=API_MARKETPLACE_DOOR.name,
     path="/api/marketplace/advisories",
     method="GET",
     action="read",

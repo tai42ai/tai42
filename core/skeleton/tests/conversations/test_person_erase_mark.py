@@ -50,7 +50,7 @@ async def _standing(lua_env: LuaEnv, person_id: str = _PERSON, **update):
     )
     person = standing_person(person_id, "line", target_name="echo")
     second = person.addresses[0].model_copy(
-        update={"door": "api", "channel": None, "our_identity": None, "address": "alice/u-7", "routes": ["chat"]}
+        update={"door": "api:conversations-messages", "our_identity": None, "address": "alice/u-7", "routes": ["chat"]}
     )
     person = person.model_copy(update={"addresses": [*person.addresses, second], **update})
     await lua_env.seed_person(person)
@@ -59,7 +59,7 @@ async def _standing(lua_env: LuaEnv, person_id: str = _PERSON, **update):
 
 async def _lookup(lua_env: LuaEnv, address: str = _ADDRESS):
     return await lua_env.manager.persons.get_person(
-        _TARGET, door="channel", channel="twilio", our_identity=_IDENTITY, address=address
+        _TARGET, door="channel:twilio", our_identity=_IDENTITY, address=address
     )
 
 
@@ -182,9 +182,8 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         update={
             "addresses": [
                 PersonAddress(
-                    door="channel",
+                    door="channel:twilio",
                     routes=["line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                     address="+15550003333",
                     linked_at=datetime.now(UTC),
@@ -205,10 +204,9 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         ConversationRecord(
             message_id="after-link-1",
             route_name="line-b",
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address="+15550003333",
-            channel="twilio",
             our_identity="+15550009999",
             origin="client",
             inbound_text="hi",
@@ -272,7 +270,7 @@ async def test_a_detach_from_a_marked_person_is_refused_and_writes_no_fresh_pers
     assert await persons.mark_erasing(_PERSON) is True
 
     with pytest.raises(PersonErasingError):
-        await persons.detach(_PERSON, door="channel", channel="twilio", our_identity=_IDENTITY, address=_ADDRESS)
+        await persons.detach(_PERSON, door="channel:twilio", our_identity=_IDENTITY, address=_ADDRESS)
 
     assert await _person_rows(lua_env) == {_PERSON}
     assert await _index_names(lua_env, _PERSON) == fields
@@ -295,9 +293,8 @@ async def test_a_first_contact_while_another_person_is_marked_creates_a_fresh_pe
     persons = lua_env.manager.persons
     assert await persons.mark_erasing(_PERSON) is True
     row = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["line"],
-        channel="twilio",
         our_identity=_IDENTITY,
         address="+15550004444",
         linked_at=datetime.now(UTC),

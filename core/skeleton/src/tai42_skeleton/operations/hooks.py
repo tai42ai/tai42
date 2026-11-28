@@ -11,7 +11,7 @@
 * ``set_topic_verifier`` binds (or replaces) a topic's webhook verifier; an unknown
   verifier name is rejected at bind time (400).
 * ``delete_topic_verifier`` removes a topic's binding — reopening its public ingress
-  door to anyone who knows the topic name; a missing binding is a 404.
+  route to anyone who knows the topic name; a missing binding is a 404.
 * ``list_hook_runs`` lists the kept hook runs (outstanding, failed, or both) with their
   totals, never their payloads; ``retry_hook_run`` re-queues a failed run as a fresh run
   with the same id; ``discard_hook_run`` deletes a failed run. A missing run is a 404 and a
@@ -30,7 +30,7 @@ on this authed surface (as with config env).
 
 The two verifier operations are additionally ADMIN-ONLY: their routes are ``fenced``, so
 the per-tag level pass hard-fences them at the HTTP edge and at both tool edges. A
-binding is the only authentication a topic's public ingress door has, and the topic
+binding is the only authentication a topic's public ingress route has, and the topic
 namespace carries no owner to key a per-caller rule on.
 
 Both record writers — hook registration (an upsert, so the create AND the edit path)
@@ -273,7 +273,7 @@ _HOOK_EXTRAS_EXPR_PARAM = Annotated[
 
 
 # ``authority_changing``: registering binds an api-key identity onto a topic the PUBLIC
-# ``/universal_webhook/{topic}`` door fires unauthenticated.
+# ``/universal_webhook/{topic}`` route fires unauthenticated.
 @operation(
     summary="Register a hook",
     tags=["hooks"],
@@ -389,7 +389,7 @@ async def set_topic_verifier(topic: str, verifier: str, config: dict[str, Any] |
 
 
 # ``authority_changing``: the binding is the ONLY authentication
-# ``/universal_webhook/{topic}`` has — unbinding reopens that public door and takes every
+# ``/universal_webhook/{topic}`` has — unbinding reopens that public route and takes every
 # out-of-service trigger link on the topic back into service.
 @operation(
     summary="Unbind a topic's webhook verifier",
@@ -400,7 +400,7 @@ async def set_topic_verifier(topic: str, verifier: str, config: dict[str, Any] |
     response_model=RemovedByTopic,
 )
 async def delete_topic_verifier(topic: str) -> dict[str, Any]:
-    """Remove a topic's verifier binding, reopening its public ingress door.
+    """Remove a topic's verifier binding, reopening its public ingress route.
 
     A missing binding is a loud 404.
     """

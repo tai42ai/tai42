@@ -54,6 +54,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_BRANCH_SUFFIX
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.interactions import RunAnswer, RunResultAnswer, RunTerminalFailed
 from tai42_contract.secrets import unwrap_secrets
@@ -90,6 +91,16 @@ from tai42_skeleton.tools.binding import ToolResultEncodingError, UnknownToolErr
 if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.interactions import VisitOutcome
+
+#: The tools family's door: the tool run and tool submit routes.
+API_TOOLS_DOOR = DoorDeclaration(
+    name="api:tools",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "tool-submit", "model-call"),
+    studio_page="tools",
+    owner=__name__,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +259,8 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     runs with no subject context.
 
     The tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under
-    the ``door="api"`` :class:`StateContext` the caller's named ``subject`` deposits: a tool
+    the :class:`StateContext` the caller's named ``subject`` deposits under the door the request
+    entered through: a tool
     whose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather
     than raising. A tool that never parks answers ``result`` carrying its value.
     """
@@ -276,7 +288,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     # row the dispatch registers is born with a ``user_id``) and, when no execution identity
     # is bound yet, is the key the dispatch's identity is rebuilt from.
     caller_key, _restricted = access_control_user.request_identity()
-    async with api_context.live_door_scope(subject, caller_key, attribute=True):
+    async with api_context.live_door_scope(api_context.entered_door(), subject, caller_key, attribute=True):
         try:
             # This envelope serves ONLY the live synchronous caller (a background submit
             # runs through ``submit_run``/``_supervise``, never this line), so a wrapped

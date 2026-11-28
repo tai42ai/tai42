@@ -98,6 +98,7 @@ from tai42_e2e.manifests.core import (
     build_recycle_stack,
     build_replicas_stack,
 )
+from tai42_e2e.manifests.doors import build_doors_stack, build_plugin_doors_users_stack
 from tai42_e2e.manifests.extensions import build_extensions_stack
 from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
@@ -253,6 +254,7 @@ __all__ = [
     "build_default_router_stack",
     "build_discovered_connectors_stack",
     "build_door_schedule_stack",
+    "build_doors_stack",
     "build_embed_prefix_stack",
     "build_embed_stack",
     "build_extensions_stack",
@@ -275,6 +277,7 @@ __all__ = [
     "build_monitoring_stack",
     "build_off_stack",
     "build_owned_keys_stack",
+    "build_plugin_doors_users_stack",
     "build_postgres_mcp_stack",
     "build_projection_authz_stack",
     "build_projection_stack",

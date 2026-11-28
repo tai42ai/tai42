@@ -47,7 +47,11 @@ from tai42_contract.conversations.overlap import OverlapPolicy, TurnSupersededEr
 from tai42_contract.conversations.persons import Person, PersonAddress
 from tai42_contract.conversations.receipts import DeliveryReceipt
 from tai42_contract.conversations.routes import (
+    API_CONVERSATIONS_MESSAGES_DOOR_NAME,
+    CHANNEL_DOOR_PATTERN,
+    CHANNEL_DOOR_PREFIX,
     CHANNEL_NAME_PATTERN,
+    CONVERSATION_DOOR_RULE,
     CONVERSATION_MODES,
     HTTPS_CALLBACK_PATTERN,
     ROUTE_NAME_RE,
@@ -56,6 +60,7 @@ from tai42_contract.conversations.routes import (
     ChannelConversationRoute,
     ChannelConversationRouteCreate,
     ConversationDoor,
+    ConversationDoorKind,
     ConversationMode,
     ConversationRoute,
     ConversationRouteBody,
@@ -65,6 +70,10 @@ from tai42_contract.conversations.routes import (
     RouteReplyExpr,
     RouteStartExpr,
     TargetBindValidator,
+    channel_door,
+    conversation_door_kind,
+    door_channel,
+    route_door_tag,
 )
 from tai42_contract.conversations.targets import (
     GREETING_PLACEHOLDER,
@@ -95,7 +104,11 @@ from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN
 from tai42_contract.reply_to import ReplyTo, ReplyToStatus
 
 __all__ = [
+    "API_CONVERSATIONS_MESSAGES_DOOR_NAME",
+    "CHANNEL_DOOR_PATTERN",
+    "CHANNEL_DOOR_PREFIX",
     "CHANNEL_NAME_PATTERN",
+    "CONVERSATION_DOOR_RULE",
     "CONVERSATION_MODES",
     "ENTRY_PARAMS_MAX_COUNT",
     "ENTRY_PARAMS_MAX_TOTAL_BYTES",
@@ -130,6 +143,7 @@ __all__ = [
     "ChannelConversationRouteCreate",
     "ConversationAnswer",
     "ConversationDoor",
+    "ConversationDoorKind",
     "ConversationEvent",
     "ConversationEventSubmission",
     "ConversationMessage",
@@ -159,9 +173,13 @@ __all__ = [
     "TargetConversationConfig",
     "ThreadQueueOverflowError",
     "TurnSupersededError",
+    "channel_door",
+    "conversation_door_kind",
     "current_conversation_turn",
+    "door_channel",
     "joined_answer_text",
     "reset_conversation_turn",
+    "route_door_tag",
     "set_conversation_turn",
     "validate_bounded_object",
     "validate_entry_params",

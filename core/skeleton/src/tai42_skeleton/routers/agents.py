@@ -62,9 +62,11 @@ from tai42_contract.agent.events import (
     SuspendedFinal,
 )
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states import StateSubject
 from tai42_contract.tools import tool_call_frame
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.agent.thread_reservation import ReservedThreadNamespaceError, run_kwargs_from_tool_input
 from tai42_skeleton.app import instance
@@ -78,6 +80,17 @@ from tai42_skeleton.operations.agents import list_spec_runnable_agents as _list_
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers.paths import AGENT_RUNS_TEMPLATE
 from tai42_skeleton.tools.turn_budget import drive_live_caller_astream
+
+#: The agents family's door.
+API_AGENTS_DOOR = DoorDeclaration(
+    name="api:agents",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="agents",
+    owner=__name__,
+)
+register_door(API_AGENTS_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +165,7 @@ def _error_frame(exc: BaseException) -> str:
 list_agents = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_agents_op),
+    door=API_AGENTS_DOOR.name,
     path="/api/agents",
     method="GET",
     action="read",
@@ -160,6 +174,7 @@ list_agents = register_operation_route(
 list_spec_runnable_agents = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_spec_runnable_agents_op),
+    door=API_AGENTS_DOOR.name,
     path="/api/agents/spec-runnable",
     method="GET",
     action="read",
@@ -298,11 +313,11 @@ async def _produce(
     normalise; ``_produce`` then emits EXACTLY ONE terminal frame mapped from the outcome kind before
     ``("end", None)``. A PUSH ``tool_call_frame`` of the target agent's name wraps the whole visit —
     the outermost run start, so it mints the run-delivery id an async park captures — under the
-    caller's opportunistically bound identity and the ``door="api"`` subject context. The live-caller
+    caller's opportunistically bound identity and the subject context under the door it entered through. The live-caller
     budget/attribution seam stays inside the drive. A cancellation (client disconnect) propagates into
     ``astream`` and re-raises so the abandoned run stops.
     """
-    from tai42_skeleton.states.api_context import live_door_scope
+    from tai42_skeleton.states.api_context import entered_door, live_door_scope
 
     captured: dict[str, StreamEvent] = {}
 
@@ -310,7 +325,7 @@ async def _produce(
         return await _drive_capturing_terminal(agent, run_kwargs, queue, captured)
 
     try:
-        async with live_door_scope(subject, caller_key, attribute=False):
+        async with live_door_scope(entered_door(), subject, caller_key, attribute=False):
             with tool_call_frame(name=target_name):
                 outcome = await tai42_app.interactions.visit(
                     target_name=target_name,
@@ -438,6 +453,7 @@ async def _agent_event_stream(
 
 @http_surface().custom_route(
     AGENT_RUNS_TEMPLATE,
+    door=API_AGENTS_DOOR.name,
     methods=["POST"],
     summary="Stream a run of an agent",
     tags=["agents"],
@@ -485,6 +501,7 @@ async def run_agent(request: Request) -> Response:
 
 @http_surface().custom_route(
     "/api/agents/authored/{name}/runs",
+    door=API_AGENTS_DOOR.name,
     methods=["POST"],
     summary="Stream a run of an authored agent",
     tags=["agents"],

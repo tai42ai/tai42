@@ -46,7 +46,7 @@ def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
 def _route(**fields: TemplatedText) -> ApiConversationRoute:
     return ApiConversationRoute(
         route_name="r",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="forward",
         execution_key="k-fire",

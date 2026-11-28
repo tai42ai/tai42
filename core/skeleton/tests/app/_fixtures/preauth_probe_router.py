@@ -20,6 +20,11 @@ from starlette.responses import JSONResponse
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 from tai42_contract.app import tai42_app
 from tai42_kit.access_control.registry import register_identity_provider
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
+
+register_door(TEST_ROUTES_DOOR)
+
 
 PROVIDER_NAME = "fake_preauth"
 PREAUTH_PATH = "/api/preauth-probe"
@@ -48,6 +53,7 @@ register_identity_provider(PROVIDER_NAME, _factory)
     response_model=None,
     no_body_reason="test fixture: response body not under test",
     authed=False,
+    door=TEST_ROUTES_DOOR.name,
 )
 async def preauth_probe(_request: Request) -> JSONResponse:
     # The same resolution path an accounts provider's pre-auth routes take: read the

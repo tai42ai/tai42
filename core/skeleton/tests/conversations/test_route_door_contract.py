@@ -84,11 +84,10 @@ def _agent_route(
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="chat",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="assistant",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,

@@ -26,6 +26,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.access_control.request_scopes import (
     reset_request_identity_claims,
@@ -35,6 +36,7 @@ from tai42_skeleton.app import server as server_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tool_runs as router
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
@@ -57,6 +59,11 @@ def _interactions_double() -> SimpleNamespace:
         run_answer=visit_module.run_answer,
         normalise_started=visit_module.normalise_started,
     )
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The submit door reads the door its request entered through, as the route's entry deposited it."""
 
 
 @pytest.fixture(autouse=True)
@@ -902,17 +909,17 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
 
 
 async def test_submit_parses_subject_to_the_supervisor(wired):
-    """A body carrying a ``subject`` reaches ``_spawn_supervisor`` as the validated
-    ``StateSubject`` (which later deposits it as the detached run's ``door="api"`` context)."""
-    from tai42_contract.states import StateSubject
+    """A body carrying a ``subject`` reaches ``_spawn_supervisor`` as the submit context the
+    detached run deposits: the door the request entered through, the subject its one candidate."""
+    from tai42_contract.states import SubjectCandidates
 
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_module
 
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, subject=None):
-        captured.append(subject)
+    def _spy(run_id, tool_name, arguments, submit_context):
+        captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)
     body = (
@@ -921,7 +928,11 @@ async def test_submit_parses_subject_to_the_supervisor(wired):
     )
     resp = await router.submit_run(_post(body))
     assert resp.status_code == 202
-    assert captured == [StateSubject(target_kind="tool", target_name="acct-42", kind="thread", key="t-1")]
+    (submit_context,) = captured
+    assert submit_context.door == API_TOOLS_DOOR.name
+    assert submit_context.candidates == SubjectCandidates(
+        target_kind="tool", target_name="acct-42", by_kind={"thread": "t-1"}
+    )
 
 
 async def test_submit_without_subject_spawns_with_none(wired):
@@ -930,13 +941,15 @@ async def test_submit_without_subject_spawns_with_none(wired):
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, subject=None):
-        captured.append(subject)
+    def _spy(run_id, tool_name, arguments, submit_context):
+        captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202
-    assert captured == [None]
+    (submit_context,) = captured
+    assert submit_context.door == API_TOOLS_DOOR.name
+    assert submit_context.candidates is None
 
 
 async def test_submit_malformed_subject_is_400(wired):

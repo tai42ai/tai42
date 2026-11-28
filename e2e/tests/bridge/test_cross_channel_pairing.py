@@ -155,11 +155,10 @@ async def test_a_park_survives_a_mid_park_merge_and_resumes_under_the_merged_sub
         await bridge.api().post(
             f"/api/conversations/{route_name}",
             json={
-                "door": "channel",
+                "door": f"channel:{channel}",
                 "target_kind": "tool",
                 "target_name": tool,
                 "execution_key": execution_key,
-                "channel": channel,
                 "our_identity": our_identity,
                 "start_expr": {"content": start_expr},
                 "reply_expr": {"content": reply_expr},

@@ -229,7 +229,7 @@ def test_a_bound_door_completion_without_chain_routing_neither_chains_nor_notifi
     # A door's own delivery binding is not a chain: with no chain routing bound, a nested run's
     # park is refused exactly as with nothing bound, and a re-park raises no horizon notice.
     resume = set_resume_continuation_tool("agent_resume")
-    completion = set_park_completion("conversation_deliver", {"route_name": "chat"}, thread_id="thread-1")
+    completion = set_park_completion("conversation_deliver", {"route_name": "chat"})
     try:
         with pytest.raises(NestedParkOwnershipError):
             resolve_park_adoption("nested_driver_resume", interaction_id="i1", tool_name="run_target", expiry_at=None)

@@ -73,11 +73,12 @@ async def test_restore_records_lands_a_clean_batch(svc: StatesService, monkeypat
     _patch_person_store(monkeypatch)
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     ctx = StateContext(
-        door="operator",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
         actor="operator-1",
     )
     with state_context(ctx):
         await svc.restore_records("alerts", [_person_row("known", 7)], origin=WriteOrigin(consumer="backup-restore"))
     assert store.records[("alerts", "agent", "a", "person", "known")] == {"n": 7}
-    assert store.applied_origins[-1].door == "operator"
+    assert store.applied_origins[-1].door == "api:tools"

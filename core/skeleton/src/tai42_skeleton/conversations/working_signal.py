@@ -38,6 +38,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from tai42_contract.conversations import door_channel
 from tai42_contract.interactions import get_park_completion
 from tai42_contract.tools import get_run_delivery_id
 
@@ -179,8 +180,9 @@ class _RunSignal:
 
     def open_turn(self, record: ConversationRecord, channel: Any, expiry: float) -> None:
         """Know the turn's user at once and open its first stretch as its target starts running."""
-        assert record.channel is not None  # noqa: S101 (start_turn starts no loop without a channel)
-        self.target = (record.channel, record.our_identity, record.client_address)
+        channel_name = door_channel(record.door)
+        assert channel_name is not None  # noqa: S101 (start_turn starts no loop without a channel)
+        self.target = (channel_name, record.our_identity, record.client_address)
         self.inbound_message_id = record.provider_message_id
         self._configure(channel, expiry)
         self._open_stretch()
@@ -212,12 +214,13 @@ class _RunSignal:
                 exc_info=True,
             )
             return False
-        if route.channel is None:
+        channel_name = door_channel(route.door)
+        if channel_name is None:
             return False
-        found = _signal_channel(route.channel, self.run_id)
+        found = _signal_channel(channel_name, self.run_id)
         if found is None:
             return False
-        self.target = (route.channel, identity, address)
+        self.target = (channel_name, identity, address)
         self._configure(*found)
         return True
 
@@ -342,7 +345,7 @@ class _RunSignal:
             raise _LoopEndError from None
         if record is None:
             return False
-        return (record.channel, record.our_identity, record.client_address) == self.target
+        return (door_channel(record.door), record.our_identity, record.client_address) == self.target
 
     def _open_stretch(self) -> None:
         now = _now()
@@ -447,9 +450,10 @@ def start_turn(record: ConversationRecord) -> None:
     try:
         if conversations_settings().working_signal_max_seconds <= 0:
             return
-        if record.channel is None:
+        channel_name = door_channel(record.door)
+        if channel_name is None:
             return
-        found = _signal_channel(record.channel, record.message_id)
+        found = _signal_channel(channel_name, record.message_id)
         if found is None:
             return
         if record.message_id in _SIGNALS:

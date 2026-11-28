@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import BaseModel, Field
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteAction, RouteMetadata
 from tai42_skeleton.cli.openapi import _operation as _emit_operation
@@ -290,6 +291,7 @@ def _probe_meta(
         success_media_types={method: ("application/json",)},
         action=action,
         query_model=query_model,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 

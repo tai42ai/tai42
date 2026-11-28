@@ -20,6 +20,7 @@ from tai42_contract.conversations import (
     ConversationAnswer,
     ConversationDoor,
     ReplyTo,
+    conversation_door_kind,
     joined_answer_text,
 )
 from tai42_contract.errors import UnavailableError
@@ -228,13 +229,12 @@ class ConversationRecord(BaseModel):
     # legitimate address (phone / visitor id / email) and refused loudly past it.
     client_address: str = Field(min_length=1, max_length=256)
 
-    # door=channel delivery target: the channel to notify and the identity to send FROM.
-    channel: str | None = None
+    # A channel door's delivery target: the identity to send FROM (the channel is the door's).
     our_identity: str | None = None
-    # door=channel intake: the provider's id this record was deduped under. ``None`` for an
+    # A channel door's intake: the provider's id this record was deduped under. ``None`` for an
     # api-door record; never blank, which would share one marker with every other blank id.
     provider_message_id: str | None = Field(default=None, min_length=1)
-    # door=api delivery target. The signing secret is NOT stored here — the executor reads
+    # The api door's delivery target. The signing secret is NOT stored here — the executor reads
     # it live from the route row at send.
     callback_url: str | None = None
 
@@ -399,7 +399,7 @@ class ConversationRecord(BaseModel):
         if self.answer_status == "answered" and self.answer is None:
             raise ValueError("an answered record carries answer text (empty only for an all-media answer)")
         if self.answer_status == "error" and self.answer is None:
-            if self.door == "channel" and self.delivery_status is not DeliveryStatus.SILENT:
+            if conversation_door_kind(self.door) == "channel" and self.delivery_status is not DeliveryStatus.SILENT:
                 raise ValueError("a channel-door error with no answer text is silent, never delivered")
         elif silent_error:
             raise ValueError("a silent error record carries no answer text")
@@ -625,7 +625,6 @@ class ConversationRecord(BaseModel):
             include={
                 "message_id": True,
                 "route_name": True,
-                "door": True,
                 "thread_id": True,
                 "client_address": True,
                 "caller_principal": True,

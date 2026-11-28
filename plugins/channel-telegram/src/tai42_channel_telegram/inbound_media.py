@@ -23,6 +23,7 @@ from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 from tai42_kit.settings import require_secret
 
+from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_telegram.client import TelegramFilePermanentError, get_file
 from tai42_channel_telegram.correlation import already_seen, mark_seen
 from tai42_channel_telegram.inbound_bridge import (
@@ -213,7 +214,7 @@ async def _bridge_media(
 
     text = media.caption or inbound_media_placeholder(member.kind, filename=ingested.item.filename, voice=member.voice)
     params = build_inbound_media_params(
-        door="telegram",
+        door=CHANNEL_DOOR_NAME,
         kind=member.kind,
         media_id=ingested.media_id,
         mime_type=ingested.mime,
@@ -273,7 +274,9 @@ async def _reject_media(
     if media.caption is not None:
         # A rejected media that was a reply to a pending ask never resolves it (the media does not
         # exist): the caption bridges as a fresh turn and the ask stays pending.
-        text_params = build_inbound_media_params(door="telegram", kind=member.kind, mime_type=member.declared_mime)
+        text_params = build_inbound_media_params(
+            door=CHANNEL_DOOR_NAME, kind=member.kind, mime_type=member.declared_mime
+        )
         return await _bridge(
             settings,
             media.chat_id,

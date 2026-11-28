@@ -51,6 +51,7 @@ from tai42_kit.net.media_faults import (
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 from tai42_kit.settings import require, require_secret
 
+from tai42_channel_twilio.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_twilio.correlation import (
     WHATSAPP_ADDRESS_PREFIX,
     already_seen,
@@ -61,12 +62,14 @@ from tai42_channel_twilio.correlation import (
 )
 from tai42_channel_twilio.settings import twilio_settings
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 _SIGNATURE_HEADER = "X-Twilio-Signature"
 # Twilio's mandated request-signature digest is HMAC-SHA1; 20 bytes, 28 base64 chars.
 _SHA1_DIGEST_LEN = hashlib.sha1().digest_size  # noqa: S324
-# Bound what an unauthenticated door reads into memory — loud 413, never truncation.
+# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
 # Twilio MessageStatus → the terminal receipt to record; anything else (queued,
@@ -161,6 +164,7 @@ def _auth_error_response(exc: ValueError | RequestBodyTooLargeError | SignatureR
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Twilio inbound message webhook",
     tags=["channels"],
@@ -437,7 +441,7 @@ async def _accept_media_item(
         # participant's message.
         params=bound_entry_params(
             build_inbound_media_params(
-                door="twilio",
+                door=CHANNEL_DOOR_NAME,
                 kind=kind,
                 media_id=ingested.media_id,
                 mime_type=ingested.mime,
@@ -446,7 +450,7 @@ async def _accept_media_item(
                 size=ingested.size,
             ),
             mode=OverBoundParamsMode.DROP,
-            door="twilio",
+            door=CHANNEL_DOOR_NAME,
         ),
     )
 
@@ -496,15 +500,16 @@ async def _reject_media_item(
             medium_message_id=message_sid,
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=bound_entry_params(
-                build_inbound_media_params(door="twilio", kind=kind, mime_type=declared_mime),
+                build_inbound_media_params(door=CHANNEL_DOOR_NAME, kind=kind, mime_type=declared_mime),
                 mode=OverBoundParamsMode.DROP,
-                door="twilio",
+                door=CHANNEL_DOOR_NAME,
             ),
         )
 
 
 @tai42_app.http.custom_route(
     "/status",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Twilio delivery status webhook",
     tags=["channels"],

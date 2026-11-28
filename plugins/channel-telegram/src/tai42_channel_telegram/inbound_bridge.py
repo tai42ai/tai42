@@ -19,6 +19,7 @@ from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params, put_entry_param
 from tai42_kit.settings import require_secret
 
+from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_telegram.correlation import (
     StoredOption,
     scoped_correlation_key,
@@ -119,8 +120,8 @@ def _reply_params(option: StoredOption) -> dict[str, str] | None:
     select/suggested-reply ask's minted options, say.
     """
     params: dict[str, str] = {}
-    put_entry_param(params, "reply_id", option.id, door="telegram")
-    put_entry_param(params, "reply_description", option.description, door="telegram")
+    put_entry_param(params, "reply_id", option.id, door=CHANNEL_DOOR_NAME)
+    put_entry_param(params, "reply_description", option.description, door=CHANNEL_DOOR_NAME)
     return params or None
 
 
@@ -218,7 +219,7 @@ async def _resolve_answer(
             bridge_text=text,
             # Opaque tap enrichment (reply_id / reply_description); the ladder threads it to
             # the callback door on a forward and onto the bridged turn when the reply digresses.
-            params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door="telegram"),
+            params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME),
         ),
     )
     if result.outcome is InboundAnswerOutcome.NO_CORRELATION:
@@ -273,7 +274,7 @@ async def _bridge(
             reply_to_medium_message_id=reply_to_medium_message_id,
             # Telegram redelivers a 5xx forever: an over-bound set is dropped (logged and
             # counted), never the participant's message.
-            params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door="telegram"),
+            params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME),
             attachments=attachments,
             locale=_inbound_locale(update),
         )

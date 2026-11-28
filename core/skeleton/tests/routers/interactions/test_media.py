@@ -51,7 +51,7 @@ async def test_media_route_miss_is_404(wired):
 
 async def test_media_route_off_store_is_uniform_404(wired, monkeypatch):
     # An unconfigured store answers the SAME 404 as a miss — never a 501 that would
-    # oracle the store's absence on this unauthenticated door.
+    # oracle the store's absence on this unauthenticated route.
     monkeypatch.setattr(served_media, "interactions_store_configured", lambda: False)
     resp = await router.media(make_request("GET", path_params={"media_id": "a" * 43}))
     assert resp.status_code == 404

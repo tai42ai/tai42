@@ -60,6 +60,10 @@ TEMPLATE_NAME_RE = re.compile(r"^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,62}$")
 #: identity store, and the person's target must equal the subject's target.
 PERSON_KIND = "person"
 
+#: The subject kind of a state kept per conversation thread: its key is the thread a door's
+#: context carries in :attr:`StateContext.thread`.
+THREAD_KIND = "thread"
+
 #: The upper bound on a record ``key`` length (the store column bound).
 KEY_MAX_CHARS = 512
 
@@ -77,10 +81,6 @@ RegimeName = Literal["single", "composing", "free"]
 
 #: One record-path segment of a template-relative path: an object key or the ``"*"`` wildcard.
 PathSegment = Annotated[str, StringConstraints(min_length=1)]
-
-#: The literal every write door records: which door completed the write, stamped by
-#: the platform chokepoint from the ambient context (never consumer-supplied).
-StateDoor = Literal["conversation", "hook", "schedule", "tool", "api", "operator"]
 
 
 class StateSubject(BaseModel):
@@ -117,11 +117,11 @@ class StateSubject(BaseModel):
 
 
 class SubjectCandidates(BaseModel):
-    """What a door knows about the subject before a state names its kind.
+    """A target scope and the subject keys by kind within it.
 
-    The target scope and a ``by_kind`` map of the candidate keys the door resolved
-    (``{"person": <id>, "thread": <thread_id>}``). A state's ambient subject is
-    ``by_kind[declaration.default_subject_kind]``. Frozen.
+    On a :class:`StateContext` it is what the door resolved besides its thread (``{"person":
+    <id>}``); :meth:`StateContext.addressed_subjects` adds the thread's key, and a state's ambient
+    subject is the entry for its ``default_subject_kind`` there. Frozen.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -147,19 +147,44 @@ class StateContext(BaseModel):
     It resolves each write's subject and provenance without a per-door argument.
 
     ONE generic object: the park carrier stores it whole, so a resumed run joins the
-    same attribution later without a second field. ``door`` names the entering door,
-    ``candidates`` the resolvable subjects, ``actor`` the accountable principal (a
-    user id / execution key / ``None`` for system fires), ``turn_id`` the conversation
-    turn, and ``inbound_id`` the inbound message the turn answers. Frozen.
+    same attribution later without a second field. ``door`` is the entering door's
+    registry name, ``candidates`` the resolvable subjects (``None``: the door resolved
+    no subject), ``thread`` the conversation thread the run belongs to (``None``: the
+    door holds no thread), ``actor`` the accountable principal (a user id / execution
+    key / ``None`` for system fires), ``turn_id`` the conversation turn, and
+    ``inbound_id`` the inbound message the turn answers. Frozen.
+
+    The thread is the context's one home of the thread-kind subject key: a context whose
+    ``candidates.by_kind`` also holds :data:`THREAD_KIND` while ``thread`` is set is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    door: StateDoor
-    candidates: SubjectCandidates
+    door: str = Field(min_length=1)
+    candidates: SubjectCandidates | None
+    thread: str | None
     actor: str | None = None
     turn_id: str | None = None
     inbound_id: str | None = None
+
+    @model_validator(mode="after")
+    def _one_thread_home(self) -> StateContext:
+        if self.thread is not None and self.candidates is not None and THREAD_KIND in self.candidates.by_kind:
+            raise ValueError(
+                f"state context of door {self.door!r} carries the {THREAD_KIND!r} subject key both in "
+                "thread and in candidates.by_kind; the thread is its one home"
+            )
+        return self
+
+    def addressed_subjects(self) -> SubjectCandidates | None:
+        """Every subject key this context addresses, by kind, under ``candidates``' target scope.
+
+        ``candidates.by_kind`` plus the thread under :data:`THREAD_KIND` where one is set; ``None``
+        where the door resolved no target scope, since a key addresses a subject only within one.
+        """
+        if self.candidates is None or self.thread is None:
+            return self.candidates
+        return self.candidates.model_copy(update={"by_kind": {**self.candidates.by_kind, THREAD_KIND: self.thread}})
 
 
 class WriteOrigin(BaseModel):
@@ -204,7 +229,7 @@ class CompletedOrigin(WriteOrigin):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    door: StateDoor
+    door: str = Field(min_length=1)
     actor: str | None = None
     turn_id: str | None = None
     inbound_id: str | None = None

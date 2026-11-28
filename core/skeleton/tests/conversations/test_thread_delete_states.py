@@ -22,6 +22,8 @@ from tai42_skeleton.operations import conversations as ops
 
 from .test_thread_delete_ops import _PERSON_THREAD, _THREAD, _FakeCheckpointRegistry, _RecordingSaver, _seed_record
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _STATE = "assistant_memory"
 
 
@@ -61,7 +63,7 @@ def states_pg(monkeypatch):
 async def test_thread_delete_erases_the_thread_subject_state(wired, record_redis, checkpoint_saver, states_pg):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
         execution_key="svc",
@@ -88,7 +90,7 @@ async def test_thread_delete_leaves_person_subject_state_untouched(wired, record
     # scopes to the person (cross-thread memory) is the "Erase person" door's to clear.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
         execution_key="svc",
@@ -136,7 +138,7 @@ async def test_thread_delete_drains_and_erases_a_pending_only_thread_subject_sta
     # then forget it — else it later applies and the conversation remembers what the reset erased.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
         execution_key="svc",
@@ -167,9 +169,8 @@ async def test_person_delete_drains_and_erases_a_pending_only_person_subject_sta
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat"],
-                channel="twilio",
                 our_identity="+1",
                 address="+1000",
                 linked_at=datetime.now(UTC),
@@ -205,9 +206,8 @@ async def test_person_delete_erases_person_and_aggregate_thread_state(wired, rec
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat"],
-                channel="twilio",
                 our_identity="+1",
                 address="+1000",
                 linked_at=datetime.now(UTC),

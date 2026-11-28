@@ -23,6 +23,7 @@ from tai42_kit.backend import CallbackSchema, backend_fire, callback_execution, 
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
+    SCHEDULE_DOOR_ARG,
     SCHEDULE_EXECUTION_FINGERPRINT_ARG,
     SCHEDULE_EXECUTION_KEY_ARG,
     SCHEDULE_SUBJECT_ARG,
@@ -143,6 +144,7 @@ async def test_fire_schedule_door_starts_the_tool_through_visit(app: _FakeApp) -
     assert run.arguments == {"m": "hi"}
     assert run.context is not None
     assert run.context.door == "schedule"
+    assert run.context.thread is None
     assert run.context.candidates.by_kind == {"person": "p-1"}
 
 
@@ -179,6 +181,36 @@ async def test_backend_fire_plain_job_runs_run_tool_directly(app: _FakeApp) -> N
     assert app.tools.calls[0].key == "greet"
     # A plain job drives no visit — it is today's run_tool, byte-for-byte.
     assert app.interactions.visit_calls == []
+    # A job with no door signal deposits nothing.
+    assert app.tools.calls[0].context is None
+
+
+async def test_backend_fire_plain_scheduled_job_deposits_schedule_with_no_subject(app: _FakeApp) -> None:
+    result = await backend_fire("greet", {SCHEDULE_DOOR_ARG: True, "m": "hi"})
+    assert result == {"ran": "greet"}
+    call = app.tools.calls[0]
+    assert call.arguments == {"m": "hi"}
+    assert call.context is not None
+    assert (call.context.door, call.context.candidates, call.context.thread, call.context.actor) == (
+        "schedule",
+        None,
+        None,
+        None,
+    )
+    assert app.interactions.visit_calls == []
+
+
+def test_the_schedule_door_declaration() -> None:
+    from tai42_kit.backend.schedule_fire import SCHEDULE_DOOR
+
+    assert SCHEDULE_DOOR.model_dump(mode="json") == {
+        "name": "schedule",
+        "identity": "record",
+        "thread": "one-shot",
+        "may_start": ["tool-run", "model-call"],
+        "studio_page": "scheduling",
+        "owner": "tai42_kit.backend.schedule_fire",
+    }
 
 
 async def test_backend_fire_forwarded_subject_drives_the_door(app: _FakeApp) -> None:
@@ -248,6 +280,7 @@ async def test_prepare_backend_kwargs_forwards_ambient_subject_and_identity(app:
     ctx = StateContext(
         door="schedule",
         candidates=SubjectCandidates(target_kind="tool", target_name="assistant", by_kind={"person": "p-1"}),
+        thread=None,
         actor=None,
     )
     with state_context(ctx):

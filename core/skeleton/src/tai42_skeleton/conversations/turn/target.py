@@ -12,6 +12,7 @@ from tai42_contract.conversations import (
     ConversationRoute,
     ConversationTurnRef,
     Person,
+    door_channel,
     reset_conversation_turn,
     set_conversation_turn,
 )
@@ -85,13 +86,13 @@ async def _target_outcome(
     manual-mode thread show no indicator.
     """
     turn_token = set_conversation_turn(
-        ConversationTurnRef(thread_id=intake.thread_id, message_id=batch.lead.message_id, route_name=route.route_name)
+        ConversationTurnRef(message_id=batch.lead.message_id, route_name=route.route_name)
     )
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
             return await _manual_target_outcome(route, intake, text)
         try:
-            window = await read_turn_reply_window(intake.channel, intake.our_identity, intake.client_address)
+            window = await read_turn_reply_window(door_channel(intake.door), intake.our_identity, intake.client_address)
         except Exception as exc:
             # No turn runs with a guessed window: a failed read is the recorded client-safe error
             # outcome, its detail value-free (the exception class only) and the fault logged whole.
@@ -193,7 +194,6 @@ async def _resolve_event_person(
     return await cache.get_conversations_manager().persons.get_person(
         multichannel.target,
         door=multichannel.door,
-        channel=multichannel.channel,
         our_identity=multichannel.our_identity,
         address=multichannel.address,
     )

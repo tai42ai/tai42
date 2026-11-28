@@ -13,13 +13,27 @@ operation logic lives in ``tai42_skeleton.operations.channels``.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.channels import list_channels as _list_channels_op
 
+#: The channels family's door.
+API_CHANNELS_DOOR = DoorDeclaration(
+    name="api:channels",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_CHANNELS_DOOR)
+
 list_channels = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_channels_op),
+    door=API_CHANNELS_DOOR.name,
     path="/api/channels",
     method="GET",
     action="read",

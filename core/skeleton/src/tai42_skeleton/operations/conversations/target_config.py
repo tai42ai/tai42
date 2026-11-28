@@ -13,7 +13,7 @@ from tai42_contract.states.binding import StateBinding
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
-from tai42_skeleton.operations.reference_check import RegistryReference, assert_references_resolve
+from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import (
     ConversationConfigDeleteResult,
     ConversationConfigListEnvelope,
@@ -21,6 +21,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 )
 
 from .backend import _require_backend
+from .target_reference import conversation_target_reference
 
 _TARGET_KINDS = get_args(ConversationTargetKind)
 
@@ -93,7 +94,8 @@ async def set_conversation_config(
     This is the create path AND the edit path for a config of that key.
 
     The target must merely EXIST — the agent (``target_kind=agent``) or tool
-    (``target_kind=tool``) — exactly as the route create checks it. ``greeting_template``
+    (``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none —
+    exactly as the route create checks it. ``greeting_template``
     may reference at most the ``{pairing_code}`` placeholder and a blank template is refused
     (``null`` = no greeting), both enforced by the model. No key is bound and no authority
     delegated: this is inert operator config. Returns
@@ -113,7 +115,7 @@ async def set_conversation_config(
         raise BadRequestError(f"invalid conversation config: {exc}") from exc
     manager = _require_backend()
     await assert_references_resolve(
-        [RegistryReference(f"conversation config target {config.target_kind}", config.target_name, config.target_kind)]
+        [conversation_target_reference("conversation config target", config.target_kind, config.target_name)]
     )
     from tai42_skeleton.conversations.target_config import write_target_config
 

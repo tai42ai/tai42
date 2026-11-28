@@ -115,11 +115,10 @@ class _FakeDeliveryApp:
 def _route(execution_key: str) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name=_AGENT,
         execution_key=execution_key,
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint=f"fp-{execution_key}",
     )

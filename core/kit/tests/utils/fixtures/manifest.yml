@@ -30,7 +30,7 @@ lifecycle_modules:          # modules with on_startup / on_reload handlers
   # - tai42_skeleton.webhooks.builtin.shared_secret
 routers_modules: []         # modules adding HTTP routers
   # The interactions HTTP surface (SSE stream + human answer door + the public
-  # callback doors that external-format ask questions wake through) ships as
+  # callback routes that external-format ask questions wake through) ships as
   # a router module; opt it in when you use ask, and required for `external`.
   # - tai42_skeleton.routers.interactions
   # The agents HTTP surface (list registered agents + run one over an SSE stream
@@ -57,10 +57,10 @@ routers_modules: []         # modules adding HTTP routers
   # when an accounts provider is installed.
   # - tai42_skeleton.routers.login
 middlewares_modules: []     # modules adding your own middlewares
-  # The app-level rate limiter is registered automatically — always on, so an open
-  # door never ships without flood control. Its coverage is DERIVED from the route
+  # The app-level rate limiter is registered automatically — always on, so a public
+  # route never ships without flood control. Its coverage is DERIVED from the route
   # registry: every route registered `authed=False` is throttled, a plugin's new
-  # public door included, with no list to keep in step. Tune or turn off a door
+  # public route included, with no list to keep in step. Tune or turn off a route
   # family's budget via TAI_RATE_LIMIT_* env (every family enabled by default).
 extensions_modules: []      # modules registering tool extensions
   # The skeleton ships built-in tool extensions; opt one in by naming its module

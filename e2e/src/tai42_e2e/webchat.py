@@ -1,7 +1,7 @@
-"""Client for the web channel plugin's public chat doors (``/api/channels/web``).
+"""Client for the web channel plugin's public chat routes (``/api/channels/web``).
 
 The web channel has no vendor, so there is no recording stub to point it at: its own
-public doors ARE the medium. A visitor holds exactly ONE credential — the secret token
+public routes ARE the medium. A visitor holds exactly ONE credential — the secret token
 the chat page mints into the ``tai_web_session`` cookie — and the durable conversation
 ADDRESS behind it (the ``visitor_id``) is never sent to the client: the page registers
 the pair server-side and every door resolves the cookie through that registration.

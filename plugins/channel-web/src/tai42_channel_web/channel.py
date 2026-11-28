@@ -3,7 +3,7 @@
 Both post into a visitor's chat transcript.
 
 Both ends of a web conversation are the SAME anonymous visitor: they send inbound
-messages through the public message door and receive agent output on their own SSE
+messages through the public message route and receive agent output on their own SSE
 stream. The transcript is keyed by ``(identity, address)`` — the web route identity
 and that visitor's id.
 

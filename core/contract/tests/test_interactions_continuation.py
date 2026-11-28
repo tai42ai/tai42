@@ -55,25 +55,25 @@ def test_reset_restores_previous_value():
 
 def test_completion_default_names_no_delivery():
     # No completion delivery bound: a resumed run's driver fires nothing.
-    assert get_park_completion() == DeliveryAddress(tool=None, context=None, thread_id=None)
+    assert get_park_completion() == DeliveryAddress(tool=None, context=None)
 
 
 def test_completion_set_get_reset_round_trip():
     token = set_park_completion("conversation_deliver")
-    # A bare bind carries no context and no thread; the tool name alone is bound.
-    assert get_park_completion() == DeliveryAddress(tool="conversation_deliver", context=None, thread_id=None)
+    # A bare bind carries no context; the tool name alone is bound.
+    assert get_park_completion() == DeliveryAddress(tool="conversation_deliver", context=None)
     reset_park_completion(token)
     assert get_park_completion().tool is None
 
 
-def test_completion_carries_the_opaque_context_and_the_thread():
+def test_completion_carries_the_opaque_context():
     context = {"route_name": "chat", "message_id": "m-1"}
-    token = set_park_completion("deliver_tool_completion", context, thread_id="thread-1")
+    token = set_park_completion("deliver_tool_completion", context)
     try:
         address = get_park_completion()
     finally:
         reset_park_completion(token)
-    assert address == DeliveryAddress(tool="deliver_tool_completion", context=context, thread_id="thread-1")
+    assert address == DeliveryAddress(tool="deliver_tool_completion", context=context)
     # The bound context is a copy: a later mutation of the caller's mapping never reaches it.
     context["route_name"] = "other"
     assert address.context == {"route_name": "chat", "message_id": "m-1"}
@@ -89,22 +89,22 @@ def test_a_delivery_address_may_not_carry_the_reply_key():
     # ``reply`` is the fire's own key on a failed fire that carries a target reply; a bound
     # context carrying it would pass itself off as the target's participant-facing text.
     with pytest.raises(ValidationError, match="fire payload's own key\\(s\\) \\['reply'\\]"):
-        DeliveryAddress(tool="deliver_tool_completion", context={"reply": "x"}, thread_id="thread-1")
+        DeliveryAddress(tool="deliver_tool_completion", context={"reply": "x"})
 
 
 def test_a_delivery_address_round_trips_its_json():
-    address = DeliveryAddress(tool="deliver_tool_completion", context={"route_name": "chat"}, thread_id="thread-1")
+    address = DeliveryAddress(tool="deliver_tool_completion", context={"route_name": "chat"})
     assert DeliveryAddress.model_validate_json(address.model_dump_json()) == address
 
 
 @pytest.mark.parametrize(
     "stored",
     [
-        {"tool": "deliver_tool_completion", "context": {"route_name": "chat"}},
+        {"tool": "deliver_tool_completion"},
         ["deliver_tool_completion", {"route_name": "chat"}],
-        {"tool": "deliver_tool_completion", "context": None, "thread_id": None, "extra": 1},
+        {"tool": "deliver_tool_completion", "context": None, "extra": 1},
     ],
-    ids=["no-thread", "pair", "unknown-field"],
+    ids=["no-context", "pair", "unknown-field"],
 )
 def test_a_delivery_address_of_any_other_shape_is_refused(stored: object):
     with pytest.raises(ValidationError):

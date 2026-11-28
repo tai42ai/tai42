@@ -44,17 +44,15 @@ def _person() -> Person:
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat-a"],
-                channel="twilio",
                 our_identity="+1",
                 address="+1000",
                 linked_at=datetime.now(UTC),
             ),
             PersonAddress(
-                door="channel",
+                door="channel:whatsapp",
                 routes=["chat-b"],
-                channel="whatsapp",
                 our_identity="+2",
                 address="+2000",
                 linked_at=datetime.now(UTC),
@@ -122,10 +120,9 @@ async def _seed_record(route_name: str, message_id: str) -> None:
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address="+1000",
-            channel="twilio",
             our_identity="+1000",
             origin="client",
             inbound_text="ask",
@@ -145,10 +142,9 @@ async def _seed_accepted(route_name: str, message_id: str) -> None:
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address="+1000",
-            channel="twilio",
             our_identity="+1000",
             origin="client",
             inbound_text="ask",

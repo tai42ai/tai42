@@ -60,7 +60,9 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     ever re-drive this resume. The driver that parked owns the routing its run captured (a chained
     caller, a parent run waiting on it), so the platform first asks the registered give-up handlers
     (:func:`tai42_kit.interactions.park_giveup.fire_park_giveup`) to end the park with the abandoned
-    outcome, in the SAME frame a receiver-less drive of this park runs in: the run's stored delivery
+    outcome, in the SAME frame a receiver-less drive of this park runs in — the park's continuation frame
+    (:func:`~tai42_skeleton.interactions.continuation._continuation_scope`), entered once around the
+    handler's fire, the abandoned delivery and the terminal stages and delivery: the run's stored delivery
     and deferred binding, and the park's continuation identity (``fingerprint`` is the key
     fingerprint the park captured), origin, chain lineage, state context, caller-ask landing and
     captured preset output stages (a handler settling a chained terminal applies the chained stages).
@@ -78,7 +80,9 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     from tai42_skeleton.tools.state_binding import deferred_binding_scope
 
     candidates = (
-        request.continuation_state_context.candidates if request.continuation_state_context is not None else None
+        request.continuation_state_context.addressed_subjects()
+        if request.continuation_state_context is not None
+        else None
     )
     if request.continuation_identity is None:
         raise RuntimeError(f"async interaction {request.interaction_id!r} carries no continuation identity")
@@ -90,45 +94,45 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     delivery_ctx = run_delivery(
         RunDelivery(request.run_delivery_id, request.delivery) if request.run_delivery_id is not None else None
     )
-    try:
-        with delivery_ctx, deferred_ctx, drive_output_stages(request.deferred_output_stages):
-            async with _continuation_scope(
-                request.continuation_identity,
-                fingerprint,
-                request.interaction_id,
-                request.continuation_state_context,
-                request.caller_ask_landing,
-                request.chain_keys,
-                mark_detached=True,
-            ):
+    async with _continuation_scope(
+        request.continuation_identity,
+        fingerprint,
+        request.interaction_id,
+        request.continuation_state_context,
+        request.caller_ask_landing,
+        request.chain_keys,
+        mark_detached=True,
+    ):
+        try:
+            with delivery_ctx, deferred_ctx, drive_output_stages(request.deferred_output_stages):
                 handled = await fire_park_giveup(request.interaction_id, _abandoned_failure(request.interaction_id))
-    except Exception:
-        logger.error(
-            "park give-up for interaction %s failed in its driver's give-up handler; delivering FAILED to the "
-            "run's address",
-            request.interaction_id,
-            exc_info=True,
+        except Exception:
+            logger.error(
+                "park give-up for interaction %s failed in its driver's give-up handler; delivering FAILED to the "
+                "run's address",
+                request.interaction_id,
+                exc_info=True,
+            )
+            await _deliver_abandoned(store, request, candidates)
+            raise
+        if handled is None:
+            await _deliver_abandoned(store, request, candidates)
+            return
+        try:
+            result = await apply_terminal_stages(request.deferred_output_stages, handled.result)
+        except RunTerminalFailed as exc:
+            result = RunFailed(outcome=exc.outcome, reply=exc.reply)
+        await _deliver_run_outcome(
+            store,
+            interaction_id=request.interaction_id,
+            result=result,
+            delivery=request.delivery,
+            run_delivery_id=request.run_delivery_id,
+            candidates=candidates,
+            deferred_binding=request.deferred_binding,
+            run_input=request.run_input,
+            door_id=request.door_id,
         )
-        await _deliver_abandoned(store, request, candidates)
-        raise
-    if handled is None:
-        await _deliver_abandoned(store, request, candidates)
-        return
-    try:
-        result = await apply_terminal_stages(request.deferred_output_stages, handled.result)
-    except RunTerminalFailed as exc:
-        result = RunFailed(outcome=exc.outcome, reply=exc.reply)
-    await _deliver_run_outcome(
-        store,
-        interaction_id=request.interaction_id,
-        result=result,
-        delivery=request.delivery,
-        run_delivery_id=request.run_delivery_id,
-        candidates=candidates,
-        deferred_binding=request.deferred_binding,
-        run_input=request.run_input,
-        door_id=request.door_id,
-    )
 
 
 async def _deliver_abandoned(

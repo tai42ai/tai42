@@ -9,11 +9,14 @@ from fastapi import Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse, Response
 from tai42_contract.conversations import (
+    API_CONVERSATIONS_MESSAGES_DOOR_NAME,
     ConversationAnswer,
     ConversationEventSubmission,
     ConversationMessage,
     ThreadQueueOverflowError,
 )
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -28,6 +31,17 @@ from tai42_skeleton.conversations.turn import (
 )
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
 from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
+
+#: The conversations-messages family's door.
+API_CONVERSATIONS_MESSAGES_DOOR = DoorDeclaration(
+    name=API_CONVERSATIONS_MESSAGES_DOOR_NAME,
+    identity="record",
+    thread="session",
+    may_start=("tool-run", "model-call"),
+    studio_page="conversations",
+    owner=__name__,
+)
+register_door(API_CONVERSATIONS_MESSAGES_DOOR)
 
 # This submodule's OWN package object (the one it was imported as part of), captured at
 # import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import conversations``,
@@ -133,6 +147,7 @@ class ConversationTurnAck(BaseModel):
 
 @http_surface().custom_route(
     "/api/conversations/{route_name}/messages",
+    door=API_CONVERSATIONS_MESSAGES_DOOR.name,
     methods=["POST"],
     summary="Send a message to a conversation route",
     tags=["conversations"],
@@ -202,6 +217,7 @@ async def send_conversation_message(request: Request) -> Response:
 
 @http_surface().custom_route(
     "/api/conversations/{route_name}/events",
+    door=API_CONVERSATIONS_MESSAGES_DOOR.name,
     methods=["POST"],
     summary="Deliver a structured event to a conversation thread as a turn",
     tags=["conversations"],

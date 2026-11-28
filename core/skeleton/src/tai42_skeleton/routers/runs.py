@@ -17,11 +17,24 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
 from tai42_skeleton.operations.runs import prune_runs as _prune_runs_op
 from tai42_skeleton.runs.models import RUN_OUTCOMES
+
+#: The runs family's door.
+API_RUNS_DOOR = DoorDeclaration(
+    name="api:runs",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_RUNS_DOOR)
 
 
 def _int(request: Request, key: str, default: int) -> int:
@@ -85,6 +98,7 @@ async def _extract_runs_query(request: Request) -> dict[str, Any]:
 list_runs = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_runs_op),
+    door=API_RUNS_DOOR.name,
     path="/api/runs",
     method="GET",
     context_extractor=_extract_runs_query,
@@ -94,6 +108,7 @@ list_runs = register_operation_route(
 prune_runs = register_operation_route(
     tai42_app,
     operation_metadata_of(_prune_runs_op),
+    door=API_RUNS_DOOR.name,
     path="/api/runs/prune",
     method="POST",
     action="fenced",

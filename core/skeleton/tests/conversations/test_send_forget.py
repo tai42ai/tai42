@@ -71,10 +71,9 @@ def _record(message_id: str, *, thread: str = _THREAD, route: str = "line", **up
     fields = {
         "message_id": message_id,
         "route_name": route,
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread,
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"ask {message_id}",

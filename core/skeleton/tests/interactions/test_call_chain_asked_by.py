@@ -135,17 +135,9 @@ async def test_run_continuation_passes_the_chain_as_continues_chain(monkeypatch)
     # The detached resume re-enters through ``run_tool`` with the parked run's chain as
     # ``continues_chain`` — so the resumed run restores that chain and the continuation
     # tool's own name is not pushed.
-    from contextlib import asynccontextmanager
-
     from tai42_contract.app import tai42_app
 
     seen: dict[str, object] = {}
-
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
 
     class _Tools:
         async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
@@ -156,12 +148,9 @@ async def test_run_continuation_passes_the_chain_as_continues_chain(monkeypatch)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
     await continuation_module._run_continuation(
-        "id-1",
-        None,
         "resume_tool",
         "iid-1",
         {"a": 1},
-        None,
         ("main", "sub"),
         reply_to_medium_message_id=None,
         params=None,

@@ -1,7 +1,7 @@
 """The delivery executor — sends a produced answer back and drives its record terminal, exactly once.
 
-``door=channel`` chunks the answer through the channel's ``notify`` (:mod:`.delivery_channel`),
-``door=api`` POSTs it under an HMAC signature or serves a poll-only row (:mod:`.delivery_api`).
+A channel door chunks the answer through the channel's ``notify`` (:mod:`.delivery_channel`);
+the api door POSTs it under an HMAC signature or serves a poll-only row (:mod:`.delivery_api`).
 Every send is guarded by an atomic per-record leased claim. This module owns the per-record
 entrypoint (:func:`deliver`), the out-of-band receipt sink, task spawning, and the two
 boot/recovery operations (:func:`redrive_pending`, :func:`sweep_stalled_deliveries`) that
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import DeliveryReceipt
+from tai42_contract.conversations import DeliveryReceipt, conversation_door_kind, door_channel
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.channels.send_receipts import record_send_receipt
@@ -143,7 +143,7 @@ async def deliver(message_id: str) -> None:
             outcome,
         )
         return
-    if record.door == "channel":
+    if conversation_door_kind(record.door) == "channel":
         await _deliver_channel(store, record, token)
     else:
         await _deliver_api(store, record, token)
@@ -155,7 +155,7 @@ async def _ledgered_sends(message_id: str, door: str) -> list[SentMessage]:
     A ledger that cannot describe its chunks is logged at ERROR and keeps no part: the record is
     being failed either way.
     """
-    if door != "channel":
+    if conversation_door_kind(door) != "channel":
         return []
     try:
         return _sent_messages(await get_conversations_manager().send_ledger.sent_chunks(message_id))
@@ -324,7 +324,7 @@ async def _settle_stranded_sends(store: ConversationRecordStore) -> None:
             "conversations: send record %s on %s to %s was sent, outcome unknown: the process stopped before the "
             "medium answered; not re-sent",
             record.message_id,
-            record.channel,
+            door_channel(record.door),
             record.client_address,
         )
         if warning is not None:

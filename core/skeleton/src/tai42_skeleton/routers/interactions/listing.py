@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -12,6 +13,9 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations.interactions import list_interactions as _list_interactions_op
 from tai42_skeleton.operations.interactions import list_pending_interactions as _list_pending_interactions_op
+from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
+
+register_door(API_INTERACTIONS_DOOR)
 
 
 async def _extract_page_window(request: Request) -> dict:
@@ -31,6 +35,7 @@ async def _extract_page_window(request: Request) -> dict:
 list_interactions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_interactions_op),
+    door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions",
     method="GET",
     context_extractor=_extract_page_window,
@@ -56,6 +61,7 @@ async def _extract_pending_limit(request: Request) -> dict:
 list_pending_interactions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_pending_interactions_op),
+    door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions/pending",
     method="GET",
     context_extractor=_extract_pending_limit,

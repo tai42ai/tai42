@@ -132,7 +132,7 @@ async def test_delete_declaration_cascades_and_reports(pg: FakeStatesPg, store: 
             "subject_key": "t1",
             "seq": 1.0,
             "at": pg.tick(),
-            "door": "api",
+            "door": "api:states",
             "actor": None,
             "consumer": "c",
             "meta": None,

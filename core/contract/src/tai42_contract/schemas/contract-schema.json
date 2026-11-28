@@ -64,13 +64,8 @@
             ]
           }
         },
-        "channel": {
-          "default": null,
-          "title": "Channel",
-          "type": "null"
-        },
         "door": {
-          "const": "api",
+          "const": "api:conversations-messages",
           "title": "Door",
           "type": "string"
         },
@@ -300,11 +295,11 @@
                 "name": "sender"
               },
               {
-                "gloss": "door=channel: the medium address we are texted at",
+                "gloss": "a channel door: the medium address we are texted at",
                 "name": "our_identity"
               },
               {
-                "gloss": "door=channel: the registry channel name",
+                "gloss": "a channel door: the channel name the door carries",
                 "name": "channel"
               },
               {
@@ -391,7 +386,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -478,13 +474,8 @@
             ]
           }
         },
-        "channel": {
-          "default": null,
-          "title": "Channel",
-          "type": "null"
-        },
         "door": {
-          "const": "api",
+          "const": "api:conversations-messages",
           "title": "Door",
           "type": "string"
         },
@@ -708,11 +699,11 @@
                 "name": "sender"
               },
               {
-                "gloss": "door=channel: the medium address we are texted at",
+                "gloss": "a channel door: the medium address we are texted at",
                 "name": "our_identity"
               },
               {
-                "gloss": "door=channel: the registry channel name",
+                "gloss": "a channel door: the channel name the door carries",
                 "name": "channel"
               },
               {
@@ -799,7 +790,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -882,13 +874,8 @@
             ]
           }
         },
-        "channel": {
-          "pattern": "^[^:]*[^:\\s][^:]*$",
-          "title": "Channel",
-          "type": "string"
-        },
         "door": {
-          "const": "channel",
+          "pattern": "^channel:[^:]*[^:\\s][^:]*$",
           "title": "Door",
           "type": "string"
         },
@@ -1118,11 +1105,11 @@
                 "name": "sender"
               },
               {
-                "gloss": "door=channel: the medium address we are texted at",
+                "gloss": "a channel door: the medium address we are texted at",
                 "name": "our_identity"
               },
               {
-                "gloss": "door=channel: the registry channel name",
+                "gloss": "a channel door: the channel name the door carries",
                 "name": "channel"
               },
               {
@@ -1209,7 +1196,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -1239,7 +1227,6 @@
         "target_name",
         "execution_key",
         "door",
-        "channel",
         "our_identity",
         "execution_key_fingerprint"
       ],
@@ -1247,7 +1234,7 @@
       "type": "object"
     },
     "ChannelConversationRouteCreate": {
-      "description": "A ``channel`` route: answers through the registry ``channel`` at the ``our_identity`` address.",
+      "description": "A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address.",
       "properties": {
         "callback_url": {
           "default": null,
@@ -1290,13 +1277,8 @@
             ]
           }
         },
-        "channel": {
-          "pattern": "^[^:]*[^:\\s][^:]*$",
-          "title": "Channel",
-          "type": "string"
-        },
         "door": {
-          "const": "channel",
+          "pattern": "^channel:[^:]*[^:\\s][^:]*$",
           "title": "Door",
           "type": "string"
         },
@@ -1520,11 +1502,11 @@
                 "name": "sender"
               },
               {
-                "gloss": "door=channel: the medium address we are texted at",
+                "gloss": "a channel door: the medium address we are texted at",
                 "name": "our_identity"
               },
               {
-                "gloss": "door=channel: the registry channel name",
+                "gloss": "a channel door: the channel name the door carries",
                 "name": "channel"
               },
               {
@@ -1611,7 +1593,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -1641,7 +1624,6 @@
         "target_name",
         "execution_key",
         "door",
-        "channel",
         "our_identity"
       ],
       "title": "ChannelConversationRouteCreate",
@@ -1731,7 +1713,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -2314,7 +2297,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -2784,7 +2768,8 @@
   "constants": {
     "MEDIA_ID_PATTERN": "[A-Za-z0-9_-]{43}",
     "MEDIA_ROUTE_PREFIX": "/api/interactions/media/",
-    "PERSON_KIND": "person"
+    "PERSON_KIND": "person",
+    "THREAD_KIND": "thread"
   },
   "contract_version": "31.3.0",
   "documents": {
@@ -2947,13 +2932,6 @@
     },
     "ConversationRoute": {
       "description": "The validating form of a stored route row: ``.root`` is the door's variant.",
-      "discriminator": {
-        "mapping": {
-          "api": "#/$defs/ApiConversationRoute",
-          "channel": "#/$defs/ChannelConversationRoute"
-        },
-        "propertyName": "door"
-      },
       "oneOf": [
         {
           "$ref": "#/$defs/ApiConversationRoute"
@@ -2966,13 +2944,6 @@
     },
     "ConversationRouteCreate": {
       "description": "The published, validating form of a route create: ``.root`` is the door's variant.",
-      "discriminator": {
-        "mapping": {
-          "api": "#/$defs/ApiConversationRouteCreate",
-          "channel": "#/$defs/ChannelConversationRouteCreate"
-        },
-        "propertyName": "door"
-      },
       "oneOf": [
         {
           "$ref": "#/$defs/ApiConversationRouteCreate"
@@ -3480,7 +3451,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"
@@ -4785,7 +4757,8 @@
         "target_kind": {
           "enum": [
             "agent",
-            "tool"
+            "tool",
+            "session"
           ],
           "title": "Target Kind",
           "type": "string"

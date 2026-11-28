@@ -5,10 +5,20 @@ from __future__ import annotations
 import re
 import string
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, cast
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    RootModel,
+    Tag,
+    field_validator,
+    model_validator,
+)
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations.overlap import OverlapPolicy
@@ -20,9 +30,63 @@ from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, ex
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody
 
-#: Which door a route is reached through: ``api`` delivers by signed callback,
-#: ``channel`` delivers back through the medium adapter's ``notify``.
-ConversationDoor = Literal["api", "channel"]
+#: The registry name of the door a message posted to an ``api`` route enters through.
+API_CONVERSATIONS_MESSAGES_DOOR_NAME: Final = "api:conversations-messages"
+
+#: The prefix of a channel's door name, ``channel:<name>``; ``<name>`` is the name the
+#: channel registers under.
+CHANNEL_DOOR_PREFIX: Final = "channel:"
+
+#: A route's door kind: ``api`` delivers by signed callback, ``channel`` delivers back
+#: through the medium adapter's ``notify``.
+ConversationDoorKind = Literal["api", "channel"]
+
+#: A channel name: non-blank and ``:``-free. It prefixes the inbound-dedupe and outbound-index
+#: keys, so a ``:`` in it would shift the separator and let one channel read another's entry.
+CHANNEL_NAME_PATTERN: Final = r"^[^:]*[^:\s][^:]*$"
+
+#: A channel door name: the prefix and a channel name.
+CHANNEL_DOOR_PATTERN: Final = f"^{CHANNEL_DOOR_PREFIX}{CHANNEL_NAME_PATTERN.removeprefix('^')}"
+
+_CHANNEL_DOOR_RE: Final = re.compile(CHANNEL_DOOR_PATTERN)
+
+
+def channel_door(channel: str) -> str:
+    """The door name of the channel registered as ``channel``."""
+    return f"{CHANNEL_DOOR_PREFIX}{channel}"
+
+
+def conversation_door_kind(door: str) -> ConversationDoorKind | None:
+    """The door kind of a route's door name, or ``None`` for a door no route is reached through."""
+    if door == API_CONVERSATIONS_MESSAGES_DOOR_NAME:
+        return "api"
+    if _CHANNEL_DOOR_RE.fullmatch(door):
+        return "channel"
+    return None
+
+
+def door_channel(door: str) -> str | None:
+    """The channel name a ``channel:<name>`` door carries, or ``None`` for any other door."""
+    if conversation_door_kind(door) != "channel":
+        return None
+    return door.removeprefix(CHANNEL_DOOR_PREFIX)
+
+
+#: The rule a route's door breaks when it is of neither kind; a channel name is non-blank and ``:``-free.
+CONVERSATION_DOOR_RULE: Final = (
+    f"door is neither {API_CONVERSATIONS_MESSAGES_DOOR_NAME!r} nor a {CHANNEL_DOOR_PREFIX}<name> door "
+    "with a non-blank, ':'-free channel name"
+)
+
+
+def _require_conversation_door(door: str) -> str:
+    if conversation_door_kind(door) is None:
+        raise ValueError(f"{CONVERSATION_DOOR_RULE}: {door!r}")
+    return door
+
+
+#: A route's door: a registry name of either kind, ``api:conversations-messages`` or ``channel:<name>``.
+ConversationDoor = Annotated[str, AfterValidator(_require_conversation_door)]
 
 #: A bind validator a plugin registers for the one tool or agent it OWNS, consulted when a
 #: conversation route's target RESOLVES to that owner (an agent is its own name; a tool walks
@@ -57,10 +121,6 @@ ROUTE_NAME_RE = re.compile(r"^[a-z0-9-]+$")
 #: authority for what the pattern cannot express (an empty hostname, a malformed bracket host, a
 #: whitespace or control character anywhere).
 HTTPS_CALLBACK_PATTERN: Final = r"^[hH][tT][tT][pP][sS]://[^/?#@]+(?:[/?#]|$)"
-
-#: A channel name: non-blank and ``:``-free. It prefixes the inbound-dedupe and outbound-index
-#: keys, so a ``:`` in it would shift the separator and let one channel read another's entry.
-CHANNEL_NAME_PATTERN: Final = r"^[^:]*[^:\s][^:]*$"
 
 
 def _require_https_url(value: str) -> str:
@@ -169,8 +229,8 @@ RouteStartExpr = Annotated[
                 keys=[
                     ("message", "the inbound message text"),
                     ("sender", "the sending address"),
-                    ("our_identity", "door=channel: the medium address we are texted at"),
-                    ("channel", "door=channel: the registry channel name"),
+                    ("our_identity", "a channel door: the medium address we are texted at"),
+                    ("channel", "a channel door: the channel name the door carries"),
                     ("route", "the name of the conversation route the turn entered through"),
                     ("thread_id", "the turn's canonical thread id (the thread doors' id)"),
                     ("person_id", "multichannel only: the linked person's id"),
@@ -288,7 +348,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     ``reply_expr`` maps the terminal to the participant reply. The door variants refine the
     door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
     (the answer sink; when absent the caller reads its answer back from the poll door);
-    :class:`ChannelConversationRouteCreate` carries the registry ``channel`` plus the
+    :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
     ``our_identity`` the medium is texted at (N rows may share a channel, each its own identity).
     Each variant keeps every field, a field exclusive to the other door typed ``None``. The
     server-derived ``callback_secret`` and ``execution_key_fingerprint`` are deliberately absent;
@@ -346,8 +406,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
 class ApiConversationRouteCreate(_ConversationRouteFields):
     """An ``api`` route: answers by signed callback to ``callback_url`` when set, else by the poll door."""
 
-    door: Literal["api"]
-    channel: None = None
+    door: Literal["api:conversations-messages"]
     our_identity: None = None
     callback_url: Annotated[str, Field(pattern=HTTPS_CALLBACK_PATTERN), AfterValidator(_require_https_url)] | None = (
         None
@@ -355,18 +414,24 @@ class ApiConversationRouteCreate(_ConversationRouteFields):
 
 
 class ChannelConversationRouteCreate(_ConversationRouteFields):
-    """A ``channel`` route: answers through the registry ``channel`` at the ``our_identity`` address."""
+    """A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address."""
 
-    door: Literal["channel"]
-    # The registry channel name, and the medium address we are texted at.
-    channel: Annotated[str, Field(pattern=CHANNEL_NAME_PATTERN)]
+    # The channel's door name, and the medium address we are texted at.
+    door: Annotated[str, Field(pattern=CHANNEL_DOOR_PATTERN)]
     our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]
     callback_url: None = None
 
 
-#: The create/edit body of a conversation route, discriminated on ``door``.
+def route_door_tag(value: object) -> ConversationDoorKind | None:
+    """The discriminator tag of a route body or row: its door's kind (a dict's ``door`` key or a model's field)."""
+    door = cast("dict[str, object]", value).get("door") if isinstance(value, dict) else getattr(value, "door", None)
+    return conversation_door_kind(door) if isinstance(door, str) else None
+
+
+#: The create/edit body of a conversation route, discriminated on its door's kind.
 ConversationRouteCreate = Annotated[
-    ApiConversationRouteCreate | ChannelConversationRouteCreate, Field(discriminator="door")
+    Annotated[ApiConversationRouteCreate, Tag("api")] | Annotated[ChannelConversationRouteCreate, Tag("channel")],
+    Discriminator(route_door_tag, custom_error_type="conversation_door", custom_error_message=CONVERSATION_DOOR_RULE),
 ]
 
 
@@ -407,8 +472,11 @@ class ChannelConversationRoute(ChannelConversationRouteCreate):
     )
 
 
-#: The stored routing row the manager persists and backup restore validates, discriminated on ``door``.
-ConversationRoute = Annotated[ApiConversationRoute | ChannelConversationRoute, Field(discriminator="door")]
+#: The stored routing row the manager persists and backup restore validates, discriminated on its door's kind.
+ConversationRoute = Annotated[
+    Annotated[ApiConversationRoute, Tag("api")] | Annotated[ChannelConversationRoute, Tag("channel")],
+    Discriminator(route_door_tag, custom_error_type="conversation_door", custom_error_message=CONVERSATION_DOOR_RULE),
+]
 
 
 class ConversationRouteBody(RootModel[ConversationRoute]):

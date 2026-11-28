@@ -63,7 +63,7 @@ async def _mint_key(api: ApiClient, user_id: str) -> None:
 
 async def _create_tool_api_route(api: ApiClient, *, route_name: str, tool: str, execution_key: str, **jqs: Any) -> None:
     body: dict[str, Any] = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": tool,
         "execution_key": execution_key,

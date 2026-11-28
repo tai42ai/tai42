@@ -138,13 +138,12 @@ class _FakeChannels:
 def _channel_route(initial_mode: str = "agent", *, target_kind: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind=target_kind,  # pyright: ignore[reportArgumentType]
         target_name="echo",
         start_expr=None,
         reply_expr=None,
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
         execution_key_fingerprint="fp-1",
@@ -154,7 +153,7 @@ def _channel_route(initial_mode: str = "agent", *, target_kind: str = "agent") -
 def _api_route(initial_mode: str = "manual") -> ConversationRoute:
     return ApiConversationRoute(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -319,17 +318,15 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["line"],
-                channel="twilio",
                 our_identity="+15550001111",
                 address="+1000",
                 linked_at=datetime.now(UTC),
             ),
             PersonAddress(
-                door="channel",
+                door="channel:whatsapp",
                 routes=["line-b"],
-                channel="whatsapp",
                 our_identity="+15550003333",
                 address="+2000",
                 linked_at=datetime.now(UTC),
@@ -341,11 +338,10 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
 
     line_b = ChannelConversationRoute(
         route_name="line-b",
-        door="channel",
+        door="channel:whatsapp",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="whatsapp",
         our_identity="+15550003333",
         initial_mode="manual",
         execution_key_fingerprint="fp-1",

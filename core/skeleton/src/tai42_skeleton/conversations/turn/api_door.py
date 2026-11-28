@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, conversation_door_kind
 from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_contract.locale import normalize_optional_locale
 
@@ -108,9 +108,7 @@ async def submit_api_message(
     address = canonical_address(external_user_id)
     route = await _get_api_route(route_name)
     client_address = _api_client_address(caller_principal, address)
-    multichannel = await _multichannel_context(
-        route, door="api", channel=None, our_identity=None, address=client_address, accountable=caller_principal
-    )
+    multichannel = await _multichannel_context(route, address=client_address, accountable=caller_principal)
     thread_id = await _resolve_thread_id(route, multichannel, client_address)
     store = cache.get_conversations_manager().records
     inbound_reply_to = (
@@ -176,6 +174,6 @@ async def submit_api_message(
 
 async def _get_api_route(route_name: str) -> ConversationRoute:
     route = await cache.get_conversations_manager().get_route(route_name)
-    if route is None or route.door != "api":
+    if route is None or conversation_door_kind(route.door) != "api":
         raise ConversationRouteResolutionError(f"no api conversation route named {route_name!r}")
     return route

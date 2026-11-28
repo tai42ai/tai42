@@ -22,7 +22,7 @@ from tai42_skeleton.states.outbox.keys import subject_key
 
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:
@@ -31,7 +31,9 @@ def _set(field: str, value: Any) -> dict[str, Any]:
 
 def _ctx(key: str) -> StateContext:
     return StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key}),
+        thread=None,
     )
 
 
@@ -143,14 +145,16 @@ async def test_a_child_of_a_deferred_call_skips_a_save_whose_chain_ends_at_it(
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     saving = await _running_save(bed, "A")
     multi = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "A", "x": "D"}),
+        thread=None,
     )
     with state_context(multi):
         await bed.enqueue(calls=(("echo", {}),))  # Q on A and D: waits on ``saving`` directly
     chain = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "C", "x": "D"}),
+        thread=None,
     )
     with state_context(chain):
         r = await bed.enqueue(calls=(("echo", {}),))  # R on C and D: its blocker Q waits on ``saving``

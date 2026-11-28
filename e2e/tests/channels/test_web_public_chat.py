@@ -1,8 +1,8 @@
-"""The web channel's ask/answer half, driven through the plugin's own PUBLIC doors.
+"""The web channel's ask/answer half, driven through the plugin's own PUBLIC routes.
 
 ``ask(channel="web", recipient="<identity>:<visitor id>")`` blocks a tool call on
 replica A; the web channel appends the question to that pair's transcript; the visitor's
-SSE door on replica B replays it; the visitor POSTs the answer to the public answer door on
+SSE door on replica B replays it; the visitor POSTs the answer to the public answer route on
 B, which forwards it to the interactions callback (also B-served); the blocked run resumes
 on A. No vendor and no stub sit in the middle — the doors under test ARE the medium, and
 the visitor's ``tai_web_session`` cookie is their whole credential.

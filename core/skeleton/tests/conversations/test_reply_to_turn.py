@@ -162,12 +162,11 @@ async def test_shed_records_carry_the_quote(env, monkeypatch):
 async def test_a_batched_turn_carries_each_message_quote_in_its_entry(env, monkeypatch):
     route = ChannelConversationRoute(
         route_name="tool-line",
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(content="."),
         execution_key="svc",
-        channel="twilio",
         our_identity=_OUR,
         execution_key_fingerprint="fp-1",
         overlap=OverlapPolicy(deliver="all", settle_seconds=1),

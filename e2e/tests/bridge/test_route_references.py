@@ -32,7 +32,7 @@ async def test_route_to_an_unserved_tool_is_refused(bridge: BridgeHarness, uniq:
         "POST",
         f"/api/conversations/{route}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": ghost,
             "execution_key": exec_key,

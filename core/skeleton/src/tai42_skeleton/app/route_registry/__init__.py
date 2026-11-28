@@ -43,12 +43,12 @@ type, which the emitter publishes as declared.
 
 from __future__ import annotations
 
-from tai42_skeleton.app.route_registry.door_table import Door, DoorTable, build_door_table
 from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
     DeclaredRouteMetadata,
     EpochRouteAuditError,
+    RouteDoorError,
     RouteMetadata,
     RouteOwner,
 )
@@ -60,6 +60,7 @@ from tai42_skeleton.app.route_registry.route_action import (
     derive_route_action,
     method_to_action,
 )
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcher, RouteMatcherTable, build_route_matchers
 from tai42_skeleton.app.route_registry.scan import (
     _import_all_router_modules,
     _SpecApp,
@@ -75,11 +76,12 @@ __all__ = [
     "MOUNT_METHODS",
     "CrossOwnerRouteCollisionError",
     "DeclaredRouteMetadata",
-    "Door",
-    "DoorTable",
     "EpochRouteAuditError",
     "Handler",
     "RouteAction",
+    "RouteDoorError",
+    "RouteMatcher",
+    "RouteMatcherTable",
     "RouteMetadata",
     "RouteOwner",
     "RouteRegistry",
@@ -87,7 +89,7 @@ __all__ = [
     "_SpecApp",
     "_SpecLifecycle",
     "_import_all_router_modules",
-    "build_door_table",
+    "build_route_matchers",
     "derive_route_action",
     "load_all_routes",
     "load_api_routes",

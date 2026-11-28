@@ -8,14 +8,14 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ConversationRoute, Person
+from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.monitoring import RunAttribution
-from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.states import PERSON_KIND, StateContext, SubjectCandidates
 
 from tai42_skeleton.conversations.models import ConversationRecord
 
 
-def _inbound_id_and_source(record: ConversationRecord, route: ConversationRoute) -> tuple[str | None, str | None]:
+def _inbound_id_and_source(record: ConversationRecord) -> tuple[str | None, str | None]:
     """The inbound descriptor's ``id`` and ``source`` for this record.
 
     The ``id`` is the channel provider id / the event id / the api record id; the
@@ -27,8 +27,9 @@ def _inbound_id_and_source(record: ConversationRecord, route: ConversationRoute)
         # The model invariant guarantees an event record carries its ``inbound_event``.
         event = record.inbound_event or {}
         return event["event_id"], f"event:{event['kind']}"
-    if record.door == "channel":
-        return record.provider_message_id, route.channel
+    channel = door_channel(record.door)
+    if channel is not None:
+        return record.provider_message_id, channel
     return record.message_id, "api"
 
 
@@ -66,7 +67,7 @@ def _turn_block(
     context carries. ``reply_window`` is the pair's window as the channel reported it
     (``{state, closes_at}``; ``none`` where the channel or address has no window).
     """
-    inbound_id, source = _inbound_id_and_source(record, route)
+    inbound_id, source = _inbound_id_and_source(record)
     return {
         "id": record.message_id,
         "inbound": {"id": inbound_id, "kind": record.inbound_kind, "source": source},
@@ -86,24 +87,24 @@ def _conversation_state_context(
 ) -> StateContext:
     """The ambient :class:`StateContext` a conversation turn deposits for downstream state writes.
 
-    Every downstream state write resolves its subject and completes its
-    provenance from this one door. The candidates are the ``thread`` (always) and the ``person`` id (only a multichannel
-    target resolves a person), keyed under the route's target scope; ``actor`` is the turn's
-    generic attribution ``user_id``, ``turn_id`` the intake's ``message_id`` and ``inbound_id``
-    the inbound message the turn answers — the same identity the run trace is stamped with.
+    Every downstream state write resolves its subject and completes its provenance from this one
+    door. Its thread is the conversation thread of the address the route fires for; its candidates
+    are the ``person`` id (only a multichannel target resolves a person) under the route's target
+    scope; ``actor`` is the turn's generic attribution ``user_id``, ``turn_id`` the intake's
+    ``message_id`` and ``inbound_id`` the inbound message the turn answers — the same identity the
+    run trace is stamped with.
     """
-    by_kind: dict[str, str] = {"thread": intake.thread_id}
-    if person is not None:
-        by_kind["person"] = person.person_id
-    inbound_id, _source = _inbound_id_and_source(intake, route)
+    by_kind: dict[str, str] = {PERSON_KIND: person.person_id} if person is not None else {}
+    inbound_id, _source = _inbound_id_and_source(intake)
     return StateContext(
-        door="conversation",
+        door=route.door,
         candidates=SubjectCandidates(
             target_kind=route.target_kind,
             target_name=route.target_name,
             by_kind=by_kind,
             locale=_resolved_locale(person, intake, route),
         ),
+        thread=intake.thread_id,
         actor=actor,
         turn_id=intake.message_id,
         inbound_id=inbound_id,
@@ -124,14 +125,15 @@ def _conversation_attribution(
     only for a channel door). All generic — the platform assigns no meaning.
     """
     metadata: dict[str, Any] = {}
-    if intake.channel is not None:
-        metadata["channel"] = intake.channel
+    channel = door_channel(intake.door)
+    if channel is not None:
+        metadata["channel"] = channel
     if intake.our_identity is not None:
         metadata["our_identity"] = intake.our_identity
     if person is not None:
         user_id = person.person_id
-    elif intake.channel is not None:
-        user_id = f"{intake.channel}:{intake.client_address}"
+    elif channel is not None:
+        user_id = f"{channel}:{intake.client_address}"
     else:
         # API door with no resolved person: the address alone — never a literal
         # "None:" prefix, since this string doubles as the erasure key.

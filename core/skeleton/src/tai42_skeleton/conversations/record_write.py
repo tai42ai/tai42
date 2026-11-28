@@ -10,7 +10,7 @@ import json
 import logging
 import time
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
@@ -127,13 +127,14 @@ class RecordWriteMixin(RecordStoreBase):
         """The message-ref key of the record's inbound medium id, or ``None`` when it carries none."""
         if record.inbound_message_id is None:
             return None
-        if record.channel is None or record.our_identity is None:
+        channel = door_channel(record.door)
+        if channel is None or record.our_identity is None:
             raise ValueError(
                 f"record {record.message_id!r} carries inbound_message_id {record.inbound_message_id!r} "
                 "but no channel and our_identity to key its message ref by"
             )
         return self.settings.keyspace.message_ref_key(
-            record.channel, record.our_identity, record.client_address, record.inbound_message_id
+            channel, record.our_identity, record.client_address, record.inbound_message_id
         )
 
     async def create_record(

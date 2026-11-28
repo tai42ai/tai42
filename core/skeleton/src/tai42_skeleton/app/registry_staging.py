@@ -1,14 +1,14 @@
 """Coordinated staged-registration lifecycle for every per-generation global.
 
 An epoch build stages each code-populated global — the connector, identity, accounts,
-and operation registries, plus the monitoring backend, the Studio plugin registry, the
+door and operation registries, plus the monitoring backend, the Studio plugin registry, the
 route registry's ``/api`` shape index, and the access-control gate state declared to the
 kit — into a fresh generation off to the side, and promotes them ALL TOGETHER only if the
 build succeeds.
 A failed build drops every staged generation untouched, so the live epoch keeps serving
 against a complete, unmutated set of globals.
 
-The identity and accounts registries live in the kit, where plugins register into them
+The identity, accounts and door registries live in the kit, where plugins register into them
 without an app handle; every one of these globals stands on the kit's staged-generation
 primitives, and this skeleton helper is the ONE place their staging is driven in
 lockstep. ``begin`` runs after ``reset_all_settings`` in the build+swap primitive;
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.accounts import registry as accounts_registry
+from tai42_kit.doors import registry as door_registry
 from tai42_kit.utils import worker_secret_capability as gate_state
 
 from tai42_skeleton.app.route_registry import route_registry
@@ -38,6 +39,7 @@ def begin_staging_all() -> None:
     connector_registry.begin_staging()
     identity_registry.begin_staging()
     accounts_registry.begin_staging()
+    door_registry.begin_staging()
     operation_registry.begin_staging()
     monitoring_registry.begin_staging()
     studio_registry.begin_staging()
@@ -54,6 +56,7 @@ def commit_staging_all() -> None:
     connector_registry.commit_staging()
     identity_registry.commit_staging()
     accounts_registry.commit_staging()
+    door_registry.commit_staging()
     operation_registry.commit_staging()
     monitoring_registry.commit_staging()
     studio_registry.commit_staging()
@@ -70,6 +73,7 @@ def abort_staging_all() -> None:
     connector_registry.abort_staging()
     identity_registry.abort_staging()
     accounts_registry.abort_staging()
+    door_registry.abort_staging()
     operation_registry.abort_staging()
     monitoring_registry.abort_staging()
     studio_registry.abort_staging()

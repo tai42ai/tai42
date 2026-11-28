@@ -62,7 +62,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
 import tai42_skeleton.access_control.store as access_control_store
@@ -76,15 +78,19 @@ import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control.request_scopes import reset_request_is_admin, set_request_is_admin
 from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.states.context import state_context
 
 from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
 from ._module_identity import restore_states_module_identity
+from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
 from .access_control.conftest import FakeAccessControlPg
@@ -93,6 +99,19 @@ from .connectors.credential_path import owner_loop
 from .runs.conftest import FakeRunIndexPg
 from .tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
 from .versioning.conftest import FakeVersioningPg
+
+# The boot's declaring step, before any test module imports a router naming one of these doors,
+# and the door the suite's own routes register under.
+declare_core_doors()
+register_door(TEST_ROUTES_DOOR)
+
+
+@pytest.fixture
+def door_context() -> Iterator[StateContext]:
+    """A door's deposit for a test writing state below its door: ``api:tools``, no subject, no thread."""
+    context = StateContext(door=API_TOOLS_DOOR.name, candidates=None, thread=None)
+    with state_context(context):
+        yield context
 
 
 @pytest.fixture

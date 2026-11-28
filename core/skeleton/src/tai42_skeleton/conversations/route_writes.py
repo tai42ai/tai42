@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, conversation_door_kind, door_channel
 from tai42_contract.template import TemplateRenderError
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
@@ -114,8 +114,7 @@ async def _unclaimed_channel_identity(
     for row in routes.values():
         if (
             row.route_name != route_name
-            and row.door == "channel"
-            and row.channel == channel
+            and door_channel(row.door) == channel
             and row.our_identity is not None
             and canonical_address(row.our_identity) == identity
         ):
@@ -140,14 +139,19 @@ async def write_route(route: ConversationRoute, *, manager: BaseConversationsMan
     await assert_templates_stored(instance.app.storage.provider, route_template_refs(route), RouteWriteRefusedError)
     await _assert_exprs_compile(route)
     update: dict[str, object] = {}
-    # Only a ``channel`` row carries both fields; its identity is stored canonicalized.
-    if route.channel is not None and route.our_identity is not None:
+    # Only a ``channel`` row carries both; its identity is stored canonicalized.
+    channel = door_channel(route.door)
+    if channel is not None and route.our_identity is not None:
         update["our_identity"] = await _unclaimed_channel_identity(
-            manager, route_name=route.route_name, channel=route.channel, our_identity=route.our_identity
+            manager, route_name=route.route_name, channel=channel, our_identity=route.our_identity
         )
     # Signs the api-door callback; a ``channel`` row and a poll-only api row (no callback
     # declared) sign nothing and carry no secret.
-    callback_secret = secrets.token_urlsafe(32) if route.door == "api" and route.callback_url is not None else None
+    callback_secret = (
+        secrets.token_urlsafe(32)
+        if conversation_door_kind(route.door) == "api" and route.callback_url is not None
+        else None
+    )
     update["callback_secret"] = callback_secret
     stored = route.model_copy(update=update)
     created = await manager.put_route(stored)

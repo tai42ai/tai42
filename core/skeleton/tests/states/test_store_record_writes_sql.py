@@ -25,7 +25,7 @@ _ORIGIN = CompletedOrigin(
     consumer="state_apply",
     meta={"node": "n1"},
     run_id="r1",
-    door="conversation",
+    door="api:conversations-messages",
     actor="alice",
     turn_id="t1",
     inbound_id="i1",
@@ -52,7 +52,7 @@ async def test_replace_writes_record_and_provenance(
     assert seq > 0
     assert len(pg.writes) == 1
     w = pg.writes[0]
-    assert w["door"] == "conversation"
+    assert w["door"] == "api:conversations-messages"
     assert w["actor"] == "alice"
     assert w["paths"] == [[]]
     assert w["op_id"] is None

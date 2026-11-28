@@ -127,7 +127,7 @@ async def test_writes_returns_a_keyset_page_with_next_cursor(svc: StatesService)
             "id": rid,
             "seq": float(rid),
             "at": datetime(2026, 1, 1, tzinfo=UTC),
-            "door": "api",
+            "door": "api:states",
             "actor": None,
             "consumer": None,
             "meta": None,

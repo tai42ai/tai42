@@ -27,7 +27,7 @@ def test_every_route_meets_the_self_describe_bar(api_routes: list[RouteMetadata]
         assert meta.tags, f"{meta.path} missing tags"
         assert isinstance(meta.authed, bool), f"{meta.path} has a non-bool authed"
         # request_model is REQUIRED for every authed route that reads a body; a
-        # public external door (authed=False) may accept an opaque provider body.
+        # public external route (authed=False) may accept an opaque provider body.
         if meta.authed and meta.reads_body:
             assert meta.request_model is not None, f"{meta.path} reads a body but declares no request_model"
         # A route declares a typed body OR a reasoned no-body, never a bare None:
@@ -827,22 +827,33 @@ def test_grant_gated_read_doors_document_no_403(spec: dict, api_routes: list[Rou
     assert "403" not in spec["paths"][path]["get"]["responses"]
 
 
-def test_conversation_route_create_body_is_the_door_discriminated_union(spec: dict) -> None:
+def _assert_door_variants(spec: dict, api: str, channel: str) -> None:
+    """The api variant's ``door`` is the one api conversation door; the channel variant's any ``channel:<name>``."""
+    schemas = spec["components"]["schemas"]
+    for name in (api, channel):
+        assert "door" in schemas[name]["required"]
+    assert schemas[api]["properties"]["door"]["const"] == "api:conversations-messages"
+    assert schemas[channel]["properties"]["door"]["pattern"] == "^channel:[^:]*[^:\\s][^:]*$"
+
+
+def test_conversation_route_create_body_is_the_door_kind_union(spec: dict) -> None:
     body = spec["paths"]["/api/conversations/{route_name}"]["post"]["requestBody"]["content"]["application/json"]
     assert body["schema"] == {"$ref": "#/components/schemas/ConversationRouteCreateBody"}
     component = spec["components"]["schemas"]["ConversationRouteCreateBody"]
-    assert component["discriminator"]["propertyName"] == "door"
     assert component["oneOf"] == [
         {"$ref": "#/components/schemas/ApiConversationRouteCreate"},
         {"$ref": "#/components/schemas/ChannelConversationRouteCreate"},
     ]
-    channel = spec["components"]["schemas"]["ChannelConversationRouteCreate"]
-    assert channel["properties"]["channel"]["pattern"] == "^[^:]*[^:\\s][^:]*$"
+    _assert_door_variants(spec, "ApiConversationRouteCreate", "ChannelConversationRouteCreate")
 
 
-def test_conversation_route_reads_serve_the_door_discriminated_view(spec: dict) -> None:
+def test_conversation_route_reads_serve_the_door_kind_view(spec: dict) -> None:
     one = spec["paths"]["/api/conversations/{route_name}"]["get"]["responses"]["200"]["content"]["application/json"]
     data = one["schema"]["properties"]["data"]
     assert data == {"$ref": "#/components/schemas/ConversationRouteViewBody"}
     view = spec["components"]["schemas"]["ConversationRouteViewBody"]
-    assert view["discriminator"]["propertyName"] == "door"
+    assert view["oneOf"] == [
+        {"$ref": "#/components/schemas/ApiConversationRouteView"},
+        {"$ref": "#/components/schemas/ChannelConversationRouteView"},
+    ]
+    _assert_door_variants(spec, "ApiConversationRouteView", "ChannelConversationRouteView")

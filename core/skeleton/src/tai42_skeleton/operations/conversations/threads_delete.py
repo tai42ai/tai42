@@ -11,7 +11,7 @@ from typing import Any
 
 from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
-from tai42_contract.states import PERSON_KIND
+from tai42_contract.states import PERSON_KIND, THREAD_KIND
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.person_thread import person_routes
@@ -133,7 +133,7 @@ async def _erase_thread_state(
     if not states_store_configured():
         return 0
     targets = dict.fromkeys([*await _route_state_targets(route_names), *also_targets])
-    return await _clear_subjects(list(targets), [("thread", thread_id)])
+    return await _clear_subjects(list(targets), [(THREAD_KIND, thread_id)])
 
 
 async def _erase_person_state(target_kind: str, target_name: str, person_id: str, absorbed_ids: list[str]) -> int:
@@ -151,7 +151,7 @@ async def _erase_person_state(target_kind: str, target_name: str, person_id: str
     subjects: list[tuple[str, str]] = []
     for subject_id in [person_id, *absorbed_ids]:
         await instance.app.states.settle_person_writes(target_kind, target_name, subject_id)
-        subjects += [("thread", person_thread_id(subject_id)), (PERSON_KIND, subject_id)]
+        subjects += [(THREAD_KIND, person_thread_id(subject_id)), (PERSON_KIND, subject_id)]
     return await _clear_subjects([(target_kind, target_name)], subjects)
 
 

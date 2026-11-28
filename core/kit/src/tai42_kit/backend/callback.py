@@ -25,6 +25,7 @@ from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.lc.signature_util import exclude_fastmcp_ctx_from_kwargs
 from tai42_kit.utils.render import render_templated_text
 from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
     SCHEDULE_EXECUTION_FINGERPRINT_ARG,
     SCHEDULE_EXECUTION_KEY_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
@@ -106,11 +107,12 @@ async def prepare_backend_kwargs(
             kwargs[SCHEDULE_STATE_BINDING_ARG] = state_binding
         # The branch signature declares the create-door-stamped reserved keys so the dispatch
         # validates; makefun materialises any the create door did NOT stamp as ``None``. Drop those
-        # absent Nones so a plain schedule's stored job carries no reserved door signal — only a real
-        # subject / firing identity / door contract rides to the worker's ``backend_fire`` pop.
+        # absent Nones so only a real subject / firing identity / door contract rides to the worker's
+        # ``backend_fire`` pop; the schedule door's own signal rides every scheduled job.
         for key in SCHEDULE_STAMPED_DOOR_OPTS:
             if kwargs.get(key) is None:
                 kwargs.pop(key, None)
+        kwargs[SCHEDULE_DOOR_ARG] = True
     else:
         assert_no_reserved_schedule_keys(kwargs)
         _forward_ambient_fire(kwargs)
@@ -142,19 +144,21 @@ def _forward_ambient_fire(kwargs: dict[str, Any]) -> None:
 def _candidates_subject(context: Any) -> StateSubject | None:
     """The ambient state context's single-key subject as a :class:`StateSubject`, or ``None``.
 
-    A door fire keys on one subject, so an ambient context with exactly one ``by_kind`` entry yields a
-    forwardable subject; a context-free run, or an ambiguous multi-key one, yields ``None`` (nothing
-    is forwarded rather than guessing which key the deferred fire should re-key on).
+    A door fire keys on one subject, so an ambient context addressing exactly one subject key
+    (:meth:`~tai42_contract.states.StateContext.addressed_subjects`) yields a forwardable subject; a
+    context-free or subject-less run, or an ambiguous multi-key one, yields ``None`` (nothing is
+    forwarded rather than guessing which key the deferred fire should re-key on).
     """
-    if context is None:
+    candidates = context.addressed_subjects() if context is not None else None
+    if candidates is None:
         return None
-    by_kind = context.candidates.by_kind
+    by_kind = candidates.by_kind
     if len(by_kind) != 1:
         return None
     ((kind, key),) = by_kind.items()
     return StateSubject(
-        target_kind=context.candidates.target_kind,
-        target_name=context.candidates.target_name,
+        target_kind=candidates.target_kind,
+        target_name=candidates.target_name,
         kind=kind,
         key=key,
     )

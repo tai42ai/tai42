@@ -30,7 +30,7 @@ NOW = datetime.now(UTC)
 
 def dak(address: str, identity: str = IDENTITY) -> str:
     """The door address key of a channel address on the line's channel."""
-    return json.dumps(["twilio", identity, address], separators=(",", ":"))
+    return json.dumps(["channel:twilio", identity, address], separators=(",", ":"))
 
 
 def door(address: str, identity: str = IDENTITY, target_name: str = "echo") -> str:
@@ -44,10 +44,9 @@ def inbound(message_id: str, thread: str, address: str = A, **update) -> Convers
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread,
         "client_address": address,
-        "channel": "twilio",
         "our_identity": IDENTITY,
         "origin": "client",
         "inbound_text": "hi",
@@ -100,8 +99,7 @@ async def end_send(lua_env: LuaEnv, how: str, record: ConversationRecord) -> Sen
 def channel_address(address: str, identity: str = IDENTITY, *routes: str) -> PersonAddress:
     """A linked channel address of the line's channel."""
     return PersonAddress(
-        door="channel",
-        channel="twilio",
+        door="channel:twilio",
         our_identity=identity,
         address=address,
         routes=list(routes or ("line",)),

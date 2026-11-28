@@ -6,7 +6,7 @@ and no default Postgres, so every DB-backed feature is genuinely unconfigured.
 This one module pins the entire doctrine against it: collection reads answer
 200-empty, mutations refuse 501 with a machine-readable ``<feature>-not-configured``
 code, named-entity reads 404 with a body byte-identical to a genuine miss, the
-public callback doors stay a uniform 404 (no OFF oracle), the SSE stream refuses
+public callback routes stay a uniform 404 (no OFF oracle), the SSE stream refuses
 501 before any body byte, ``/ready`` is 200 with an empty checks map, ``kinds``
 carries an ``off`` row per gated feature, and the boot log names the OFF state with
 exactly one rate-limit WARNING and the skip INFO lines.
@@ -202,7 +202,7 @@ async def test_named_reads_are_404_miss_identical(off_stack: TaiStack) -> None:
     await _assert_404_body(off_stack, "DELETE", "/api/tool-meta/folders/ghost", "folder 'ghost' not found")
 
 
-# ---- public doors: uniform 404, no OFF oracle ---------------------------
+# ---- public routes: uniform 404, no OFF oracle --------------------------
 
 
 async def test_interactions_callback_doors_are_uniform_404(off_stack: TaiStack) -> None:
@@ -221,7 +221,7 @@ async def test_interactions_callback_doors_are_uniform_404(off_stack: TaiStack) 
 
 async def test_interactions_media_door_is_uniform_404(off_stack: TaiStack) -> None:
     # The served-media door answers the SAME 404 as a miss (a well-formed id that is not
-    # stored), never a 501 that would out the OFF state on this unauthenticated door.
+    # stored), never a 501 that would out the OFF state on this unauthenticated route.
     resp = await _raw(off_stack, "GET", "/api/interactions/media/" + "a" * 43)
     assert resp.status_code == 404, resp.text
     assert resp.json() == {"error": "not found"}

@@ -11,7 +11,7 @@ band.
 
 The ``external`` answer format acts on an EXTERNAL surface (sign, approve, pay):
 the caller blocks exactly as for any other format while the external system
-delivers the answer through a public callback door. ``link`` supplies that
+delivers the answer through a public callback route. ``link`` supplies that
 surface — a template carrying ``{callback_url}`` or a callable that builds the
 external resource from the callback URL and returns its final URL.
 """
@@ -40,6 +40,7 @@ from tai42_contract.interactions import (
     SuspendedInteraction,
     Wording,
 )
+from tai42_contract.states import THREAD_KIND
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import require
@@ -100,7 +101,7 @@ async def cancel_parks_for_thread(
     The entry point a conversation thread/route/person delete calls so a parked question the deletion
     would orphan is torn down instead of lingering muted until its expiry deadline. Reaches every park
     through the thread reverse index (a thread-bound background park) UNION the subject index for
-    ``(kind="thread", key=thread_id)`` (a conversation park on any scope) UNION the subject index of
+    ``(kind=THREAD_KIND, key=thread_id)`` (a conversation park on any scope) UNION the subject index of
     every ``(kind, key)`` in ``also_subjects``, and routes each through the ONE whole-run kill seam
     (:func:`kill_park`): the driver teardown fires, the channel delivery is withdrawn and the run's
     single ``withdrawn`` terminal is delivered (nothing is said into a thread being erased), never a
@@ -116,7 +117,7 @@ async def cancel_parks_for_thread(
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         thread_members = await store.thread_park_members(conn, thread_id)
-        members = [*thread_members, *await store.subject_members(conn, "thread", thread_id)]
+        members = [*thread_members, *await store.subject_members(conn, THREAD_KIND, thread_id)]
         for kind, key in also_subjects:
             members.extend(await store.subject_members(conn, kind, key))
         reached = await kill_members(conn, store, members, reason=reason, terminal=PARK_COMPLETION_WITHDRAWN)
@@ -209,7 +210,7 @@ async def ask(
     ``channel`` names a registered channel that delivers the question to a human
     on an external medium; ``None`` keeps the default Studio-inbox-only surface.
     A set channel forces the ticket + callback-URL mint for EVERY answer format
-    (the channel bridges the reply back through the public callback door),
+    (the channel bridges the reply back through the public callback route),
     forbids ``link`` and ``verifier`` (the channel owns delivery, and its
     forward is unsigned). ``answer_format="form"`` is delivered only over a
     channel that advertises ``supports_form_delivery``; a channel without the
@@ -397,7 +398,7 @@ async def ask(
     caller_addressed = to == "caller"
 
     # A set channel or the external format bridges the reply back through the public
-    # callback door, so it forces the ticket + callback-URL mint for EVERY answer format —
+    # callback route, so it forces the ticket + callback-URL mint for EVERY answer format —
     # never for a caller-addressed ask, which is not delivered.
     callback = (
         None

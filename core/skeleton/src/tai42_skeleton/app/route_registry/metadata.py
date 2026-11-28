@@ -19,6 +19,7 @@ __all__ = [
     "CrossOwnerRouteCollisionError",
     "DeclaredRouteMetadata",
     "EpochRouteAuditError",
+    "RouteDoorError",
     "RouteMetadata",
     "RouteOwner",
 ]
@@ -29,6 +30,15 @@ class CrossOwnerRouteCollisionError(RuntimeError):
 
     Raised to kill silent registry shadowing by construction — one owner per route, enforced at
     registration.
+    """
+
+
+class RouteDoorError(ValueError):
+    """A route registration naming a door the registry does not hold, or one its publicness contradicts.
+
+    A public route under a ``caller`` door binds nobody; an authenticated route under a ``public``
+    door demands a credential its door never reads. Raised at registration, naming the route and
+    the door.
     """
 
 
@@ -87,6 +97,8 @@ class RouteMetadata:
     additional_success_statuses: tuple[int, ...]
     success_media_types: dict[str, tuple[str, ...]]
     action: RouteAction
+    # The registry name of the door the route is entered through.
+    door: str
     # Whether this route is a caller SELF-SERVICE surface: a non-admin editor/viewer may
     # invoke it even under an otherwise admin-gated prefix. The seeded editor/viewer
     # base-tier jq carves in every route declaring this (see

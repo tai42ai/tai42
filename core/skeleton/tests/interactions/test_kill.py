@@ -33,8 +33,10 @@ from tai42_skeleton.interactions import authorization
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
+from tai42_skeleton.states.context import current_state_context
 
 from ._continuation_support import RecordingHooks, configure_interactions_store, make_wired
 
@@ -53,6 +55,16 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(authorization, "interactions_settings", lambda: w.settings)
     monkeypatch.setattr(authorization, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(authorization, "InteractionStore", lambda _prefix: w.store)
+    # An addressed run's terminal is delivered inside the ``continuation`` frame, which rebinds the
+    # park's stored identity and fingerprint: record each rebinding instead of authenticating the key.
+    w.bound_identities = []
+
+    @asynccontextmanager
+    async def _bind(identity, *, bound_fingerprint=""):
+        w.bound_identities.append((identity, bound_fingerprint))
+        yield
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
     return w
 
 
@@ -82,7 +94,16 @@ class _Tools:
     async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
         from tai42_skeleton.runs.chokepoint import get_delivery_fire
 
-        self.calls.append({"key": key, "arguments": dict(arguments), "delivery_fire": get_delivery_fire()})
+        context = current_state_context()
+        self.calls.append(
+            {
+                "key": key,
+                "arguments": dict(arguments),
+                "delivery_fire": get_delivery_fire(),
+                "door": context.door if context is not None else None,
+                "state_context": context,
+            }
+        )
         handler = self.handlers.get(key)
         return handler(arguments) if handler is not None else None
 
@@ -111,6 +132,7 @@ async def _add_park(
     recipient: str | None = None,
     chain_keys: list[str] | None = None,
     continuation_tool: str = "resume_tool",
+    park_context: StateContext | None = None,
 ) -> None:
     now = datetime.now(UTC)
     deadline = now + timedelta(hours=1)
@@ -125,9 +147,12 @@ async def _add_park(
         mode="async",
         continuation_tool=continuation_tool,
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="conversation", candidates=candidates)
-        if candidates is not None
-        else None,
+        continuation_state_context=park_context
+        or (
+            StateContext(door="api:conversations-messages", candidates=candidates, thread=None)
+            if candidates is not None
+            else None
+        ),
         expiry_at=deadline,
         run_delivery_id=run_delivery_id,
         delivery=delivery,
@@ -176,7 +201,7 @@ async def _answered_park_with_expired_state(
     await _add_park(
         wired,
         iid=iid,
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id=run_delivery_id,
         candidates=candidates,
     )
@@ -194,6 +219,18 @@ async def _answered_park_with_expired_state(
 
 
 # --- the core kill: prune + handler + single FAILED --------------------------------------
+# A park that captured a subject, a thread and an actor, and the context its terminal is delivered under.
+_CAPTURED = StateContext(
+    door="api:conversations-messages",
+    candidates=SubjectCandidates(target_kind="agent", target_name="scope-k", by_kind={"person": "p-k"}),
+    thread="thread-k",
+    actor="alice",
+)
+_KILLED = _CAPTURED.model_copy(update={"door": CONTINUATION_DOOR.name})
+
+
+def _deliveries(tools: _Tools) -> list[StateContext | None]:
+    return [call["state_context"] for call in tools.calls if call["key"] == "deliver_tool"]
 
 
 async def test_kill_prunes_fires_the_handler_and_delivers_the_door_failed(wired, monkeypatch, kill_handlers):
@@ -203,7 +240,7 @@ async def test_kill_prunes_fires_the_handler_and_delivers_the_door_failed(wired,
     await _add_park(
         wired,
         iid="k1",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
     )
 
@@ -218,6 +255,9 @@ async def test_kill_prunes_fires_the_handler_and_delivers_the_door_failed(wired,
     assert fires[0]["arguments"]["status"] == PARK_COMPLETION_FAILED
     assert fires[0]["arguments"]["completion_id"] == _cid("rd-1")
     assert fires[0]["delivery_fire"] == _cid("rd-1")
+    # The delivery runs as the park's run: its stored identity and fingerprint rebound, under the continuation door.
+    assert fires[0]["door"] == CONTINUATION_DOOR.name
+    assert wired.bound_identities == [("svc-key", "fp-1")]
     # State pruned, continuation-due cleared, kill-due cleared (teardown + delivery both committed).
     assert await wired.store.get_state(wired.fake, "k1") is None
     assert not await _kill_due_present(wired, "k1")
@@ -231,7 +271,7 @@ async def test_kill_entering_a_nested_caller_ask_fires_the_runs_own_door_once(wi
     await _add_park(
         wired,
         iid="nested",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-9",
         to="caller",
     )
@@ -255,6 +295,26 @@ async def test_receiver_less_kill_subject_tracks_a_failed_outcome(wired, monkeyp
     assert outcome.status == "failed"
 
 
+async def test_receiver_less_kill_enters_no_frame(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {})
+    _register(_recording_handler([]))
+    ambient: list[StateContext | None] = []
+    deliver_terminal = kill_module._deliver_terminal
+
+    async def _recording_deliver_terminal(*args: Any, **kwargs: Any) -> None:
+        ambient.append(current_state_context())
+        await deliver_terminal(*args, **kwargs)
+
+    monkeypatch.setattr(kill_module, "_deliver_terminal", _recording_deliver_terminal)
+    await _add_park(wired, iid="rn", delivery=None, run_delivery_id="rd-rn", park_context=_CAPTURED)
+
+    await kill_park(wired.fake, wired.store, "rn", "kg", reason="cancelled")
+
+    # The terminal is delivered with no identity rebound and no ``continuation`` context deposited.
+    assert ambient == [None]
+    assert wired.bound_identities == []
+
+
 async def test_kill_clears_a_buffered_siblings_due_record_even_when_answered(wired, monkeypatch, kill_handlers):
     # A buffered/answered sibling (a parallel branch) has a live continuation-due record; the
     # kill MULTI clears it UNCONDITIONALLY so nothing redelivers into the torn-down run.
@@ -263,7 +323,7 @@ async def test_kill_clears_a_buffered_siblings_due_record_even_when_answered(wir
     await _add_park(
         wired,
         iid="sib",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-3",
     )
     # Drive it to answered, enqueuing its continuation-due record.
@@ -348,7 +408,7 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     await _add_park(
         wired,
         iid="tr",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-5",
     )
 
@@ -368,6 +428,8 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     assert redelivered == 1
     assert any(c["key"] == "deliver_tool" for c in tools.calls)
     assert not await _kill_due_present(wired, "tr")
+    # The record the kill wrote off the state hash carries the park's identity and fingerprint.
+    assert wired.bound_identities == [("svc-key", "fp-1")]
 
 
 async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, kill_handlers):
@@ -384,9 +446,11 @@ async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, 
             "terminal": PARK_COMPLETION_FAILED,
             "attempts": "0",
             "deadline_ms": str(int(datetime.now(UTC).timestamp() * 1000) + 3_600_000),
-            "delivery": DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1").model_dump_json(),
+            "delivery": DeliveryAddress(tool="deliver_tool", context=None).model_dump_json(),
             "run_delivery_id": "rd-6",
             "continuation_tool": "resume_tool",
+            "identity": "svc-key",
+            "fingerprint": "fp",
         },
     )
     await wired.fake.zadd(wired.store.kill_due_index_key, {"crash": 0})
@@ -399,6 +463,34 @@ async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, 
     assert len(fires) == 1
     assert fires[0]["arguments"]["completion_id"] == _cid("rd-6")
     assert not await _kill_due_present(wired, "crash")
+
+
+async def test_a_kill_redelivered_off_its_record_delivers_the_terminal_as_the_parks_run(
+    wired, monkeypatch, kill_handlers
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await wired.fake.hset(
+        wired.store.kill_due_key("rk"),
+        mapping={
+            "reason": "cancelled",
+            "terminal": PARK_COMPLETION_FAILED,
+            "attempts": "0",
+            "deadline_ms": str(int(datetime.now(UTC).timestamp() * 1000) + 3_600_000),
+            "delivery": _ADDRESS.model_dump_json(),
+            "run_delivery_id": "rd-rk",
+            "continuation_tool": "resume_tool",
+            "identity": "svc-key",
+            "fingerprint": "fp",
+            "state_context": _CAPTURED.model_dump_json(),
+        },
+    )
+    await wired.fake.zadd(wired.store.kill_due_index_key, {"rk": 0})
+
+    assert await reaper_module.redeliver_due_kills_once() == 1
+
+    assert _deliveries(tools) == [_KILLED]
+    assert wired.bound_identities == [("svc-key", "fp")]
 
 
 async def test_kill_due_abandoned_past_the_deadline_emits_once_and_commits_no_failed(wired, monkeypatch, kill_handlers):
@@ -456,14 +548,14 @@ async def test_expiry_kill_tears_the_run_down_and_fires_the_door_failed(wired, m
         expiry_at=past,
         on_expiry="kill",
         run_delivery_id="rd-8",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
     )
     await wired.store.add(
         wired.fake,
         request,
         idle_ttl=86400,
         continuation_fingerprint="fp-1",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-8",
     )
 
@@ -488,7 +580,7 @@ async def test_expiry_kill_skips_a_park_answered_in_the_claim_window(wired, monk
     await _add_park(
         wired,
         iid="race",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-race",
     )
     # The answer lands (the run is now resuming, its continuation-due record enqueued).
@@ -520,19 +612,13 @@ async def test_expiry_resume_takes_the_continuation_path_not_the_kill(wired, mon
     captured: list[str] = []
 
     async def _stub(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         captured.append(interaction_id)
         from tai42_contract.interactions import SuspendedInteraction
@@ -689,7 +775,7 @@ async def test_erase_by_subject_key_reaches_a_park_on_another_thread(wired, monk
     await _add_park(
         wired,
         iid="erased",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-e",
         candidates=candidates,
     )
@@ -753,6 +839,34 @@ async def test_cancel_door_routes_to_kill_park(wired, monkeypatch):
     assert calls == ["cd"]
 
 
+async def test_the_cancel_door_delivers_an_addressed_runs_terminal_as_the_parks_run(wired, monkeypatch, kill_handlers):
+    from tai42_skeleton.operations import interactions as ops
+
+    monkeypatch.setattr(ops, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="cc", delivery=_ADDRESS, run_delivery_id="rd-cc", park_context=_CAPTURED)
+
+    await ops.cancel_interaction("cc")
+
+    assert _deliveries(tools) == [_KILLED]
+    assert wired.bound_identities == [("svc-key", "fp-1")]
+
+
+async def test_a_thread_delete_delivers_an_addressed_runs_terminal_as_the_parks_run(wired, monkeypatch, kill_handlers):
+    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="td", delivery=_ADDRESS, run_delivery_id="rd-td", park_context=_CAPTURED)
+
+    assert await cancel_parks_for_thread("thread-k", reason="thread_deleted") == ["td"]
+
+    assert _deliveries(tools) == [_KILLED]
+    assert wired.bound_identities == [("svc-key", "fp-1")]
+
+
 async def test_cancel_parks_for_thread_kills_via_both_indices(wired, monkeypatch, kill_handlers):
     # The thread/route-delete seam reaches a thread-bound park (thread reverse index) AND a
     # conversation park (subject index for kind="thread"), routing each through the kill seam.
@@ -765,7 +879,7 @@ async def test_cancel_parks_for_thread_kills_via_both_indices(wired, monkeypatch
     await _add_park(
         wired,
         iid="bg",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-bg",
         thread_id="bridge:chat:z",
     )
@@ -774,7 +888,7 @@ async def test_cancel_parks_for_thread_kills_via_both_indices(wired, monkeypatch
     await _add_park(
         wired,
         iid="conv",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-conv",
         candidates=candidates,
     )
@@ -809,7 +923,7 @@ async def test_a_thread_forget_withdraws_a_park_answered_by_a_quoting_reply_befo
     await _add_park(
         wired,
         iid="quoted",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-quoted",
         candidates=candidates,
     )
@@ -924,7 +1038,7 @@ def _ledger_tools(monkeypatch, ledger: list[tuple[str, Any]], channels: Any) -> 
     return _wire_tools(monkeypatch, {"deliver_tool": _deliver}, channels=channels)
 
 
-_ADDRESS = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+_ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 
 
 async def test_kill_withdraws_the_channel_delivery_before_firing_the_terminal(wired, monkeypatch, kill_handlers):
@@ -1390,7 +1504,7 @@ async def _park_own_ask_under_its_own_routing(wired) -> str:
     from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    completion = set_park_completion("deliver_tool", thread_id="t1")
+    completion = set_park_completion("deliver_tool")
     run_face = set_resume_continuation_tool("resume_tool")
     identity = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
     try:
@@ -1484,7 +1598,14 @@ async def test_the_visit_cancel_runs_start_when_a_member_is_not_ready(wired, mon
     async def _start(_extras: Any) -> dict[str, int]:
         return {"ok": 1}
 
-    context = StateContext(door="conversation", candidates=candidates, actor="u-1", turn_id="t-1", inbound_id="in-1")
+    context = StateContext(
+        door="api:conversations-messages",
+        candidates=candidates,
+        thread=None,
+        actor="u-1",
+        turn_id="t-1",
+        inbound_id="in-1",
+    )
     with state_context(context):
         outcome = await visit_module.visit(target_name="a", cancel=["p1"], resume=[], start=_start, extras={})
 
@@ -1555,6 +1676,8 @@ async def test_kill_due_redelivery_walks_the_run_index(wired, monkeypatch, kill_
         deadline_ms=int(datetime.now(UTC).timestamp() * 1000) + 3_600_000,
         terminal=PARK_COMPLETION_WITHDRAWN,
         continuation_tool="resume_tool",
+        identity="svc-key",
+        fingerprint="fp",
     )
     assert await wired.store.get_state(wired.fake, "b1") is not None
 

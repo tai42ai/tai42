@@ -15,6 +15,7 @@ from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import AnswerResultResponse, _answer_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
@@ -33,6 +34,8 @@ from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _mint_id
 from tai42_channel_web.store.questions import QuestionRecord, claim_question, peek_question, restore_question
 from tai42_channel_web.store.transcript import append_answered, transcript_order
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +61,7 @@ def _door_error_detail(response: httpx.Response) -> str | None:
     Only a body in this platform's envelope is relayed. Anything else — a proxy or WAF
     page that answered instead of the door, a framework traceback, an upstream banner
     — is replaced and logged: it is written by an intermediary, names hosts and
-    software the visitor is not entitled to, and this is an anonymous public door.
+    software the visitor is not entitled to, and this is an anonymous public route.
     """
     try:
         payload = response.json()
@@ -192,6 +195,7 @@ async def _apply_forward_result(
 
 @tai42_app.http.custom_route(
     "/questions/{interaction_id}/answer",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Answer a pending web chat question",
     tags=["channels"],
@@ -244,7 +248,7 @@ async def web_answer(request: Request) -> Response:
     # flows through the message door, so the answer body is the raw scalar/object plus
     # these params only.
     try:
-        params = bound_entry_params(registration.params, mode=OverBoundParamsMode.REFUSE, door="web")
+        params = bound_entry_params(registration.params, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME)
     except ValueError as exc:
         return _error(str(exc), 422)
 

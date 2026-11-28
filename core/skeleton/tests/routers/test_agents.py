@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Iterator, Mapping
 from typing import Any
 
 import httpx
@@ -33,6 +33,7 @@ from tai42_contract.agent.events import (
     SuspendedFinal,
 )
 from tai42_contract.interactions import ParkedEntry
+from tai42_contract.states import StateContext
 from tai42_contract.tools import current_call_chain, get_run_delivery_id
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.run_bound import run_bound
@@ -49,9 +50,11 @@ from tai42_skeleton.agent import (
     ToolResultStep,
 )
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.operations import agents as agent_ops
 from tai42_skeleton.routers import agents as router
 from tai42_skeleton.routers import interactions as interactions_router
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.adapters.lc_tool_to_func import build_signature
 
 
@@ -223,6 +226,13 @@ def _data_frames(frames: list[str]) -> list[dict]:
         assert frame.startswith("data: "), frame
         out.append(json.loads(frame[len("data: ") :].strip()))
     return out
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_agents_door() -> Iterator[None]:
+    """The run doors read the door their request entered through, as the route's entry deposits it."""
+    with state_context(StateContext(door=router.API_AGENTS_DOOR.name, candidates=None, thread=None)):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -521,7 +531,7 @@ def test_run_streams_to_its_end_through_a_real_asgi_client(one_agent, post):
     one_agent(_FakeAgent([MessageFinal(text="done")]))
     app = Starlette(
         routes=[Route("/api/agents/{name}/runs", router.run_agent, methods=["POST"])],
-        middleware=[Middleware(BodyLimitMiddleware)],
+        middleware=[Middleware(BodyLimitMiddleware), Middleware(DoorDepositMiddleware)],
     )
     outcome: dict[str, Any] = {}
 
@@ -849,8 +859,8 @@ def test_agent_run_request_models_carry_no_extras_field() -> None:
 
 
 async def test_run_subject_query_deposits_the_api_state_context(one_agent, monkeypatch):
-    # The SSE door reads its subject off the query and deposits the ``door="api"`` state context, so
-    # the drive runs under the caller's named subject (an async park would index there).
+    # The SSE door reads its subject off the query and deposits it under the door the request entered
+    # through, so the drive runs under the caller's named subject (an async park would index there).
     from tai42_skeleton.states.context import current_state_context
 
     seen: dict[str, Any] = {}
@@ -859,7 +869,7 @@ async def test_run_subject_query_deposits_the_api_state_context(one_agent, monke
         async def astream(self, **kwargs: Any):  # type: ignore[override]
             ctx = current_state_context()
             seen["door"] = ctx.door if ctx is not None else None
-            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None else None
+            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None and ctx.candidates else None
             async for event in super().astream(**kwargs):
                 yield event
 
@@ -868,7 +878,7 @@ async def test_run_subject_query_deposits_the_api_state_context(one_agent, monke
     request.scope["query_string"] = b"subject_kind=thread&subject_key=t-1&subject_target=faker"
     resp = await router.run_agent(request)
     await _collect(resp)
-    assert seen["door"] == "api"
+    assert seen["door"] == router.API_AGENTS_DOOR.name
     assert seen["by_kind"] == {"thread": "t-1"}
 
 

@@ -25,9 +25,13 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from tai42_contract.states import StateContext
+
+from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.states.context import state_context
 
 if TYPE_CHECKING:
     from tai42_skeleton.template import ResourceManager
@@ -85,7 +89,15 @@ async def reap_expired_media_once() -> int:
     blob provider is registered (nothing to delete through). The index read is outside the per-member
     guard, so a scan-level fault propagates; a per-member delete fault is logged + evented and its member
     kept for the next pass.
+
+    The pass runs under the ``system`` door — a job the platform starts for itself — with no subject and
+    no actor, so every write it reaches (the blob delete's held check) carries that door.
     """
+    with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)):
+        return await _reap_due_media()
+
+
+async def _reap_due_media() -> int:
     manager = get_conversations_manager()
     if not manager.durable:
         return 0

@@ -1,7 +1,7 @@
 """The MCP ``tools/call`` edge carries a caller-named ``subject`` in the request ``_meta``.
 
-The edge reads ``_meta["tai42/subject"]`` and deposits the same ``door="api"`` state context the
-direct run-tool doors deposit, so a tool whose ``ask(mode="async")`` parks over MCP indexes under
+The edge reads ``_meta["tai42/subject"]`` and deposits the ``mcp`` door's state context with that
+subject, as the direct run-tool doors deposit theirs, so a tool whose ``ask(mode="async")`` parks over MCP indexes under
 the named subject. A malformed subject is refused loudly at the edge, never silently dropped.
 
 Over ``replicas_stack`` (the app ``/mcp`` edge, the async-park probe tools, access control off):

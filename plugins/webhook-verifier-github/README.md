@@ -102,7 +102,7 @@ fails **CLOSED**.
 ## End-to-end
 
 1. **Create the GitHub webhook.** In your repo → *Settings* → *Webhooks* → *Add
-   webhook*, set the *Payload URL* to your platform's public door, e.g.
+   webhook*, set the *Payload URL* to your platform's public webhook route, e.g.
    `https://<your-host>/universal_webhook/github-events`, *Content type*
    `application/json`, and a **Secret**. Store that same secret in the
    environment as `GITHUB_WEBHOOK_SECRET` on the platform.

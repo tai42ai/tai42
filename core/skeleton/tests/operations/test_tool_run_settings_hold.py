@@ -14,20 +14,24 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings
+from tai42_skeleton.states.context import state_context
 
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
@@ -149,13 +153,20 @@ def _assert_nothing_held(held: list[Any], caplog: pytest.LogCaptureFixture) -> N
     assert "InteractionsSettings" not in caplog.text
 
 
+def _entered_through(door: str) -> AbstractContextManager[None]:
+    """The deposit a door makes at its entry: its name, no subject, no thread."""
+    return state_context(StateContext(door=door, candidates=None, thread=None))
+
+
 async def _submit_and_wait() -> None:
-    await ops.submit_run("alpha", {"x": 1})
+    with _entered_through(API_TOOLS_DOOR.name):
+        await ops.submit_run("alpha", {"x": 1})
     await _drain_supervisors()
 
 
 async def _fire() -> None:
-    await ops.run_recorded("alpha", {"x": 1}, crash_resume_eligible=False)
+    with _entered_through(HOOK_DOOR.name):
+        await ops.run_recorded("alpha", {"x": 1}, crash_resume_eligible=False)
 
 
 @pytest.mark.parametrize("door", [_submit_and_wait, _fire], ids=["background_submit", "hook_fire"])

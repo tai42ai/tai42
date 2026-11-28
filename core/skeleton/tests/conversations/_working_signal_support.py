@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.conversations import channel_door
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import cache as cache_module
@@ -32,8 +33,7 @@ TARGET = (CHANNEL, OUR_IDENTITY, USER_ADDRESS)
 def record(
     message_id: str = "m1",
     *,
-    door: str = "channel",
-    channel: str | None = CHANNEL,
+    door: str = channel_door(CHANNEL),
     status: DeliveryStatus = DeliveryStatus.ACCEPTED,
     provider_message_id: str | None = "wamid-1",
     client_address: str = USER_ADDRESS,
@@ -43,10 +43,9 @@ def record(
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door=door,  # type: ignore[arg-type]
+        door=door,
         thread_id=f"bridge:line:{client_address}",
         client_address=client_address,
-        channel=channel,
         our_identity=OUR_IDENTITY,
         provider_message_id=provider_message_id,
         origin="client",
@@ -216,7 +215,7 @@ def install_run_target(monkeypatch, *, gate: asyncio.Event | None = None, fail: 
             await gate.wait()
         if fail:
             raise CompletionDeliveryError(f"no route for {thread_id}")
-        return SimpleNamespace(channel=CHANNEL, our_identity=OUR_IDENTITY), USER_ADDRESS
+        return SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY), USER_ADDRESS
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _resolve)
 

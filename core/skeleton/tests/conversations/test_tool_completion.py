@@ -17,6 +17,7 @@ from tai42_skeleton.conversations.turn import completion_delivery as completion_
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
+from tai42_skeleton.states.context import current_state_context
 
 from .conftest import (
     _TURN_LOGGER,
@@ -76,7 +77,7 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(env,
     bound: list = []
 
     def _park(kw):
-        bound.append(get_park_completion())
+        bound.append((get_park_completion(), current_state_context()))
         return SuspendedInteraction(interaction_id="i-async")
 
     _wire_tool(monkeypatch, _park)
@@ -93,16 +94,17 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(env,
     )
     await _settle()
 
-    # The dispatch parked silently; the completion was bound naming deliver_tool_completion and
-    # this turn's thread as the opaque delivery address.
+    # The dispatch parked silently; the completion was bound naming deliver_tool_completion, and the
+    # parking run's door context carries this turn's thread.
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert channel.sends == []
     assert len(bound) == 1
-    address = bound[0]
+    address, park_context = bound[0]
     assert address.tool == turn_module.DELIVER_TOOL_COMPLETION_NAME
-    thread_id = address.thread_id
+    assert park_context is not None
+    thread_id = park_context.thread
     assert thread_id == "bridge:tool-line:+15550002222"
     # The ORIGINATING route is pinned into the completion context so the resumed outcome maps
     # through THIS route's reply_expr, not the route a linked person last wrote from; who sent the
@@ -447,7 +449,7 @@ async def test_agent_route_park_binds_the_thread_as_the_completion_context(env, 
             raise AssertionError("the turn drives astream")
 
         async def astream(self, **kwargs):
-            bound.append(get_park_completion())
+            bound.append((get_park_completion(), current_state_context()))
             yield SuspendedFinal(interaction_ids=["i-async"], thread_id=kwargs["thread_id"])
 
     channel = FakeChannel()
@@ -473,18 +475,19 @@ async def test_agent_route_park_binds_the_thread_as_the_completion_context(env, 
     assert channel.sends == []
 
     assert len(bound) == 1
-    address = bound[0]
+    address, park_context = bound[0]
     assert address.tool == turn_module.COMPLETION_TOOL_NAME
-    # The address carries this turn's thread, and its context the intake ``message_id``, so the
-    # late-path deliverer can rebuild ``$turn`` from the stored record.
-    assert address.thread_id == "bridge:line:+15550002222"
+    # The parking run's door context carries this turn's thread, and the address's context the
+    # intake ``message_id``, so the late-path deliverer can rebuild ``$turn`` from the stored record.
+    assert park_context is not None
+    assert park_context.thread == "bridge:line:+15550002222"
     assert address.context == {"message_id": message_id, "inbound_kind": "message"}
 
     # The contract payload the platform fires — the bound context and the thread merged with the
     # terminal outcome — is exactly what the bound tool accepts, and it delivers the answer back.
     out = await _fire_agent(
         **(address.context or {}),
-        thread_id=address.thread_id,
+        thread_id=park_context.thread,
         result="the deferred answer",
         completion_id="ac1",
         status=PARK_COMPLETION_SUCCEEDED,

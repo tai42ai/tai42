@@ -14,6 +14,7 @@ from typing import Any, Final, Literal, cast
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
+from tai42_contract.states import StateContext
 
 from . import events, records, serde
 from .writes_base import AskTo, _StoreWritesBase
@@ -71,6 +72,9 @@ class _StoreKillWrites(_StoreWritesBase):
         channel: str | None = None,
         recipient: str | None = None,
         continuation_tool: str | None = None,
+        identity: str | None = None,
+        fingerprint: str | None = None,
+        state_context: StateContext | None = None,
     ) -> KillEnqueueResult:
         """The whole-run kill's teardown MULTI: prune the park, clear its continuation-due, enqueue the kill-due.
 
@@ -93,9 +97,10 @@ class _StoreKillWrites(_StoreWritesBase):
         * a durable kill-due record + its next-attempt index member are written, carrying the
           killed run's copied ``delivery`` address, ``run_delivery_id``, subject descriptor, the
           ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, the
-          ask's delivery ``channel`` and ``recipient`` and its ``continuation_tool``, so a
-          crash-redelivery fires the same nodes, withdraws the same channel delivery and delivers
-          the same terminal.
+          ask's delivery ``channel`` and ``recipient``, its ``continuation_tool`` and the park's
+          continuation ``identity``, ``fingerprint`` and ``state_context``, so a crash-redelivery
+          fires the same keys, withdraws the same channel delivery and delivers the same terminal
+          in the same continuation frame.
 
         ``act_on`` is the door's precondition — the resolved target states the kill may act on. The
         default (:data:`KILL_ACT_ON_ANY`) tears down a pending OR an already-resolved
@@ -131,6 +136,9 @@ class _StoreKillWrites(_StoreWritesBase):
             channel=channel,
             recipient=recipient,
             continuation_tool=continuation_tool,
+            identity=identity,
+            fingerprint=fingerprint,
+            state_context=state_context.model_dump_json() if state_context is not None else None,
         )
 
         async with r.pipeline() as pipe:

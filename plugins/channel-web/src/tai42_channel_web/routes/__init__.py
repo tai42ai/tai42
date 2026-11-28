@@ -4,7 +4,7 @@ Importing this package registers every door as a side effect: each door submodul
 carries its ``@tai42_app.http.custom_route`` declaration, and the imports at the foot
 of this module load them all.
 
-The chat doors are PUBLIC; the entry-gate and words management doors are AUTHED — they
+The chat routes are PUBLIC; the entry-gate and words management routes are AUTHED — they
 carry the platform api key and declare an explicit action-class.
 
 * ``GET /api/channels/web/chat/{identity}`` — the standalone chat page for one web
@@ -52,7 +52,7 @@ carry the platform api key and declare an explicit action-class.
   session for that web route (the visitor's "new conversation"); the next message
   opens a conversation on the new address.
 
-The chat doors are PUBLIC (declared ``public: true`` in ``tai-plugin.yml``): the
+The chat routes are PUBLIC (declared ``public: true`` in ``tai-plugin.yml``): the
 transport credential is the visitor's session cookie, and no chat door reads the
 platform api key or a Studio session. A session is a capability on ONE web route: it
 is minted against the route it was minted on, and a door presented with it on any other
@@ -91,13 +91,13 @@ uniformly. The words doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/words
 read, replace and clear a web route's own words: its refusal pages, drawn by the chat page
 door, and the widget's refusal sentences, handed to the bundle on ``#root``'s ``data-words``.
 
-Flood control on these doors is NOT this plugin's: the platform's public-door limiter
+Flood control on these doors is NOT this plugin's: the platform's public-route limiter
 bounds requests per caller ahead of them, and the operator's ingress bounds what
 reaches the platform. What the plugin bounds is the one resource it owns — the
 dedicated store connection an open SSE stream pins (``stream.py``). The one client
 address it reads is on the messages door: the visitor id keys the conversation, but a
 visitor mints and rotates that id freely, so the accountable turn cap is keyed on the
-request's network client bucket instead — the same value the public-door limiter
+request's network client bucket instead — the same value the public-route limiter
 derives — never on the resettable visitor id.
 """
 

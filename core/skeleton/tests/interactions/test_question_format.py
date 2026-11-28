@@ -49,8 +49,9 @@ _FORM_SCHEMA = {
 }
 _INTEGER = {"type": "integer"}
 _CONTEXT = StateContext(
-    door="conversation",
+    door="api:conversations-messages",
     candidates=SubjectCandidates(target_kind="tool", target_name="t", by_kind={"person": "pA"}),
+    thread=None,
 )
 
 # The ask arguments of each case: (answer_format, the format arguments).

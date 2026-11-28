@@ -37,8 +37,10 @@ def target_key(target_kind: str, target_name: str) -> str:
     return _key((target_kind, target_name))
 
 
-def subject_keys_of(candidates: SubjectCandidates) -> list[str]:
-    """The subject key of every candidate a door resolved, in ``by_kind`` order."""
+def subject_keys_of(candidates: SubjectCandidates | None) -> list[str]:
+    """The subject key of every candidate a door resolved, in ``by_kind`` order; none for a door that resolved none."""
+    if candidates is None:
+        return []
     return [
         subject_key(candidates.target_kind, candidates.target_name, kind, key)
         for kind, key in candidates.by_kind.items()

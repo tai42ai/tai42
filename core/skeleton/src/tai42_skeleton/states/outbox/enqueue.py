@@ -58,7 +58,7 @@ async def insert_pending_save(
             subject_keys.add(subject_key_of(subject))
     ctx = current_state_context()
     if ctx is not None:
-        subject_keys.update(subject_keys_of(ctx.candidates))
+        subject_keys.update(subject_keys_of(ctx.addressed_subjects()))
     from tai42_skeleton.monitoring import current_trace_parent
 
     parent = current_trace_parent()

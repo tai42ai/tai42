@@ -11,6 +11,7 @@ from fastmcp.server.providers import LocalProvider
 from fastmcp.tools import Tool
 from tai42_contract.app import tai42_app
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
+from tai42_kit.doors import reset_registry as reset_door_registry
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.applied_env import applied_env_keys
@@ -94,6 +95,11 @@ class BootMixin(LifecycleState):
         # plugin is installed.
         reset_accounts_registry()
 
+        # Clear the door registry's write-target generation: this pass declares every door again
+        # (the declaring step, then each route-registering module at its import), so a door whose
+        # declarer the pass no longer runs is gone from the generation it builds.
+        reset_door_registry()
+
         # Drop sub-MCP routes + cached sub-apps so a re-init stops serving
         # sub-apps from the previous generation; the reload handlers below
         # re-register the current ones. Their lifespans tear down on the loop
@@ -159,7 +165,7 @@ class BootMixin(LifecycleState):
             suffix = f" ({row.plugin})" if row.plugin else ""
             logger.info(f"\t. {row.kind}: {row.state}{suffix} — {row.detail}")
         warn_if_noop_monitoring(kind_rows, logger)
-        # The public doors run unthrottled when no Redis backs the rate limiter —
+        # The public routes run unthrottled when no Redis backs the rate limiter —
         # one loud once-per-process WARNING here (never a boot refusal).
         warn_if_rate_limiting_off(logger)
 

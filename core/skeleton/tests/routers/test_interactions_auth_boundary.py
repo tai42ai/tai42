@@ -1,11 +1,11 @@
 """The interactions auth boundary, pinned with access control ENABLED.
 
 A small ASGI app mounts the interactions routes behind the real three-middleware
-stack (Authentication -> AuthContext -> ResourceGuard). The two callback doors and
-the served-media door are public through the verifier's declared-public tier: they
+stack (Authentication -> AuthContext -> ResourceGuard). The two callback routes and
+the served-media route are public through the verifier's declared-public tier: they
 are registered ``authed=False`` and the tier publics them straight from that
 declaration, with NO per-deployment route row or path pattern (the pattern table is
-empty). The pin needs no authenticated identity: it asserts those doors reach the
+empty). The pin needs no authenticated identity: it asserts those routes reach the
 handlers with NO credentials, and that the ``authed=True`` ``/stream`` and
 ``/answer`` stay gated (rejected without auth).
 """
@@ -18,6 +18,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import verifier as verifier_module
@@ -59,12 +60,13 @@ def _record(
         no_body_reason="test fixture: response body not under test",
         owner=CORE_OWNER,
         public=public,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
 def _interactions_registry() -> RouteRegistry:
-    """The interactions doors as production registers them: the callback and served-media
-    doors ``authed=False`` (declared public), the studio surfaces ``authed=True`` (gated).
+    """The interactions routes as production registers them: the callback and served-media
+    routes ``authed=False`` (declared public), the studio surfaces ``authed=True`` (gated).
     The authed ``answer`` is recorded BEFORE the public ``callback`` so the equal-specificity
     same-owner overlap on ``/api/interactions/callback/answer`` resolves to the authed route."""
     registry = RouteRegistry()
@@ -104,7 +106,7 @@ def boundary_client(monkeypatch):
 
     monkeypatch.setattr(policy_module, "client_ctx", version_ctx)
     # The declared-public tier reads the route registry; seed it with the interactions
-    # doors so the public grant flows from their registration. The authed doors resolve
+    # routes so the public grant flows from their registration. The authed routes resolve
     # to nothing (gated) against an empty policy store.
     monkeypatch.setattr(verifier_module, "route_registry", _interactions_registry())
     wire_store_from_route_strings(monkeypatch, {})
@@ -152,7 +154,7 @@ def test_callback_get_reachable_unauthenticated(boundary_client):
 
 def test_media_reachable_unauthenticated(boundary_client):
     # A well-formed but absent media id reaches the handler and returns its uniform 404,
-    # proving the served-media door is public through the real middleware stack.
+    # proving the served-media route is public through the real middleware stack.
     resp = boundary_client.get("/api/interactions/media/" + "a" * 43)
     assert resp.status_code == 404
     assert resp.json() == {"error": "not found"}
@@ -215,7 +217,7 @@ async def _seed_bound_question(fake, settings, ticket: str, verifier: dict) -> s
 def test_post_only_empty_body_query_answer_denied_unauthenticated(boundary_client):
     # The security fix holds through the real middleware stack with NO credentials:
     # a post_only verifier + empty body + ``?approved=true`` is denied (400), the
-    # answer never injected — proving the public door still reaches the handler.
+    # answer never injected — proving the public route still reaches the handler.
     import asyncio
 
     from tai42_contract.app import tai42_app

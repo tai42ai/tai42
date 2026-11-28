@@ -222,7 +222,7 @@ async def test_skip_import_preserves_conversation_secret_and_token(
     created = await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": "tools_agent",
             "execution_key": exec_key,

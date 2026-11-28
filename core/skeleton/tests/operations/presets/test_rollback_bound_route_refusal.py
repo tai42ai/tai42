@@ -38,7 +38,7 @@ def routes(monkeypatch) -> _RoutesManager:
 def _route(route_name: str, target_name: str) -> ApiConversationRoute:
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
         execution_key="svc",

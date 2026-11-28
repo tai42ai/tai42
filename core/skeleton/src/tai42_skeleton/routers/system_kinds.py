@@ -14,13 +14,27 @@ lives in ``tai42_skeleton.operations.system_kinds``.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.system_kinds import list_system_kinds as _list_system_kinds_op
 
+#: The system-kinds family's door.
+API_SYSTEM_KINDS_DOOR = DoorDeclaration(
+    name="api:system-kinds",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_SYSTEM_KINDS_DOOR)
+
 list_system_kinds = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_system_kinds_op),
+    door=API_SYSTEM_KINDS_DOOR.name,
     path="/api/system/kinds",
     method="GET",
     authed=True,

@@ -32,6 +32,7 @@ from tai42_kit.settings.cache_registry import (
 )
 from tests._fakes.rebuild import no_rebuild
 from tests._fakes.virtual_clock import run_on_virtual_clock
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -325,6 +326,7 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
         no_body_reason="test fixture: response body not under test",
         owner=owner,
         public=True,
+        door=TEST_ROUTES_DOOR.name,
     )
 
     app_state = _install_boot("boot-app")

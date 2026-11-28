@@ -58,10 +58,9 @@ def _reply(message_id: str, answer: str, *, address: str = _ADDRESS, **update) -
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": route_thread_id("line", address),
         "client_address": address,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"ask {message_id}",

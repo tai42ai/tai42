@@ -1,0 +1,20 @@
+spec_version: 1
+namespace: acme
+name: door-route-sibling
+package: acme-door-route-sibling
+version: 1.0.0
+description: A neutral plugin registering through a route sibling
+license: Apache-2.0
+contract: '>=0.1,<1000'
+categories: [dev]
+provides:
+  - kind: router
+    name: sibling
+    module: door_route_sibling_plugin.register
+    description: d
+    routes:
+      base: door-sibling
+      paths:
+        - path: /inbound
+          methods: [POST]
+          public: false

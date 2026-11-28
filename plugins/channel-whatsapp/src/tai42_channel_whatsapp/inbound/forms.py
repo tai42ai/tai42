@@ -30,6 +30,7 @@ from tai42_channel_whatsapp.channel.forms import (
     form_boolean_words,
     form_field_words,
 )
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.client import send_message, send_outcome
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
@@ -229,7 +230,7 @@ async def handle_form_reply(
     if pending is None or not isinstance(flow_token, str) or flow_token != pending.interaction_id:
         values = _submitted_values(response)
         form_params: dict[str, str] = {}
-        put_entry_param(form_params, "flow_token", flow_token, door="whatsapp")
+        put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
         await bridge_inbound(
             phone_number_id,
             wa_id,

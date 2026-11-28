@@ -1,5 +1,5 @@
 /**
- * The chat page's HTTP seam onto its own public doors under this deployment's
+ * The chat page's HTTP seam onto its own public routes under this deployment's
  * web-channel mount.
  *
  * There is NO credential to attach: the visitor's `tai_web_session` cookie is

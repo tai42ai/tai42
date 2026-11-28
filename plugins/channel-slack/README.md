@@ -151,7 +151,7 @@ All links: https://docs.slack.dev
    whose text is blank is not bridged and gets the one `unreadable` notice; a blank
    reply to a pending question leaves it open. A message shared with no comment
    (blank text carrying attachments) gets the one `unsupported_type` notice instead.
-6. The public callback door validates the answer against the question's stored
+6. The public callback route validates the answer against the question's stored
    format and records it; the blocked `ask` returns it.
 
 ### Replies

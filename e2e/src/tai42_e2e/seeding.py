@@ -163,7 +163,7 @@ def seed_route_rows(resources: StackResources, rows: Sequence[tuple[str, str, st
 # (the PG route store seeded by ``seed_studio_auth``): each template resolves to a resource
 # id. ``studio_authed`` (every other ``/api`` route) carries a negative lookahead excluding
 # the plugin studio-asset door so the registry listing stays authed. The interactions
-# callback and served-media doors are ``authed=False`` capability urls — the verifier's
+# callback and served-media routes are ``authed=False`` capability urls — the verifier's
 # declared-public tier resolves them public straight from the route registration, so they
 # need NO carve-out here (the ``studio_authed`` catch-all may cover them; the
 # declared-public tier short-circuits above the route table).
@@ -186,7 +186,7 @@ def seed_studio_routes(resources: StackResources) -> None:
     ``STUDIO_PATH_PATTERNS`` templates resolve through — ``studio_authed`` → the ``studio``
     resource, the public SPA/asset templates → the public marker, and ``/metrics`` (an authed
     route the operator opens) pinned public. The readiness probes ``/health``/``/ready``, the
-    interactions callback, and the served-media doors need no row: they register
+    interactions callback, and the served-media routes need no row: they register
     ``authed=False`` and the verifier's declared-public tier publics them from that registration.
 
     The unseeded setup stack seeds only these rows (no owner or key): the ``/health`` probe is
@@ -235,9 +235,9 @@ def seed_bootstrap_key(infra: Infra, resources: StackResources) -> str:
 
 def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
     """Seed the messaging-bridge stack's auth before boot: a root ``*``-scope key plus a
-    route table that pins the unauthenticated channel webhook doors public.
+    route table that pins the unauthenticated channel webhook routes public.
 
-    The channel inbound/status doors carry their OWN signature auth (Twilio HMAC, Meta
+    The channel inbound/status routes carry their OWN signature auth (Twilio HMAC, Meta
     X-Hub-Signature-256), so they must resolve to ``public`` or the access-control guard
     would 403 them before the plugin's signature check runs. The authed channel doors under
     that public family (the web entry-gate management doors, the WhatsApp Flow encryption
@@ -251,8 +251,8 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
         resources,
         [
             ("/metrics", "public", None),
-            # Every channel webhook door (twilio inbound/status, whatsapp inbound) and the web
-            # channel's PUBLIC chat doors: unauthenticated at the platform edge, authenticated
+            # Every channel webhook route (twilio inbound/status, whatsapp inbound) and the web
+            # channel's PUBLIC chat routes: unauthenticated at the platform edge, authenticated
             # by the provider signature or the visitor's session cookie.
             ("/bridge-channels", "public", r"^/api/channels/.*$"),
             # The web entry-gate MANAGEMENT doors are authed (platform api key): pin them to
@@ -263,7 +263,7 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
             # The WhatsApp Flow encryption provisioning door is authed and admin-only: pinned to
             # e2e-all for the same reason, so an unauthed caller is refused before the fence.
             ("/bridge-whatsapp-flow-encryption", "e2e-all", r"^/api/channels/whatsapp/flow-encryption$"),
-            # The readiness probes, the interactions callback and the served-media doors need
+            # The readiness probes, the interactions callback and the served-media routes need
             # no row: all register ``authed=False``, so the verifier's declared-public tier
             # publics them straight from the route registration, above the route table.
             # Everything else (the authed conversation-route CRUD, the message door, key
@@ -281,14 +281,14 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
 
 def seed_stripe_authz(infra: Infra, resources: StackResources) -> str:
     """Seed the Stripe payments stack's auth before boot: a root ``*``-scope key plus a
-    route table that pins the unauthenticated payment doors public.
+    route table that pins the unauthenticated payment routes public.
 
     The Stripe webhook ingress is unauthenticated by nature — it carries no platform API
     key (the topic's ``stripe`` verifier checks its signature). It needs NO row: the webhook
-    door registers ``authed=False``, so the verifier's declared-public tier publics it
+    route registers ``authed=False``, so the verifier's declared-public tier publics it
     straight from its registration (whatever its path shape), and a route row could not
     re-protect it anyway — the declaration is authoritative above the route table. The
-    interactions callback and served-media doors are public by the same declaration. Every
+    interactions callback and served-media routes are public by the same declaration. Every
     other path — ``/mcp`` included — maps to the ``e2e-all`` scope the root satisfies;
     ``/metrics`` (an authed route the operator opens) is pinned public, and the readiness
     probes are public by their own declaration so boot's readiness wait is not itself denied.
@@ -299,7 +299,7 @@ def seed_stripe_authz(infra: Infra, resources: StackResources) -> str:
         [
             ("/metrics", "public", None),
             # The webhook ingress, readiness probes, interactions callback and served-media
-            # doors need no row: all register ``authed=False`` and resolve public by
+            # routes need no row: all register ``authed=False`` and resolve public by
             # declaration, above the route table. Everything else (the verifier bind, hook
             # register, preset create, the MCP edge) → e2e-all, excluding ``/metrics`` (its
             # own public row) so deny-wins never re-protects it.

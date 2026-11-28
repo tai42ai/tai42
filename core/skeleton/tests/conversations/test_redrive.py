@@ -480,10 +480,9 @@ def _accepted_event_record(message_id: str, event_id: str = "evt-1") -> Conversa
     return ConversationRecord(
         message_id=message_id,
         route_name="tool-line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:tool-line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="",

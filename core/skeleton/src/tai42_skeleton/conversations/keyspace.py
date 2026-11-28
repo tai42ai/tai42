@@ -215,6 +215,13 @@ class ConversationsKeyspace:
         """Routing-row key for a route name (a ``:``-free slug)."""
         return f"{self.prefix}:route:{route_name}"
 
+    def route_door_kind_key(self, route_name: str) -> str:
+        """The stored door kind (``api`` or ``channel``) of a route, written and deleted with its row.
+
+        The route put's door-flip guard compares it with the kind the write carries.
+        """
+        return f"{self.prefix}:route_door_kind:{route_name}"
+
     def mode_key(self, thread_id: str) -> str:
         """Per-thread mode-override key → ``agent``/``manual``.
 
@@ -262,11 +269,6 @@ class ConversationsKeyspace:
         """
         _require_key_segment("thread_id", thread_id)
         return f"{self.prefix}:overlap:greeting:{thread_id}"
-
-    @property
-    def route_key_prefix(self) -> str:
-        """The route-row key prefix shared by every stored route (``<prefix>:route:``)."""
-        return f"{self.prefix}:route:"
 
     @property
     def route_names_key(self) -> str:

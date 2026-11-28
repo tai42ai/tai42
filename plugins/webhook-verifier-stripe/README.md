@@ -109,7 +109,7 @@ becomes a silently-unauthenticated one.
 
 1. **Create the Stripe webhook endpoint.** In the Stripe Dashboard →
    *Developers* → *Webhooks* → *Add endpoint*, set the endpoint URL to your
-   platform's public door, e.g.
+   platform's public webhook route, e.g.
    `https://<your-host>/universal_webhook/stripe-events`, and select the events
    to send. Stripe shows the endpoint's **Signing secret** (`whsec_…`) once —
    store it in the environment as `STRIPE_WEBHOOK_SECRET` on the platform.

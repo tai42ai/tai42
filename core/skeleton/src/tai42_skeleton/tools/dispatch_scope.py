@@ -379,15 +379,17 @@ class DispatchScopeMiddleware(Middleware):
     NULL. It is ALSO opportunistically bound as the run's execution identity (the same
     ``rebuild_execution_identity`` path the sync run-tool door and the background submit
     use), so a tool whose async ask parks can rebind its continuation instead of failing;
-    the caller's ``_meta["tai42/subject"]`` deposits the ``door="api"`` state context so
-    that park indexes under the caller's named subject. Retry rides via
+    the call deposits this surface's door (``mcp`` at the serving core, ``sub-mcp`` at a
+    sub-MCP mount) with the caller's ``_meta["tai42/subject"]`` as its subject, so that park
+    indexes under the caller's named subject. Retry rides via
     :func:`dispatch_with_retry` around ``call_next`` so a policy-armed preset re-fires here
     exactly as through the in-process seam.
     """
 
-    def __init__(self, app: TaiMCP) -> None:
-        """Bind the app whose ``tools/call`` edge this middleware arms the run scope on."""
+    def __init__(self, app: TaiMCP, *, door: str) -> None:
+        """Bind the app whose ``tools/call`` edge this middleware arms the run scope on, and its surface's door."""
         self._app = app
+        self._door = door
 
     async def on_list_tools(
         self,
@@ -471,10 +473,10 @@ class DispatchScopeMiddleware(Middleware):
         user_id, _restricted = request_identity()
         subject = _mcp_call_subject(context)
         # Bind the caller's own execution identity (so a parking tool can rebind its continuation),
-        # attribute the run to the caller and deposit the ``door="api"`` subject context (so the park
+        # attribute the run to the caller and deposit the surface's door with the subject (so the park
         # indexes under the caller's named subject), then arm the shared dispatch scope — the same
         # treatment the direct run-tool door gives a synchronous call.
-        async with live_door_scope(subject, user_id, attribute=True):
+        async with live_door_scope(self._door, subject, user_id, attribute=True):
             try:
                 async with dispatch_scope(self._app, name, binding_args) as scope:
                     policy = await self._app._tool_binding.resolve_retry_policy(name)

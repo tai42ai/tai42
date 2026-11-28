@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import TokenVerifier
+from tai42_contract.doors import DoorDeclaration
 
 from tai42_skeleton.agent.binding import AgentBinding
 from tai42_skeleton.app.http import HttpSurface
@@ -63,6 +64,16 @@ if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.template import ResourceManager
 
+#: The MCP server's door: its transports' routes and every ``tools/call`` over HTTP or stdio.
+MCP_DOOR = DoorDeclaration(
+    name="mcp",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page=None,
+    owner=__name__,
+)
+
 
 def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
     """Record the streamable-http transport endpoint as a mounted, credential-gated surface.
@@ -76,7 +87,7 @@ def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
     A STATELESS deployment binds no GET on the endpoint — there is no session to stream
     notifications from — so a GET to it is not a served surface: it is under the control-plane
     prefix this record sets (the SPA-shell fallback excludes it) and no record claims it, so it resolves to nothing
-    and is admin-only (CASE A) / 404, never a public door. Statelessness alone decides the
+    and is admin-only (CASE A) / 404, never a public route. Statelessness alone decides the
     method set; naming the methods the protocol uses only under-claims anything else the
     endpoint answers, which stays the catch-all's.
 
@@ -88,6 +99,7 @@ def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
         path=path,
         methods=methods,
         name="mcp_streamable_http",
+        door=MCP_DOOR.name,
         summary="MCP streamable-http transport endpoint",
         control_plane=True,
     )
@@ -109,6 +121,7 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
         path=sse_path,
         methods=["GET"],
         name="mcp_sse_stream",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport event stream",
     )
     prefix = message_path.rstrip("/")
@@ -117,12 +130,14 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
         path=prefix,
         methods=MOUNT_METHODS,
         name="mcp_sse_messages_prefix",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport message endpoint",
     )
     route_registry.record_mounted(
         path=f"{prefix}/{{path:path}}",
         methods=MOUNT_METHODS,
         name="mcp_sse_messages",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport message endpoint",
     )
 
@@ -192,7 +207,7 @@ class ServingCore:
         # INNERMOST (after authz/reload/tier-fence) so a denied or rejected call arms no scope.
         from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
 
-        self._fast_mcp.add_middleware(DispatchScopeMiddleware(app))
+        self._fast_mcp.add_middleware(DispatchScopeMiddleware(app, door=MCP_DOOR.name))
 
         # Per-feature impl collaborators — the bodies behind the facets.
         self._tool_binding = ToolBinding(app)
@@ -204,7 +219,7 @@ class ServingCore:
         # not launched at boot; sessions are created on demand by consumers.
         self._sandbox_holder = SandboxHolder()
         self._http_surface = HttpSurface(app)
-        # Every PUBLIC door (any route registered authed=False, wherever it comes from) is
+        # Every PUBLIC route (registered authed=False, wherever it comes from) is
         # exposed by design; its flood limiter is registered on EVERY epoch's surface here,
         # so it is always on and never left to a manifest opt-in an operator could forget.
         # It derives its coverage from the route registry and no-ops for every authed or

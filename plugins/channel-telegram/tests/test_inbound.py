@@ -1786,7 +1786,9 @@ async def test_a_content_member_without_a_label_is_rejected_as_other(
 def _dropped(unit: str) -> float:
     from prometheus_client import REGISTRY
 
-    return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "telegram", "unit": unit}) or 0.0
+    return (
+        REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:telegram", "unit": unit}) or 0.0
+    )
 
 
 async def test_an_over_cap_reply_param_value_is_dropped_with_a_warning_and_counted(
@@ -1808,7 +1810,7 @@ async def test_an_over_cap_reply_param_value_is_dropped_with_a_warning_and_count
     assert _dropped("value") == before + 1
     drops = [r for r in caplog.records if r.levelname == "WARNING" and "reply_description" in r.getMessage()]
     assert len(drops) == 1
-    assert "telegram" in drops[0].getMessage()
+    assert "channel:telegram" in drops[0].getMessage()
     assert long_description not in drops[0].getMessage()
 
 
@@ -1834,7 +1836,7 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
     assert call.params is None
     assert call.text == "hello"
     assert _dropped("set") == before + 1
-    assert [r for r in caplog.records if "telegram entry params dropped" in r.getMessage()]
+    assert [r for r in caplog.records if "channel:telegram entry params dropped" in r.getMessage()]
 
 
 # --- the quoted message's id ------------------------------------------------------------------

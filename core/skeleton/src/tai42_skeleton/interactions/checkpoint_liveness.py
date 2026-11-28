@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from tai42_contract.states import THREAD_KIND
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.llm.checkpoint import register_live_thread_filter
@@ -36,7 +37,7 @@ async def threads_with_live_parks(provider: str, conn_string: str | None, thread
     async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         for thread_id in thread_ids:
             if await store.thread_park_members(conn, thread_id) or await store.subject_members(
-                conn, "thread", thread_id
+                conn, THREAD_KIND, thread_id
             ):
                 parked.add(thread_id)
     return parked

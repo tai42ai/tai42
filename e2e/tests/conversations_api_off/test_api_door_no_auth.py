@@ -33,7 +33,7 @@ async def test_ac_off_api_door_admits_and_keys_by_the_synthetic_principal(
     created = await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "generate_uuid",
             "execution_key": "acoff-exec",

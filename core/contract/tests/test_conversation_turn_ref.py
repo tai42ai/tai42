@@ -24,7 +24,7 @@ from tai42_contract.conversations import (
 
 
 def _ref(message_id: str = "m-1") -> ConversationTurnRef:
-    return ConversationTurnRef(thread_id="t-1", message_id=message_id, route_name="chat-line")
+    return ConversationTurnRef(message_id=message_id, route_name="chat-line")
 
 
 def test_default_is_none_outside_any_turn():
@@ -36,7 +36,6 @@ def test_set_then_reset_round_trips():
     try:
         ref = current_conversation_turn()
         assert ref is not None
-        assert ref.thread_id == "t-1"
         assert ref.message_id == "m-1"
         assert ref.route_name == "chat-line"
     finally:

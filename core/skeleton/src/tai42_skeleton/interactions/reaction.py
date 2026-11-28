@@ -9,8 +9,9 @@ events, with the values filled so far, to :func:`react` — the single seam that
 * type-validates the partial values against the stored schema's property types, reusing the
   answer path's own schema caps (``schema_mismatch``), never a reinvented check — a value's
   declared shape is checked by the surface before a reaction and by the answer door after submit;
-* runs the asker's ``reaction_tool`` through ``run_tool`` under the stored rebound identity and
-  state context (exactly as the continuation does), bounded by ONE deadline here, so a handler
+* runs the asker's ``reaction_tool`` through ``run_tool`` as the park's run, inside its
+  ``continuation`` frame (the stored identity rebound, the captured context under the
+  ``continuation`` door), bounded by ONE deadline here, so a handler
   that raises or times out surfaces LOUDLY — never a stale or silent value;
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
@@ -37,7 +38,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -55,14 +55,15 @@ from tai42_contract.interactions import (
     PageAdvancedEvent,
     SubmittedEvent,
 )
+from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions import display_slot_text
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
+from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.states.context import state_context
 
 logger = logging.getLogger(__name__)
 
@@ -260,28 +261,23 @@ async def _run_reaction(
     reaction_tool: str,
     identity: str,
     fingerprint: str | None,
-    state_ctx: Any,
+    state_ctx: StateContext | None,
     asked_by: list[str],
     interaction_id: str,
     event: dict[str, Any],
     values: dict[str, Any],
     deadline: float,
 ) -> Any:
-    # Run the asker's reaction handler through ``run_tool`` under the stored rebound identity
-    # and state context (the continuation's identity), bounded by the one deadline. A raise or a
-    # deadline miss surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS:
-    # nothing is recorded, resolved, or rewritten.
-    from tai42_skeleton.authz.execution import bind_execution_identity
-
+    # The handler runs as the park's run, inside its ``continuation`` frame, bounded by the one
+    # deadline. A raise or a deadline miss surfaces LOUDLY as a handler error — never a
+    # stale/silent value. STATELESS: nothing is recorded, resolved, or rewritten.
     args = {"interaction_id": interaction_id, "event": event, "values": values}
-    park_ctx: AbstractContextManager[Any] = state_context(state_ctx) if state_ctx is not None else nullcontext()
     try:
-        async with bind_execution_identity(identity, bound_fingerprint=fingerprint or ""):
-            with park_ctx:
-                return await asyncio.wait_for(
-                    tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by),
-                    timeout=deadline,
-                )
+        async with continuation_frame(identity, fingerprint, state_ctx):
+            return await asyncio.wait_for(
+                tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by),
+                timeout=deadline,
+            )
     except TimeoutError as exc:
         logger.exception(
             "reaction handler %r for interaction %s exceeded the %ss deadline", reaction_tool, interaction_id, deadline

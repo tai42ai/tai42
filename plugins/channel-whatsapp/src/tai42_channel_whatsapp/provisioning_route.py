@@ -21,9 +21,22 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_channel_whatsapp.flow_assets import set_business_public_key
 from tai42_channel_whatsapp.provisioning import flow_encryption_material
+
+#: The plugin's own caller door: the flow-encryption provisioning route.
+PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/channel-whatsapp",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/channel-whatsapp",
+)
+register_door(PLUGIN_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +75,7 @@ def _body_refusal(exc: ValidationError) -> str:
 
 @tai42_app.http.custom_route(
     "/flow-encryption",
+    door=PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Register the business public key for a sending number (Flow data endpoint)",
     tags=["channels"],

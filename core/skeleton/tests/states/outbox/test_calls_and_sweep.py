@@ -18,12 +18,14 @@ from tai42_skeleton.states.outbox.drain import current_applying_save
 
 from .conftest import OutboxBed, ProbeKind, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 def _ctx(key: str = "A") -> StateContext:
     return StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key}),
+        thread=None,
     )
 
 

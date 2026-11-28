@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.access_control.context import set_request_user_id
+from tai42_contract.doors import DoorDeclaration
 
 from tai42_accounts_postgres import routes_users, service
 from tai42_accounts_postgres.hashing import hash_password
 
-from .conftest import build_request, future, gate_verified
+from .conftest import _FakeHttp, build_request, future, gate_verified, reimport_recording_doors
 
 
 @pytest.fixture
@@ -30,6 +31,26 @@ def _add_user(wire, user_id, *, email=None, disabled=False, password_hash=None):
         "disabled": disabled,
         "created_at": future(0),
     }
+
+
+# -- route declarations ---------------------------------------------------------
+
+
+def test_the_password_route_registers_under_the_plugin_door():
+    assert _FakeHttp.registrations["/users/me/password"]["door"] == "plugin:tai42/accounts-postgres"
+
+
+def test_the_users_module_declares_the_plugin_door(monkeypatch):
+    assert reimport_recording_doors(monkeypatch, "tai42_accounts_postgres.routes_users") == [
+        DoorDeclaration(
+            name="plugin:tai42/accounts-postgres",
+            identity="caller",
+            thread="none",
+            may_start=(),
+            studio_page=None,
+            owner="tai42/accounts-postgres",
+        )
+    ]
 
 
 # -- self password change -------------------------------------------------------

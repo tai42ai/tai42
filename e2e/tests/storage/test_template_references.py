@@ -145,7 +145,7 @@ async def test_every_other_definition_door_reads_its_stored_ids(
     hook = _hook(uniq("gate-hook"), "e2e_echo", uniq, condition={"id": jq_id})
     route_name = uniq("ref-route").replace("_", "-")
     route = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": "e2e_echo",
         "execution_key": _ROOT_KEY_ID,

@@ -19,6 +19,8 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.advertised import (
     PROTECTED_RESOURCE_METADATA_PREFIX,
@@ -27,6 +29,17 @@ from tai42_skeleton.access_control.advertised import (
 )
 from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
+
+#: The well-known family's door.
+WELL_KNOWN_DOOR = DoorDeclaration(
+    name="well-known",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(WELL_KNOWN_DOOR)
 
 
 class ProtectedResourceMetadata(BaseModel):
@@ -43,6 +56,7 @@ def _not_found() -> JSONResponse:
 
 @tai42_app.http.custom_route(
     f"{PROTECTED_RESOURCE_METADATA_PREFIX}/{{endpoint_path:path}}",
+    door=WELL_KNOWN_DOOR.name,
     methods=["GET"],
     summary="MCP endpoint protected-resource metadata",
     tags=["mcp"],

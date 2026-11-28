@@ -18,6 +18,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import get_current_user_id
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 # Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
 # router module the host imports only post-bind) and NOT in the package __init__ —
@@ -27,6 +29,17 @@ from tai42_accounts_postgres import backup as _backup  # noqa: F401
 from tai42_accounts_postgres import service
 from tai42_accounts_postgres.hashing import HashCapacityError, hash_password_async, verify_password
 from tai42_accounts_postgres.service import SESSION_TOKEN_PREFIX
+
+#: The plugin's caller door: the signed-in user's own password change.
+PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/accounts-postgres",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/accounts-postgres",
+)
+register_door(PLUGIN_DOOR)
 
 
 class PasswordChangedResponse(BaseModel):
@@ -72,6 +85,7 @@ def _presented_session_hash(request: Request) -> str | None:
 
 @tai42_app.http.custom_route(
     "/users/me/password",
+    door=PLUGIN_DOOR.name,
     methods=["PUT"],
     summary="Change your own password",
     tags=["users"],

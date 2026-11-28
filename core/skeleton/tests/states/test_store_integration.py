@@ -34,7 +34,7 @@ _ORIGIN = CompletedOrigin(
     consumer="consumer-x",
     meta={"node": "node1"},
     run_id="run1",
-    door="conversation",
+    door="api:conversations-messages",
     actor="user-1",
     turn_id="turn-1",
     inbound_id="inb-1",
@@ -129,7 +129,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
 
     writes = await store.writes(state, subject, limit=10, cursor=None)
     assert len(writes) == 1
-    assert writes[0]["door"] == "conversation"
+    assert writes[0]["door"] == "api:conversations-messages"
     assert writes[0]["actor"] == "user-1"
     assert writes[0]["paths"] == [["a", "items"]]
 

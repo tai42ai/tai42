@@ -178,7 +178,9 @@ def dispatch_continuation(
     if request.continuation_identity is None:
         raise AssertionError
     candidates = (
-        request.continuation_state_context.candidates if request.continuation_state_context is not None else None
+        request.continuation_state_context.addressed_subjects()
+        if request.continuation_state_context is not None
+        else None
     )
     _spawn_detached_delivery(
         store,
@@ -215,7 +217,7 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
     the drive's resume lineage, so this detached redelivery binds the run's address, delivery
     identity and chain lineage without re-reading the request.
     """
-    candidates = due.state_context.candidates if due.state_context is not None else None
+    candidates = due.state_context.addressed_subjects() if due.state_context is not None else None
     _spawn_detached_delivery(
         store,
         identity=due.identity,

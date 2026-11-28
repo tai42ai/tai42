@@ -14,6 +14,7 @@ from fastmcp.server.http import create_sse_app
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PATH_SEGMENT_SLUG_RE
 from tai42_contract.sub_mcp import RouteConfig
 
@@ -31,6 +32,16 @@ from tai42_skeleton.settings.audit_log import audit_log_settings
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 
 logger = logging.getLogger(__name__)
+
+#: The door of a mounted sub-MCP app: its routes and its ``tools/call``.
+SUB_MCP_DOOR = DoorDeclaration(
+    name="sub-mcp",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page="servedEndpoints",
+    owner=__name__,
+)
 
 ROOT_PREFIX = "/app"
 
@@ -482,7 +493,7 @@ class SubMcpAppRouter:
         # stamp + runs-index row/trace root) for a tool reached through the mount.
         from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
 
-        mcp.add_middleware(DispatchScopeMiddleware(self._app))
+        mcp.add_middleware(DispatchScopeMiddleware(self._app, door=SUB_MCP_DOOR.name))
 
         if config.transport == "stdio":
             return None, None

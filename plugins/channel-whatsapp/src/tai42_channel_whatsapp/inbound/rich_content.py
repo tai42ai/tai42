@@ -36,6 +36,7 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 from tai42_kit.net import MediaFetchError
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.correlation import already_seen, mark_seen
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
@@ -99,7 +100,7 @@ async def handle_media(
 
     text = caption or inbound_media_placeholder(kind, filename=ingested.item.filename, voice=voice)
     media_params = build_inbound_media_params(
-        door="whatsapp",
+        door=CHANNEL_DOOR_NAME,
         kind=kind,
         media_id=ingested.media_id,
         mime_type=ingested.mime,
@@ -187,7 +188,7 @@ async def _reject_media(
         )
         await mark_seen(notice_key)
     if caption:
-        media_params = build_inbound_media_params(door="whatsapp", kind=kind, mime_type=declared_mime)
+        media_params = build_inbound_media_params(door=CHANNEL_DOOR_NAME, kind=kind, mime_type=declared_mime)
         await bridge_inbound(
             phone_number_id,
             wa_id,
@@ -272,8 +273,8 @@ async def handle_contacts(
     text = ", ".join(names) if names else "[contact card]"
 
     contact_params: dict[str, str] = {}
-    put_entry_param(contact_params, "contacts_count", str(len(contacts)), door="whatsapp")
-    put_entry_param(contact_params, "contacts", json.dumps(contacts, ensure_ascii=False), door="whatsapp")
+    put_entry_param(contact_params, "contacts_count", str(len(contacts)), door=CHANNEL_DOOR_NAME)
+    put_entry_param(contact_params, "contacts", json.dumps(contacts, ensure_ascii=False), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
         phone_number_id,
         wa_id,
@@ -302,8 +303,8 @@ async def handle_reaction(
     text = emoji.strip() if isinstance(emoji, str) and emoji.strip() else "[reaction removed]"
 
     reaction_params: dict[str, str] = {}
-    put_entry_param(reaction_params, "reaction_emoji", emoji, door="whatsapp")
-    put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door="whatsapp")
+    put_entry_param(reaction_params, "reaction_emoji", emoji, door=CHANNEL_DOOR_NAME)
+    put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
         phone_number_id,
         wa_id,

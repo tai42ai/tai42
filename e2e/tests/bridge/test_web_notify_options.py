@@ -2,8 +2,8 @@
 
 ``notify_user(channel="web", options=[...])`` appends ONE ``chat.media`` card to the
 visitor's transcript carrying the tappable options; a tap sends the option's own text
-through the SAME public message door any typed message uses, so the option reaches the
-turn as the visitor's message. The web channel is driven because its own public doors ARE
+through the SAME public message route any typed message uses, so the option reaches the
+turn as the visitor's message. The web channel is driven because its own public routes ARE
 the medium — the visitor's SSE stream is the card surface, and the message door is where a
 tap lands. The tool target records the delivered message, so the assertion is on what the
 turn actually received.

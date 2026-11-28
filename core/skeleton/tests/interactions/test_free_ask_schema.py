@@ -35,7 +35,9 @@ _INTEGER = {"type": "integer"}
 
 def _context() -> StateContext:
     candidates = SubjectCandidates(target_kind="tool", target_name="t", by_kind={"person": "pA"})
-    return StateContext(door="conversation", candidates=candidates, actor="u-1", turn_id="t-1")
+    return StateContext(
+        door="api:conversations-messages", candidates=candidates, thread=None, actor="u-1", turn_id="t-1"
+    )
 
 
 @pytest.fixture(autouse=True)

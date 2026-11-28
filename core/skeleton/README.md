@@ -231,7 +231,8 @@ process manager's own stop timeout room above the cap plus the app's shutdown bo
 ## Conversations and person linking
 
 The conversation bridge turns one inbound message — from an authed API caller
-(`door=api`) or a registered channel adapter (`door=channel`) — into an agent or
+(`door=api:conversations-messages`) or a registered channel adapter
+(`door=channel:<name>`) — into an agent or
 tool turn whose answer is durably stored and delivered back. A **route** binds a
 door to a target: an `agent` run (threaded conversation memory) or a `tool`
 dispatch (stateless, one call per message). Routes are managed over
@@ -357,9 +358,9 @@ address — with the run's parked interactions bound as `$parked`. Map those ont
 tool's own parameter names and pull `.code` out of the result:
 
 ```bash
-tai conversations create pair-mint --door channel --target-kind tool \
+tai conversations create pair-mint --door channel:telegram --target-kind tool \
   --target-name get_pairing_code --execution-key svc \
-  --channel telegram --identity <bot-id> \
+  --identity <bot-id> \
   --start-expr '{channel: .channel, our_identity: .our_identity, sender: .sender}' \
   --reply-expr '.code'
 ```

@@ -265,7 +265,6 @@ async def _inline_visit(wired: SimpleNamespace, state: InteractionState) -> None
         await visit_module._resume_one(
             wired.store,
             None,
-            None,
             ResumeItem(id=state.request.interaction_id, payload="yes"),
             True,
             "yes",

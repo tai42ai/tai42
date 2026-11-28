@@ -45,8 +45,9 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
     at the sync door and the MCP edge.
 
     ``subject`` names the addressed subject the detached run's async parks index under: it is
-    handed to the spawned supervisor, which deposits it as the run's ``door="api"``
-    ``StateContext`` so a park is findable and resumable by a later run on the same subject.
+    handed to the spawned supervisor, which deposits it with the door the submit entered
+    through as the run's ``StateContext`` so a park is findable and resumable by a later run on
+    the same subject.
     """
     # OFF gate — before ANY side effect (the concurrency slot, the authorize
     # decision, the registry read): with no store configured the surface is cleanly
@@ -108,13 +109,13 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
             set_run_attribution(RunAttribution(user_id=owning_identity)) if owning_identity is not None else None
         )
 
-        # Rebuild the detached run's subject context from the submitted ``StateSubject`` — the SAME
-        # ``door="api"`` context the supervisor deposits around the live run — so a crash-resume
-        # re-drive replays the run under that subject and its park indexes where the original's
-        # would have. A submit with no subject stores none.
-        from tai42_skeleton.states.api_context import api_state_context_value
+        # The detached run's context: the door this submit entered through, the submitted
+        # ``StateSubject`` (``None`` when it named none) and the caller — the SAME context the
+        # supervisor deposits around the run — so a crash-resume re-drive replays the run under it
+        # and its park indexes where the original's would have.
+        from tai42_skeleton.states.api_context import api_state_context_value, entered_door
 
-        submit_context = api_state_context_value(subject, owning_identity) if subject is not None else None
+        submit_context = api_state_context_value(entered_door(), subject, owning_identity)
         try:
             async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
                 run_id = await reconcile.create_recorded_run(
@@ -127,7 +128,7 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
                     state_context=submit_context,
                     crash_resume_eligible=True,
                 )
-            supervisor._spawn_supervisor(run_id, tool_name, arguments, subject)
+            supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
         except Exception:
             # The record never became a live run (no supervisor owns the slot), so
             # return the reserved slot here and re-raise loudly.

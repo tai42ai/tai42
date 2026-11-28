@@ -1,4 +1,4 @@
-"""The public inbound door Telegram's webhook POSTs updates to.
+"""The public inbound route Telegram's webhook POSTs updates to.
 
 ``POST /api/channels/telegram/inbound`` (declared ``public: true`` in
 ``tai-plugin.yml``): verify the ``X-Telegram-Bot-Api-Secret-Token`` header against
@@ -40,6 +40,7 @@ from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
+from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_telegram.client import answer_callback_query
 from tai42_channel_telegram.correlation import get_options
 from tai42_channel_telegram.inbound_bridge import (
@@ -56,10 +57,12 @@ from tai42_channel_telegram.inbound_bridge import (
 from tai42_channel_telegram.inbound_media import _bridge_media, _MediaMessage, _resolve_media
 from tai42_channel_telegram.settings import TelegramSettings, telegram_settings
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 _SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"  # noqa: S105 constant identifier, not a secret value
-# Bound what an unauthenticated door reads into memory — loud 413, never truncation.
+# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
 
@@ -422,6 +425,7 @@ def _message_fields(message: dict[str, object]) -> _Bridgeable | _MediaMessage |
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Telegram channel inbound webhook",
     tags=["channels"],

@@ -23,11 +23,10 @@ from .conftest import NO_REPLY_WINDOW
 def _route(locale: str | None = None) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="r",
-        door="channel",
+        door="channel:telegram",
         target_kind="tool",
         target_name="a",
         execution_key="svc",
-        channel="telegram",
         our_identity="42",
         execution_key_fingerprint="fp",
         locale=locale,
@@ -38,10 +37,9 @@ def _record(locale: str | None) -> ConversationRecord:
     return ConversationRecord(
         message_id="m",
         route_name="r",
-        door="channel",
+        door="channel:telegram",
         thread_id="th",
         client_address="c",
-        channel="telegram",
         our_identity="42",
         provider_message_id="1",
         origin="client",
@@ -61,9 +59,8 @@ def _person(locale: str | None) -> Person:
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:telegram",
                 routes=["r"],
-                channel="telegram",
                 our_identity="42",
                 address="c",
                 linked_at=datetime.now(UTC),
@@ -104,11 +101,14 @@ def test_turn_block_subject_carries_locale() -> None:
 
 def test_state_context_candidates_carry_locale() -> None:
     ctx = _conversation_state_context(_route(), _record("he"), _person(None), actor="u")
+    assert ctx.candidates is not None
     assert ctx.candidates.locale == "he"
     ctx_none = _conversation_state_context(_route(), _record(None), None, actor="u")
+    assert ctx_none.candidates is not None
     assert ctx_none.candidates.locale is None
 
 
 def test_state_context_candidates_fall_back_to_route_default() -> None:
     ctx = _conversation_state_context(_route("fr"), _record(None), _person(None), actor="u")
+    assert ctx.candidates is not None
     assert ctx.candidates.locale == "fr"

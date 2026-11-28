@@ -30,6 +30,7 @@ from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
     SCHEDULE_EXECUTION_FINGERPRINT_ARG,
     SCHEDULE_EXECUTION_KEY_ARG,
     SCHEDULE_SUBJECT_ARG,
@@ -143,7 +144,8 @@ async def test_prepare_backend_kwargs_drops_every_omitted_argument_and_keeps_non
         scheduled = await prepare_backend_kwargs(
             some_tool, "backend_tool_name", "some_tool", dict(supplied), scheduled=True
         )
-    assert scheduled == expected
+    # A scheduled job also carries the schedule door's signal the worker's fire reads.
+    assert scheduled == {**expected, SCHEDULE_DOOR_ARG: True}
 
 
 # -- render methods ---------------------------------------------------------

@@ -38,7 +38,7 @@ from ._harness import (
 
 
 async def test_post_caller_ask_typed_refused_409(wired):
-    # A caller ask reaching the public answer door through a ticket (defence-in-depth:
+    # A caller ask reaching the public answer route through a ticket (defence-in-depth:
     # a caller ask carries no ticket) is refused loudly before the typed claim branch —
     # it is answerable only by its calling run.
     await wired.store.add(
@@ -958,7 +958,7 @@ def test_add_data_attribution_leaves_verifier_strip_intact(wired):
 
 
 async def test_callback_get_off_when_store_unconfigured_plain_404(wired):
-    # The unauthenticated callback door answers its OWN uniform 404 when the store is
+    # The unauthenticated callback route answers its OWN uniform 404 when the store is
     # OFF — byte-identical to an unknown ticket, never a discriminable 501 oracle.
     wired.monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     wired.monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)

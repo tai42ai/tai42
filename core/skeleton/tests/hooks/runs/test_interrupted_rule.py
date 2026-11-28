@@ -11,6 +11,7 @@ import asyncio
 
 import pytest
 
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.runs import attempt as attempt_module
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.attempt import interrupted_disposition
@@ -32,6 +33,7 @@ def _job(acted, *, start=None, attempts=1) -> HookRun:
         attempts=attempts,
         next_attempt_at=START,
         created_at=START,
+        door=HOOK_DOOR.name,
         claimed_by="me",
         acted=acted,
         start=start,

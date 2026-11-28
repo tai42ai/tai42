@@ -16,6 +16,7 @@ from openapi_spec_validator import validate
 from pydantic import BaseModel, RootModel, computed_field
 from tai42_cli import app as app_module
 from tai42_contract.interactions.models import AnswerFormat
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata, method_to_action
@@ -107,6 +108,7 @@ def _typed_meta(response_model, *, request_model=None, no_body_reason=None, enve
         action="write",
         no_body_reason=no_body_reason,
         enveloped=enveloped,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -385,6 +387,7 @@ def test_query_only_model_is_not_published_but_a_referenced_nested_model_is() ->
         success_media_types={"GET": ("application/json",)},
         action="read",
         query_model=OnlyQuery,
+        door=TEST_ROUTES_DOOR.name,
     )
     schemas, components = schemas_for([meta])
     op = _emit_operation(meta, "GET", schemas)
@@ -688,8 +691,8 @@ def _enum_of(spec: dict, schema: dict) -> list[str]:
         ("ObservabilityRunView", "status", ["error", "success"]),
         ("PrincipalRef", "kind", ["human", "service"]),
         ("ThreadSummaryRow", "last_delivery_status", [status.value for status in DeliveryStatus]),
-        ("ConversationConfigSetResult", "target_kind", ["agent", "tool"]),
-        ("ConversationConfigDeleteResult", "target_kind", ["agent", "tool"]),
+        ("ConversationConfigSetResult", "target_kind", ["agent", "session", "tool"]),
+        ("ConversationConfigDeleteResult", "target_kind", ["agent", "session", "tool"]),
     ],
 )
 def test_a_closed_response_field_publishes_its_values(

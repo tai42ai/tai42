@@ -10,7 +10,7 @@ from tai42_skeleton.states.outbox.keys import target_key
 
 from .conftest import OutboxBed
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 def _set(value: int) -> list[dict[str, Any]]:

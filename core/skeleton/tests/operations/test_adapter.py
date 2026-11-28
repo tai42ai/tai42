@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
@@ -67,7 +68,9 @@ def _register(reg, method="POST", path="/api/sample/greet", **op_kwargs):
         return {"greeting": f"hello {name}"}
 
     action = "read" if method.upper() in ("GET", "HEAD", "OPTIONS") else "write"
-    handler = register_operation_route(SpecApp(), operation_metadata_of(greet), path=path, method=method, action=action)
+    handler = register_operation_route(
+        SpecApp(), operation_metadata_of(greet), path=path, method=method, action=action, door=TEST_ROUTES_DOOR.name
+    )
     return greet, handler
 
 
@@ -94,7 +97,13 @@ def test_success_status_defaults_to_200_and_is_overridable():
 
     meta = operation_metadata_of(accept)
     handler = register_operation_route(
-        SpecApp(), meta, path="/api/sample/accept", method="POST", success_status=202, action="write"
+        SpecApp(),
+        meta,
+        path="/api/sample/accept",
+        method="POST",
+        success_status=202,
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     resp = _run(handler(_request("POST", "/api/sample/accept", body={"name": "ann"})))
     # The enveloped success answers the declared 202 (accepted-but-detached), not 200.
@@ -138,7 +147,12 @@ def test_a_declared_error_reply_carries_the_errors_extra_body_fields():
         raise OperationFailedError("the change landed but the roll ran", extra={"recycle": None})
 
     handler = register_operation_route(
-        SpecApp(), operation_metadata_of(fail), path="/api/sample/fail", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(fail),
+        path="/api/sample/fail",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     resp = _run(handler(_request("POST", "/api/sample/fail", body={"name": "ann"})))
 
@@ -234,7 +248,12 @@ def test_path_params_passed_through():
 
     meta = operation_metadata_of(detach)
     handler = register_operation_route(
-        SpecApp(), meta, path="/api/mcp-status/{title}/deregister", method="POST", action="write"
+        SpecApp(),
+        meta,
+        path="/api/mcp-status/{title}/deregister",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     assert meta.path_params == ("title",)
     resp = _run(handler(_request("POST", "/api/mcp-status/srv/deregister", path_params={"title": "srv"})))
@@ -255,7 +274,9 @@ def test_delete_forces_destructive_and_records_route():
         return {"removed": True}
 
     meta = operation_metadata_of(remove_thing)
-    register_operation_route(SpecApp(), meta, path="/api/things/remove", method="DELETE", action="write")
+    register_operation_route(
+        SpecApp(), meta, path="/api/things/remove", method="DELETE", action="write", door=TEST_ROUTES_DOOR.name
+    )
     assert meta.destructive is True
     recorded = next(r for r in route_registry.routes() if r.path == "/api/things/remove")
     assert recorded.destructive is True
@@ -277,7 +298,12 @@ def test_get_declaring_destructive_is_registration_error():
 
     with pytest.raises(ValueError, match="never destructive"):
         register_operation_route(
-            SpecApp(), operation_metadata_of(list_things), path="/api/things", method="GET", action="read"
+            SpecApp(),
+            operation_metadata_of(list_things),
+            path="/api/things",
+            method="GET",
+            action="read",
+            door=TEST_ROUTES_DOOR.name,
         )
 
 
@@ -293,7 +319,12 @@ def test_basemodel_result_is_serialized():
         return Out(value=7)
 
     handler = register_operation_route(
-        SpecApp(), operation_metadata_of(make_thing), path="/api/things/make", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(make_thing),
+        path="/api/things/make",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     resp = _run(handler(_request("POST", "/api/things/make")))
     assert json.loads(bytes(resp.body)) == {"data": {"value": 7}}
@@ -332,7 +363,12 @@ def test_media_result_is_serialized_to_its_wire_block(media: str, wire_type: str
         return payloads[media]
 
     handler = register_operation_route(
-        SpecApp(), operation_metadata_of(load_media), path="/api/things/media", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(load_media),
+        path="/api/things/media",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     resp = _run(handler(_request("POST", "/api/things/media")))
     block = json.loads(bytes(resp.body))["data"]
@@ -357,7 +393,13 @@ def test_context_extractor_supplies_kwargs():
 
     meta = operation_metadata_of(echo)
     handler = register_operation_route(
-        SpecApp(), meta, path="/api/echo", method="POST", context_extractor=extractor, action="write"
+        SpecApp(),
+        meta,
+        path="/api/echo",
+        method="POST",
+        context_extractor=extractor,
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
 
     scope = {
@@ -394,7 +436,13 @@ def test_context_extractor_error_maps_to_status():
 
     meta = operation_metadata_of(guarded)
     handler = register_operation_route(
-        SpecApp(), meta, path="/api/guard", method="POST", context_extractor=extractor, action="write"
+        SpecApp(),
+        meta,
+        path="/api/guard",
+        method="POST",
+        context_extractor=extractor,
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     resp = _run(handler(_request("POST", "/api/guard")))
     assert resp.status_code == 404
@@ -419,7 +467,9 @@ def test_get_reads_query_params():
         return {"limit": limit}
 
     meta = operation_metadata_of(list_things)
-    handler = register_operation_route(SpecApp(), meta, path="/api/things", method="GET", action="read")
+    handler = register_operation_route(
+        SpecApp(), meta, path="/api/things", method="GET", action="read", door=TEST_ROUTES_DOOR.name
+    )
 
     scope = {
         "type": "http",

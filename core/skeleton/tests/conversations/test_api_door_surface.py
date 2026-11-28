@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.routing import Route
 from starlette.testclient import TestClient
-from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflowError
+from tai42_contract.conversations import CONVERSATION_DOOR_RULE, ConversationAnswer, ThreadQueueOverflowError
 
 import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
@@ -475,11 +475,12 @@ async def test_extract_route_create_injects_the_path_route_name():
     router = _router()
     fields = await router._extract_route_create(
         _create_request(
-            b'{"door": "api", "target_kind": "agent", "target_name": "relay", "execution_key": "svc", "callback_url": "https://cb.example/x"}'
+            b'{"door": "api:conversations-messages", "target_kind": "agent", "target_name": "relay", '
+            b'"execution_key": "svc", "callback_url": "https://cb.example/x"}'
         )
     )
     assert fields["route_name"] == "chat"
-    assert fields["door"] == "api"
+    assert fields["door"] == "api:conversations-messages"
 
 
 async def test_extract_route_create_rejects_invalid_json():
@@ -499,7 +500,7 @@ async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_t
     with pytest.raises(BadRequestError, match="must match"):
         await router._extract_route_create(
             _create_request(
-                b'{"route_name": "other", "door": "api", "target_kind": "agent", '
+                b'{"route_name": "other", "door": "api:conversations-messages", "target_kind": "agent", '
                 b'"target_name": "relay", "execution_key": "svc"}'
             )
         )
@@ -508,7 +509,7 @@ async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_t
 async def test_extract_route_create_rejects_an_invalid_route_body():
     router = _router()
     with pytest.raises(BadRequestError, match="invalid conversation route"):
-        await router._extract_route_create(_create_request(b'{"door": "channel"}'))
+        await router._extract_route_create(_create_request(b'{"door": "channel:twilio"}'))
 
 
 def test_a_body_locale_reaches_the_engine(monkeypatch):
@@ -538,18 +539,27 @@ def test_a_malformed_locale_is_a_400(monkeypatch):
 
 # The HTTP door renders each refusal through the one body rule: the violated rule, never the input.
 _DOOR_RULE_TEXTS = [
-    ({"door": "api", "channel": "twilio"}, "Input should be None"),
-    ({"door": "api", "our_identity": "+15550001111"}, "Input should be None"),
-    ({"door": "api", "callback_url": "https://user@cb.example/x"}, "String should match pattern"),
-    ({"door": "api", "callback_url": "http://cb.example/x"}, "String should match pattern"),
-    ({"door": "channel", "our_identity": "+15550001111"}, "Field required"),
-    ({"door": "channel", "channel": "twilio"}, "Field required"),
-    ({"door": "channel", "channel": "twi:lio", "our_identity": "+15550001111"}, "String should match pattern"),
+    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "Input should be None"),
     (
-        {"door": "channel", "channel": "twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
+        {"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"},
+        "String should match pattern",
+    ),
+    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "String should match pattern"),
+    (
+        {
+            "door": "channel:twilio",
+        },
+        "Field required",
+    ),
+    (
+        {"door": "channel:twi:lio", "our_identity": "+15550001111"},
+        CONVERSATION_DOOR_RULE,
+    ),
+    (
+        {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
         "Input should be None",
     ),
-    ({"door": "email"}, "'door' must be one of the expected tags: 'api', 'channel'"),
+    ({"door": "email"}, CONVERSATION_DOOR_RULE),
 ]
 
 

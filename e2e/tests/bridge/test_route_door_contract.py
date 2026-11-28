@@ -78,11 +78,10 @@ async def _open_agent_door_route(bridge: BridgeHarness, uniq: Callable[[str], st
     execution_key = uniq(f"{tag}-exec")
     await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
     body: dict[str, object] = {
-        "door": "channel",
+        "door": "channel:web",
         "target_kind": "agent",
         "target_name": _DOOR_AGENT,
         "execution_key": execution_key,
-        "channel": "web",
         "our_identity": identity,
         "resume_expr": {"content": _RESUME_EXPR},
         "reply_expr": {"content": _REPLY_EXPR},
@@ -149,11 +148,10 @@ async def test_tool_route_null_start_starts_nothing(bridge: BridgeHarness, uniq:
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_echo",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             "start_expr": {"content": "null"},
             "reply_expr": {"content": "."},
@@ -190,11 +188,10 @@ async def test_tool_route_start_and_extras_expr_reach_the_run(
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_extras_probe",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "extras_expr": {"content": f'{{tag: "{_EXTRAS_TAG}"}}'},
@@ -230,11 +227,10 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             # Park a run only when nothing is parked; the cancel inbound then targets $parked.
             "start_expr": {"content": "if ($parked | length) > 0 then null else {marker: .message} end"},

@@ -21,7 +21,7 @@ from tai42_skeleton.interactions import InteractionStore
 
 _IID = "m1"
 _CANDIDATES = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
-_CONTEXT = StateContext(door="conversation", candidates=_CANDIDATES)
+_CONTEXT = StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None)
 _DESCRIPTOR = {"target_kind": "agent", "target_name": "a", "by_kind": {"person": "pA"}}
 
 

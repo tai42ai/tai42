@@ -29,12 +29,25 @@ from __future__ import annotations
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.sub_mcp import list_sub_mcp as _list_sub_mcp_op
 from tai42_skeleton.operations.sub_mcp import register_sub_mcp as _register_sub_mcp_op
 from tai42_skeleton.operations.sub_mcp import unregister_sub_mcp as _unregister_sub_mcp_op
+
+#: The sub-mcp family's door.
+API_SUB_MCP_DOOR = DoorDeclaration(
+    name="api:sub-mcp",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_SUB_MCP_DOOR)
 
 
 async def _extract_registration(request: Request) -> dict:
@@ -58,6 +71,7 @@ async def _extract_registration(request: Request) -> dict:
 list_sub_mcp = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_sub_mcp_op),
+    door=API_SUB_MCP_DOOR.name,
     path="/api/sub-mcp",
     method="GET",
     action="read",
@@ -66,6 +80,7 @@ list_sub_mcp = register_operation_route(
 register_sub_mcp = register_operation_route(
     tai42_app,
     operation_metadata_of(_register_sub_mcp_op),
+    door=API_SUB_MCP_DOOR.name,
     path="/api/sub-mcp",
     method="POST",
     context_extractor=_extract_registration,
@@ -75,6 +90,7 @@ register_sub_mcp = register_operation_route(
 unregister_sub_mcp = register_operation_route(
     tai42_app,
     operation_metadata_of(_unregister_sub_mcp_op),
+    door=API_SUB_MCP_DOOR.name,
     path="/api/sub-mcp/{slug}",
     method="DELETE",
     action="write",

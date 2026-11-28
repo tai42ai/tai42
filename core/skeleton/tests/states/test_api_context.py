@@ -1,9 +1,10 @@
-"""The ``door="api"`` state context and the opportunistic caller-identity bind the direct doors share.
+"""The direct doors' state context and the opportunistic caller-identity bind they share.
 
 The synchronous run-tool door, the background submit run, the MCP ``tools/call`` edge and the agent-run
-SSE doors all deposit the same ``door="api"`` :class:`StateContext` for a named subject and
-opportunistically bind the caller's own execution identity, so an async park indexes under the caller's
-subject and a parking tool can rebind its continuation. Homed once here so the four doors cannot drift.
+SSE doors all deposit the same :class:`StateContext` under the door the request entered through, for a
+named subject, and opportunistically bind the caller's own execution identity, so an async park indexes
+under the caller's subject and a parking tool can rebind its continuation. Homed once here so the four
+doors cannot drift.
 """
 
 from __future__ import annotations
@@ -16,20 +17,25 @@ from tai42_skeleton.states.context import current_state_context
 
 def test_api_state_context_deposits_the_named_subject() -> None:
     subject = StateSubject(target_kind="tool", target_name="n", kind="thread", key="k")
-    with api_state_context(subject, actor="alice"):
+    with api_state_context("api:tools", subject, actor="alice"):
         ctx = current_state_context()
         assert ctx is not None
-        assert ctx.door == "api"
+        assert ctx.door == "api:tools"
+        assert ctx.thread is None
         assert ctx.actor == "alice"
+        assert ctx.candidates is not None
         assert ctx.candidates.target_kind == "tool"
         assert ctx.candidates.target_name == "n"
         assert dict(ctx.candidates.by_kind) == {"thread": "k"}
     assert current_state_context() is None
 
 
-def test_api_state_context_without_a_subject_deposits_nothing() -> None:
-    with api_state_context(None, actor="alice"):
-        assert current_state_context() is None
+def test_api_state_context_without_a_subject_deposits_the_door_with_no_candidates() -> None:
+    with api_state_context("mcp", None, actor="alice"):
+        ctx = current_state_context()
+        assert ctx is not None
+        assert (ctx.door, ctx.candidates, ctx.thread, ctx.actor) == ("mcp", None, None, "alice")
+    assert current_state_context() is None
 
 
 async def test_caller_execution_identity_binds_and_resets(monkeypatch) -> None:
@@ -101,14 +107,14 @@ async def test_live_door_scope_binds_attributes_and_deposits_in_order(monkeypatc
 
     monkeypatch.setattr(execution, "rebuild_execution_identity", _fake_rebuild)
     subject = StateSubject(target_kind="tool", target_name="n", kind="thread", key="k")
-    async with live_door_scope(subject, "alice", attribute=True):
+    async with live_door_scope("api:tools", subject, "alice", attribute=True):
         assert get_execution_identity() is sentinel
         attribution = get_run_attribution()
         assert attribution is not None
         assert attribution.user_id == "alice"
         ctx = current_state_context()
         assert ctx is not None
-        assert ctx.actor == "alice"
+        assert (ctx.door, ctx.actor) == ("api:tools", "alice")
     assert get_execution_identity() is None
     assert get_run_attribution() is None
     assert current_state_context() is None
@@ -118,9 +124,9 @@ async def test_live_door_scope_without_attribution_leaves_it_unset() -> None:
     from tai42_skeleton.states.api_context import live_door_scope
     from tai42_skeleton.tools.attribution import get_run_attribution
 
-    async with live_door_scope(None, None, attribute=True):
+    async with live_door_scope("api:tools", None, None, attribute=True):
         assert get_run_attribution() is None
-    async with live_door_scope(None, "alice", attribute=False):
+    async with live_door_scope("api:tools", None, "alice", attribute=False):
         assert get_run_attribution() is None
 
 

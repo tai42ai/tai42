@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
 
 # Arms the words backup-section on_startup hook. Homed in a manifest-loaded routes module the
 # host imports only post-bind, never in the package ``__init__``: a pre-bind package import must
@@ -20,16 +21,20 @@ from tai42_channel_web import backup as _backup  # noqa: F401
 from tai42_channel_web.routes.dtos import _IDENTITY_REQUIREMENT, WordsClearedResponse
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
 from tai42_channel_web.routes.gate_routes import _managed_identity
+from tai42_channel_web.routes.plugin_door import PLUGIN_DOOR
 from tai42_channel_web.routes.session_access import _store_off
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.words import clear_words, get_words, set_words
 from tai42_channel_web.words import WebWords, stored_payload
+
+register_door(PLUGIN_DOOR)
 
 _NO_WORDS = "no words are set for this web route"
 
 
 @tai42_app.http.custom_route(
     "/words/{identity}",
+    door=PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Read a web route's own words",
     tags=["channels"],
@@ -52,6 +57,7 @@ async def web_words_read(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/words/{identity}",
+    door=PLUGIN_DOOR.name,
     methods=["PUT"],
     summary="Replace a web route's own words",
     tags=["channels"],
@@ -80,6 +86,7 @@ async def web_words_replace(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/words/{identity}",
+    door=PLUGIN_DOOR.name,
     methods=["DELETE"],
     summary="Clear a web route's own words",
     tags=["channels"],

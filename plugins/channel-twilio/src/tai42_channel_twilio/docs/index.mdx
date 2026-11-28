@@ -77,7 +77,7 @@ the whole set at most 2048 bytes). Because Twilio redelivers a failed webhook, t
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="twilio"}`.
+`tai_entry_params_dropped_total{door="channel:twilio"}`.
 
 When an item cannot be received, the participant is notified once and the message
 is acknowledged, never silently dropped: a gone media, an unfetchable byte source,
@@ -99,8 +99,8 @@ pending for the user stays open, so their next message still answers it.
 
 ```bash
 tai conversations create chat-line \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel twilio --identity whatsapp:+14155238886
+  --door channel:twilio --target-name chat --execution-key chat-bot \
+  --identity whatsapp:+14155238886
 ```
 
 In Studio, pick twilio as the route's Channel; the Our identity field then shows this hint.

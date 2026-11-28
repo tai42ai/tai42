@@ -19,6 +19,8 @@ from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
 # Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
@@ -35,6 +37,17 @@ from tai42_accounts_postgres.hashing import (
 )
 from tai42_accounts_postgres.rate_limit import RateLimitedError, RateLimiter
 from tai42_accounts_postgres.settings import accounts_settings
+
+#: The plugin's public door: the pre-auth password login and invite acceptance.
+PUBLIC_PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/accounts-postgres:public",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/accounts-postgres",
+)
+register_door(PUBLIC_PLUGIN_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +143,7 @@ def _password_too_short(password: str) -> str | None:
 
 @tai42_app.http.custom_route(
     "/password",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Log in with email and password",
     tags=["login"],
@@ -181,6 +195,7 @@ async def login_password(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/invite/accept",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Accept an invite and set a password",
     tags=["login"],

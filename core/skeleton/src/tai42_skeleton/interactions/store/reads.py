@@ -238,7 +238,7 @@ class _StoreReads(_StoreKeys):
         then the continuation-due record (``"running"``, an entry whose state hash aged out). Returns
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
-        self-contained so the kill's durable record, the nodes it fires and its terminal delivery
+        self-contained so the kill's durable record, the keys it fires and its terminal delivery
         survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
         the continuation-due record's ``tool``. The state hash also yields the ask's delivery
         ``channel`` and ``recipient`` off its stored request (a hash without one is a torn record
@@ -250,6 +250,7 @@ class _StoreReads(_StoreKeys):
             raw_delivery = fields.get("delivery")
             raw_subjects = fields.get("subjects")
             request = InteractionRequest.model_validate_json(fields["request"])
+            raw_park_context = fields.get("continuation_state_context")
             return KillTarget(
                 kind="park" if fields.get("status") == "pending" else "running",
                 group_id=fields.get("group_id"),
@@ -260,6 +261,11 @@ class _StoreReads(_StoreKeys):
                 channel=request.channel,
                 recipient=request.recipient,
                 continuation_tool=request.continuation_tool,
+                identity=fields.get("continuation_identity"),
+                fingerprint=fields.get("continuation_fingerprint"),
+                state_context=(
+                    StateContext.model_validate_json(raw_park_context) if raw_park_context is not None else None
+                ),
             )
         raw_outcome = await cast(
             "Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(interaction_id))
@@ -281,19 +287,22 @@ class _StoreReads(_StoreKeys):
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_due.items()}
             raw_delivery = fields.get("delivery")
             raw_context = fields.get("state_context")
-            subjects = (
-                subjects_descriptor(StateContext.model_validate_json(raw_context).candidates)
-                if raw_context is not None
-                else None
-            )
+            due_context = StateContext.model_validate_json(raw_context) if raw_context is not None else None
             return KillTarget(
                 kind="running",
                 group_id=None,
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
-                subjects=subjects,
+                subjects=(
+                    subjects_descriptor(due_subjects)
+                    if due_context is not None and (due_subjects := due_context.addressed_subjects()) is not None
+                    else None
+                ),
                 chain_keys=decode_chain_keys(fields),
                 continuation_tool=fields.get("tool"),
+                identity=fields.get("identity"),
+                fingerprint=fields.get("fingerprint"),
+                state_context=due_context,
             )
         return None
 

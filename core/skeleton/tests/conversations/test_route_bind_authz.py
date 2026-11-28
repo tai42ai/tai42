@@ -167,7 +167,7 @@ def _as_caller(monkeypatch, user_id: str) -> None:
 async def _create(execution_key: str) -> dict:
     return await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
         execution_key=execution_key,

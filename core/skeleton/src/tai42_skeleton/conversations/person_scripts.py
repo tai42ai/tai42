@@ -30,7 +30,7 @@ return {'hit', raw}
 """
 
 # One atomic get-or-create. KEYS[1]=person index HASH. ARGV = door_address_key,
-# person_key_prefix, new_person_id, new_person_json, door, channel, our_identity, address,
+# person_key_prefix, new_person_id, new_person_json, door, door kind, our_identity, address,
 # routes_json, person_erasing_key_prefix, the address's door JSON on the target
 # (``[target_kind, target_name, door_address_key]``), writer_prefixes. Absent index field ⇒ HSET it
 # and SET the new single-address row (created). Present ⇒ an owner whose erase mark stands answers
@@ -55,7 +55,7 @@ local function w_adopt(door, person_id)
 end
 local index_key = KEYS[1]
 local dak, prefix, new_id, new_json = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
-local door, channel, our_identity, address = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
+local door, kind, our_identity, address = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local routes = cjson.decode(ARGV[9])
 local existing = redis.call('HGET', index_key, dak)
 if not existing then
@@ -74,11 +74,9 @@ if not raw then
 end
 local person = cjson.decode(raw)
 for _, addr in ipairs(person.addresses) do
-  local match = (addr.door == door)
-  if match and door == 'channel' then
-    match = addr.channel == channel and addr.our_identity == our_identity and addr.address == address
-  elseif match then
-    match = addr.address == address
+  local match = (addr.door == door and addr.address == address)
+  if match and kind == 'channel' then
+    match = addr.our_identity == our_identity
   end
   if match then
     local changed = false
@@ -159,14 +157,12 @@ else
 end
 for _, addr in ipairs(absorbed.addresses) do
   for _, have in ipairs(survivor.addresses) do
-    -- Compare the SAME fields _door_address_key consumes (door + address, plus the channel
-    -- identity for a channel door) rather than re-encoding the key in Lua. A match means one
-    -- address is owned by two persons on one target — the per-target index's single-ownership
-    -- invariant is already broken, so surface it loudly instead of forging a duplicate row.
-    local dup = (have.door == addr.door and have.address == addr.address)
-    if dup and addr.door == 'channel' then
-      dup = have.channel == addr.channel and have.our_identity == addr.our_identity
-    end
+    -- Compare the SAME fields _door_address_key consumes (the door name, which carries a channel
+    -- door's channel, the address and our_identity, absent on an api address) rather than
+    -- re-encoding the key in Lua. A match means one address is owned by two persons on one target —
+    -- the per-target index's single-ownership invariant is already broken, so surface it loudly
+    -- instead of forging a duplicate row.
+    local dup = (have.door == addr.door and have.address == addr.address and have.our_identity == addr.our_identity)
     if dup then
       return {'duplicate_address', addr.address}
     end
@@ -196,7 +192,7 @@ return {'ok', encoded}
 
 # One atomic detach. KEYS[1]=person row key, KEYS[2]=the detached address's fresh
 # provisional row key, KEYS[3]=the person's erase-mark key. ARGV = person_index_key_prefix,
-# door_address_key, new_person_id, new_created_at_iso, door, channel, our_identity, address.
+# door_address_key, new_person_id, new_created_at_iso, door, door kind, our_identity, address.
 # Refuses a person whose erase mark stands (erasing) and the person's only address (not_linked).
 # Removes the matching address, writes it back as a fresh single-address person (so its next
 # inbound is NOT a row creation — no re-greeting), and repoints its index field.
@@ -204,7 +200,7 @@ _DETACH_LUA = """
 -- conversations:person:detach
 local row_key, new_row_key = KEYS[1], KEYS[2]
 local index_prefix, dak, new_id, new_created_at = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
-local door, channel, our_identity, address = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
+local door, kind, our_identity, address = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local raw = redis.call('GET', row_key)
 if not raw then
   return {'unknown', row_key}
@@ -218,11 +214,9 @@ if #person.addresses <= 1 then
 end
 local found
 for i, addr in ipairs(person.addresses) do
-  local match = (addr.door == door)
-  if match and door == 'channel' then
-    match = addr.channel == channel and addr.our_identity == our_identity and addr.address == address
-  elseif match then
-    match = addr.address == address
+  local match = (addr.door == door and addr.address == address)
+  if match and kind == 'channel' then
+    match = addr.our_identity == our_identity
   end
   if match then
     found = i

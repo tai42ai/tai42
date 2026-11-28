@@ -26,6 +26,7 @@ from tai42_contract.errors import OperationError
 from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.secrets import SecretValue
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
@@ -41,9 +42,15 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.bus import FakeBus
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The run-tool door reads the door its request entered through, as the route's entry deposited it."""
 
 
 class _Tools:
@@ -879,8 +886,8 @@ async def test_run_tool_of_an_undeclared_park_is_a_501_naming_the_tool(monkeypat
 
 
 async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A named subject deposits the ``door="api"`` state context around the dispatch, so an async park
-    # of the run would index under the caller's subject.
+    # A named subject deposits the state context under the door the request entered through around
+    # the dispatch, so an async park of the run would index under the caller's subject.
     from tai42_contract.states import StateSubject
 
     from tai42_skeleton.states.context import current_state_context
@@ -891,7 +898,7 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
         async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
             ctx = current_state_context()
             seen["door"] = ctx.door if ctx is not None else None
-            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None else None
+            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None and ctx.candidates else None
             return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
     tools = _CtxTools({"calc"}, run_result={"ok": 1})
@@ -900,5 +907,5 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
 
     await tools_ops.run_tool("calc", {}, subject=subject)
 
-    assert seen["door"] == "api"
+    assert seen["door"] == API_TOOLS_DOOR.name
     assert seen["by_kind"] == {"thread": "t-1"}

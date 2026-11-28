@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
@@ -147,7 +148,13 @@ async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own
 async def test_a_drained_crash_resume_replay_ends_cancelled_and_logs_no_error(tools, caplog) -> None:
     caplog.set_level(logging.ERROR)
     importlib.import_module("tai42_skeleton.operations.tool_runs.reconcile")._spawn_crash_resume(
-        "r-x", {"tool_name": "probe", "arguments": "{}", "extras": "{}"}
+        "r-x",
+        {
+            "tool_name": "probe",
+            "arguments": "{}",
+            "extras": "{}",
+            "state_context": StateContext(door="hook", candidates=None, thread=None).model_dump_json(),
+        },
     )
     [replay] = [task for task in _ops()._SUPERVISORS if task.get_name() == "tai-crash-resume-r-x"]
     await tools.started.wait()

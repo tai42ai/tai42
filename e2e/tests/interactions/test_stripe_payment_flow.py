@@ -142,7 +142,7 @@ def _completed_event(session: dict[str, Any]) -> dict[str, Any]:
 async def _deliver(stack: TaiStack, topic: str, secret: bytes, event: dict[str, Any]) -> httpx.Response:
     """Sign and POST an event to the topic ingress on port_a (the delivery, the bridge fire
     and the rejection all pin to one replica). No platform bearer: Stripe carries none and
-    the door is public."""
+    the route is public."""
     body = json.dumps(event).encode()
     # Content-Type application/json is load-bearing: the ingress parses the event only under
     # it (as Stripe sends), and the hook condition reads ``.type`` off the parsed dict. The

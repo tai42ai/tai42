@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 # The item kinds whose module registers HTTP routes: a router always declares
 # routes, a channel optionally does. Every other kind never mounts a route.
-_ROUTE_CARRYING_KINDS = frozenset({PluginItemKind.CHANNEL, PluginItemKind.ROUTER})
+ROUTE_CARRYING_KINDS = frozenset({PluginItemKind.CHANNEL, PluginItemKind.ROUTER})
 
 
 def resolved_api_path(base: str, path: str) -> str:
@@ -205,7 +205,7 @@ def _binding_for_item(ref: str, item: PluginItem, route_mounts: Mapping[str, str
 
 def _route_item_for_module(spec: PluginSpec, module: str) -> PluginItem | None:
     for item in spec.provides:
-        if item.kind in _ROUTE_CARRYING_KINDS and item.module == module:
+        if item.kind in ROUTE_CARRYING_KINDS and item.module == module:
             return item
     return None
 

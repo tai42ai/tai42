@@ -5,7 +5,7 @@ One composed path on ``core_stack`` walks the whole ledger a real declaration ta
 declare a state with its subject kinds, upload a template and attach it (so a path is
 governed by a ``composing`` regime), then drive the record doors — a whole-path
 ``set`` over the composing path is refused (422), the keyed ``set_by_key`` op is
-accepted, the write ledger records the ``api`` door with the touched paths, a
+accepted, the write ledger records the ``api:states`` door with the touched paths, a
 content search finds the subject, a fold aliases one subject onto another, and an
 additive migration re-validates every record. A validate leg pins that the record
 validate door answers exactly what the skeleton's store-free ``RecordValidator`` answers
@@ -144,13 +144,13 @@ async def test_core_stack_composed_state_store_path(core_stack: TaiStack, uniq: 
     read = await api.get(record)
     assert read["data"]["box"]["items"] == [{"id": "a-42", "label": "status"}]
 
-    # -- the write ledger records the ``api`` door with the touched paths -------
+    # -- the write ledger records the ``api:states`` door with the touched paths -
     writes_page = await api.get(f"{record}/writes")
     # A single write fits one page, so the keyset cursor is exhausted (null).
     assert writes_page["next_cursor"] is None
     writes = writes_page["items"]
     assert len(writes) == 1
-    assert writes[0]["origin"]["door"] == "api"
+    assert writes[0]["origin"]["door"] == "api:states"
     assert writes[0]["paths"] == [["box", "items"]]
 
     # -- a content search finds the subject ------------------------------------
@@ -494,7 +494,7 @@ async def test_core_stack_record_key_with_slash_round_trips_by_url(
 
     # -- the ``/writes`` sub-action of the slashed key resolves (not mis-routed) --
     writes_page = await api.get(f"{record}/writes")
-    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api", "api"]
+    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api:states", "api:states"]
 
     # -- a key whose tail is the sub-action name ``writes`` addresses the record --
     tail_key = "conv/writes"
@@ -556,7 +556,7 @@ async def test_auth_stack_slashed_key_record_door_is_gated_for_a_non_admin_key(
     merged = await caller.request("PATCH", record, json={"note": "second"})
     assert merged["data"]["note"] == "second"
     writes_page = await caller.get(f"{record}/writes")
-    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api", "api"]
+    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api:states", "api:states"]
     await caller.delete(record)
     assert await caller.get(record) is None
 

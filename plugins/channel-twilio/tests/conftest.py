@@ -50,13 +50,14 @@ class _StubClients:
 
 
 class _StubChannels:
-    """Records registrations and stands in for the shared inbound-answer ladder the
+    """Records channel registrations and door declarations and stands in for the shared inbound-answer ladder the
     real skeleton exposes on ``app.channels`` — the plugin's test venv cannot import
     the skeleton, so the ladder is faked at this contract seam. A test sets the
     outcome (or an error) and reads back the recorded call."""
 
     def __init__(self) -> None:
         self.registered: dict[str, Any] = {}
+        self.declared_doors: list[tuple[str, str]] = []
         self.inbound_calls: list[Any] = []
         self.inbound_outcome: Any = InboundAnswerOutcome.NO_CORRELATION
         self.inbound_error: BaseException | None = None
@@ -68,6 +69,9 @@ class _StubChannels:
         if name in self.registered:
             raise ValueError(f"channel {name!r} already registered")
         self.registered[name] = channel
+
+    def declare_door(self, name: str, module: str) -> None:
+        self.declared_doors.append((name, module))
 
     async def record_send_receipt(
         self, channel: str, provider_message_id: str, status: Any, *, errors: Any = None
@@ -101,6 +105,7 @@ class _StubHttp:
         name: str | None = None,
         include_in_schema: bool = True,
         *,
+        door: str,
         summary: str,
         tags: list[str],
         response_model: Any,
@@ -116,7 +121,9 @@ class _StubHttp:
     ) -> Callable[[Any], Any]:
         def decorator(fn: Any) -> Any:
             self.routes.append(
-                SimpleNamespace(path=path, methods=methods, authed=authed, summary=summary, tags=tags, handler=fn)
+                SimpleNamespace(
+                    path=path, door=door, methods=methods, authed=authed, summary=summary, tags=tags, handler=fn
+                )
             )
             return fn
 

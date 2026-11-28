@@ -16,6 +16,7 @@ from tai42_contract.app import DeclaredRouteMetadata
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.presets import PresetBody
 from tai42_contract.storage import ObjectStat, Storage
+from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.monitoring
 from tai42_skeleton.app.facets import (
@@ -538,7 +539,14 @@ def test_http_facet_forwarding():
     assert f.middleware(cls=None, opt=1) is app._http_surface.middleware.return_value
     app._http_surface.middleware.assert_called_once_with(None, opt=1)
     route_result = f.custom_route(
-        "/p", ["GET"], name="n", include_in_schema=False, summary="P", tags=["t"], response_model=None
+        "/p",
+        ["GET"],
+        name="n",
+        include_in_schema=False,
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        door=TEST_ROUTES_DOOR.name,
     )
     assert route_result is app._http_surface.custom_route.return_value
     app._http_surface.custom_route.assert_called_once_with(
@@ -546,6 +554,7 @@ def test_http_facet_forwarding():
         ["GET"],
         "n",
         False,
+        door=TEST_ROUTES_DOOR.name,
         summary="P",
         tags=["t"],
         response_model=None,
@@ -574,7 +583,16 @@ def test_http_facet_forwards_the_query_model():
 
     app = _app()
     f = HttpFacet(app)
-    f.custom_route("/p", ["DELETE"], summary="P", tags=["t"], response_model=None, action="write", query_model=_Query)
+    f.custom_route(
+        "/p",
+        ["DELETE"],
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        action="write",
+        query_model=_Query,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["query_model"] is _Query
 
@@ -586,7 +604,16 @@ def test_http_facet_forwards_declared():
     app = _app()
     f = HttpFacet(app)
     declared = DeclaredRouteMetadata(reload_gated=True, reads_body=True, error_statuses=(400, 401), success_status=201)
-    f.custom_route("/p", ["POST"], summary="P", tags=["t"], response_model=None, action="write", declared=declared)
+    f.custom_route(
+        "/p",
+        ["POST"],
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        action="write",
+        declared=declared,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["declared"] is declared
 
@@ -601,7 +628,16 @@ def test_http_facet_forwards_enveloped():
 
     app = _app()
     f = HttpFacet(app)
-    f.custom_route("/p", ["POST"], summary="P", tags=["t"], response_model=_Body, action="write", enveloped=False)
+    f.custom_route(
+        "/p",
+        ["POST"],
+        summary="P",
+        tags=["t"],
+        response_model=_Body,
+        action="write",
+        enveloped=False,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["enveloped"] is False
 

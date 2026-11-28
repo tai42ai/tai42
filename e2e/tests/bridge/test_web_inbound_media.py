@@ -12,7 +12,7 @@ A GET of the served url then returns the exact bytes with the sniffed ``Content-
 an attachment. Rejections are loud typed refusals; an unreferenced upload expires past its pending
 TTL, after which its bytes stay 404 and a bind refuses.
 
-Driven end to end over the live web-media stack (the web channel's public doors + the redis
+Driven end to end over the live web-media stack (the web channel's public routes + the redis
 conversations backend a bridged turn accepts into + storage-local as the blob provider + a real
 tool-target turn recording the payload it saw). The turn target is a tool dispatched by expression,
 so no LLM is involved.

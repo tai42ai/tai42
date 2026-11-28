@@ -56,7 +56,7 @@ from ._continuation_support import configure_interactions_store, make_wired
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
-ADDRESS = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 
 
 def _failing(preset: str = "p") -> PresetOutputStage:
@@ -164,7 +164,7 @@ async def _drive(
         params=None,
         park_context=None,
         park_asked_by=("main",),
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         candidates=None,
         receives_outcome=receives_outcome,
@@ -296,7 +296,7 @@ async def test_a_mapped_terminal_reaches_the_deferred_binding_and_the_delivery(w
         params=None,
         park_context=None,
         park_asked_by=(),
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         candidates=None,
         receives_outcome=False,
@@ -393,7 +393,7 @@ def _request(stages: PresetParkStages | None) -> InteractionRequest:
         continuation_identity="svc-key",
         expiry_at=now + timedelta(hours=1),
         run_delivery_id="rd-g",
-        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="tg"),
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
         deferred_output_stages=stages,
     )
 

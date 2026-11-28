@@ -905,11 +905,12 @@ async def test_over_cap_query_413(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _ResolverManager:
-    """A hooks manager spied at ``on_event``, recording the override and the link's key too."""
+    """A hooks manager spied at ``on_event``, recording the override, the link's key and the door too."""
 
     def __init__(self) -> None:
         self.events: list[tuple[str, dict, dict | None]] = []
         self.dispatch_keys: list[DispatchKey | None] = []
+        self.doors: list[str] = []
 
     async def on_event(
         self,
@@ -920,9 +921,11 @@ class _ResolverManager:
         dispatch_key: DispatchKey | None = None,
         replay_claim: ReplayClaim | None = None,
         monitoring_disabled: bool = False,
+        door: str,
     ) -> AcceptResult:
         self.events.append((topic, payload, tool_kwargs_override))
         self.dispatch_keys.append(dispatch_key)
+        self.doors.append(door)
         return AcceptResult(status="accepted", run_ids=("run-1",))
 
 
@@ -969,6 +972,8 @@ async def test_trigger_get_dispatches_payload_and_override(monkeypatch: pytest.M
     assert body == {"status": "accepted"}  # NO topic echoed
     assert resp.headers["Cache-Control"] == "no-store"
     assert manager.events == [("events", {"x": "1"}, {"a": 1})]
+    # The link's fire enters through the trigger-link door.
+    assert manager.doors == [hooks.TRIGGER_LINK_DOOR.name]
 
 
 async def test_trigger_none_override_for_paramless_link(monkeypatch: pytest.MonkeyPatch) -> None:

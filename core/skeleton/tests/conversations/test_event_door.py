@@ -401,21 +401,20 @@ def _seed_multichannel_linked_person(monkeypatch, fake, *, pid: str = "person-xy
     settings = ConversationsSettings()
     now = datetime.now(UTC)
     channel_addr = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["tool-line"],
-        channel="twilio",
         our_identity="+15550001111",
         address="+15550002222",
         linked_at=now,
     )
     api_addr = PersonAddress(
-        door="api", routes=["tool-api"], channel=None, our_identity=None, address="alice/u7", linked_at=now
+        door="api:conversations-messages", routes=["tool-api"], our_identity=None, address="alice/u7", linked_at=now
     )
     person = Person(
         person_id=pid, target_kind="tool", target_name="echo-tool", created_at=now, addresses=[channel_addr, api_addr]
     )
     fake._strings[settings.keyspace.person_key(pid)] = person.model_dump_json()
-    dak = json.dumps(["twilio", "+15550001111", "+15550002222"], separators=(",", ":"))
+    dak = json.dumps(["channel:twilio", "+15550001111", "+15550002222"], separators=(",", ":"))
     fake._hashes.setdefault(settings.keyspace.person_index_key("tool", "echo-tool"), {})[dak] = pid
     config = TargetConversationConfig(target_kind="tool", target_name="echo-tool", multichannel=True)
     fake.seed_target_config(config)

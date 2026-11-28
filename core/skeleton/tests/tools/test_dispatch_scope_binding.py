@@ -455,7 +455,7 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
             )
             await _register_preset("pm", binding, seen)
 
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pm", arguments=None)
             context = SimpleNamespace(message=message, fastmcp_context=None)
             dispatched: dict[str, Any] = {}
@@ -532,7 +532,7 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
             )
             await _register_preset("pe", binding, seen)
 
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pe", arguments={"x": 5})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -561,7 +561,7 @@ def test_mcp_edge_refuses_an_unencodable_result() -> None:
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -588,7 +588,7 @@ def test_mcp_edge_refuses_a_surrogate_in_a_content_block() -> None:
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -613,7 +613,7 @@ def test_mcp_edge_passes_an_encodable_result() -> None:
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
             sentinel = ToolResult(structured_content={"emoji": "😀"})

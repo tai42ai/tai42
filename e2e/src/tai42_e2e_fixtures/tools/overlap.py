@@ -29,6 +29,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TurnSupersededError, current_conversation_turn
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.utils.state_context import current_state_context
 
 from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 
@@ -93,15 +94,17 @@ async def e2e_overlap_yield(
     :class:`~tai42_contract.conversations.TurnSupersededError` with the newest pending id as the
     successor. With nothing pending it returns the whole ``message`` text as an ordinary reply."""
     turn = current_conversation_turn()
-    if turn is None:
+    door_context = current_state_context()
+    if turn is None or door_context is None or door_context.thread is None:
         raise RuntimeError("e2e_overlap_yield ran outside a conversation turn; no ambient turn ref was deposited")
+    thread = door_context.thread
     await _rpush(f"{key}:entered", {"lead": turn.message_id, "pid": os.getpid()})
 
     deadline = asyncio.get_running_loop().time() + min(wait_seconds, _HOLD_SECONDS_MAX)
-    pending = await tai42_app.conversations.pending_messages(turn.thread_id, after=turn.message_id)
+    pending = await tai42_app.conversations.pending_messages(thread, after=turn.message_id)
     while not pending and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)  # noqa: TID251 — bounded poll for a newer pending message
-        pending = await tai42_app.conversations.pending_messages(turn.thread_id, after=turn.message_id)
+        pending = await tai42_app.conversations.pending_messages(thread, after=turn.message_id)
 
     await _rpush(
         key,

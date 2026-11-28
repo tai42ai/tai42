@@ -4,8 +4,9 @@
 branches on the answer inside its ``ask_result`` to return each outcome shape a driver can produce (a terminal
 result, a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
 plain raise), and records whether an ambient door ``ToolInvocation`` binding was present when it
-ran (it must NOT be — the visit binds a door only around a START). ``extras_target`` declares one
-extras key so the undeclared-extras pre-check has a target to check against.
+ran (it must NOT be — the visit binds a door only around a START) and the state context it ran
+under. ``extras_target`` declares one extras key so the undeclared-extras pre-check has a target to
+check against.
 """
 
 from typing import Any
@@ -28,9 +29,11 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
 
     A terminal result records whether an ambient door ``ToolInvocation`` binding was present when it
     ran (``door_binding_present``), so a test asserts a resume continuation ran WITHOUT the door's
-    state binding (the visit binds a door only around a START).
+    state binding (the visit binds a door only around a START), and the state context it ran under
+    (``state_context_received``).
     """
     invocation = current_tool_invocation()
+    context = tai42_app.states.context()
     door_binding_present = invocation is not None and invocation.state_binding is not None
     answer = ask_result["answer"]
     kind = answer.get("kind") if isinstance(answer, dict) else None
@@ -60,6 +63,7 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
         "answer_received": answer,
         # The whole ``ask_result``: the answer with its quoted message and params.
         "ask_result_received": ask_result,
+        "state_context_received": context.model_dump(mode="json") if context is not None else None,
     }
 
 

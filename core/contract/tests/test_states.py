@@ -14,6 +14,8 @@ from pydantic import ValidationError
 from tai42_contract import ErrorKind, error_kind
 from tai42_contract.app.facets import AppStates
 from tai42_contract.states import (
+    PERSON_KIND,
+    THREAD_KIND,
     ApplyResult,
     AttachBody,
     AttachReconcileContext,
@@ -275,19 +277,65 @@ def test_completed_origin_adds_the_platform_stamped_fields():
         "in-1",
     )
     with pytest.raises(ValidationError):
-        CompletedOrigin.model_validate({"door": "nope"})
+        CompletedOrigin.model_validate({"door": ""})
 
 
-def test_state_context_pins_the_door_literal_and_is_frozen():
+def test_state_context_carries_a_door_name_and_is_frozen():
     ctx = StateContext(
-        door="conversation",
-        candidates=SubjectCandidates(target_kind="tool", target_name="assistant", by_kind={"thread": "t-1"}),
+        door="channel:twilio",
+        candidates=SubjectCandidates(target_kind="tool", target_name="assistant", by_kind={PERSON_KIND: "p-1"}),
+        thread="t-1",
     )
-    assert ctx.candidates.by_kind["thread"] == "t-1"
+    assert ctx.candidates is not None
+    assert ctx.candidates.by_kind == {PERSON_KIND: "p-1"}
+    assert ctx.thread == "t-1"
     with pytest.raises(ValidationError):
         ctx.actor = "x"  # type: ignore[misc]
     with pytest.raises(ValidationError):
-        StateContext.model_validate({"door": "email", "candidates": ctx.candidates.model_dump()})
+        StateContext.model_validate({"door": "", "candidates": ctx.candidates.model_dump(), "thread": None})
+
+
+def test_state_context_candidates_are_required_and_none_is_no_subject():
+    no_subject = StateContext(door="schedule", candidates=None, thread=None)
+    assert no_subject.candidates is None
+    with pytest.raises(ValidationError) as caught:
+        StateContext.model_validate({"door": "schedule", "thread": None})
+    assert [(error["type"], error["loc"]) for error in caught.value.errors()] == [("missing", ("candidates",))]
+
+
+def test_state_context_thread_is_required_and_none_is_no_thread():
+    no_thread = StateContext(door="schedule", candidates=None, thread=None)
+    assert no_thread.thread is None
+    assert StateContext(door="channel:twilio", candidates=None, thread="t-1").thread == "t-1"
+    with pytest.raises(ValidationError) as caught:
+        StateContext.model_validate({"door": "schedule", "candidates": None})
+    assert [(error["type"], error["loc"]) for error in caught.value.errors()] == [("missing", ("thread",))]
+
+
+def test_addressed_subjects_adds_the_thread_to_the_door_candidates():
+    scope = SubjectCandidates(target_kind="tool", target_name="assistant", by_kind={PERSON_KIND: "p-1"})
+    ctx = StateContext(door="channel:twilio", candidates=scope, thread="t-1")
+    addressed = ctx.addressed_subjects()
+    assert addressed is not None
+    assert (addressed.target_kind, addressed.target_name) == ("tool", "assistant")
+    assert addressed.by_kind == {PERSON_KIND: "p-1", THREAD_KIND: "t-1"}
+
+
+def test_addressed_subjects_of_a_thread_less_door_are_its_candidates():
+    # A record door carrying a thread-kind subject the creator named holds it in ``by_kind``.
+    scope = SubjectCandidates(target_kind="agent", target_name="relay", by_kind={THREAD_KIND: "t-9"})
+    ctx = StateContext(door="schedule", candidates=scope, thread=None)
+    assert ctx.addressed_subjects() == scope
+
+
+def test_addressed_subjects_need_a_target_scope():
+    assert StateContext(door="channel:twilio", candidates=None, thread="t-1").addressed_subjects() is None
+
+
+def test_state_context_holding_the_thread_key_in_both_homes_is_refused():
+    scope = SubjectCandidates(target_kind="tool", target_name="assistant", by_kind={THREAD_KIND: "t-1"})
+    with pytest.raises(ValidationError, match="the thread is its one home"):
+        StateContext(door="channel:twilio", candidates=scope, thread="t-1")
 
 
 def test_record_apply_and_write_entry_shapes():
@@ -309,12 +357,12 @@ def test_record_apply_and_write_entry_shapes():
         {
             "seq": 2.0,
             "at": "2026-09-06T00:00:00Z",
-            "origin": {"door": "api", "actor": "admin"},
+            "origin": {"door": "api:states", "actor": "admin"},
             "paths": [["a"], ["items", 0, "id"]],
         }
     )
     assert entry.paths[1] == ["items", 0, "id"]
-    assert entry.origin.door == "api"
+    assert entry.origin.door == "api:states"
 
 
 def test_state_batch_write_accepts_an_ops_item_and_is_frozen():
@@ -379,13 +427,13 @@ def test_writes_page_wraps_items_and_a_keyset_cursor():
     page = WritesPage(
         items=[
             WriteEntry.model_validate(
-                {"seq": 1.0, "at": "2026-09-06T00:00:00Z", "origin": {"door": "api"}, "paths": [["a"]]}
+                {"seq": 1.0, "at": "2026-09-06T00:00:00Z", "origin": {"door": "api:states"}, "paths": [["a"]]}
             )
         ],
         next_cursor="42",
     )
     assert page.next_cursor == "42"
-    assert page.items[0].origin.door == "api"
+    assert page.items[0].origin.door == "api:states"
     # An exhausted page carries no cursor, and the shape forbids a typo'd key.
     assert WritesPage().next_cursor is None
     with pytest.raises(ValidationError):

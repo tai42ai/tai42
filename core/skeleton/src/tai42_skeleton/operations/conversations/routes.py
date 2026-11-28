@@ -12,7 +12,6 @@ from typing import Any
 
 from tai42_contract.conversations import (
     ROUTE_NAME_RE,
-    ChannelConversationRouteCreate,
     ConversationRoute,
     ConversationRouteBody,
     ConversationRouteCreateBody,
@@ -20,6 +19,7 @@ from tai42_contract.conversations import (
     ReplyTexts,
     RouteReplyExpr,
     RouteStartExpr,
+    door_channel,
 )
 from tai42_contract.interactions import DoorCancelExpr, DoorExtrasExpr, DoorResumeExpr
 
@@ -38,6 +38,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 )
 
 from .backend import _require_backend
+from .target_reference import conversation_target_reference
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -61,13 +62,13 @@ def _validate_route_name(route_name: str) -> None:
 
 
 def _door_flip_refusal(refused: DoorFlipRefusedError) -> BadRequestError:
-    """The operator-facing refusal for an edit that would change a route's ``door`` while it holds threads.
+    """The operator-facing refusal for an edit that would change a route's door KIND while it holds threads.
 
-    The two doors key their threads differently — an api thread names its owning caller
-    principal in its own id, a channel thread names the medium's address — so the held
-    threads cannot be re-keyed under the new door. The flip is refused rather than
+    The two kinds (``api`` ↔ ``channel``) key their threads differently — an api thread names its
+    owning caller principal in its own id, a channel thread names the medium's address — so the
+    held threads cannot be re-keyed under the new kind. The flip is refused rather than
     half-applied, and refused by the write itself so a first message opening a thread cannot
-    slip in behind a separate check.
+    slip in behind a separate check. A change of channel keeps the kind and is written.
     """
     return BadRequestError(
         f"conversation route {refused.route_name!r} holds {refused.held} thread(s) opened on its "
@@ -135,7 +136,6 @@ async def create_conversation_route(
     extras_expr: DoorExtrasExpr = None,
     reply_expr: RouteReplyExpr = None,
     initial_mode: str = "agent",
-    channel: str | None = None,
     our_identity: str | None = None,
     callback_url: str | None = None,
     turns_per_hour_override: int | None = None,
@@ -149,8 +149,10 @@ async def create_conversation_route(
     suppresses it for an operator to answer) when a thread carries no per-thread override.
 
     ``target_name`` must merely EXIST — the agent (``target_kind=agent``) or tool
-    (``target_kind=tool``) — the key's live grants bound the turn at fire. A ``channel`` row must
-    name a channel a plugin registered on this deployment (400 otherwise). ``execution_key`` is
+    (``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.
+    The key's live grants bound the turn at fire. ``door`` is
+    ``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel
+    a plugin registered on this deployment (400 otherwise). ``execution_key`` is
     the api-key identity the turn runs AS; the caller must be allowed to delegate it and it must
     be usable by a tokenless fire. Both are decided at this door BEFORE the route write service
     runs the route's own rules, so a refusal leaves any existing row untouched. The write service
@@ -158,9 +160,9 @@ async def create_conversation_route(
     compiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and
     ``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or
     that cannot be rendered — is refused at create, not at first message. A
-    ``channel`` row's ``our_identity`` is stored canonicalized and must not already be routed
-    on that channel. An edit that would change the ``door`` of a route already HOLDING
-    threads is refused: the two doors key their threads differently, so the held threads
+    channel row's ``our_identity`` is stored canonicalized and must not already be routed
+    on that channel. An edit that would change the door KIND (api ↔ channel) of a route already
+    HOLDING threads is refused: the two kinds key their threads differently, so the held threads
     cannot be re-keyed under the new door.
     An ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the
     write and returned ONCE; a poll-only api row (no callback) mints none and reads its answers
@@ -195,7 +197,6 @@ async def create_conversation_route(
                 "reply_expr": reply_expr,
                 "initial_mode": initial_mode,
                 "execution_key": execution_key,
-                "channel": channel,
                 "our_identity": our_identity,
                 "callback_url": callback_url,
                 "turns_per_hour_override": turns_per_hour_override,
@@ -211,9 +212,10 @@ async def create_conversation_route(
 
     # The target and a channel row's channel must be served; the key's authority over the target
     # is not checked, the turn runs as the key.
-    refs = [RegistryReference(f"route target {create.target_kind}", create.target_name, create.target_kind)]
-    if isinstance(create, ChannelConversationRouteCreate):
-        refs.append(RegistryReference("route channel", create.channel, "channel"))
+    refs = [conversation_target_reference("route target", create.target_kind, create.target_name)]
+    channel = door_channel(create.door)
+    if channel is not None:
+        refs.append(RegistryReference("route channel", channel, "channel"))
     await assert_references_resolve(refs)
     execution_key_fingerprint = await _pkg.assert_execution_key_bindable(
         await _pkg.resolve_caller(), create.execution_key

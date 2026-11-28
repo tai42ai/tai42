@@ -4,10 +4,10 @@
 root click group and mounts every command the server adds beyond the remote
 client: the local Typer commands (``db``, ``doctor``, ``catalog``, ``openapi``),
 the runtime launchers (``serve``, ``backend``, ``metrics``), the offline
-validators (``config lint``, ``manifest validate``) and ``plugins rebuild`` attached
-onto the client's own ``config``/``manifest``/``plugins`` groups. A missing attach target is a wiring error and
-raises loudly. It also registers the host-side handlers of ``tai setup --recover`` and
-``tai plugins uninstall --offline``.
+validators (``config lint``, ``manifest validate``), ``plugins rebuild`` and ``doors export``
+attached onto the client's own ``config``/``manifest``/``plugins``/``doors`` groups. A missing
+attach target is a wiring error and raises loudly. It also registers the host-side handlers of
+``tai setup --recover`` and ``tai plugins uninstall --offline``.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from tai42_skeleton.cli.native import (
     catalog,
     db,
     doctor,
+    doors,
     openapi,
     plugins_rebuild,
     plugins_uninstall,
@@ -84,3 +85,4 @@ def register(group: click.Group) -> None:
     _attach_leaf(group, "config", offline.config_lint, "lint")
     _attach_leaf(group, "manifest", offline.manifest_validate, "validate")
     _attach_leaf(group, "plugins", plugins_rebuild.rebuild, "rebuild")
+    _attach_leaf(group, "doors", doors.export, "export")

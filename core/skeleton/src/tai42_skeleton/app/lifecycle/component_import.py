@@ -29,6 +29,13 @@ class ComponentImportMixin(LifecycleState):
         """
         manifest = self._require_manifest()
 
+        # Declare the core's doors whose owners this pass does not re-import, into the generation
+        # under construction, before any module of the pass imports: every door a route names
+        # exists before the route registers. Imported here: its declarers import the app instance.
+        from tai42_skeleton.app.core_doors import declare_core_doors
+
+        declare_core_doors()
+
         # Repopulate the operation registry that start() cleared at its top. A leaf
         # module declares its operations with @operation at IMPORT, and that
         # decorator fires exactly once per interpreter; a plain re-import of a router

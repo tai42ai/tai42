@@ -112,11 +112,10 @@ class _FakeTemplateApp:
 def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door=f"channel:{channel}",
         target_kind="agent",
         target_name="assistant",
         execution_key="svc",
-        channel=channel,
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
     )
@@ -125,7 +124,7 @@ def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_iden
 def _api_route(route_name: str = "chat"):
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="assistant",
         execution_key="svc",
@@ -202,12 +201,11 @@ def _tool_route(
 ):
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="pinger",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
     )
@@ -325,7 +323,7 @@ async def test_tool_payload_on_carries_a_stable_person_id(env, monkeypatch):
     )
     await _settle()
     person = await _person_store().get_person(
-        _TOOL_TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+2000"
+        _TOOL_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
     )
     assert person is not None
     assert len(seen) == 2
@@ -353,7 +351,7 @@ async def test_start_expr_can_read_person_id_and_addresses(env, monkeypatch):
     )
     await _settle()
     person = await _person_store().get_person(
-        _TOOL_TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+2000"
+        _TOOL_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
     )
     assert person is not None
     assert seen == [{"who": person.person_id, "addrs": [a.model_dump(mode="json") for a in person.addresses]}]
@@ -413,7 +411,7 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(env, monkeyp
     )
     await _settle()
     person = await _person_store().get_person(
-        _TOOL_TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TOOL_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -436,12 +434,12 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(env, monkeyp
 
 
 async def test_tool_payload_on_the_api_door_carries_the_person_and_composed_address(env, monkeypatch):
-    # The api door reaches the tool payload with door="api", channel/our_identity None, and a
+    # The api door reaches the tool payload with door="api:conversations-messages", channel/our_identity None, and a
     # composed client_address (percent-encoded principal / end-user id) as the sender.
     _seed_config(env, target_kind="tool", target_name="pinger")
     api_tool_route = ApiConversationRoute(
         route_name="tool-api",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="pinger",
         start_expr=TemplatedText(content="."),
@@ -460,7 +458,7 @@ async def test_tool_payload_on_the_api_door_carries_the_person_and_composed_addr
     await _settle()
 
     person = await _person_store().get_person(
-        _TOOL_TARGET, door="api", channel=None, our_identity=None, address=client_address
+        _TOOL_TARGET, door="api:conversations-messages", our_identity=None, address=client_address
     )
     assert person is not None
     assert len(seen) == 1
@@ -468,7 +466,7 @@ async def test_tool_payload_on_the_api_door_carries_the_person_and_composed_addr
     assert seen[0]["person_id"]
     assert seen[0]["person_addresses"] == [a.model_dump(mode="json") for a in person.addresses]
     assert len(seen[0]["person_addresses"]) == 1
-    assert seen[0]["person_addresses"][0]["door"] == "api"
+    assert seen[0]["person_addresses"][0]["door"] == "api:conversations-messages"
     assert seen[0]["person_addresses"][0]["address"] == client_address
     assert seen[0]["sender"] == client_address
     assert seen[0]["channel"] is None
@@ -491,10 +489,12 @@ async def test_api_door_join_discovers_the_person_thread_key(env, monkeypatch):
     assert redeem.answer is not None
     assert "linked" in (redeem.answer.answer or "").lower()
 
-    person = await _person_store().get_person(_TARGET, door="api", channel=None, our_identity=None, address="alice/u7")
+    person = await _person_store().get_person(
+        _TARGET, door="api:conversations-messages", our_identity=None, address="alice/u7"
+    )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "alice/u7"}
-    assert person.addresses[0].door in {"api", "channel"}
+    assert {a.door for a in person.addresses} == {"channel:twilio", "api:conversations-messages"}
 
     # The NEXT submit RETURNS the person thread key — the discovery vehicle at the door.
     nxt = await turn_module.submit_api_message("chat", "u7", "hi", "alice", 5, client_connected=_connected)
@@ -569,7 +569,7 @@ def _agent_turn_args(route, thread_id="bridge:x:y"):
         thread_id=thread_id,
         client_address="+client",
         # The api door requires a caller principal; the channel door carries none.
-        caller_principal="caller-1" if route.door == "api" else None,
+        caller_principal="caller-1" if route.door == "api:conversations-messages" else None,
         provider_message_id="PID1",
         inbound_text="hi",
         delivery_status=DeliveryStatus.ACCEPTED,

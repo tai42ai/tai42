@@ -59,7 +59,6 @@ from tai42_contract.interactions import (
     VisitOutcome,
     VisitRequestError,
 )
-from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -126,7 +125,7 @@ async def visit(
 
     store = InteractionStore(interactions_settings().key_prefix) if interactions_store_configured() else None
     ctx = current_state_context()
-    candidates = ctx.candidates if ctx is not None else None
+    candidates = ctx.addressed_subjects() if ctx is not None else None
 
     # --- 1. Check EVERYTHING before doing anything. ---
     parked, effective_answers = await _pre_check(
@@ -144,7 +143,7 @@ async def visit(
         # --- 3/4/5. At most one action besides cancel, then normalise what came back. ---
         if resumes:
             result = await _drive_resumes(
-                store, ctx, candidates, resumes, parked, receives_outcome, effective_answers, on_act
+                store, candidates, resumes, parked, receives_outcome, effective_answers, on_act
             )
             kind, value, asks, suspended = await _normalise(store, candidates, result)
             return VisitOutcome(
@@ -342,7 +341,6 @@ async def _cancel_all(
 
 async def _drive_resumes(
     store: InteractionStore | None,
-    ctx: StateContext | None,
     candidates: SubjectCandidates | None,
     resumes: list[ResumeItem],
     parked: dict[str, dict[str, Any]],
@@ -361,7 +359,7 @@ async def _drive_resumes(
         raise ParkedEntryGoneError("no interactions store is configured")
     result: Any = None
     for item in resumes:
-        result = await _resume_one(store, ctx, candidates, item, receives_outcome, effective_answers[item.id], on_act)
+        result = await _resume_one(store, candidates, item, receives_outcome, effective_answers[item.id], on_act)
         # The answer was claimed and its continuation driven: record this id on the
         # ambient run record's resumed-interaction list. A pre-check refusal raises
         # before ever reaching here, so nothing is recorded for a refused visit.
@@ -371,7 +369,6 @@ async def _drive_resumes(
 
 async def _resume_one(
     store: InteractionStore,
-    ctx: StateContext | None,
     candidates: SubjectCandidates | None,
     item: ResumeItem,
     receives_outcome: bool,
@@ -385,11 +382,11 @@ async def _resume_one(
     :class:`ParkedEntryGoneError`. The continuation then runs INLINE, awaited, through
     :func:`drive_and_deliver`, which binds ``resume_origin`` and the park's recorded chain lineage
     (``resume_lineage``) unconditionally and settles delivery by
-    ``receives_outcome``. The deposited state context is MIXED — the resumer's door/turn/actor with
-    the PARK's subject candidates. ``answer`` is the EFFECTIVE answer ``check_answer`` returned (a
-    FORM's hidden fields dropped) — recorded and delivered, so a resumed run receives the same
-    effective answer every other answer door records. ``on_act`` hears ``before`` right before the
-    claim call and ``committed`` right after the claim committed.
+    ``receives_outcome``. The resumed run writes under the ``continuation`` door with the PARK's
+    captured candidates and actor, never under the resumer's door. ``answer`` is the EFFECTIVE
+    answer ``check_answer`` returned (a FORM's hidden fields dropped) — recorded and delivered, so
+    a resumed run receives the same effective answer every other answer door records. ``on_act``
+    hears ``before`` right before the claim call and ``committed`` right after the claim committed.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, item.id)
@@ -420,7 +417,9 @@ async def _resume_one(
         fingerprint = await store.continuation_fingerprint(r, item.id)
 
     park_candidates = (
-        request.continuation_state_context.candidates if request.continuation_state_context is not None else candidates
+        request.continuation_state_context.addressed_subjects()
+        if request.continuation_state_context is not None
+        else candidates
     )
     return await drive_and_deliver(
         store,
@@ -433,7 +432,7 @@ async def _resume_one(
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,
-        park_context=_mixed_context(ctx, park_candidates, request),
+        park_context=request.continuation_state_context,
         park_asked_by=request.asked_by,
         caller_ask_landing=request.caller_ask_landing,
         chain_keys=request.chain_keys,
@@ -446,26 +445,6 @@ async def _resume_one(
         door_id=request.door_id,
         output_stages=request.deferred_output_stages,
     )
-
-
-def _mixed_context(
-    ctx: StateContext | None, park_candidates: SubjectCandidates | None, request: InteractionRequest
-) -> StateContext | None:
-    """The state context the resumed run writes under: the resumer's door/turn/actor + the PARK's candidates.
-
-    So a resumed run's writes land on the park's subject while their provenance names the door
-    the RESUMER entered through. Falls back to the park's own stored context when the resumer
-    ran under none.
-    """
-    if ctx is not None and park_candidates is not None:
-        return StateContext(
-            door=ctx.door,
-            candidates=park_candidates,
-            actor=ctx.actor,
-            turn_id=ctx.turn_id,
-            inbound_id=ctx.inbound_id,
-        )
-    return request.continuation_state_context
 
 
 # --- take ------------------------------------------------------------------
@@ -689,7 +668,7 @@ async def normalise_started(value: Any) -> VisitOutcome:
     """
     store = InteractionStore(interactions_settings().key_prefix) if interactions_store_configured() else None
     ctx = current_state_context()
-    candidates = ctx.candidates if ctx is not None else None
+    candidates = ctx.addressed_subjects() if ctx is not None else None
     kind, result, asks, suspended = await _normalise(store, candidates, value)
     return VisitOutcome(action="started", cancelled=[], kind=kind, result=result, asks=asks, suspended=suspended)
 

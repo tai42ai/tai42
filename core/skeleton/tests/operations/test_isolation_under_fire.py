@@ -18,6 +18,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.access_control.request_scopes import (
     reset_request_identity_claims,
@@ -26,6 +27,7 @@ from tai42_skeleton.access_control.request_scopes import (
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notifications_sink
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import ForbiddenError
@@ -34,6 +36,7 @@ from tai42_skeleton.operations import notifications as notifications_ops
 from tai42_skeleton.operations import tool_runs as tool_runs_ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+from tai42_skeleton.states.context import state_context
 
 from .._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
 
@@ -52,8 +55,8 @@ def _feature_stores_configured(monkeypatch):
 
 @contextmanager
 def _fire(*, owned: bool) -> Iterator[None]:
-    """Run the body as execution key ``KEY``, with the foreign caller ``RINGER`` — a
-    RESTRICTED owned key of its own — still bound in the inherited request context.
+    """Run the body as execution key ``KEY`` under the hook door's deposit, with the foreign caller
+    ``RINGER`` — a RESTRICTED owned key of its own — still bound in the inherited request context.
 
     ``owned`` picks the claims ``build_execution_identity`` would build: the owner
     reference for an owned key, an empty mapping for an ownerless one.
@@ -63,7 +66,8 @@ def _fire(*, owned: bool) -> Iterator[None]:
     ringer_uid_token = set_request_user_id(RINGER)
     fire_token = set_execution_identity(CallerIdentity(user_id=KEY, effective_scopes=("*",), claims=claims))
     try:
-        yield
+        with state_context(StateContext(door=HOOK_DOOR.name, candidates=None, thread=None, actor=KEY)):
+            yield
     finally:
         reset_execution_identity(fire_token)
         reset_request_user_id(ringer_uid_token)

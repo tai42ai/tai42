@@ -31,16 +31,20 @@ from tai42_contract.states.errors import (
 from tai42_contract.states.models import (
     AttachBody,
     StateBatchWrite,
+    StateContext,
     StateDeclaration,
     StateSubject,
     StateTemplateDocument,
+    SubjectCandidates,
     WriteOrigin,
 )
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.root_task import spawn_root_task
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -48,6 +52,8 @@ from tai42_skeleton.tools.state_binding import apply_binding_updates
 
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _ORIGIN = WriteOrigin(consumer="run")
 
@@ -76,6 +82,14 @@ def _set(field: str, value: object, *, guard: dict | None = None) -> dict:
 
 def _write(subject: StateSubject, ops: list[dict], *, op_id: str | None = None) -> StateBatchWrite:
     return StateBatchWrite(state="notes", subject=subject, ops=ops, op_id=op_id, origin=_ORIGIN)
+
+
+async def _apply_as_another_writer(
+    svc: StatesService, subject: StateSubject, ops: list[dict], *, op_id: str | None
+) -> None:
+    """Another writer's apply, entered through its own door (a root of execution inherits none)."""
+    with state_context(StateContext(door=API_TOOLS_DOOR.name, candidates=None, thread=None)):
+        await svc.apply("notes", subject, ops, op_id=op_id, origin=_ORIGIN)
 
 
 @pytest.fixture
@@ -290,7 +304,7 @@ async def test_an_apply_whose_ledger_moved_reports_the_divergence(
         assert staged[0].applied is True  # k1 not yet in the ledger at stage time
         # Another writer commits op_id k1 before this unit's save applies — a root of execution so
         # its write goes to the store rather than staging into this scope's unit.
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("n", 9)], op_id="k1", origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(svc, _subject(), [_set("n", 9)], op_id="k1"))
         with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.apply"):
             result = await unit.commit()
     assert result.results[0].applied is True  # the provisional answer the run was served
@@ -390,7 +404,7 @@ async def test_an_apply_whose_guard_now_skips_reports_the_divergence(
         assert staged[0].skipped == []
         # Another writer sets n before this unit's save applies (a root of execution, so the write
         # lands in the store, not this scope's unit); now the guard fails and the op skips.
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("n", 5)], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(svc, _subject(), [_set("n", 5)], op_id=None))
         with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.apply"):
             result = await unit.commit()
     assert result.results[0].skipped == []
@@ -685,7 +699,7 @@ async def test_a_moved_base_replays_and_validates_once_per_batch(
         # An intermediate document that is invalid, a final one that is valid.
         await unit.stage([_write(_subject(), [_set("n", "x")]), _write(_subject(), [_set("n", 2)])])
         await unit.stage([_write(_subject(), [_set("note", "b")])])
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("note", "moved")], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(svc, _subject(), [_set("note", "moved")], op_id=None))
         result = await _commit(unit, validations)
     assert cas == [False]
     assert validations.commit == 2  # once per (batch, subject)
@@ -727,14 +741,11 @@ async def test_an_invalid_final_document_on_replay_fails_the_save_and_lands_noth
 async def test_replayed_rows_carry_each_items_stage_time_origin(
     svc: StatesService, pg: FakeStatesPg, cas: list[bool]
 ) -> None:
-    from tai42_contract.states.models import StateContext, SubjectCandidates
-
-    from tai42_skeleton.states.context import state_context
-
     await svc.put_declaration(_decl())
     ctx = StateContext(
-        door="conversation",
-        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
         actor="alice",
         turn_id="turn-1",
         inbound_id="in-1",
@@ -742,22 +753,21 @@ async def test_replayed_rows_carry_each_items_stage_time_origin(
     async with svc.open_unit() as unit:
         with state_context(ctx):
             await unit.stage([_write(_subject(), [_set("n", 1)])])
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("note", "moved")], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(svc, _subject(), [_set("note", "moved")], op_id=None))
         await unit.commit()
     assert cas == [False]
     replayed = [w for w in pg.writes if w["paths"] == [["n"]]]
-    assert [(w["door"], w["actor"], w["turn_id"]) for w in replayed] == [("conversation", "alice", "turn-1")]
+    assert [(w["door"], w["actor"], w["turn_id"]) for w in replayed] == [
+        ("api:conversations-messages", "alice", "turn-1")
+    ]
 
 
 async def test_projected_rows_carry_each_items_paths_and_origin(svc: StatesService, pg: FakeStatesPg) -> None:
-    from tai42_contract.states.models import StateContext, SubjectCandidates
-
-    from tai42_skeleton.states.context import state_context
-
     await svc.put_declaration(_decl())
     ctx = StateContext(
         door="hook",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+        thread=None,
         actor="bob",
     )
     async with svc.open_unit() as unit:
@@ -803,7 +813,7 @@ async def test_a_concurrent_ledger_insert_of_a_staged_op_id_falls_back_to_replay
     async with svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)], op_id="shared")])
         # Another writer lands the same op_id without touching this subject's record.
-        await spawn_root_task(svc.apply("notes", _subject("t9"), [_set("n", 9)], op_id="shared", origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(svc, _subject("t9"), [_set("n", 9)], op_id="shared"))
         result = await unit.commit()
     assert cas == [False]
     assert result.results[0].applied is True  # the provisional answer; the applier reports the divergence

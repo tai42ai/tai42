@@ -21,6 +21,8 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_json_object
@@ -123,6 +125,17 @@ from tai42_skeleton.operations.states_outbox import (
 from tai42_skeleton.operations.states_outbox import (
     retry_state_pending_save as _retry_state_pending_save_op,
 )
+
+#: The states family's door.
+API_STATES_DOOR = DoorDeclaration(
+    name="api:states",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_STATES_DOOR)
 
 # -- request-edge readers -----------------------------------------------------
 
@@ -293,11 +306,17 @@ _RECORD_PATH = "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{k
 
 
 list_state_templates = register_operation_route(
-    tai42_app, operation_metadata_of(_list_state_templates_op), path="/api/state-templates", method="GET", action="read"
+    tai42_app,
+    operation_metadata_of(_list_state_templates_op),
+    door=API_STATES_DOOR.name,
+    path="/api/state-templates",
+    method="GET",
+    action="read",
 )
 get_state_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_state_template_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-templates/{name}",
     method="GET",
     action="read",
@@ -305,6 +324,7 @@ get_state_template = register_operation_route(
 put_state_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_put_state_template_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-templates/{name}",
     method="PUT",
     context_extractor=_extract_template_document,
@@ -313,6 +333,7 @@ put_state_template = register_operation_route(
 delete_state_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_state_template_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-templates/{name}",
     method="DELETE",
     action="write",
@@ -320,6 +341,7 @@ delete_state_template = register_operation_route(
 list_state_pending_saves = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_pending_saves_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-pending-saves",
     method="GET",
     context_extractor=_extract_pending_saves_query,
@@ -328,6 +350,7 @@ list_state_pending_saves = register_operation_route(
 retry_state_pending_save = register_operation_route(
     tai42_app,
     operation_metadata_of(_retry_state_pending_save_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-pending-saves/{id}/retry",
     method="POST",
     action="write",
@@ -335,6 +358,7 @@ retry_state_pending_save = register_operation_route(
 discard_state_pending_save = register_operation_route(
     tai42_app,
     operation_metadata_of(_discard_state_pending_save_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-pending-saves/{id}",
     method="DELETE",
     action="write",
@@ -342,34 +366,57 @@ discard_state_pending_save = register_operation_route(
 prune_state_retention = register_operation_route(
     tai42_app,
     operation_metadata_of(_prune_state_retention_op),
+    door=API_STATES_DOOR.name,
     path="/api/state-retention/prune",
     method="POST",
     action="write",
 )
 
 list_states = register_operation_route(
-    tai42_app, operation_metadata_of(_list_states_op), path="/api/states", method="GET", action="read"
+    tai42_app,
+    operation_metadata_of(_list_states_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states",
+    method="GET",
+    action="read",
 )
 get_state = register_operation_route(
-    tai42_app, operation_metadata_of(_get_state_op), path="/api/states/{name}", method="GET", action="read"
+    tai42_app,
+    operation_metadata_of(_get_state_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}",
+    method="GET",
+    action="read",
 )
 put_state = register_operation_route(
     tai42_app,
     operation_metadata_of(_put_state_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}",
     method="PUT",
     context_extractor=_extract_declaration,
     action="write",
 )
 delete_state = register_operation_route(
-    tai42_app, operation_metadata_of(_delete_state_op), path="/api/states/{name}", method="DELETE", action="write"
+    tai42_app,
+    operation_metadata_of(_delete_state_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}",
+    method="DELETE",
+    action="write",
 )
 state_stats = register_operation_route(
-    tai42_app, operation_metadata_of(_state_stats_op), path="/api/states/{name}/stats", method="GET", action="read"
+    tai42_app,
+    operation_metadata_of(_state_stats_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}/stats",
+    method="GET",
+    action="read",
 )
 list_state_attachments = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_attachments_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments",
     method="GET",
     action="read",
@@ -377,6 +424,7 @@ list_state_attachments = register_operation_route(
 get_state_attachment = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_state_attachment_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments/{template}",
     method="GET",
     action="read",
@@ -384,6 +432,7 @@ get_state_attachment = register_operation_route(
 attach_state_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_attach_state_template_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments/{template}",
     method="PUT",
     context_extractor=_extract_attach,
@@ -392,6 +441,7 @@ attach_state_template = register_operation_route(
 update_state_attachment = register_operation_route(
     tai42_app,
     operation_metadata_of(_update_state_attachment_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments/{template}",
     method="PATCH",
     context_extractor=_extract_attach_declarations,
@@ -400,6 +450,7 @@ update_state_attachment = register_operation_route(
 detach_state_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_detach_state_template_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments/{template}",
     method="DELETE",
     action="write",
@@ -407,6 +458,7 @@ detach_state_template = register_operation_route(
 state_template_referees = register_operation_route(
     tai42_app,
     operation_metadata_of(_state_template_referees_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/attachments/{template}/referees",
     method="GET",
     action="read",
@@ -414,6 +466,7 @@ state_template_referees = register_operation_route(
 list_state_subjects = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_subjects_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/subjects",
     method="GET",
     context_extractor=_extract_subjects_query,
@@ -422,6 +475,7 @@ list_state_subjects = register_operation_route(
 search_state_records = register_operation_route(
     tai42_app,
     operation_metadata_of(_search_state_records_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/records/search",
     method="POST",
     context_extractor=_extract_search,
@@ -437,6 +491,7 @@ search_state_records = register_operation_route(
 validate_state_record = register_operation_route(
     tai42_app,
     operation_metadata_of(_validate_state_record_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/records/validate",
     method="POST",
     context_extractor=_extract_validate_body,
@@ -445,17 +500,24 @@ validate_state_record = register_operation_route(
 check_state_records = register_operation_route(
     tai42_app,
     operation_metadata_of(_check_state_records_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/records/check",
     method="GET",
     context_extractor=_extract_subjects_query,
     action="read",
 )
 read_state_record = register_operation_route(
-    tai42_app, operation_metadata_of(_read_state_record_op), path=_RECORD_PATH, method="GET", action="read"
+    tai42_app,
+    operation_metadata_of(_read_state_record_op),
+    door=API_STATES_DOOR.name,
+    path=_RECORD_PATH,
+    method="GET",
+    action="read",
 )
 replace_state_record = register_operation_route(
     tai42_app,
     operation_metadata_of(_replace_state_record_op),
+    door=API_STATES_DOOR.name,
     path=_RECORD_PATH,
     method="PUT",
     context_extractor=_extract_record_body,
@@ -464,6 +526,7 @@ replace_state_record = register_operation_route(
 merge_state_record = register_operation_route(
     tai42_app,
     operation_metadata_of(_merge_state_record_op),
+    door=API_STATES_DOOR.name,
     path=_RECORD_PATH,
     method="PATCH",
     context_extractor=_extract_record_patch,
@@ -472,17 +535,24 @@ merge_state_record = register_operation_route(
 apply_state_record = register_operation_route(
     tai42_app,
     operation_metadata_of(_apply_state_record_op),
+    door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/deltas",
     method="POST",
     context_extractor=_extract_apply,
     action="write",
 )
 erase_state_record = register_operation_route(
-    tai42_app, operation_metadata_of(_erase_state_record_op), path=_RECORD_PATH, method="DELETE", action="write"
+    tai42_app,
+    operation_metadata_of(_erase_state_record_op),
+    door=API_STATES_DOOR.name,
+    path=_RECORD_PATH,
+    method="DELETE",
+    action="write",
 )
 fold_state_record = register_operation_route(
     tai42_app,
     operation_metadata_of(_fold_state_record_op),
+    door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/fold",
     method="POST",
     context_extractor=_extract_fold,
@@ -491,6 +561,7 @@ fold_state_record = register_operation_route(
 list_state_writes = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_writes_op),
+    door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/writes",
     method="GET",
     context_extractor=_extract_writes_query,
@@ -504,6 +575,7 @@ list_state_writes = register_operation_route(
 eval_state_template_jq = register_operation_route(
     tai42_app,
     operation_metadata_of(_eval_state_template_jq_op),
+    door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/template-jq/{{program}}",
     method="GET",
     context_extractor=_extract_template_jq_params,
@@ -512,6 +584,7 @@ eval_state_template_jq = register_operation_route(
 apply_state_template_jq = register_operation_route(
     tai42_app,
     operation_metadata_of(_apply_state_template_jq_op),
+    door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/template-jq/{{program}}",
     method="POST",
     context_extractor=_extract_template_jq_body,
@@ -526,6 +599,7 @@ tai42_app.http.use_raw_path_key(_RECORD_PATH)
 state_consumers = register_operation_route(
     tai42_app,
     operation_metadata_of(_state_consumers_op),
+    door=API_STATES_DOOR.name,
     path="/api/states/{name}/consumers",
     method="GET",
     action="read",

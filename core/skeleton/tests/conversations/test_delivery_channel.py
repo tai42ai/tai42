@@ -156,10 +156,9 @@ def _record(message_id: str, answer: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=f"bridge:line:{message_id}",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text=f"ask {message_id}",
@@ -178,10 +177,9 @@ def _parts_record(message_id: str, parts: list[AnswerPart]) -> ConversationRecor
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=f"bridge:line:{message_id}",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text=f"ask {message_id}",
@@ -220,11 +218,10 @@ def _wire_channel(monkeypatch, channel) -> None:
 def _channel_route(reply_texts: ReplyTexts | None = None) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
         reply_texts=reply_texts,
@@ -464,10 +461,9 @@ def _unrenderable_record(
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=f"bridge:line:{message_id}",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin=origin,
         operator_send=operator_send,

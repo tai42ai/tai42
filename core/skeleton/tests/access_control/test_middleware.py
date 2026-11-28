@@ -627,11 +627,11 @@ async def test_studio_asset_served_unauthenticated_despite_protected_row(monkeyp
 
 
 async def test_webhook_post_reachable_unauthenticated(monkeypatch):
-    # The public webhook ingress door is served (200) to an unauthenticated POST by its own
+    # The public webhook ingress route is served (200) to an unauthenticated POST by its own
     # declaration — no route row. Its only lock is a topic verifier binding, not the gate.
     from tai42_skeleton.app.route_registry import load_all_routes
 
-    load_all_routes()  # the webhook door must be in the registry the declared-public tier reads
+    load_all_routes()  # the webhook route must be in the registry the declared-public tier reads
     mw = _real_guard(monkeypatch, FakeAccessControlPg())
     sent = await _drive(
         mw,
@@ -691,7 +691,7 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
         if meta.mounted:
             continue
         # Walk EVERY declared method of every route, not GET alone: a public POST ingress
-        # door must be served public, and an authed non-/api non-GET route must deny (the
+        # route must be served public, and an authed non-/api non-GET route must deny (the
         # GET-only shell fallback can never reach it).
         for method in meta.methods:
             path = concretize(meta.path)
@@ -700,14 +700,14 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
             )
             status = _status(sent)
             if meta.public:
-                # A DECLARED-PUBLIC door is served public by design, whatever its path shape or
+                # A DECLARED-PUBLIC route is served public by design, whatever its path shape or
                 # method: the login doors, the interactions callback and served-media /api
-                # doors, the plugin studio-asset door, the readiness probes, and the
-                # webhook/trigger ingress doors all register ``authed=False``, and the
+                # routes, the plugin studio-asset door, the readiness probes, and the
+                # webhook/trigger ingress routes all register ``authed=False``, and the
                 # verifier's owner-agnostic declared-public tier grants them the public id by
                 # that declaration. Carving these out is NOT a weakening — the deny
                 # invariant below still holds for every NON-public route.
-                assert status == 200, f"declared-public door {method} {path} not served public: {status}"
+                assert status == 200, f"declared-public route {method} {path} not served public: {status}"
             elif under_prefix(path, "/api") or under_prefix(path, "/mcp"):
                 # THE security invariant: every NON-public control-plane route terminal-denies an
                 # unauthenticated caller — never the shell, never data, on any method.

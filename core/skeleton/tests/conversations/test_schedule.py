@@ -169,10 +169,9 @@ async def test_redrive_resumes_a_stranded_pending_record(env, monkeypatch):
     record = ConversationRecord(
         message_id="stranded",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="ask stranded",
@@ -200,10 +199,9 @@ def _answered_channel_record(message_id: str):
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="ask already out",
@@ -280,7 +278,7 @@ async def test_redrive_races_executor_delivers_once(env, monkeypatch):
     record = ConversationRecord(
         message_id="race",
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         thread_id="bridge:chat:user-7",
         client_address="user-7",
         callback_url="https://cb.example/x",
@@ -334,7 +332,7 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(env, mo
         ConversationRecord(
             message_id="wait-race",
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             thread_id="bridge:chat:user-7",
             client_address="user-7",
             callback_url="https://cb.example/x",

@@ -25,7 +25,7 @@ import logging
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from tai42_contract.conversations import ReplyTo, ReplyToStatus
+from tai42_contract.conversations import ReplyTo, ReplyToStatus, door_channel
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.settings import conversations_settings
@@ -156,11 +156,12 @@ async def resolve_ask_reply_to(interaction_id: str, medium_message_id: str) -> R
     if record is None:
         logger.debug("ask %s: no send record holds the thread its answer quotes from", interaction_id)
         return _not_found(medium_message_id)
-    if record.channel is None or record.our_identity is None:
+    channel = door_channel(record.door)
+    if channel is None or record.our_identity is None:
         raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
     return await resolve_reply_to(
         store,
-        channel=record.channel,
+        channel=channel,
         our_identity=record.our_identity,
         client_address=record.client_address,
         thread_id=record.thread_id,

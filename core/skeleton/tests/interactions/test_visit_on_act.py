@@ -45,7 +45,9 @@ def _candidates() -> SubjectCandidates:
 
 
 def _context() -> StateContext:
-    return StateContext(door="conversation", candidates=_candidates(), actor="u-1", turn_id="t-1")
+    return StateContext(
+        door="api:conversations-messages", candidates=_candidates(), thread=None, actor="u-1", turn_id="t-1"
+    )
 
 
 def _park(store: InteractionStore, iid: str, *, gid: str = "g1", fmt: AnswerFormat = AnswerFormat.FREE):

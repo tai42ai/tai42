@@ -315,7 +315,7 @@ class AppWebhookVerifiers(Protocol):
     def get(self, name: str) -> WebhookVerifier:
         """Fetch a registered verifier by name; raise loudly on an unknown name.
 
-        Resolution happens when a verifier is bound to a public webhook door, so
+        Resolution happens when a verifier is bound to a public webhook route, so
         an unknown name surfaces at bind time as a loud failure, never a
         silently-unverified door.
         """
@@ -327,13 +327,24 @@ class AppChannels(Protocol):
     """The channel registry namespace (``app.channels``) and inbound-answer ladder."""
 
     def register(self, name: str, channel: Channel) -> None:
-        """Register a :class:`Channel` under ``name``.
+        """Register a :class:`Channel` under ``name`` and declare its door, ``channel:<name>``.
 
         A channel plugin calls this through the ``tai42_app`` handle when its
         import-only ``channel_modules`` entry loads. Registering a name already
         taken raises loudly — a silent overwrite could swap the medium a live
         ask is delivered on. Raises ``ValueError`` when the channel declares a
         malformed ``identity_hint`` (see :class:`Channel`).
+        """
+        ...
+
+    def declare_door(self, name: str, module: str) -> None:
+        """Declare channel ``name``'s door, ``channel:<name>``.
+
+        The one declaration of a channel's door. :meth:`register` declares it, and every module of
+        a channel plugin that registers a route under it calls this at its import, before its first
+        registration, so the door exists whichever module a build imports first. ``module`` is the
+        calling module's ``__name__``: the owner is the plugin its mount binding names, else the
+        module's top-level package.
         """
         ...
 
@@ -478,7 +489,7 @@ class AppConversations(Protocol):
     ) -> str:
         """Accept one inbound channel message, persist it, and return its ``message_id`` (a uuid4).
 
-        Routed to the ``door=channel`` route matching ``(channel, our_identity)``; the
+        Routed to the ``channel:<channel>`` route matching ``(channel, our_identity)``; the
         turn runs as that route's execution key and answers back over the same channel.
         Idempotent on ``(channel, provider_message_id)`` — a redelivery returns the
         existing ``message_id`` and starts no second turn. Raises when no route matches.

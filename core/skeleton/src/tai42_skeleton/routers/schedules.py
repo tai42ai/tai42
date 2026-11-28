@@ -25,6 +25,8 @@ from typing import Any
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduleCreate
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
@@ -32,6 +34,17 @@ from tai42_skeleton.operations.schedules import create_schedule as _create_sched
 from tai42_skeleton.operations.schedules import delete_schedule as _delete_schedule_op
 from tai42_skeleton.operations.schedules import list_schedules as _list_schedules_op
 from tai42_skeleton.operations.schedules import server_datetime as _server_datetime_op
+
+#: The schedules family's door.
+API_SCHEDULES_DOOR = DoorDeclaration(
+    name="api:schedules",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_SCHEDULES_DOOR)
 
 
 async def _extract_create(request: Request) -> dict[str, Any]:
@@ -51,6 +64,7 @@ async def _extract_create(request: Request) -> dict[str, Any]:
 list_schedules = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_schedules_op),
+    door=API_SCHEDULES_DOOR.name,
     path="/api/schedules",
     method="GET",
     action="read",
@@ -59,6 +73,7 @@ list_schedules = register_operation_route(
 server_datetime = register_operation_route(
     tai42_app,
     operation_metadata_of(_server_datetime_op),
+    door=API_SCHEDULES_DOOR.name,
     path="/api/schedules/server-datetime",
     method="GET",
     action="read",
@@ -67,6 +82,7 @@ server_datetime = register_operation_route(
 create_schedule = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_schedule_op),
+    door=API_SCHEDULES_DOOR.name,
     path="/api/schedules",
     method="POST",
     context_extractor=_extract_create,
@@ -76,6 +92,7 @@ create_schedule = register_operation_route(
 delete_schedule = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_schedule_op),
+    door=API_SCHEDULES_DOOR.name,
     path="/api/schedules/{schedule_name}",
     method="DELETE",
     action="write",

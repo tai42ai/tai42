@@ -28,7 +28,7 @@ def _store(monkeypatch, fake: FakeRecordRedis) -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-def _record(message_id: str = "m1", door: str = "channel", **over) -> ConversationRecord:
+def _record(message_id: str = "m1", door: str = "channel:twilio", **over) -> ConversationRecord:
     now = time.time()
     fields = {
         "message_id": message_id,
@@ -36,12 +36,11 @@ def _record(message_id: str = "m1", door: str = "channel", **over) -> Conversati
         "door": door,
         "thread_id": f"bridge:line:{message_id}",
         "client_address": "+15550002222",
-        "channel": "twilio" if door == "channel" else None,
-        "our_identity": "+15550001111" if door == "channel" else None,
-        "callback_url": "https://cb.example/x" if door == "api" else None,
+        "our_identity": "+15550001111" if door.startswith("channel:") else None,
+        "callback_url": "https://cb.example/x" if door == "api:conversations-messages" else None,
         "origin": "client",
         "inbound_text": f"ask {message_id}",
-        "caller_principal": "alice" if door == "api" else None,
+        "caller_principal": "alice" if door == "api:conversations-messages" else None,
         "answer_status": "answered",
         "answer": "hello there",
         "error": None,
@@ -85,7 +84,7 @@ def test_a_channel_silent_record_may_carry_an_error_with_no_answer():
 
 def test_an_api_record_may_carry_an_error_with_no_answer_until_its_marker_is_delivered():
     record = _record(
-        door="api",
+        door="api:conversations-messages",
         delivery_status=DeliveryStatus.PENDING_DELIVERY,
         answer_status="error",
         answer=None,
@@ -110,7 +109,7 @@ def test_an_error_with_no_answer_carries_no_parts():
 
     with pytest.raises(ValidationError, match="only an answered/error record with answer text carries answer_parts"):
         _record(
-            door="api",
+            door="api:conversations-messages",
             delivery_status=DeliveryStatus.PENDING_DELIVERY,
             answer_status="error",
             answer=None,
@@ -155,7 +154,7 @@ def _api_merged(
     """An API-door overlap outcome: it rides ``pending_delivery`` carrying the ``answer_status`` marker."""
     return _record(
         message_id,
-        door="api",
+        door="api:conversations-messages",
         delivery_status=DeliveryStatus.PENDING_DELIVERY,
         answer_status=answer_status,
         answer=None,
@@ -437,7 +436,7 @@ async def test_create_and_get_round_trip(monkeypatch):
     assert got is not None
     assert got.answer == "hi"
     assert got.delivery_status is DeliveryStatus.PENDING_DELIVERY
-    assert got.door == "channel"
+    assert got.door.startswith("channel:")
     assert got.our_identity == "+15550001111"
     assert await store.get_record("nope") is None
 

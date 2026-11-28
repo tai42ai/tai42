@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, TurnSupersededError
+from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, TurnSupersededError, door_channel
 from tai42_contract.interactions import (
     LocationElement,
     MediaItem,
@@ -144,7 +144,7 @@ def _tool_payload(
         "message": text,
         "sender": client_address,
         "our_identity": route.our_identity,
-        "channel": route.channel,
+        "channel": door_channel(route.door),
         "route": route.route_name,
         "thread_id": thread_id,
         "turn": _turn_block(record, route, person=person, thread_id=thread_id, reply_window=reply_window),
@@ -201,14 +201,14 @@ async def _drive_visit(
         # resumer fires the deferred outcome back to THIS thread out of band. A non-parking tool
         # never reads it. Pin the ORIGINATING route, this turn's ``message_id`` (the late-path
         # deliverer rebuilds ``$turn`` from that stored record) and who sent the turn
-        # (``inbound_kind``, which decides whether a failure owes the participant a line) beside the
-        # thread — a linked person may write from a different route before the resume, and the
-        # completion must map the outcome through THIS route's reply_expr, not the route the
-        # thread's newest record names. Reset in a finally so it never leaks past the turn.
+        # (``inbound_kind``, which decides whether a failure owes the participant a line); the
+        # thread is the turn's door context's. A linked person may write from a different route
+        # before the resume, and the completion must map the outcome through THIS route's
+        # reply_expr, not the route the thread's newest record names. Reset in a finally so it
+        # never leaks past the turn.
         completion_token = set_park_completion(
             DELIVER_TOOL_COMPLETION_NAME,
             {"route_name": route.route_name, "message_id": message_id, "inbound_kind": inbound_kind},
-            thread_id=thread_id,
         )
 
         # ``offload_sync``: a synchronous tool runs off the event loop, matching the meta-executor
@@ -328,8 +328,8 @@ async def _run_tool_turn(
     value is a success the route's ``reply_expr`` maps with no status inspection.
 
     The generic completion continuation (:data:`DELIVER_TOOL_COMPLETION_NAME`) is bound for
-    the dispatch's duration, carrying this turn's ``thread_id`` as the opaque delivery
-    address. It lets ANY parking tool async-park with a path back to this thread: when the
+    the dispatch's duration; the park records this turn's thread off the turn's door context
+    beside it. It lets ANY parking tool async-park with a path back to this thread: when the
     parked tool's own resumer drives to a clean terminal out of band, it fires the completion
     with that address so the deferred outcome is mapped through the route's ``reply_expr`` and
     posted back here. A tool that never parks never fires it; the turn stays byte-identical to

@@ -7,8 +7,8 @@ loudly (:class:`~tai42_contract.states.errors.StatesNotConfiguredError`, 501) wh
 lifecycle, and the WRITE-PROVENANCE CHOKEPOINT: it completes a consumer's
 :class:`~tai42_contract.states.WriteOrigin` into a
 :class:`~tai42_contract.states.CompletedOrigin` — stamping ``door``/``actor``/``turn_id``
-from the ambient :class:`~tai42_contract.states.StateContext` (or ``api`` + the request
-principal with none) — so the audit ledger is never optional or forgeable.
+from the ambient :class:`~tai42_contract.states.StateContext` its door deposited, a write
+under no context refused — so the audit ledger is never optional or forgeable.
 
 The feature gate reads ``states_store_configured`` and the retention sweep reads
 ``store_settings_default_retention`` THROUGH this package object at call time, so a test

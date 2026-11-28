@@ -13,7 +13,6 @@ import asyncio
 import json
 import logging
 import secrets
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -97,7 +96,7 @@ async def create_recorded_run(
 
     ``state_context`` is the subject context the re-drive deposits around the replay so its park
     indexes where the original's would have. Each door resolves its own source and passes it here:
-    the hook door its ambient fire context, the submit door the ``door="api"`` context built from
+    the hook door its ambient fire context, the submit door the context built from its own door and
     the submitted ``StateSubject`` (the same context the supervisor deposits around the live run).
     The record's TTLs and index bound are read from the tool-runs settings at the write.
     ``crash_resume_eligible`` gates the flag: ``False`` stores an un-flagged record whatever the tool
@@ -180,11 +179,10 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     fire's persisted ``state_context`` around the replay, so the re-driven run runs under
     the SAME subject the original fire did: its park indexes where the original's would
     have and a caller ask can still be raised. It then replays
-    ``run_recorded(tool_name, persisted arguments, extras=persisted extras)``. A record with no
-    stored context (a fire without a subject) deposits none. When the principal's live grants no
+    ``run_recorded(tool_name, persisted arguments, extras=persisted extras)``. When the principal's live grants no
     longer carry authority the reconstruction binds ``None`` (identity-less) — the
     re-drive then fail-closes loudly on any credential seam, never a silent principal
-    substitution under a revoked key. An unreadable arguments/extras/context blob is logged
+    substitution under a revoked key. An unreadable or missing arguments/extras/context blob is logged
     and the re-drive skipped, the same loud path the persisted input takes.
     """
     from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -193,11 +191,10 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     try:
         arguments = json.loads(record.get("arguments") or "{}")
         extras = json.loads(record.get("extras") or "{}")
-        raw_context = record.get("state_context")
-        context = StateContext.model_validate(json.loads(raw_context)) if raw_context is not None else None
-    except (json.JSONDecodeError, ValidationError):
+        context = StateContext.model_validate(json.loads(record["state_context"]))
+    except (KeyError, json.JSONDecodeError, ValidationError):
         logger.exception(
-            "crash-resume: run %s (%s) has an unreadable arguments/extras/context blob; skipping re-drive",
+            "crash-resume: run %s (%s) has an unreadable or missing arguments/extras/context blob; skipping re-drive",
             run_id,
             tool_name,
         )
@@ -205,7 +202,6 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     user_id = record.get("user_id")
     identity = await _rebuild_crash_resume_identity(user_id) if user_id is not None else None
     logger.info("crash-resume: re-dispatching lost run %s (%s) from scratch", run_id, tool_name)
-    context_scope = state_context(context) if context is not None else nullcontext()
     token = set_execution_identity(identity)
     # Bind the secret-read capability of the ORIGINAL run key, NEVER the reader's: the reconcile
     # runs on a read path under the reader's ambient context, so an unbound capability would leave
@@ -215,7 +211,7 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     # ``bind_execution_identity``.
     secret_token = set_request_secret_capability(identity.is_admin if identity is not None else False)
     try:
-        with context_scope:
+        with state_context(context):
             await supervisor.run_recorded(tool_name, arguments, extras=extras, crash_resume_eligible=True)
     finally:
         reset_request_secret_capability(secret_token)

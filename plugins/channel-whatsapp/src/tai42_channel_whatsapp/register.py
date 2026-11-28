@@ -19,5 +19,6 @@ from tai42_contract.app import tai42_app
 import tai42_channel_whatsapp.inbound
 import tai42_channel_whatsapp.provisioning_route  # noqa: F401
 from tai42_channel_whatsapp.channel import WhatsAppChannel
+from tai42_channel_whatsapp.channel_door import CHANNEL_NAME
 
-tai42_app.channels.register("whatsapp", WhatsAppChannel())
+tai42_app.channels.register(CHANNEL_NAME, WhatsAppChannel())

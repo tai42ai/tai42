@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import (
     CORE_OWNER,
@@ -50,6 +51,7 @@ def _record(
         no_body_reason="test fixture: response body not under test",
         owner=owner,
         public=public,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -111,20 +113,20 @@ def test_match_resolves_concrete_path_and_is_per_method() -> None:
 
 def test_match_treats_a_braced_request_segment_as_a_literal_not_a_template() -> None:
     registry = RouteRegistry()
-    # A public literal door and, same owner, a protected single-segment template that
+    # A public literal route and, same owner, a protected single-segment template that
     # overlaps it on GET.
     _record(registry, "/api/e2e-epsilon/open", ["GET"], _PLUGIN_A, public=True, authed=False)
     _record(registry, "/api/e2e-epsilon/{slug}", ["GET"], _PLUGIN_A, authed=True)
     # A concrete request path literally spelling ``{x}`` is a LITERAL segment, not a
-    # wildcard: it does not equal ``open`` and so must NOT resolve to the public door.
-    # Pre-fix, the request path was parsed as a route SHAPE, so ``{x}`` became a
-    # template that overlapped the literal ``open`` and, being the most specific match,
-    # returned the PUBLIC entry — a spurious public resolution.
+    # wildcard: it does not equal ``open`` and so must NOT resolve to the public route.
+    # A request path is matched as a concrete path, never parsed as a route SHAPE: read
+    # as a template, ``{x}`` would overlap the literal ``open`` and, being the most
+    # specific match, resolve to the PUBLIC entry.
     braced = registry.match("/api/e2e-epsilon/{x}", "GET")
     assert braced is not None
     assert braced.public is False
     assert braced.path == "/api/e2e-epsilon/{slug}"
-    # A normal concrete request still resolves the public literal door.
+    # A normal concrete request still resolves the public literal route.
     literal = registry.match("/api/e2e-epsilon/open", "GET")
     assert literal is not None
     assert literal.public is True
@@ -139,7 +141,9 @@ def test_mounted_routes_are_outside_the_shape_index() -> None:
     registry = RouteRegistry()
     # A mounted surface serves behind its own credential gate and is not a handler, so it
     # is never indexed — ``match`` answers nothing for it.
-    registry.record_mounted(path="/mcp/{path:path}", methods=["GET", "POST"], name="m", summary="mount")
+    registry.record_mounted(
+        path="/mcp/{path:path}", methods=["GET", "POST"], name="m", summary="mount", door=TEST_ROUTES_DOOR.name
+    )
     assert registry.match("/mcp/x", "GET") is None
 
 

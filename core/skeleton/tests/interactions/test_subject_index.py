@@ -1,8 +1,9 @@
 """The subject index, the second (caller) concurrency cap, and the waiting-outcome store.
 
 Every async park that carries a state context joins ``subject-parks:{scope}:{kind}:{key}`` once
-per ``candidates.by_kind`` entry — user asks and caller asks alike — plus the ``subject-scopes``
-set that lets an erasure/merge find every scope without a SCAN. ``list_parked_for`` unions the
+per subject it addresses (each ``candidates.by_kind`` entry and the context's ``thread``) — user
+asks and caller asks alike — plus the ``subject-scopes`` set that lets an erasure/merge find every
+scope without a SCAN. ``list_parked_for`` unions the
 run's subject keys, de-duplicates by id, is scope-exact, and tags each entry ``asking`` /
 ``running`` / ``finished`` / ``failed``. The membership leaves wherever the backing record leaves
 (prune, kill teardown, outcome take/delete) and is KEPT across an answer (``asking`` →
@@ -28,8 +29,8 @@ def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
     return SubjectCandidates(target_kind="agent", target_name=target_name, by_kind=dict(by_kind))
 
 
-def _context(candidates: SubjectCandidates) -> StateContext:
-    return StateContext(door="conversation", candidates=candidates)
+def _context(candidates: SubjectCandidates, thread: str | None = None) -> StateContext:
+    return StateContext(door="api:conversations-messages", candidates=candidates, thread=thread)
 
 
 def _park(
@@ -38,6 +39,7 @@ def _park(
     *,
     gid: str = "g1",
     candidates: SubjectCandidates | None = None,
+    thread: str | None = None,
     expiry_minutes: int = 60,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
@@ -53,7 +55,7 @@ def _park(
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=_context(candidates) if candidates is not None else None,
+        continuation_state_context=_context(candidates, thread) if candidates is not None else None,
         expiry_at=expiry,
     )
 
@@ -76,6 +78,15 @@ async def test_add_joins_the_subject_index_per_by_kind_key_and_scope(fake_redis)
     assert await fake_redis.smembers(store.subject_scopes_key("person", "pA")) == {"agent:a"}
     # ``to`` is denormalized only for a caller ask.
     assert await fake_redis.hget(store.state_key("i1"), "to") == "caller"
+
+
+async def test_add_joins_the_thread_subject_from_the_context_thread(fake_redis):
+    store = InteractionStore("t:")
+    park = _park(store, "i1", candidates=_candidates(person="pA"), thread="bridge:chat:+1555")
+    await store.add(fake_redis, park, idle_ttl=86400, to="caller")
+    assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "person", "pA")) == {"i1"}
+    assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "thread", "bridge:chat:+1555")) == {"i1"}
+    assert await fake_redis.smembers(store.subject_scopes_key("thread", "bridge:chat:+1555")) == {"agent:a"}
 
 
 async def test_user_ask_joins_the_index_too(fake_redis):
@@ -428,7 +439,7 @@ async def test_pending_and_list_pending_hide_caller_asks(fake_redis):
 
 async def test_continuation_due_carries_delivery_and_run_identity(fake_redis):
     store = InteractionStore("t:")
-    delivery = DeliveryAddress(tool="conversation_deliver", context={"chat": "c1"}, thread_id="c1")
+    delivery = DeliveryAddress(tool="conversation_deliver", context={"chat": "c1"})
     await store.add(
         fake_redis,
         _park(store, "i1", candidates=_candidates(person="pA")),
@@ -482,7 +493,27 @@ async def test_rekey_subject_moves_index_scope_and_stored_context(fake_redis):
     assert state is not None
     context = state.request.continuation_state_context
     assert context is not None
+    assert context.candidates is not None
     assert context.candidates.by_kind["person"] == "pB"
+
+
+async def test_rekey_of_the_thread_subject_rewrites_the_stored_context_thread(fake_redis):
+    store = InteractionStore("t:")
+    park = _park(store, "i1", candidates=_candidates(person="pA"), thread="bridge:chat:+1555")
+    await store.add(fake_redis, park, idle_ttl=86400, to="caller")
+    moved = await store.rekey_subject(
+        fake_redis, kind="thread", old_key="bridge:chat:+1555", new_key="bridge:chat:+1666"
+    )
+    assert moved == ["i1"]
+    assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "thread", "bridge:chat:+1666")) == {"i1"}
+    assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "thread", "bridge:chat:+1555")) == set()
+    state = await store.get_state(fake_redis, "i1")
+    assert state is not None
+    context = state.request.continuation_state_context
+    assert context is not None
+    assert context.thread == "bridge:chat:+1666"
+    assert context.candidates is not None
+    assert context.candidates.by_kind == {"person": "pA"}
 
 
 async def test_rekey_subject_gives_the_new_index_sets_a_ttl(fake_redis):
@@ -531,6 +562,7 @@ async def test_rekey_subject_rewrites_the_continuation_due_state_context(fake_re
     due = await store.claim_continuation_retry(fake_redis, "cd1", datetime.now(UTC), 1000, 60000)
     assert isinstance(due, ContinuationDue)
     assert due.state_context is not None
+    assert due.state_context.candidates is not None
     assert due.state_context.candidates.by_kind["person"] == "pB"
 
 

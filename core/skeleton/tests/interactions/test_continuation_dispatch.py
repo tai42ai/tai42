@@ -38,6 +38,7 @@ from ._continuation_support import (
     drain,
     make_captured,
     make_wired,
+    record_frame_binds,
 )
 
 
@@ -424,24 +425,19 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
     release = asyncio.Event()
 
     async def _slow(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         started.set()
         await release.wait()
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _slow)
 
     continuation_dispatch_module.dispatch_continuation(
@@ -554,23 +550,18 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
     release = asyncio.Event()
 
     async def _block(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         await release.wait()
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _block)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="fb1"), idle_ttl=86400, continuation_fingerprint="fp-1"
@@ -655,19 +646,14 @@ async def test_reaper_loop_survives_a_raising_pass(monkeypatch, caplog):
 
 
 async def test_continuation_resume_runs_detached(monkeypatch):
-    # A continuation resume runs OUT OF BAND on a fresh task with no live caller, so it
-    # must be flagged detached — else a set ``TAI_TURN_TIMEOUT_SECONDS`` would arm the
-    # turn budget around the resume and cancel a legitimately long resume mid-flight.
+    # A continuation resume runs OUT OF BAND on a fresh task with no live caller, so its frame
+    # flags it detached — else a set ``TAI_TURN_TIMEOUT_SECONDS`` would arm the turn budget
+    # around the resume and cancel a legitimately long resume mid-flight.
     from tai42_contract.app import tai42_app
     from tai42_kit.utils.detached_util import in_detached_run
 
     seen: dict[str, bool] = {}
-
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    record_frame_binds(monkeypatch)
 
     class _Tools:
         async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
@@ -676,9 +662,10 @@ async def test_continuation_resume_runs_detached(monkeypatch):
 
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
-    await continuation_module._run_continuation(
-        "id-1", None, "resume_tool", "iid-1", {"a": 1}, reply_to_medium_message_id=None, params=None
-    )
+    async with continuation_module._continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
+        await continuation_module._run_continuation(
+            "resume_tool", "iid-1", {"a": 1}, reply_to_medium_message_id=None, params=None
+        )
 
     assert seen["detached"] is True
     # The flag is unwound once the resume ends — never leaked past it.

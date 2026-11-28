@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.registry import NamedFactoryRegistry, StagedGeneration
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import registry_staging
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
@@ -56,6 +57,7 @@ def test_an_empty_committed_generation_is_restored_after_the_block(monkeypatch: 
         no_body_reason="test fixture: response body not under test",
         owner=RouteOwner(kind="plugin", owner_ref="acme/one", item_name="web"),
         public=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     before = [(obj, _snapshot(obj)) for obj in saved_objects()]
     assert registry.match("/api/acme/one/ping", "POST") is not None

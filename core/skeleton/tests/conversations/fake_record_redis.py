@@ -764,9 +764,11 @@ class FakeRecordRedis:
             survivor_record, absorbed_record = record_b, record_a
         for addr in absorbed["addresses"]:
             for have in survivor["addresses"]:
-                dup = have["door"] == addr["door"] and have["address"] == addr["address"]
-                if dup and addr["door"] == "channel":
-                    dup = have["channel"] == addr["channel"] and have["our_identity"] == addr["our_identity"]
+                dup = (
+                    have["door"] == addr["door"]
+                    and have["address"] == addr["address"]
+                    and have.get("our_identity") == addr.get("our_identity")
+                )
                 if dup:
                     return ["duplicate_address", addr["address"]]
             survivor["addresses"].append(addr)
@@ -939,7 +941,7 @@ class FakeRecordRedis:
         if "conversations:person:ensure" in script:
             index_key = key
             dak, prefix, new_id, new_json = argv[0], argv[1], argv[2], argv[3]
-            door, channel, our_identity, address = argv[4], argv[5], argv[6], argv[7]
+            door, kind, our_identity, address = argv[4], argv[5], argv[6], argv[7]
             routes = json.loads(argv[8])
             writers = _Writers(self, argv[11])
             existing = self._hashes.get(index_key, {}).get(dak)
@@ -956,15 +958,9 @@ class FakeRecordRedis:
                 return ["torn", existing]
             person = json.loads(raw)
             for addr in person["addresses"]:
-                match = addr["door"] == door
-                if match and door == "channel":
-                    match = (
-                        addr["channel"] == channel
-                        and addr["our_identity"] == our_identity
-                        and addr["address"] == address
-                    )
-                elif match:
-                    match = addr["address"] == address
+                match = addr["door"] == door and addr["address"] == address
+                if match and kind == "channel":
+                    match = addr["our_identity"] == our_identity
                 if match:
                     changed = False
                     for want in routes:
@@ -980,7 +976,7 @@ class FakeRecordRedis:
         if "conversations:person:detach" in script:
             row_key, new_row_key = keys[0], keys[1]
             index_prefix, dak, new_id, new_created_at = argv[0], argv[1], argv[2], argv[3]
-            door, channel, our_identity, address = argv[4], argv[5], argv[6], argv[7]
+            door, kind, our_identity, address = argv[4], argv[5], argv[6], argv[7]
             raw = self._strings.get(row_key)
             if raw is None:
                 return ["unknown", row_key]
@@ -991,15 +987,9 @@ class FakeRecordRedis:
                 return ["not_linked"]
             found = None
             for i, addr in enumerate(person["addresses"]):
-                match = addr["door"] == door
-                if match and door == "channel":
-                    match = (
-                        addr["channel"] == channel
-                        and addr["our_identity"] == our_identity
-                        and addr["address"] == address
-                    )
-                elif match:
-                    match = addr["address"] == address
+                match = addr["door"] == door and addr["address"] == address
+                if match and kind == "channel":
+                    match = addr["our_identity"] == our_identity
                 if match:
                     found = i
                     break

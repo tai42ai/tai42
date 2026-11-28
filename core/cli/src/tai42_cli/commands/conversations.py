@@ -57,7 +57,14 @@ def get_route(ctx: typer.Context, route_name: Annotated[str, typer.Argument(help
 def create_route(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name — a slug [a-z0-9-]+ (the thread-key handle).")],
-    door: Annotated[str, typer.Option("--door", help="Inbound door: 'api' or 'channel'.")],
+    door: Annotated[
+        str,
+        typer.Option(
+            "--door",
+            help="Inbound door, by its registry name: 'api:conversations-messages' or a channel's "
+            "'channel:<name>' (see `tai channels list`).",
+        ),
+    ],
     target_name: Annotated[str, typer.Option("--target-name", help="The agent or tool the turn runs (must exist).")],
     execution_key: Annotated[
         str,
@@ -94,15 +101,11 @@ def create_route(
         str,
         typer.Option("--initial-mode", help="Default control mode when a thread has no override: 'agent' or 'manual'."),
     ] = "agent",
-    channel: Annotated[
-        str | None,
-        typer.Option("--channel", help="door=channel: an installed channel's name (see `tai channels list`)."),
-    ] = None,
     our_identity: Annotated[
         str | None,
         typer.Option(
             "--identity",
-            help="door=channel: the address on that channel clients message; `tai channels list` shows each "
+            help="A channel door: the address on that channel clients message; `tai channels list` shows each "
             "channel's hint.",
         ),
     ] = None,
@@ -110,7 +113,7 @@ def create_route(
         str | None,
         typer.Option(
             "--callback-url",
-            help="door=api: optional https answer-delivery URL; without one the caller polls the message.",
+            help="The api door: optional https answer-delivery URL; without one the caller polls the message.",
         ),
     ] = None,
     turns_per_hour_override: Annotated[
@@ -274,7 +277,7 @@ def create_route(
     r"""Create or replace a conversation route.
 
     An UPSERT — a name that already exists is REPLACED, rebinding its ``execution_key``
-    along with everything else (``created`` is ``false`` for a replace). A ``door=api``
+    along with everything else (``created`` is ``false`` for a replace). An api-door
     route's ``callback_secret`` is minted server-side and shown ONCE in the result; it
     signs the delivery callback and is never re-readable. There is no check that you can
     run the target — the execution key's live grants bound the turn. Either target kind may map the
@@ -283,8 +286,8 @@ def create_route(
     (``--cancel-expr``/``--resume-expr``) and map the result to the reply (``--reply-expr``); a reply
     of null/blank sends nothing.
 
-    Example: ``tai conversations create chat-line --door channel --target-name relay \\
-    --execution-key svc --channel twilio --identity +15550001111``
+    Example: ``tai conversations create chat-line --door channel:twilio --target-name relay \\
+    --execution-key svc --identity +15550001111``
     """
     ctx_obj = app_context(ctx)
     body: dict = {
@@ -303,8 +306,6 @@ def create_route(
     ):
         if value is not None:
             body[name] = {"content": value}
-    if channel is not None:
-        body["channel"] = channel
     if our_identity is not None:
         body["our_identity"] = our_identity
     if callback_url is not None:

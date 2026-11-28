@@ -13,6 +13,7 @@ import contextlib
 import time
 
 import pytest
+from tai42_contract.conversations import channel_door
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance as instance_module
@@ -76,10 +77,9 @@ def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=f"bridge:line:{message_id}",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id="PID-DELIVER",
         origin="client",
@@ -115,7 +115,7 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(e
     await _settle()
 
     assert [r.message_id for r in started] == [message_id]
-    assert started[0].channel == "twilio"
+    assert started[0].door == channel_door("twilio")
     assert started[0].provider_message_id == "PID1"
 
 

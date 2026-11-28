@@ -56,10 +56,9 @@ def _inbound(
     record = ConversationRecord(
         message_id=message_id,
         route_name=route.route_name,
-        door="channel",
+        door=route.door,
         thread_id=thread_id,
         client_address=address,
-        channel=route.channel,
         our_identity=route.our_identity,
         provider_message_id=f"in-{message_id}",
         origin="client",

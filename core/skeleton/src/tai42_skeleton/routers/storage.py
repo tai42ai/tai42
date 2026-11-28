@@ -41,7 +41,7 @@ from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
-from tai42_skeleton.operations.storage import _content_disposition
+from tai42_skeleton.operations.storage import API_STORAGE_DOOR, _content_disposition
 from tai42_skeleton.operations.storage import delete_dir as _delete_dir_op
 from tai42_skeleton.operations.storage import delete_resource as _delete_resource_op
 from tai42_skeleton.operations.storage import list_resources as _list_resources_op
@@ -72,6 +72,7 @@ async def _extract_upload(request: Request) -> dict:
 list_resources = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_resources_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/resources",
     method="GET",
     action="read",
@@ -80,6 +81,7 @@ list_resources = register_operation_route(
 stat_resource = register_operation_route(
     tai42_app,
     operation_metadata_of(_stat_resource_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/resources/{resource_id:path}/stat",
     method="GET",
     action="read",
@@ -88,6 +90,7 @@ stat_resource = register_operation_route(
 read_resource = register_operation_route(
     tai42_app,
     operation_metadata_of(_read_resource_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/entries/{resource_id:path}",
     method="GET",
     action="read",
@@ -96,6 +99,7 @@ read_resource = register_operation_route(
 upload_resource = register_operation_route(
     tai42_app,
     operation_metadata_of(_upload_resource_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/resources",
     method="POST",
     context_extractor=_extract_upload,
@@ -105,6 +109,7 @@ upload_resource = register_operation_route(
 delete_resource = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_resource_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/resources/{resource_id:path}",
     method="DELETE",
     action="write",
@@ -113,6 +118,7 @@ delete_resource = register_operation_route(
 delete_dir = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_dir_op),
+    door=API_STORAGE_DOOR.name,
     path="/api/storage/dirs/{dir_path:path}",
     method="DELETE",
     action="write",
@@ -121,6 +127,7 @@ delete_dir = register_operation_route(
 
 @http_surface().custom_route(
     "/api/storage/resources/{resource_id:path}/content",
+    door=API_STORAGE_DOOR.name,
     methods=["GET"],
     summary="Download a storage resource",
     tags=["storage"],

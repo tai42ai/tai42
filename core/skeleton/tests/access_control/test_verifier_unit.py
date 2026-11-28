@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
@@ -52,6 +53,7 @@ def _build_registry(*entries: tuple[str, list[str], bool]) -> RouteRegistry:
             response_model=None,
             no_body_reason="test fixture: response body not under test",
             public=public,
+            door=TEST_ROUTES_DOOR.name,
         )
     return registry
 
@@ -923,10 +925,14 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
     tmp = RouteRegistry()
-    tmp.record_mounted(path="/xport-sse", methods=["GET"], name="x-sse", summary="transport")
+    tmp.record_mounted(
+        path="/xport-sse", methods=["GET"], name="x-sse", summary="transport", door=TEST_ROUTES_DOOR.name
+    )
     # A TEMPLATED sub-MCP mount (``/xport-app/{path:path}``) — a concrete GET beneath it must
     # also win over the catch-all (the sub-MCP GET exposure the fix closes).
-    tmp.record_mounted(path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp")
+    tmp.record_mounted(
+        path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp", door=TEST_ROUTES_DOOR.name
+    )
     sse_mount = next(m for m in tmp.routes() if m.path == "/xport-sse")
     app_mount = next(m for m in tmp.routes() if m.path == "/xport-app/{path:path}")
     # a mount is always an authenticated surface

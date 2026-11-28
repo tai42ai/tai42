@@ -217,7 +217,10 @@ class KillTarget:
     ``channel`` and ``recipient`` are the ask's delivery channel and address, read off the state
     hash's request so the kill withdraws that channel delivery — ``None`` when the ask surfaced
     in the inbox only, or when the surviving record is not the state hash (neither a waiting
-    outcome nor a bare continuation-due record can hold a channel reservation).
+    outcome nor a bare continuation-due record can hold a channel reservation). ``identity``,
+    ``fingerprint`` and ``state_context`` are the park's continuation identity, its key fingerprint
+    and its captured context, copied so the terminal's delivery runs in the park's continuation
+    frame — ``None`` for an outcome or a park that captured none.
     """
 
     kind: Literal["park", "running", "outcome"]
@@ -229,22 +232,26 @@ class KillTarget:
     channel: str | None = None
     recipient: str | None = None
     continuation_tool: str | None = None
+    identity: str | None = None
+    fingerprint: str | None = None
+    state_context: StateContext | None = None
 
 
 @dataclass(frozen=True)
 class KillDue:
     """A durable kill-due record read back for redelivery — the whole-run kill's outbox.
 
-    Written in the kill's teardown MULTI and cleared only when every node of it was fired and
-    owned, the channel delivery was withdrawn AND the platform's terminal delivery for the
+    Written in the kill's teardown MULTI and cleared only when its park id and every chain key were
+    fired and owned, the channel delivery was withdrawn AND the platform's terminal delivery for the
     killed run committed. Carries the killed run's OWN copied ``delivery`` address and
     ``run_delivery_id`` (so the terminal delivery and its dedup id survive the prune and a
-    redelivery), the ``chain_keys`` the killed interaction is nested under (each fired as a node
-    of the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
+    redelivery), the ``chain_keys`` the killed interaction is nested under (each fired
+    by the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     ask's delivery ``channel`` and ``recipient`` (so a redelivery withdraws the same delivery),
-    and the hard ``deadline_ms`` past which the reaper gives the kill up. It carries no
-    consumer-specific data.
+    the park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
+    delivers the terminal in the same continuation frame), and the hard ``deadline_ms`` past which
+    the reaper gives the kill up. It carries no consumer-specific data.
     """
 
     interaction_id: str
@@ -259,6 +266,9 @@ class KillDue:
     channel: str | None = None
     recipient: str | None = None
     continuation_tool: str | None = None
+    identity: str | None = None
+    fingerprint: str | None = None
+    state_context: StateContext | None = None
 
 
 def _kill_due_mapping(
@@ -273,6 +283,9 @@ def _kill_due_mapping(
     channel: str | None = None,
     recipient: str | None = None,
     continuation_tool: str | None = None,
+    identity: str | None = None,
+    fingerprint: str | None = None,
+    state_context: str | None = None,
 ) -> dict[str, str]:
     """The kill-due record fields.
 
@@ -280,27 +293,27 @@ def _kill_due_mapping(
     count, the hard ``deadline_ms`` (created + retention horizon) past which the reaper gives the
     kill up, and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
-    nested under (JSON), the ask's delivery ``channel`` and ``recipient`` and its
-    ``continuation_tool``, so a detached redelivery fires the same nodes, withdraws the same
+    nested under (JSON), the ask's delivery ``channel`` and ``recipient``, its
+    ``continuation_tool`` and the park's continuation ``identity``, ``fingerprint`` and
+    ``state_context`` (JSON), so a detached redelivery fires the same keys, withdraws the same
     channel delivery and delivers the same terminal without re-reading a state hash the kill
     already pruned. Written into the kill's teardown MULTI, so the outbox enqueue commits
     atomically with the prune.
     """
+    optional = {
+        "delivery": delivery,
+        "run_delivery_id": run_delivery_id,
+        "subjects": subjects,
+        "chain_keys": chain_keys,
+        "channel": channel,
+        "recipient": recipient,
+        "continuation_tool": continuation_tool,
+        "identity": identity,
+        "fingerprint": fingerprint,
+        "state_context": state_context,
+    }
     mapping = {"reason": reason, "terminal": terminal, "attempts": "0", "deadline_ms": str(deadline_ms)}
-    if delivery is not None:
-        mapping["delivery"] = delivery
-    if run_delivery_id is not None:
-        mapping["run_delivery_id"] = run_delivery_id
-    if subjects is not None:
-        mapping["subjects"] = subjects
-    if chain_keys is not None:
-        mapping["chain_keys"] = chain_keys
-    if channel is not None:
-        mapping["channel"] = channel
-    if recipient is not None:
-        mapping["recipient"] = recipient
-    if continuation_tool is not None:
-        mapping["continuation_tool"] = continuation_tool
+    mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping
 
 

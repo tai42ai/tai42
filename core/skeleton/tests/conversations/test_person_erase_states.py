@@ -43,6 +43,9 @@ _PERSON = "15550002222"
 _OTHER = "15550003333"
 _ORIGIN = WriteOrigin(consumer="turn")
 
+# The erase and every state write run below the door the operation enters through.
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture
 def states_pg(monkeypatch) -> Iterator[FakeStatesPg]:
@@ -204,9 +207,8 @@ async def test_a_state_write_on_a_person_with_no_row_and_no_mark_is_still_refuse
 
 def _p_address(our_identity: str, route: str) -> PersonAddress:
     return PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=[route],
-        channel="twilio",
         our_identity=our_identity,
         address=f"+{_PERSON}",
         linked_at=datetime.now(UTC),
@@ -220,10 +222,9 @@ async def _person_thread_record(lua_env: LuaEnv, message_id: str, route) -> None
         ConversationRecord(
             message_id=message_id,
             route_name=route.route_name,
-            door="channel",
+            door="channel:twilio",
             thread_id=person_thread_id(_PERSON),
             client_address=f"+{_PERSON}",
-            channel="twilio",
             our_identity=route.our_identity,
             origin="client",
             inbound_text="hi",

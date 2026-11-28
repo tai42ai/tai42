@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
@@ -83,7 +83,9 @@ async def _rebuilt_turn(
     record = await cache.get_conversations_manager().records.get_record(message_id)
     if record is None:
         return None
-    window = await read_turn_reply_window(delivery_route.channel, delivery_route.our_identity, client_address)
+    window = await read_turn_reply_window(
+        door_channel(delivery_route.door), delivery_route.our_identity, client_address
+    )
     return _turn_block(record, route, person=None, thread_id=record.thread_id, reply_window=window)
 
 

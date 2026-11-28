@@ -22,6 +22,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import tool_result as tool_result_module
 from tai42_skeleton.interactions import terminal_failure as terminal_failure_module
+from tai42_skeleton.states.context import current_state_context
 
 from .conftest import (
     _TURN_LOGGER,
@@ -358,7 +359,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(env,
     bound: list = []
 
     def _pause(kw):
-        bound.append(get_park_completion())
+        bound.append((get_park_completion(), current_state_context()))
         return _park()
 
     _wire_tool(monkeypatch, _pause)
@@ -380,9 +381,10 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(env,
     assert record.delivery_status is DeliveryStatus.SILENT
     assert channel.sends == []
     assert len(bound) == 1
-    address = bound[0]
+    address, park_context = bound[0]
     assert address.tool == turn_module.DELIVER_TOOL_COMPLETION_NAME
-    thread_id = address.thread_id
+    assert park_context is not None
+    thread_id = park_context.thread
     assert thread_id == "bridge:tool-line:+15550002222"
     assert address.context is not None
     assert address.context["route_name"] == "tool-line"

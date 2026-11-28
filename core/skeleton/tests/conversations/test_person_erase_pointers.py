@@ -34,6 +34,8 @@ from .test_person_erase_absorbed import (
 from .test_person_erase_absorbed_refusals import _R, _R1, _R2, _S, _S1, _S2, _absorbed_into, _parks, _threads
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 async def _pointer(world, person_id: str) -> str | None:  # noqa: F811
     return await world.redis.get(world.settings.keyspace.person_absorbed_into_key(person_id))
@@ -120,7 +122,7 @@ async def test_an_unlink_after_the_merge_keeps_the_pointer_and_the_fresh_person_
     await _two_address_person(world, _S, _S1, _S2, age_days=2)
     await _two_address_person(world, _P, _P1, _P2, age_days=1)
     assert (await world.link(_P, _S)).person_id == _S
-    fresh = await world.persons.detach(_S, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_P1)
+    fresh = await world.persons.detach(_S, door="channel:twilio", our_identity=LINE_IDENTITY, address=_P1)
 
     assert await _pointer(world, _P) == _S
     with pytest.raises(ConflictError) as refused:

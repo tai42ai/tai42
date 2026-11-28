@@ -47,6 +47,7 @@ def _register_probe_tools(inner_calls: list[str]) -> None:
         return await tai42_app.tools.run_tool("probe_inner", {})
 
 
+@pytest.mark.usefixtures("door_context")
 def test_the_run_tool_door_drains_once_and_its_nested_dispatch_adds_none(monkeypatch: pytest.MonkeyPatch) -> None:
     spy = spy_on_drains(monkeypatch)
     inner: list[str] = []
@@ -62,6 +63,7 @@ def test_the_run_tool_door_drains_once_and_its_nested_dispatch_adds_none(monkeyp
     assert spy.keys == [[_KEY]]  # the visit's drain; the two nested dispatches on its task query nothing
 
 
+@pytest.mark.usefixtures("door_context")
 @pytest.mark.parametrize(
     ("error", "door_error", "status"),
     [
@@ -152,8 +154,9 @@ def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pyt
 
     spy = spy_on_drains(monkeypatch)
     ctx = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="tool", target_name="probe_door", by_kind={"thread": "t-1"}),
+        thread=None,
     )
 
     async def run() -> None:
@@ -222,7 +225,7 @@ def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools(inner)
             await InMemoryHooksManager._run_hook(
-                hook, {"thread": "t-1"}, idempotency_key="run-1", mark_acted=MarkRecorder()
+                hook, {"thread": "t-1"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
             )
 
     asyncio.run(run())
@@ -241,10 +244,10 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
 
     spy = spy_on_drains(monkeypatch)
     _stub_identity_binds(monkeypatch, continuation)
-    monkeypatch.setattr("tai42_skeleton.authz.execution.bind_execution_identity", _stub_bind())
     ctx = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="tool", target_name="probe_door", by_kind={"thread": "t-1"}),
+        thread=None,
     )
     seen: list[str] = []
 
@@ -263,16 +266,10 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
                 seen.append("react")
                 return {}
 
-            await continuation._run_continuation(
-                "svc-key",
-                "fp",
-                "probe_resume",
-                "i-1",
-                "yes",
-                park_context=ctx,
-                reply_to_medium_message_id=None,
-                params=None,
-            )
+            async with continuation._continuation_scope("svc-key", "fp", "i-1", ctx, None, (), mark_detached=True):
+                await continuation._run_continuation(
+                    "probe_resume", "i-1", "yes", reply_to_medium_message_id=None, params=None
+                )
             await reaction._run_reaction(
                 reaction_tool="probe_react",
                 identity="svc-key",
@@ -290,16 +287,6 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
     assert spy.keys == [[_KEY], [_KEY]]  # each at its own outermost dispatch
 
 
-def _stub_bind() -> Any:
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def _bind(execution_key: str, *, bound_fingerprint: str):
-        yield None
-
-    return _bind
-
-
 def test_a_crash_resume_re_drive_drains_again_in_its_new_task(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.operations.tool_runs import supervisor
     from tai42_skeleton.states.context import state_context
@@ -307,8 +294,9 @@ def test_a_crash_resume_re_drive_drains_again_in_its_new_task(monkeypatch: pytes
 
     spy = spy_on_drains(monkeypatch)
     ctx = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="tool", target_name="probe_door", by_kind={"thread": "t-1"}),
+        thread=None,
     )
 
     async def run() -> None:

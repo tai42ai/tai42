@@ -42,6 +42,8 @@ from tai42_skeleton.tools.state_binding import validate_and_attach_binding
 
 from .conftest import FakeStatesPg
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 
 

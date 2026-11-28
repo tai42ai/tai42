@@ -31,14 +31,28 @@ failures are ``{"error": "<message>"}``.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.notifications import list_notifications as _list_notifications_op
 from tai42_skeleton.operations.notifications import notify_user as _notify_user_op
 
+#: The notifications family's door.
+API_NOTIFICATIONS_DOOR = DoorDeclaration(
+    name="api:notifications",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_NOTIFICATIONS_DOOR)
+
 list_notifications = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_notifications_op),
+    door=API_NOTIFICATIONS_DOOR.name,
     path="/api/notifications",
     method="GET",
     action="read",
@@ -47,6 +61,7 @@ list_notifications = register_operation_route(
 notify_user = register_operation_route(
     tai42_app,
     operation_metadata_of(_notify_user_op),
+    door=API_NOTIFICATIONS_DOOR.name,
     path="/api/notifications",
     method="POST",
     action="write",

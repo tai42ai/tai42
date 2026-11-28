@@ -11,6 +11,8 @@ from dataclasses import replace
 
 from pydantic import BaseModel
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_contract.doors import UndeclaredDoorError
+from tai42_kit.doors import lookup_door_staged
 from tai42_kit.registry import StagedGeneration
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path
@@ -18,6 +20,7 @@ from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
     EpochRouteAuditError,
+    RouteDoorError,
     RouteMetadata,
     RouteOwner,
     _ShapeEntry,
@@ -73,7 +76,7 @@ class RouteRegistry:
     def version(self) -> int:
         """The registry version, bumped by every :meth:`record` and every committed generation flip.
 
-        A consumer that derives a table from the registry (the rate limiter's public-door coverage and its
+        A consumer that derives a table from the registry (the rate limiter's public-route coverage and its
         family budgets) can memoize against it and rebuild when a reload re-records the surface or commits a
         new generation. A re-import that records the SAME metadata still bumps it — a rebuild is idempotent,
         a stale table is not.
@@ -86,6 +89,7 @@ class RouteRegistry:
         path: str,
         methods: list[str],
         name: str | None,
+        door: str,
         handler: Handler,
         summary: str,
         tags: list[str],
@@ -116,7 +120,9 @@ class RouteRegistry:
         never emitted. The per-method success media types are the route's own
         ``success_media_types`` declaration; a method it leaves out answers JSON.
         Raises loudly on a missing minimum-bar field so a route that fails to
-        self-describe is caught at import, not in the gate.
+        self-describe is caught at import, not in the gate. ``door`` must name a door the
+        generation under construction holds, and a ``caller`` door takes only authenticated
+        routes, a ``public`` door only public ones (:class:`RouteDoorError`).
         """
         if not summary:
             raise ValueError(f"route {'/'.join(methods)} {path} is missing a non-empty summary")
@@ -139,6 +145,7 @@ class RouteRegistry:
                 "a route has a typed body OR is declared no-body, never both"
             )
         method_key = tuple(sorted(m.upper() for m in methods))
+        _check_route_door(door, path, method_key, authed=authed)
         resolved_action = _resolve_route_action(action, method_key, path, authed)
         resolved_media_types = _resolve_success_media_types(path, method_key, success_media_types, enveloped=enveloped)
         if declared is None:
@@ -187,6 +194,7 @@ class RouteRegistry:
             additional_success_statuses=additional_success_statuses,
             success_media_types=resolved_media_types,
             action=resolved_action,
+            door=door,
             destructive=destructive,
             self_service=self_service,
             any_authenticated=any_authenticated,
@@ -213,7 +221,7 @@ class RouteRegistry:
         self._version += 1
 
     def record_mounted(
-        self, *, path: str, methods: list[str], name: str, summary: str, control_plane: bool = False
+        self, *, path: str, methods: list[str], name: str, door: str, summary: str, control_plane: bool = False
     ) -> None:
         """Record one path TEMPLATE served by a mounted ASGI app — an MCP transport route or the sub-MCP mount.
 
@@ -221,7 +229,7 @@ class RouteRegistry:
         paths to whichever handler route happens to also match them (the Studio SPA catch-all matches every GET).
 
         Always ``authed=True``: a mount serves protocol traffic behind its own credential
-        gate, never a declared public door, so the flood limiter passes it through
+        gate, never a declared public route, so the flood limiter passes it through
         untouched rather than charging it to the public catch-all's family. It carries no
         feature tags, no models and no declared OpenAPI metadata — it self-describes
         nothing — and its ``mounted`` flag keeps it out of the handler-surface consumers
@@ -238,8 +246,10 @@ class RouteRegistry:
 
         ``control_plane=True`` marks the mount as the control-plane transport: its canonical
         path joins :meth:`control_plane_prefixes`, replacing the one a previous epoch mounted.
+        ``door`` is the mounted surface's door, held to the same rule as :meth:`record`'s.
         """
         method_key = tuple(sorted(m.upper() for m in methods))
+        _check_route_door(door, path, method_key, authed=True)
         for stale in [key for key, meta in self._routes.items() if key[0] == path and meta.mounted]:
             del self._routes[stale]
         self._routes[path, method_key] = RouteMetadata(
@@ -261,6 +271,7 @@ class RouteRegistry:
             additional_success_statuses=(),
             success_media_types={},
             action=derive_route_action(method_key),
+            door=door,
             mounted=True,
         )
         if control_plane:
@@ -489,6 +500,23 @@ class RouteRegistry:
                 f"{dropped} — their route-registering module did not re-register on reload; refusing to "
                 "commit a route-dropping epoch (the previous epoch keeps serving)"
             )
+
+
+def _check_route_door(door: str, path: str, methods: tuple[str, ...], *, authed: bool) -> None:
+    """Refuse a route naming an undeclared door, or one whose publicness its door's identity contradicts."""
+    route = f"{'/'.join(methods)} {path}"
+    try:
+        declaration = lookup_door_staged(door)
+    except UndeclaredDoorError as exc:
+        raise RouteDoorError(f"route {route} names door {door!r}, which the door registry does not hold") from exc
+    if declaration.identity == "caller" and not authed:
+        raise RouteDoorError(
+            f"route {route} is public but its door {door!r} declares identity 'caller': a public route binds no caller"
+        )
+    if declaration.identity == "public" and authed:
+        raise RouteDoorError(
+            f"route {route} is authenticated but its door {door!r} declares identity 'public', which reads no principal"
+        )
 
 
 def _check_rate_limit_budget(path: str, budget: RateLimitBudget) -> None:

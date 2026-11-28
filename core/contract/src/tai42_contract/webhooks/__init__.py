@@ -3,7 +3,7 @@
 A :class:`WebhookVerifier` authenticates an inbound webhook from its raw request
 bytes and headers, BEFORE the platform parses or dispatches the payload.
 Verifiers are registered on the app handle (``tai42_app.webhook_verifiers``) by
-provider plugins and looked up by name when a public webhook door has a verifier
+provider plugins and looked up by name when a public webhook route has a verifier
 bound to it. Verification either returns ``None`` (success) or raises
 :class:`WebhookVerificationError` (any failure) — never a bool.
 """

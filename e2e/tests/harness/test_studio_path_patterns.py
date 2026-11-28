@@ -1,9 +1,9 @@
-"""Harness self-test for the declared-public interactions doors.
+"""Harness self-test for the declared-public interactions routes.
 
 Runs the REAL ``AccessControlVerifier`` against a route registry recording the
-interactions doors, with an EMPTY path-pattern table, so an auth-flip on a
-declared-public door (media/callback) is caught here WITHOUT booting a stack: the
-verifier's declared-public tier publics the ``authed=False`` doors straight from their
+interactions routes, with an EMPTY path-pattern table, so an auth-flip on a
+declared-public route (media/callback) is caught here WITHOUT booting a stack: the
+verifier's declared-public tier publics the ``authed=False`` routes straight from their
 registration, while the ``authed=True`` stream stays gated.
 """
 
@@ -17,11 +17,15 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app.responses import OpaqueJson
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteAction, RouteRegistry
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
@@ -29,6 +33,11 @@ pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 _MEDIA_PATH = "/api/interactions/media/" + "a" * 43
 _CALLBACK_PATH = "/api/interactions/callback/some-ticket"
 _STREAM_PATH = "/api/interactions/stream"
+
+# The authenticated stream's door. Its family door is declared by the interactions router package,
+# whose import needs a bound app, so the isolated registry records the stream under a caller door
+# of its own.
+_E2E_HARNESS_CALLER_DOOR = DoorDeclaration(name="e2e-harness:caller", identity="caller", thread="none", owner=__name__)
 
 
 async def _handler(request: Request) -> Response:
@@ -59,12 +68,19 @@ async def _null_redis(client_cls: Any, settings: Any = None, **kwargs: Any) -> A
 
 
 def _record(
-    registry: RouteRegistry, path: str, methods: list[str], *, public: bool, action: RouteAction | None = None
+    registry: RouteRegistry,
+    path: str,
+    methods: list[str],
+    *,
+    door: str,
+    public: bool,
+    action: RouteAction | None = None,
 ) -> None:
     registry.record(
         path=path,
         methods=methods,
         name=None,
+        door=door,
         handler=_handler,
         summary="s",
         tags=["t"],
@@ -78,10 +94,15 @@ def _record(
 
 
 def _registry() -> RouteRegistry:
+    # The callback and media doors' ``continuation`` is declared as the boot declares it.
+    declare_core_doors()
+    register_door(_E2E_HARNESS_CALLER_DOOR)
     registry = RouteRegistry()
-    _record(registry, "/api/interactions/media/{media_id}", ["GET"], public=True)
-    _record(registry, "/api/interactions/callback/{ticket}", ["GET", "POST"], public=True)
-    _record(registry, "/api/interactions/stream", ["GET"], public=False, action="read")
+    _record(registry, "/api/interactions/media/{media_id}", ["GET"], door=CONTINUATION_DOOR.name, public=True)
+    _record(registry, "/api/interactions/callback/{ticket}", ["GET", "POST"], door=CONTINUATION_DOOR.name, public=True)
+    _record(
+        registry, "/api/interactions/stream", ["GET"], door=_E2E_HARNESS_CALLER_DOOR.name, public=False, action="read"
+    )
     return registry
 
 
@@ -96,14 +117,14 @@ def _verifier(monkeypatch: pytest.MonkeyPatch) -> AccessControlVerifier:
     return AccessControlVerifier(settings, providers=[])
 
 
-async def test_media_door_resolves_public(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_media_route_resolves_public(monkeypatch: pytest.MonkeyPatch) -> None:
     v = _verifier(monkeypatch)
-    # A browser <img> loads the served-media door with no credential, so it must resolve
+    # A browser <img> loads the served-media route with no credential, so it must resolve
     # public from its authed=False registration alone.
     assert await v.resolve_resource_ids(_MEDIA_PATH, "GET") == [v.settings.public_resource_id]
 
 
-async def test_callback_door_resolves_public(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_callback_route_resolves_public(monkeypatch: pytest.MonkeyPatch) -> None:
     v = _verifier(monkeypatch)
     assert await v.resolve_resource_ids(_CALLBACK_PATH, "GET") == [v.settings.public_resource_id]
     assert await v.resolve_resource_ids(_CALLBACK_PATH, "POST") == [v.settings.public_resource_id]

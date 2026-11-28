@@ -12,7 +12,7 @@ from typing import ClassVar
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute
+from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute, channel_door
 from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.authz.execution import ExecutionKeyAuthorityError
@@ -92,7 +92,7 @@ def wired(monkeypatch):
 def _api_route(name: str, secret: str, execution_key: str = "svc") -> ConversationRoute:
     return ApiConversationRoute(
         route_name=name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
         execution_key=execution_key,
@@ -105,11 +105,10 @@ def _api_route(name: str, secret: str, execution_key: str = "svc") -> Conversati
 def _channel_route(name: str) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name=name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
     )
@@ -180,7 +179,7 @@ async def test_import_rejects_a_malformed_envelope(wired):
 async def test_import_rejects_a_row_missing_its_fingerprint(wired):
     bad = {
         "route_name": "chat",
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
         "execution_key": "svc",
@@ -402,7 +401,7 @@ async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, mon
 
     row = ApiConversationRoute(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="asker",
         execution_key="svc",
@@ -471,9 +470,11 @@ async def test_a_door_flip_refused_by_the_store_is_a_per_row_skip_and_the_next_r
     report = await backup.import_conversation_routes({"routes": [flipped, nxt]}, "overwrite")
 
     assert report.skipped == 1
-    assert report.errors == ["route 'held': conversation route 'held' holds 2 thread(s) on its 'api' door"]
+    assert report.errors == [
+        "route 'held': conversation route 'held' holds 2 thread(s) on its 'api:conversations-messages' door"
+    ]
     assert report.created == 1
-    assert manager.rows["held"].door == "api"
+    assert manager.rows["held"].door == "api:conversations-messages"
     assert "next" in manager.rows
 
 
@@ -513,12 +514,12 @@ async def test_a_restored_channel_route_naming_an_unregistered_channel_restores(
 
     monkeypatch.setattr(instance.app._channel_registry, "_channels", {})
     assert instance.app.channels.names() == []
-    row = _channel_route("line").model_dump(mode="json") | {"channel": "ghost"}
+    row = _channel_route("line").model_dump(mode="json") | {"door": channel_door("ghost")}
 
     report = await backup.import_conversation_routes({"routes": [row]})
 
     assert report.created == 1
-    assert wired.rows["line"].channel == "ghost"
+    assert wired.rows["line"].door == channel_door("ghost")
 
 
 async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_row(wired, monkeypatch):

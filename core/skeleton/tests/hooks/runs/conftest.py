@@ -458,7 +458,7 @@ class RealWorld:
             continuation_tool="resume_tool",
             continuation_identity="svc-key",
             continuation_state_context=StateContext(
-                door="conversation", candidates=park_candidates(), actor="u-1", turn_id="t-1"
+                door="api:conversations-messages", candidates=park_candidates(), thread=None, actor="u-1", turn_id="t-1"
             ),
             expiry_at=expiry,
             run_delivery_id=f"rd-{iid}",

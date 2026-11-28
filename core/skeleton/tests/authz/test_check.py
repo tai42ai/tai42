@@ -15,7 +15,9 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplateBodyError
+from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
@@ -465,7 +467,8 @@ def test_a_route_added_by_an_in_place_reload_is_dispatchable_without_a_restart()
             reset_all_settings()  # the reload's settings reset drops the index
             # A request in the window builds the index before the route is registered.
             assert resolve_route_meta(added, "POST") is None
-            # The reimport completes: the reload-added router records its route.
+            # The reimport completes: the reload-added router declares its door and records its route.
+            register_door(TEST_ROUTES_DOOR)
             route_registry.record(
                 path=added,
                 methods=["POST"],
@@ -478,6 +481,7 @@ def test_a_route_added_by_an_in_place_reload_is_dispatchable_without_a_restart()
                 response_model=None,
                 no_body_reason="test fixture: response body not under test",
                 action="write",
+                door=TEST_ROUTES_DOOR.name,
             )
             try:
                 meta = _op(OperationRegistry(), route=added)
@@ -494,7 +498,11 @@ def test_a_mounted_surface_is_absent_from_the_route_index():
     gated route: it carries no feature tags, so indexing it would level-gate protocol
     traffic against a tag no role can hold, while its own credential gate is the mount's."""
     route_registry.record_mounted(
-        path="/app/{path:path}", methods=["GET", "POST"], name="sub_mcp_mount", summary="Sub-MCP app mount"
+        path="/app/{path:path}",
+        methods=["GET", "POST"],
+        name="sub_mcp_mount",
+        summary="Sub-MCP app mount",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:
@@ -1018,6 +1026,7 @@ def _recorded_login_route(*, pre_auth: bool = True):
         request_model=None,
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:

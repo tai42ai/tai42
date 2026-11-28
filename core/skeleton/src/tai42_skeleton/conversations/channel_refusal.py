@@ -11,7 +11,7 @@ import logging
 import time
 
 from tai42_contract.channels import Channel, ChannelNotification
-from tai42_contract.conversations import AnswerPart
+from tai42_contract.conversations import AnswerPart, door_channel
 
 from tai42_skeleton.channels.capabilities import RICH_CAPABILITIES, check_channel_part, unsupported_capability
 from tai42_skeleton.conversations.models import ConversationRecord
@@ -68,7 +68,7 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
         recipient=record.client_address,
         sender_identity=record.our_identity,
     )
-    channel_name = record.channel
+    channel_name = door_channel(record.door)
     if channel_name is None:
         raise RuntimeError(f"record {record.message_id} names no channel to send its notice on")
     try:
@@ -86,7 +86,7 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
             "conversations: could not deliver the client-safe could-not-deliver notice for record %s on channel "
             "%r; the record stays failed and the notice is not retried",
             record.message_id,
-            record.channel,
+            door_channel(record.door),
             exc_info=True,
         )
 
@@ -179,7 +179,7 @@ async def _refuse_oversized_answer(
         record.message_id,
         chunk_count,
         settings.max_outbound_chunks,
-        record.channel,
+        door_channel(record.door),
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
     if failed == 1:
@@ -207,7 +207,7 @@ async def _refuse_unrenderable_parts(
         "failing the record (a media/template/options/schema part cannot be routed to a text-only channel)",
         record.message_id,
         missing,
-        record.channel,
+        door_channel(record.door),
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
     if failed == 1:
@@ -237,7 +237,7 @@ async def _refuse_undrawable_part(
         "part of the reply is sent",
         record.message_id,
         part_index + 1,
-        record.channel,
+        door_channel(record.door),
         refusal,
     )
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])

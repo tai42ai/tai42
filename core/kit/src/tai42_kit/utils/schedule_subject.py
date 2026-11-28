@@ -142,6 +142,12 @@ SCHEDULE_EXECUTION_KEY_ARG = "backend_schedule_execution_key"
 SCHEDULE_EXECUTION_FINGERPRINT_ARG = "backend_schedule_execution_fingerprint"
 SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 
+# The reserved job kwarg every scheduled job carries, the plain one's included: the schedule door's
+# signal. Stamped by the backend ``schedule_task`` preparer inside the branch (after validation, like
+# the state binding), so the worker's fire deposits the ``schedule`` door on a job that carries no
+# other door signal.
+SCHEDULE_DOOR_ARG = "backend_schedule_door"
+
 # The reserved schedule-door kwargs the CREATE door stamps onto a recurring fire's arguments before
 # it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair and the door contract).
 # They reach the branch as validated dispatch kwargs, so every backend's schedule branch must widen its
@@ -156,6 +162,20 @@ SCHEDULE_STAMPED_DOOR_OPTS: dict[str, Any] = {
     SCHEDULE_EXECUTION_FINGERPRINT_ARG: str | None,
     SCHEDULE_CONTRACT_ARG: dict[str, Any] | None,
 }
+
+
+def pop_schedule_door(kwargs: dict[str, Any]) -> bool:
+    """Strip :data:`SCHEDULE_DOOR_ARG` from ``kwargs``: whether the job is a scheduled fire.
+
+    Mutates ``kwargs`` in place so the reserved kwarg never reaches the tool. A value other than
+    ``True`` raises loudly — the platform stamps nothing else.
+    """
+    raw = kwargs.pop(SCHEDULE_DOOR_ARG, None)
+    if raw is None:
+        return False
+    if raw is not True:
+        raise TypeError(f"{SCHEDULE_DOOR_ARG!r} must be True when stamped, got {raw!r}")
+    return True
 
 
 def pop_schedule_subject(kwargs: dict[str, Any]) -> StateSubject | None:
@@ -222,26 +242,25 @@ def pop_schedule_contract(kwargs: dict[str, Any]) -> ParkableDoorMixin | None:
     return ParkableDoorMixin.model_validate(raw)
 
 
+#: The registry name of the schedule door.
+SCHEDULE_DOOR_NAME = "schedule"
+
+
 @contextmanager
 def schedule_subject_context(subject: StateSubject | None) -> Iterator[None]:
-    """Enter the ``schedule``-door :func:`state_context` keyed on ``subject`` (context-free when ``None``).
+    """Enter the ``schedule``-door :func:`state_context` keyed on ``subject`` (``None``: no subject resolved).
 
-    A schedule fire is anonymous/system, so ``actor`` is ``None``. With no subject the block runs
-    context-free (its ``api`` door is stamped at the write chokepoint). This is the resolved-subject
-    core of the schedule door, shared by the worker wrapper and the door-firing seam.
+    A schedule fire is anonymous/system, so ``actor`` is ``None``. This is the resolved-subject core
+    of the schedule door, shared by the worker wrapper and the door-firing seam.
     """
-    if subject is None:
-        yield
-        return
-    with state_context(
-        StateContext(
-            door="schedule",
-            candidates=SubjectCandidates(
-                target_kind=subject.target_kind,
-                target_name=subject.target_name,
-                by_kind={subject.kind: subject.key},
-            ),
-            actor=None,
+    candidates = (
+        None
+        if subject is None
+        else SubjectCandidates(
+            target_kind=subject.target_kind,
+            target_name=subject.target_name,
+            by_kind={subject.kind: subject.key},
         )
-    ):
+    )
+    with state_context(StateContext(door=SCHEDULE_DOOR_NAME, candidates=candidates, thread=None, actor=None)):
         yield

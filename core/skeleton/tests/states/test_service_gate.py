@@ -5,7 +5,6 @@ Postgres (the store SQL is exercised in ``test_store_integration.py``)."""
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -272,32 +271,36 @@ async def test_validate_subject_person_store_is_lazy_and_single(
     assert lookups == 1
 
 
-def _door_ctx(door, actor, turn_id, inbound_id) -> StateContext:
+def _door_ctx(door, actor, turn_id, inbound_id, *, thread: str | None = None) -> StateContext:
+    by_kind = {} if thread is not None else {"thread": "t1"}
     return StateContext(
         door=door,
-        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind=by_kind),
+        thread=thread,
         actor=actor,
         turn_id=turn_id,
         inbound_id=inbound_id,
     )
 
 
-# A completed origin per door across the four door contexts, plus the no-context ``api``
-# fallback (``ctx is None`` → the bound request principal supplies the actor). Each carries
-# the door's actor/turn_id/inbound_id that the write ledger and, under a traced attach, the
-# ``_trace`` stamp are built from.
+# A completed origin per door across the declared door contexts: a conversation turn's route door
+# (its thread on the context), a record door, and an api door with its principal as actor. Each
+# carries the door's actor/turn_id/inbound_id that the write ledger and, under a traced attach,
+# the ``_trace`` stamp are built from.
 _PROVENANCE_DOORS = [
     pytest.param(
-        _door_ctx("conversation", "user-7", "turn-9", "inb-3"),
-        "conversation",
+        _door_ctx("api:conversations-messages", "user-7", "turn-9", "inb-3", thread="t1"),
+        "api:conversations-messages",
         "user-7",
         "turn-9",
         "inb-3",
-        id="conversation",
+        id="conversation-turn",
     ),
     pytest.param(_door_ctx("hook", "hook-key", None, None), "hook", "hook-key", None, None, id="hook"),
     pytest.param(_door_ctx("schedule", None, None, None), "schedule", None, None, None, id="schedule"),
-    pytest.param(None, "api", "principal-1", None, None, id="api-no-context"),
+    pytest.param(
+        _door_ctx("api:tools", "principal-1", None, None), "api:tools", "principal-1", None, None, id="api-tools"
+    ),
 ]
 
 
@@ -330,7 +333,7 @@ async def _attach_traced(svc: StatesService, store: FakeStatesStore) -> None:
 async def test_write_provenance_completed_per_door(
     svc: StatesService,
     monkeypatch: pytest.MonkeyPatch,
-    ctx: StateContext | None,
+    ctx: StateContext,
     exp_door: str,
     exp_actor: str | None,
     exp_turn: str | None,
@@ -338,14 +341,8 @@ async def test_write_provenance_completed_per_door(
 ) -> None:
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     await _attach_traced(svc, store)
-    if ctx is None:
-        # no ambient context ⇒ door ``api`` + the bound request principal as actor
-        import tai42_skeleton.access_control.user as user_mod
-
-        monkeypatch.setattr(user_mod, "request_identity", lambda: ("principal-1", None))
     ops = [{"op": "set", "path": ["a", "obj"], "value": {"k": 1}}]
-    cm = state_context(ctx) if ctx is not None else nullcontext()
-    with cm:
+    with state_context(ctx):
         await svc.apply(
             "alerts",
             _subject(),
@@ -374,4 +371,4 @@ def test_consumer_supplied_door_refused_at_model() -> None:
     # ``door``/``actor``/``turn_id`` are absent from WriteOrigin (extra='forbid'), so a
     # consumer cannot forge them — the model itself refuses.
     with pytest.raises(ValidationError):
-        WriteOrigin(consumer="x", door="conversation")  # type: ignore[call-arg]
+        WriteOrigin(consumer="x", door="api:tools")  # type: ignore[call-arg]

@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+from tai42_contract.states import StateContext
 from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.versioning.store as store_module
@@ -29,6 +31,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.routers import presets as presets_router
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from ..versioning.conftest import FakeVersioningPg
@@ -168,6 +171,13 @@ def emit(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(instance.app, "emit_list_changed", spy)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_agents_door() -> Iterator[None]:
+    """The run doors read the door their request entered through, as the route's entry deposits it."""
+    with state_context(StateContext(door=agents_router.API_AGENTS_DOOR.name, candidates=None, thread=None)):
+        yield
 
 
 @pytest.fixture(autouse=True)

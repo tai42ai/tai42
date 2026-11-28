@@ -724,7 +724,7 @@ export async function runToolAsync(
 }
 
 /** The visitor's web-session cookie: the plugin mints it on the chat page and every
- * public web door resolves it. It carries a SECRET token only — never the visitor id. */
+ * public web route resolves it. It carries a SECRET token only — never the visitor id. */
 export const WEB_SESSION_COOKIE = 'tai_web_session';
 
 /** The plugin's session-registration key shape: a cookie token resolves to a server-side
@@ -876,7 +876,7 @@ export async function resolveCallbackTicket(interactionId: string): Promise<stri
 
 /** The server-side visitor id a web-session cookie token is registered against — the
  * conversation address a web `ask` names its recipient by (`<identity>:<visitor>`),
- * which the public doors never disclose to the client. Read from the SUT Redis. */
+ * which the public routes never disclose to the client. Read from the SUT Redis. */
 export async function resolveWebVisitorId(token: string): Promise<string> {
   const raw = await redisGet(stackRedisUrl(), `${WEB_SESSION_KEY_PREFIX}${token}`);
   if (raw === null) {

@@ -220,7 +220,7 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     restricted caller. This gate is sound ONLY because a restricted caller can never
     obtain a question's callback ticket — the ticket is delivered exclusively over the
     configured channel (never on any read/stream frame), so the unauthenticated
-    callback door stays the sole ticket-bearing surface and no filtered stream leaks
+    callback route stays the sole ticket-bearing surface and no filtered stream leaks
     it.
     """
     # OFF gate: with no store configured no interaction can exist — a 404

@@ -11,7 +11,7 @@ router (the operator feed a failed hook run is reported to), and the
 ``trigger_*`` rate-limit family raised high so the whole suite firing from one
 localhost bucket never trips the default-ON limiter.
 
-Under access control the resolver door ``/trigger/{token}`` is ROUTE-TABLE
+Under access control the resolver route ``/trigger/{token}`` is ROUTE-TABLE
 public: the guard resolves public/protected from the route table alone, so the
 seed pins ``/trigger/*`` to the public marker and excludes it from the catch-all
 protected pattern. The authed CRUD routes stay under the catch-all (an
@@ -85,7 +85,7 @@ def build_trigger_links_stack(res: StackResources, variants: Variants) -> StackC
 
 def _seed_trigger_links_auth(infra: Infra, resources: StackResources) -> str:
     """Seed the root ``*`` key + catch-all route table (``seed_bootstrap_key``), then
-    re-scope it so the public resolver door is reachable unauthenticated: pin
+    re-scope it so the public resolver route is reachable unauthenticated: pin
     ``/trigger/*`` to the public marker and exclude it from the catch-all protected
     pattern (deny wins across tiers, so an unexcluded catch-all match would keep the
     door protected). The authed CRUD routes stay under the catch-all → ``e2e-all``."""

@@ -78,7 +78,7 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
     await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": _AGENT,
             "execution_key": execution_user,

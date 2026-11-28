@@ -299,11 +299,10 @@ class _RoutesManager:
     async def list_routes(self) -> tuple[dict[str, ConversationRoute], int]:
         line = ChannelConversationRoute(
             route_name="line-a",
-            door="channel",
+            door="channel:fakechan",
             target_kind="agent",
             target_name="assistant",
             execution_key="svc",
-            channel="fakechan",
             our_identity="op-1",
             execution_key_fingerprint="fp-1",
         )

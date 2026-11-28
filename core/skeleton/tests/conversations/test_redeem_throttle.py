@@ -13,7 +13,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 _TARGET = PairingTarget(target_kind="agent", target_name="assistant")
-_SOURCE = '["twilio","+15550001111","+2000"]'
+_SOURCE = '["channel:twilio","+15550001111","+2000"]'
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +63,7 @@ async def test_backoff_is_capped_and_scoped_per_source(monkeypatch):
     assert fake.ttl_ms[lock_key] <= 4000
 
     # A DIFFERENT source is untouched — a locked attacker never throttles an honest user.
-    other = '["twilio","+15550001111","+9999"]'
+    other = '["channel:twilio","+15550001111","+9999"]'
     assert await throttle.is_locked(_TARGET, other) is False
 
 

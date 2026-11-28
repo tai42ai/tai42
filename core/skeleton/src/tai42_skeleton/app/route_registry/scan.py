@@ -139,6 +139,8 @@ def _ensure_routers_imported() -> None:
     A router module resolves ``tai42_app.http.custom_route`` at import, so the offline
     import runs under the ``_SpecApp`` stand-in bound for that import ALONE — this
     enumeration is a read and must leave the process's app binding as it found it.
+    The core's build-cached doors are declared first, as a build's declaring step does, so
+    every door a router's routes name exists before the router registers them.
     """
     from tai42_contract.app import tai42_app
 
@@ -151,6 +153,9 @@ def _ensure_routers_imported() -> None:
         for module in effective:
             importlib.import_module(module)
         return
+    from tai42_skeleton.app.core_doors import declare_core_doors
+
+    declare_core_doors()
     with tai42_app.bound(_SpecApp()):
         _pkg._import_all_router_modules()
 

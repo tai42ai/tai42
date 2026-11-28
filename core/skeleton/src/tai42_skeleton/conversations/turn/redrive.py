@@ -11,6 +11,8 @@ import logging
 import time
 from uuid import uuid4
 
+from tai42_contract.conversations import door_channel
+
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -70,7 +72,7 @@ async def _arbitrate_stranded_intake(store: ConversationRecordStore, record: Con
         "discarded",
         record.message_id,
         record.provider_message_id,
-        record.channel,
+        door_channel(record.door),
     )
 
 
@@ -122,9 +124,10 @@ async def _owns_inbound_claim(store: ConversationRecordStore, record: Conversati
         event = record.inbound_event or {}
         owner = await store.claim_event(record.route_name, event["event_id"], record.message_id)
         return owner == record.message_id
-    if record.channel is None or record.provider_message_id is None:
+    channel = door_channel(record.door)
+    if channel is None or record.provider_message_id is None:
         return True
-    owner = await store.claim_inbound(record.channel, record.provider_message_id, record.message_id)
+    owner = await store.claim_inbound(channel, record.provider_message_id, record.message_id)
     return owner == record.message_id
 
 

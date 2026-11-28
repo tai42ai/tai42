@@ -25,6 +25,7 @@ from .conftest import FakeStatesPg
 _CTX = StateContext(
     door="hook",
     candidates=SubjectCandidates(target_kind="agent", target_name="relay", by_kind={"thread": "t-1"}),
+    thread=None,
 )
 
 
@@ -112,10 +113,36 @@ async def test_a_blank_key_is_refused(facet: StatesFacet, ref: str) -> None:
     assert str(excinfo.value) == f"state 'probe-state': a subject key must be a non-empty string, got {ref!r}"
 
 
+@pytest.mark.parametrize(
+    ("ref", "message"),
+    [
+        (
+            {"kind": "thread", "key": "k"},
+            "state 'probe-state': subject {'kind': 'thread', 'key': 'k'} names no target and the ambient 'system' "
+            "door resolved no subject to supply one — give target_kind and target_name",
+        ),
+        (
+            "k",
+            "state 'probe-state': subject 'k' names no target and the ambient 'system' door resolved no subject "
+            "to supply one — give target_kind and target_name",
+        ),
+        (None, "state 'probe-state': the ambient 'system' door resolved no subject — pass subject explicitly"),
+    ],
+)
+async def test_a_reference_needing_a_target_is_refused_naming_a_door_that_resolved_no_subject(
+    facet: StatesFacet, ref: Any, message: str
+) -> None:
+    ctx = StateContext(door="system", candidates=None, thread=None)
+    with state_context(ctx), pytest.raises(SubjectRefusedError) as excinfo:
+        await facet.resolve_subject("probe-state", ref)
+    assert str(excinfo.value) == message
+
+
 async def test_a_missing_ambient_candidate_is_refused_naming_kind_and_door(facet: StatesFacet) -> None:
     ctx = StateContext(
         door="schedule",
         candidates=SubjectCandidates(target_kind="agent", target_name="relay", by_kind={"session": "s-1"}),
+        thread=None,
     )
     with state_context(ctx), pytest.raises(SubjectRefusedError) as excinfo:
         await facet.resolve_subject("probe-state", None)

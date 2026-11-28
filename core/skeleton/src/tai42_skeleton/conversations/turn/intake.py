@@ -127,9 +127,6 @@ async def accept(
     route = await _resolve_channel_route(channel, channel_identity)
     multichannel = await _multichannel_context(
         route,
-        door="channel",
-        channel=route.channel,
-        our_identity=route.our_identity,
         address=address,
         accountable=cap_bucket,
     )

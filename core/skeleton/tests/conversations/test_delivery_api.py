@@ -82,7 +82,7 @@ _CALLBACK_SECRET = "sec-1"
 def _api_route() -> ConversationRoute:
     return ApiConversationRoute(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -97,7 +97,7 @@ def _api_record(message_id: str, answer: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         thread_id="bridge:chat:alice/user-7",
         client_address="alice/user-7",
         caller_principal="alice",
@@ -290,7 +290,7 @@ async def test_the_api_retry_stops_when_it_loses_the_lease_during_backoff(monkey
 def _no_callback_api_route() -> ConversationRoute:
     return ApiConversationRoute(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -305,7 +305,7 @@ def _no_callback_api_record(message_id: str, answer: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         thread_id="bridge:chat:alice/user-7",
         client_address="alice/user-7",
         caller_principal="alice",

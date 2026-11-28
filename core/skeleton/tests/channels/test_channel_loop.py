@@ -1,6 +1,6 @@
 """The fake-channel end-to-end loop, offline: ``ask(channel=...)``
 delivers through a registered channel, the recorded ``callback_url`` receives
-the human's reply as ``{"answer": <value>}`` through the public callback door
+the human's reply as ``{"answer": <value>}`` through the public callback route
 (which validates it against the stored format), and the blocked caller returns
 the typed value — deliver -> inbound bridge -> callback claim -> resume, proven
 with no network and no external stack.
@@ -16,6 +16,7 @@ import asyncio
 import base64
 import json
 import re
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -1188,7 +1189,7 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
 ):
     # Door parity for an async park: the channel-delivery callback ticket carries the
     # SAME retention horizon (``idle_ttl_seconds``) past the deadline the state hash
-    # does, so the public callback door and the authenticated /answer door stay
+    # does, so the public callback route and the authenticated /answer route stay
     # answerable through the identical (expiry_at, expiry_at + idle_ttl) window — never
     # one door rejecting a late answer the other still accepts. With idle_ttl = 90s the
     # window closes at expiry_at + 90. The continuation is stubbed — this exercises the
@@ -1197,24 +1198,23 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
     resumed: list[Any] = []
 
     async def _stub(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         resumed.append(answer)
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    @asynccontextmanager
+    async def _bind_nothing(identity, *, bound_fingerprint=""):
+        yield
+
     monkeypatch.setattr(continuation_module, "_run_continuation", _stub)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind_nothing)
 
     expiry = datetime.now(UTC) + timedelta(seconds=200)
     result = await ask("Approve?", channel="fake", mode="async", expiry_at=expiry)

@@ -27,10 +27,9 @@ def _send(**overrides) -> ConversationRecord:
     fields: dict = {
         "message_id": "s1",
         "route_name": "chat",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": "bridge:chat:+1",
         "client_address": "+1",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "send",
         "sent_by": "notify",

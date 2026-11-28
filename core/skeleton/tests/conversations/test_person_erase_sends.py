@@ -103,7 +103,12 @@ async def _linked_person(
     )
     person = standing_person(_PERSON, *routes, target_name=target_name).model_copy(update={"target_kind": target_kind})
     second = person.addresses[0].model_copy(
-        update={"door": "api", "channel": None, "our_identity": None, "address": _API_ADDRESS, "routes": [api_route]}
+        update={
+            "door": "api:conversations-messages",
+            "our_identity": None,
+            "address": _API_ADDRESS,
+            "routes": [api_route],
+        }
     )
     linked = person.model_copy(update={"addresses": [*person.addresses, second]})
     await lua_env.seed_person(linked)
@@ -237,10 +242,9 @@ async def test_a_stranded_send_begun_in_the_person_thread_after_the_walk_is_dele
     stranded = ConversationRecord(
         message_id="stranded-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=_PERSON_THREAD,
         client_address=_ADDRESS,
-        channel="twilio",
         our_identity="+15550001111",
         origin="send",
         sent_by="notify",
@@ -365,10 +369,9 @@ async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
         ConversationRecord(
             message_id="earlier-1",
             route_name="tool-line",
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address=_ADDRESS,
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="hi",

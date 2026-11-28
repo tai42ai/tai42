@@ -35,10 +35,9 @@ def _accepted(message_id: str, created_at: float, text: str) -> ConversationReco
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=_THREAD,
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id=f"PID-{message_id}",
         origin="client",

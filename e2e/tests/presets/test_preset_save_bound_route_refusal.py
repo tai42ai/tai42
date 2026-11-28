@@ -43,7 +43,7 @@ async def _route_body(api: ApiClient, uniq: Callable[[str], str], preset: str) -
     exec_key = uniq("bound-exec")
     await api.post("/api/auth/api-keys", json={"user_id": exec_key, "description": "e2e", "scopes": ["e2e-all"]})
     return {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": preset,
         "execution_key": exec_key,

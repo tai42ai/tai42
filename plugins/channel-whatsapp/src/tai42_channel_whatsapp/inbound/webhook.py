@@ -11,6 +11,7 @@ from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_whatsapp.inbound.auth import (
     SignatureRejectedError,
     auth_error_response,
@@ -21,11 +22,14 @@ from tai42_channel_whatsapp.inbound.envelope import as_list, iter_values
 from tai42_channel_whatsapp.inbound.messages import handle_message
 from tai42_channel_whatsapp.inbound.status import handle_status
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["GET", "POST"],
     summary="WhatsApp webhook (verification + messages + delivery statuses)",
     tags=["channels"],

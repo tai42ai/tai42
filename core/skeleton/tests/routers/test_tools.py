@@ -15,9 +15,16 @@ from typing import cast
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.states import StateContext
 
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tools as router
 from tai42_skeleton.tools.binding import UnknownToolError
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The run-tool door reads the door its request entered through, as the route's entry deposited it."""
 
 
 def _req(**path_params) -> Request:
@@ -476,7 +483,7 @@ async def test_run_tool_sync_body_does_not_stall_the_loop(install):
 def _capture_api_state_context(monkeypatch) -> list:
     """Spy the ``api_state_context`` seam the op deposits the caller's subject through.
 
-    Records each ``(subject, actor)`` and returns a null context so the wrapped run
+    Records each ``(door, subject, actor)`` and returns a null context so the wrapped run
     proceeds. The op imports the seam function-locally, so patching the module attribute
     intercepts the real call.
     """
@@ -486,8 +493,8 @@ def _capture_api_state_context(monkeypatch) -> list:
 
     seen: list = []
 
-    def _spy(subject, actor):
-        seen.append((subject, actor))
+    def _spy(door, subject, actor):
+        seen.append((door, subject, actor))
         return nullcontext()
 
     monkeypatch.setattr(api_context, "api_state_context", _spy)
@@ -506,7 +513,8 @@ async def test_run_tool_parses_subject_to_the_operation(install, monkeypatch):
     resp = await router.run_tool(_body_req(body))
     assert resp.status_code == 200
     assert len(seen) == 1
-    subject, _actor = seen[0]
+    door, subject, _actor = seen[0]
+    assert door == API_TOOLS_DOOR.name
     assert subject == StateSubject(target_kind="tool", target_name="acct-42", kind="thread", key="t-1")
 
 
@@ -515,7 +523,7 @@ async def test_run_tool_without_subject_deposits_none(install, monkeypatch):
     install(_FakeTools({"alpha": _tool("alpha")}, run_result={"ok": 1}))
     await router.run_tool(_body_req(b'{"tool_name": "alpha", "arguments": {}}'))
     assert len(seen) == 1
-    assert seen[0][0] is None
+    assert seen[0][1] is None
 
 
 async def test_run_tool_malformed_subject_is_400(install):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteRegistry, load_all_routes
 from tai42_skeleton.cli.openapi import _success_response
@@ -63,6 +64,7 @@ def test_a_synthetic_plugin_route_publishes_what_it_declares(monkeypatch: pytest
         no_body_reason="synthetic plain text",
         authed=False,
         success_media_types={"GET": ("text/plain",)},
+        door=TEST_ROUTES_DOOR.name,
     )(_synthetic)
     (meta,) = registry.routes()
     schemas, _ = schemas_for([meta])

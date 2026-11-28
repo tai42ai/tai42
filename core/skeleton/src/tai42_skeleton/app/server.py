@@ -52,6 +52,7 @@ from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddle
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.settings.audit_log import audit_log_settings
@@ -358,6 +359,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
         RateLimitMiddleware, by contrast, rejects before the app is entered, so it
         stays an outer finalize wrapper.
 
+        The door deposit (:class:`~tai42_skeleton.middleware.door_deposit.DoorDepositMiddleware`)
+        runs inside the gate too, so the principal it deposits as the request's ``actor`` is the
+        one the gate bound.
+
         The first entry runs the writer's own exit a request's change owes once its reply is sent
         (:class:`~tai42_skeleton.middleware.writer_exit.WriterExitMiddleware`), outside every other
         entry so every reply the stack sends passes through it.
@@ -384,6 +389,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             *audit,
             Middleware(BodyLimitMiddleware),
             Middleware(TransportStreamDrainExemptMiddleware, stream_path=stream_path, carries_replies=carries_replies),
+            Middleware(DoorDepositMiddleware),
             *(middleware or []),
         ]
 

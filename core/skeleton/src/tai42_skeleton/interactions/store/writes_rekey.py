@@ -14,7 +14,7 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import InteractionRequest
-from tai42_contract.states import StateContext
+from tai42_contract.states import THREAD_KIND, StateContext
 
 from . import serde
 from .keys import _StoreKeys
@@ -115,8 +115,8 @@ class _StoreRekeyWrites(_StoreKeys):
         * the state hash (a park / running entry: ``subjects``, ``request``, ``continuation_state_context``);
         * the continuation-due record's ``state_context`` copy, which a detached redelivery reads to
           subject-track the resumed run's outcome;
-        * the kill-due record's ``subjects`` copy, which a crash-redelivery reads to subject-track the
-          killed run's terminal;
+        * the kill-due record's ``subjects`` and ``state_context`` copies, which a crash-redelivery reads
+          to subject-track the killed run's terminal and to deposit its continuation frame;
         * the outcome hash (a waiting outcome: ``subjects``).
 
         Each is a guarded read-modify-write (:meth:`_rewrite_hash`), a no-op when the record is absent
@@ -132,7 +132,7 @@ class _StoreRekeyWrites(_StoreKeys):
             lambda fields: self._rekey_continuation_due_fields(fields, kind, old_key, new_key),
         )
         await self._rewrite_hash(
-            r, self.kill_due_key(member), lambda fields: self._rekey_subjects_field(fields, kind, old_key, new_key)
+            r, self.kill_due_key(member), lambda fields: self._rekey_kill_due_fields(fields, kind, old_key, new_key)
         )
         await self._rewrite_hash(
             r, self.outcome_key(member), lambda fields: self._rekey_subjects_field(fields, kind, old_key, new_key)
@@ -185,6 +185,14 @@ class _StoreRekeyWrites(_StoreKeys):
         new_ctx = cls._rekey_context(StateContext.model_validate_json(context_field), kind, old_key, new_key)
         return {} if new_ctx is None else {"state_context": new_ctx.model_dump_json()}
 
+    @classmethod
+    def _rekey_kill_due_fields(cls, fields: dict[str, str], kind: str, old_key: str, new_key: str) -> dict[str, str]:
+        """The kill-due record's re-keyed ``subjects`` descriptor and ``state_context`` copy."""
+        return {
+            **cls._rekey_subjects_field(fields, kind, old_key, new_key),
+            **cls._rekey_continuation_due_fields(fields, kind, old_key, new_key),
+        }
+
     @staticmethod
     def _rekey_subjects_field(fields: dict[str, str], kind: str, old_key: str, new_key: str) -> dict[str, str]:
         """A re-keyed ``subjects`` descriptor (state hash, kill-due record, outcome hash), empty when unaffected."""
@@ -199,10 +207,17 @@ class _StoreRekeyWrites(_StoreKeys):
 
     @staticmethod
     def _rekey_context(context: StateContext | None, kind: str, old_key: str, new_key: str) -> StateContext | None:
-        """Return ``context`` with ``candidates.by_kind[kind]`` re-keyed to ``new_key``, or ``None`` when unaffected."""
-        if context is None or context.candidates.by_kind.get(kind) != old_key:
+        """Return ``context`` with its ``kind`` subject key re-keyed to ``new_key``, or ``None`` when unaffected.
+
+        The key is rewritten in the home that holds it: the context's ``thread`` for the thread kind
+        it carries there, ``candidates.by_kind`` otherwise.
+        """
+        if context is None or context.candidates is None:
             return None
-        new_by_kind = dict(context.candidates.by_kind)
-        new_by_kind[kind] = new_key
-        new_candidates = context.candidates.model_copy(update={"by_kind": new_by_kind})
+        if kind == THREAD_KIND and context.thread == old_key:
+            return context.model_copy(update={"thread": new_key})
+        candidates = context.candidates
+        if candidates.by_kind.get(kind) != old_key:
+            return None
+        new_candidates = candidates.model_copy(update={"by_kind": {**candidates.by_kind, kind: new_key}})
         return context.model_copy(update={"candidates": new_candidates})

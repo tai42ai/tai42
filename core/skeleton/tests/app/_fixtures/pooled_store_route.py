@@ -16,11 +16,16 @@ from starlette.responses import JSONResponse
 from tai42_contract.app import tai42_app
 from tai42_kit.clients import client_ctx, current_client_epoch
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
 
 from .pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 
 # How long the request waits for a reload before it fails: room for a reload with re-imports
 # on a loaded host, inside the 30 s the test's client waits for the response.
+register_door(TEST_ROUTES_DOOR)
+
+
 _RELOAD_WAIT_SECONDS = 25.0
 
 
@@ -32,6 +37,7 @@ _RELOAD_WAIT_SECONDS = 25.0
     response_model=None,
     no_body_reason="test fixture: response body not under test",
     authed=False,
+    door=TEST_ROUTES_DOOR.name,
 )
 async def pooled_store_probe(_request: Request) -> JSONResponse:
     admitted_epoch = current_client_epoch()

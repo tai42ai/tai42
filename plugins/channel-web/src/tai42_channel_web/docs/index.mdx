@@ -7,7 +7,7 @@ The web channel hosts a standalone chat page for anonymous visitors: it serves
 the page, mints a session cookie, and bridges each message through the
 conversation bridge — no vendor account, and no account for the visitor. Unlike
 the messaging channels it is both the chat surface **and** the transport, and it
-holds no vendor secret: the doors are public and authenticate the visitor by the
+holds no vendor secret: the chat routes are public and authenticate the visitor by the
 session cookie alone.
 
 ## Enable it
@@ -56,8 +56,8 @@ that answers it.
 
 ```bash
 tai conversations create web-chat \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel web --identity assistant
+  --door channel:web --target-name chat --execution-key chat-bot \
+  --identity assistant
 ```
 
 In Studio, pick web as the route's Channel; the Our identity field then shows this hint.
@@ -395,7 +395,8 @@ replay, so it shows the current state.
 
 ## Flood control
 
-Every web door is public, so the app's rate limiter throttles it per caller. The plugin
+The chat routes are public (`authed=False`), so the app's rate limiter throttles them per
+caller; the entry-gate and words management routes are authed. The plugin
 declares the budgets on its routes: the chat doors (the page, its assets, the stream, the
 session rotate, messages, forms, answers and reactions) charge the `channels_web` family at
 120 requests a minute and 30 per 10 seconds, and the upload door charges

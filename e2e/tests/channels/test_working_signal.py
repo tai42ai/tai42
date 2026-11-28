@@ -70,11 +70,10 @@ async def _create_channel_tool_route(
     await stack.api(stack.port_b).post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": f"channel:{channel}",
             "target_kind": "tool",
             "target_name": "e2e_overlap_probe",
             "execution_key": execution_key,
-            "channel": channel,
             "our_identity": our_identity,
             "start_expr": {"content": start_expr},
         },
@@ -85,7 +84,7 @@ async def _create_api_tool_route(stack: TaiStack, *, route_name: str, execution_
     await stack.api(stack.port_b).post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_overlap_probe",
             "execution_key": execution_key,
@@ -336,7 +335,7 @@ async def test_api_door_turn_never_starts_a_working_signal(
     )
     caller = stack.api(stack.port_b).with_token(created["api_key"])
 
-    # The api door builds its record with no channel, so the loop's ``record.channel is None`` gate
+    # The api door names no channel, so the loop's ``door_channel(record.door) is None`` gate
     # returns before it starts — the turn runs and answers with no working signal. A signal for
     # it would be addressed to its composed address, which embeds the external user id.
     data = await caller.post(

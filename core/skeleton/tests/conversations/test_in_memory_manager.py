@@ -18,7 +18,7 @@ def _manager() -> InMemoryConversationsManager:
 def _route() -> ConversationRoute:
     return ApiConversationRoute(
         route_name="r",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="a",
         execution_key="svc",

@@ -23,6 +23,7 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.operations.tools import list_tools as _list_tools_op
 from tai42_skeleton.operations.tools import reload_tool as _reload_tool_op
 from tai42_skeleton.operations.tools import remove_tool as _remove_tool_op
@@ -51,6 +52,7 @@ async def _extract_run_tool(request: Request) -> dict[str, Any]:
 list_tools = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_tools_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools",
     method="GET",
     action="read",
@@ -59,6 +61,7 @@ list_tools = register_operation_route(
 tool_tags = register_operation_route(
     tai42_app,
     operation_metadata_of(_tool_tags_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools/tags",
     method="GET",
     action="read",
@@ -67,6 +70,7 @@ tool_tags = register_operation_route(
 tool_schema = register_operation_route(
     tai42_app,
     operation_metadata_of(_tool_schema_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools/{tool_name}/schema",
     method="GET",
     action="read",
@@ -75,6 +79,7 @@ tool_schema = register_operation_route(
 tools_schema = register_operation_route(
     tai42_app,
     operation_metadata_of(_tools_schema_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools-schema",
     method="GET",
     action="read",
@@ -83,6 +88,7 @@ tools_schema = register_operation_route(
 run_tool = register_operation_route(
     tai42_app,
     operation_metadata_of(_run_tool_op),
+    door=API_TOOLS_DOOR.name,
     path=RUN_TOOL_PATH,
     method="POST",
     context_extractor=_extract_run_tool,
@@ -92,6 +98,7 @@ run_tool = register_operation_route(
 reload_tool = register_operation_route(
     tai42_app,
     operation_metadata_of(_reload_tool_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools/reload",
     method="POST",
     action="fenced",
@@ -100,6 +107,7 @@ reload_tool = register_operation_route(
 remove_tool = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_tool_op),
+    door=API_TOOLS_DOOR.name,
     path="/api/tools/remove",
     method="POST",
     action="fenced",

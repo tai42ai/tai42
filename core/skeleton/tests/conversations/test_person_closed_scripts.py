@@ -36,10 +36,9 @@ def _record(message_id: str, thread: str, **update) -> ConversationRecord:
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread,
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "send",
         "sent_by": "notify",

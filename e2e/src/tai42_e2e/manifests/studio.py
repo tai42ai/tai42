@@ -93,9 +93,9 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
         # the injected import map: the reference plugin. The accounts plugin ships no Studio
         # page — member administration is the Studio's own generic Members page.
         "studio_plugins": ["reference_plugin"],
-        # The web channel: its PUBLIC chat page, asset, stream and answer doors serve the
+        # The web channel: its PUBLIC chat page, asset, stream and answer routes serve the
         # browser widget alongside the Studio, so the ``ui/`` suite can drive a real
-        # web-channel ``ask`` in the rendered widget. The doors are ``public: true``
+        # web-channel ``ask`` in the rendered widget. The routes are ``public: true``
         # and bypass access control by their own declaration (as in build_bridge_stack).
         "channel_modules": ["tai42_channel_web.register"],
         "api_tools": _PROJECTED_API_TOOLS,
@@ -149,7 +149,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST"] = "100000"
     # No failed-MCP reprobe-interval override: the reprobe probes OFF the reload gate (only the
     # brief snapshot and apply take the gate, never the network probe), so the never-recovering
-    # stub MCPs the secret-ref / mcp specs seed no longer stall reload-gated writes — the default
+    # stub MCPs the secret-ref / mcp specs seed do not stall reload-gated writes — the default
     # reprobe interval is safe under the browser run and needs no deferral.
     # The github webhook verifier reads its secret from this env var; a bound-but-unsigned
     # delivery then fails verification with a clean 401 rather than a 500.

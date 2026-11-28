@@ -74,7 +74,7 @@ def _manager() -> RedisConversationsManager:
 def _route(name: str = "chat", **over: Any) -> ConversationRoute:
     fields: dict[str, Any] = {
         "route_name": name,
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
         "execution_key": "svc",
@@ -125,9 +125,7 @@ async def test_a_refused_door_flip_writes_nothing_and_sets_no_token(lua_redis):
     await lua_redis.zadd(_s().keyspace.route_threads_key("chat"), {"t1": 1.0})
 
     with pytest.raises(base_module.DoorFlipRefusedError):
-        await manager.put_route(
-            _route(door="channel", channel="web", our_identity="me", callback_url=None, callback_secret=None)
-        )
+        await manager.put_route(_route(door="channel:web", our_identity="me", callback_url=None, callback_secret=None))
 
     assert await lua_redis.get(_s().keyspace.route_version_key) == token
 
@@ -286,10 +284,9 @@ async def test_a_deleted_route_is_refused_by_the_record_create_while_a_reader_ho
     record = ConversationRecord(
         message_id="m1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:m1",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id="PID-m1",
         origin="client",

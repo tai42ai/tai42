@@ -189,9 +189,8 @@ async def test_a_thread_that_is_not_route_keyed_is_refused(store):
 
 def _person(person_id: str) -> Person:
     address = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["line"],
-        channel="twilio",
         our_identity="+15550001111",
         address="+15550002001",
         linked_at=datetime.now(UTC),

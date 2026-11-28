@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from tai42_contract.plugins import RouteDecl
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
@@ -65,6 +66,7 @@ def _register(surface: HttpSurface, path: str, methods: list[str], **extra: obje
         tags=["t"],
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
         **extra,  # type: ignore[arg-type]
     )(_handler)
 
@@ -154,7 +156,13 @@ def test_declared_route_resolves_through_the_full_facade(monkeypatch: pytest.Mon
 
     with bind_module(_binding()):
         app.http.custom_route(
-            "/ping", ["GET"], summary="s", tags=["t"], response_model=None, no_body_reason="test fixture"
+            "/ping",
+            ["GET"],
+            summary="s",
+            tags=["t"],
+            response_model=None,
+            no_body_reason="test fixture",
+            door=TEST_ROUTES_DOOR.name,
         )(_handler)
 
     meta = registry.match("/api/acme/one/ping", "GET")
@@ -258,6 +266,7 @@ def test_core_route_through_the_facade_defaults_authed_true(monkeypatch: pytest.
         response_model=None,
         no_body_reason="test fixture",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -284,6 +293,7 @@ def test_self_service_flag_threads_through_the_facade(monkeypatch: pytest.Monkey
         no_body_reason="test fixture",
         action="write",
         self_service=True,
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -306,6 +316,7 @@ def test_self_service_defaults_false_through_the_facade(monkeypatch: pytest.Monk
         response_model=None,
         no_body_reason="test fixture",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -388,13 +399,31 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
 
     holder = type("_App", (), {"_http_surface": surface})()
     register_operation_route(
-        holder, ops.get("exchange_entry"), path="/api/entry/exchange", method="POST", authed=False, pre_auth=True
+        holder,
+        ops.get("exchange_entry"),
+        path="/api/entry/exchange",
+        method="POST",
+        authed=False,
+        pre_auth=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     register_operation_route(
-        holder, ops.get("describe_caller"), path="/api/whoami", method="GET", action="read", any_authenticated=True
+        holder,
+        ops.get("describe_caller"),
+        path="/api/whoami",
+        method="GET",
+        action="read",
+        any_authenticated=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     register_operation_route(
-        holder, ops.get("rotate_own"), path="/api/auth/own/rotate", method="POST", action="write", self_service=True
+        holder,
+        ops.get("rotate_own"),
+        path="/api/auth/own/rotate",
+        method="POST",
+        action="write",
+        self_service=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
     entry = registry.match("/api/entry/exchange", "POST")
@@ -422,5 +451,10 @@ def test_operation_route_refuses_pre_auth_while_authenticated(surface: HttpSurfa
     holder = type("_App", (), {"_http_surface": surface})()
     with pytest.raises(ValueError, match=r"^route '/api/entry/exchange' declares pre_auth=True but is authenticated$"):
         register_operation_route(
-            holder, ops.get("exchange_entry"), path="/api/entry/exchange", method="POST", pre_auth=True
+            holder,
+            ops.get("exchange_entry"),
+            path="/api/entry/exchange",
+            method="POST",
+            pre_auth=True,
+            door=TEST_ROUTES_DOOR.name,
         )

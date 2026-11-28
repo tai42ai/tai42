@@ -1,4 +1,4 @@
-"""The unauthenticated external-answer callback door (GET page + POST claim) for the interactions surface.
+"""The unauthenticated external-answer callback routes (GET page + POST claim) for the interactions surface.
 
 Serves ``/api/interactions/callback/{ticket}`` (its mid-form reaction sibling is
 :mod:`.callback_react`).
@@ -47,6 +47,7 @@ from tai42_skeleton.conversations.settings import conversations_settings
 # claim helpers, imported from the operations module.
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
@@ -54,7 +55,7 @@ from tai42_skeleton.interactions.reaction import (
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.middleware.rate_limit import SKELETON_DOOR_BUDGET
+from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import (
@@ -343,9 +344,7 @@ def _parse_typed_answer(raw: bytes, fmt: AnswerFormat) -> Response | _TypedAnswe
         if not isinstance(raw_params, dict):
             return callback_json({"error": "params must be a JSON object"}, 400)
         try:
-            answer_params = bound_entry_params(
-                raw_params, mode=OverBoundParamsMode.REFUSE, door="interactions-callback"
-            )
+            answer_params = bound_entry_params(raw_params, mode=OverBoundParamsMode.REFUSE, door=CONTINUATION_DOOR.name)
         except ValueError as exc:
             return callback_json({"error": f"invalid params: {exc}"}, 400)
     medium_message_id = parsed.get("medium_message_id")
@@ -473,7 +472,7 @@ async def _callback_post(
         return callback_json({"error": "not found"}, 404)
     if is_caller_ask(state):
         # A caller ask is addressed to the calling run and resolved only by that run
-        # resuming; the public answer door refuses it loudly (both the typed and the
+        # resuming; the public answer route refuses it loudly (both the typed and the
         # external claim branch flow through here). A caller ask carries no channel
         # delivery and no ticket, so this is defence-in-depth on the ticket resolution.
         return callback_json({"error": CALLER_ASK_RESOLUTION_REFUSED}, 409)
@@ -568,6 +567,7 @@ class InteractionCallbackAck(BaseModel):
 
 @http_surface().custom_route(
     "/api/interactions/callback/{ticket}",
+    door=CONTINUATION_DOOR.name,
     methods=["GET", "POST"],
     summary="External interaction callback door",
     tags=["interactions"],
@@ -579,20 +579,20 @@ class InteractionCallbackAck(BaseModel):
         reads_body=False,
         error_statuses=(400, 401, 404, 409, 413, 500),
         success_status=200,
-        rate_limit_budget=SKELETON_DOOR_BUDGET,
+        rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
 )
 async def callback(request: Request) -> Response:
     """Serve the external interaction callback door (GET page, POST answer claim)."""
-    # Rate limiting for this public door lives in the app-level
+    # Rate limiting for this public route lives in the app-level
     # ``RateLimitMiddleware``, registered at app construction so it is always on
     # (tunable/disable via ``TAI_RATE_LIMIT_*``); it runs ahead of this route for
-    # the interactions-callback door family.
+    # the interactions-callback rate-limit family.
     settings = _pkg.interactions_settings()
     store = InteractionStore(settings.key_prefix)
 
-    # OFF gate — BEFORE client_ctx. This is an UNAUTHENTICATED door, so an
-    # unconfigured store must answer the door's OWN uniform 404 (indistinguishable
+    # OFF gate — BEFORE client_ctx. This is an UNAUTHENTICATED route, so an
+    # unconfigured store must answer the route's OWN uniform 404 (indistinguishable
     # from an unknown/expired ticket), never a discriminable 501 that would oracle
     # the store's absence to an outsider.
     if not _pkg.interactions_store_configured():
@@ -600,7 +600,7 @@ async def callback(request: Request) -> Response:
             return _callback_gone(settings)
         # A POST still runs the SAME size guard the configured path runs BEFORE the
         # uniform 404, so an oversized POST answers 413 identically in both states —
-        # the size cap is not a configured-vs-off oracle on this public door.
+        # the size cap is not a configured-vs-off oracle on this public route.
         oversized = await callback_post_size_guard(request, settings)
         if isinstance(oversized, Response):
             return oversized

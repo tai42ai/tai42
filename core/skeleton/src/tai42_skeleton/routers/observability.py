@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.monitoring import (
     MonitoringError,
     MonitoringReadNotServedError,
@@ -52,6 +53,7 @@ from tai42_contract.monitoring import (
     PayloadRefUnresolvedError,
     TraceNotFoundError,
 )
+from tai42_kit.doors import register_door
 from tai42_kit.monitoring import resolve_refs
 
 from tai42_skeleton.app.http import http_surface
@@ -85,6 +87,17 @@ from tai42_skeleton.routers.observability_support import (
     parse_time_range,
     select_granularity,
 )
+
+#: The observability family's door.
+API_OBSERVABILITY_DOOR = DoorDeclaration(
+    name="api:observability",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_OBSERVABILITY_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +178,7 @@ async def _extract_runs_query(request: Request) -> dict[str, Any]:
 get_metrics = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_metrics_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/metrics",
     method="GET",
     context_extractor=_extract_metrics_query,
@@ -174,6 +188,7 @@ get_metrics = register_operation_route(
 get_observability_capabilities = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_observability_capabilities_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/capabilities",
     method="GET",
     action="read",
@@ -182,6 +197,7 @@ get_observability_capabilities = register_operation_route(
 list_runs = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_observability_runs_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/runs",
     method="GET",
     context_extractor=_extract_runs_query,
@@ -191,6 +207,7 @@ list_runs = register_operation_route(
 get_run_trace = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_run_trace_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/runs/{trace_id}/trace",
     method="GET",
     action="read",
@@ -199,6 +216,7 @@ get_run_trace = register_operation_route(
 get_run_trace_outline = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_run_trace_outline_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/runs/{trace_id}/trace/outline",
     method="GET",
     action="read",
@@ -207,6 +225,7 @@ get_run_trace_outline = register_operation_route(
 get_resolved_span_value = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_resolved_span_value_op),
+    door=API_OBSERVABILITY_DOOR.name,
     path="/api/observability/runs/{trace_id}/spans/{span_id}/resolved",
     method="GET",
     action="read",
@@ -228,6 +247,7 @@ class TraceExportQuery(BaseModel):
 
 @http_surface().custom_route(
     "/api/observability/runs/{trace_id}/trace/export",
+    door=API_OBSERVABILITY_DOOR.name,
     methods=["GET"],
     summary="Export a run's trace as a JSON download",
     tags=["observability"],
@@ -282,6 +302,7 @@ async def export_run_trace(request: Request) -> Response:
 
 @http_surface().custom_route(
     "/api/observability/runs/export",
+    door=API_OBSERVABILITY_DOOR.name,
     methods=["GET"],
     summary="Export runs as a CSV download",
     tags=["observability"],

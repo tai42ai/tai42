@@ -1,7 +1,7 @@
 """``tai hooks`` — register and inspect webhook hooks and topic verifiers.
 
 Thin wrappers over the authed ``/api/hooks*`` management routes. The public
-``/universal_webhook/{topic}`` ingress door is not an ``/api/*`` operator route
+``/universal_webhook/{topic}`` ingress route is not an ``/api/*`` operator route
 and is not exposed here.
 """
 
@@ -177,7 +177,7 @@ def create_trigger_link(
     Exactly ONE of ``--ttl SECONDS`` or ``--permanent`` is required — expiry is an explicit
     choice. ``--require-api-key`` also demands an authenticated caller, enforced only where
     access control is ENABLED; it does not touch the topic's own
-    ``/universal_webhook/{topic}`` door, which stays public by its own route declaration —
+    ``/universal_webhook/{topic}`` route, which stays public by its own route declaration —
     a verifier binding is its only lock. ``--params`` merges BELOW each fired
     hook's static tool_kwargs, so a link never restates a pinned argument. The token is
     shown ONCE, in the printed absolute URL; the link is MULTI-use and revocable by name
@@ -269,7 +269,7 @@ def delete_topic_verifier(ctx: typer.Context, topic: Annotated[str, typer.Argume
 
     ADMIN-ONLY: a ``hooks``-write role is fenced out of this door and reads a bare 403.
 
-    Unbinding REOPENS the topic's public ``/universal_webhook/{topic}`` ingress door to
+    Unbinding REOPENS the topic's public ``/universal_webhook/{topic}`` ingress route to
     anyone who knows the topic name, at which point every hook on it fires under its bound
     execution key for an anonymous caller.
 

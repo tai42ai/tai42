@@ -43,9 +43,8 @@ CHAT_2 = _api_route("chat-2")
 def channel_address(route: ConversationRoute, address: str) -> PersonAddress:
     """``address`` on the channel route ``route``, as the person store keeps it."""
     return PersonAddress(
-        door="channel",
+        door=route.door,
         routes=[route.route_name],
-        channel=route.channel,
         our_identity=route.our_identity,
         address=address,
         linked_at=datetime.now(UTC),
@@ -55,9 +54,8 @@ def channel_address(route: ConversationRoute, address: str) -> PersonAddress:
 def api_address(address: str, *routes: ConversationRoute) -> PersonAddress:
     """The api ``address`` that wrote under ``routes``."""
     return PersonAddress(
-        door="api",
+        door="api:conversations-messages",
         routes=[route.route_name for route in routes],
-        channel=None,
         our_identity=None,
         address=address,
         linked_at=datetime.now(UTC),
@@ -91,7 +89,7 @@ def _park_request(store: Any, interaction_id: str, person_id: str | None):
         candidates = SubjectCandidates(
             target_kind=TARGET.target_kind, target_name=TARGET.target_name, by_kind={"person": person_id}
         )
-        context = StateContext(door="conversation", candidates=candidates)
+        context = StateContext(door="api:conversations-messages", candidates=candidates, thread=None)
     return InteractionRequest(
         interaction_id=interaction_id,
         group_id=f"g-{interaction_id}",
@@ -192,7 +190,6 @@ class World:
             door=route.door,
             thread_id=thread_id,
             client_address=address,
-            channel=route.channel,
             our_identity=route.our_identity,
             origin="client",
             inbound_text="hi",

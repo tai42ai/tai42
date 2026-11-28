@@ -230,11 +230,10 @@ async def _open_held_route_and_park(
     await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "held_route_park",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "reply_expr": {"content": ".answer"},
@@ -403,11 +402,10 @@ async def _open_agent_route(
     execution_key = uniq(f"{tag}-exec")
     await _mint_key(api, execution_key)
     body: dict[str, Any] = {
-        "door": "channel",
+        "door": "channel:web",
         "target_kind": "agent",
         "target_name": agent,
         "execution_key": execution_key,
-        "channel": "web",
         "our_identity": identity,
     }
     if reply_expr is not None:
@@ -582,11 +580,10 @@ async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_faile
     await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "reply_expr": {"content": ".result.answer"},
@@ -647,11 +644,10 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
     await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
             "execution_key": execution_key,
-            "channel": "web",
             "our_identity": identity,
             "start_expr": {"content": f'{{marker: .message, on_expiry: "{on_expiry}"}}'},
             "reply_expr": {"content": ".result.answer"},

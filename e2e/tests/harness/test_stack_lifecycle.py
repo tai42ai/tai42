@@ -18,11 +18,13 @@ from tai42_e2e.manifests import (
     build_connectors_stack,
     build_core_stack,
     build_discovered_connectors_stack,
+    build_doors_stack,
     build_embed_stack,
     build_extensions_stack,
     build_memory_stack,
     build_minimal_stack,
     build_monitoring_stack,
+    build_plugin_doors_users_stack,
     build_replicas_stack,
     build_schedule_stack,
     build_stripe_stack,
@@ -53,6 +55,8 @@ _ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_monitoring_stack,
     build_channel_stack,
     build_stripe_stack,
+    build_doors_stack,
+    build_plugin_doors_users_stack,
 ]
 
 

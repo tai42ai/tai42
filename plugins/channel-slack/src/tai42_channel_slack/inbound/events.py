@@ -41,10 +41,13 @@ from tai42_kit.net.media_faults import (
 )
 from tai42_kit.settings import require_secret
 
+from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_slack.correlation import claim_dedupe, release_dedupe
 from tai42_channel_slack.inbound.routing import bridge_message, recipient_channels, resolve_answer
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
 from tai42_channel_slack.settings import slack_settings
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,7 @@ _PARTICIPANT_TEXT_SUBTYPES = frozenset({"me_message", "thread_broadcast"})
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Slack Events API inbound door (signature-authenticated)",
     tags=["channels"],
@@ -383,7 +387,7 @@ async def _bridge_one_file(
         reply_to_medium_message_id=reply_to_medium_message_id,
         attachments=[outcome.item],
         params=build_inbound_media_params(
-            door="slack",
+            door=CHANNEL_DOOR_NAME,
             kind=kind,
             media_id=outcome.media_id,
             mime_type=outcome.mime,
@@ -466,7 +470,7 @@ async def _bridge_files(
             medium_message_id=message_ts,
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=build_inbound_media_params(
-                door="slack", kind=inbound_media_kind_for_mime(first_mime), mime_type=first_mime
+                door=CHANNEL_DOOR_NAME, kind=inbound_media_kind_for_mime(first_mime), mime_type=first_mime
             ),
         )
         bridged = True

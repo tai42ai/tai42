@@ -393,7 +393,7 @@ def channel_stack(
     """REPLICAS, no backend worker, all four channel plugins loaded (telegram, slack,
     twilio, web) — the channel cross-worker loop / allowlist / notify / config-error
     home. Points each vendor plugin's outbound API base URL at that medium's in-process
-    stub; web has no vendor, so its own public doors are the medium."""
+    stub; web has no vendor, so its own public routes are the medium."""
     resource_kwargs = {
         "telegram_api_base_url": fake_telegram.api_base_url,
         "slack_api_base_url": fake_slack.api_base_url,
@@ -414,10 +414,10 @@ def bridge_stack(
 
     REPLICAS + backend + metrics, access control ON, the redis conversations backend, the
     memory checkpoint provider, the twilio + whatsapp + web channel plugins (twilio/whatsapp
-    outbound pointed at their in-process stubs; web has no vendor — its public chat doors ARE
+    outbound pointed at their in-process stubs; web has no vendor — its public chat routes ARE
     the medium), and the ``tools_agent`` + ``langchain_deep_agent`` agents on
     the scripted LLM stub. Seeded BEFORE boot with a root ``*`` key and a route table that
-    pins the unauthenticated channel webhook doors + the readiness probes public and maps
+    pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
     resource_kwargs = {
         "llm_base_url": llm_stub.base_url,
@@ -598,7 +598,7 @@ def _web_media_profile(
 
     Same as ``bridge_stack`` (REPLICAS + backend + metrics, access control ON, the redis
     conversations backend the bridged turn accepts into, and the storage-local blob provider the
-    ingest chokepoint writes through — the web channel's public chat + upload doors ARE the medium)
+    ingest chokepoint writes through — the web channel's public chat + upload routes ARE the medium)
     with the profile's ``MEDIA_INGEST_*`` bounds pinned by ``builder``. Seeded before boot with a
     root ``*`` key and the bridge route table, exactly as ``bridge_stack``."""
     resource_kwargs = {
@@ -693,7 +693,7 @@ def stripe_stack(
     in as resources — the webhook-signing secret the test holds and signs with, the one
     bridge-callback secret both the door and the bridge read, and the FakeStripe origin the
     tools' ``STRIPE_API_BASE`` points at. Seeded BEFORE boot with a root ``*`` key and a
-    route table; the webhook ingress, the callback door and the readiness probes are public
+    route table; the webhook ingress, the callback route and the readiness probes are public
     by their own ``authed=False`` declaration and need no row, exactly as ``bridge_stack``."""
     resource_kwargs = {
         "stripe_webhook_secret": secrets.token_hex(16),

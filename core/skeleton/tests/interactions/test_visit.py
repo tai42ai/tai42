@@ -42,7 +42,14 @@ def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
 
 
 def _context(candidates: SubjectCandidates) -> StateContext:
-    return StateContext(door="conversation", candidates=candidates, actor="u-1", turn_id="t-1", inbound_id="in-1")
+    return StateContext(
+        door="api:conversations-messages",
+        candidates=candidates,
+        thread=None,
+        actor="u-1",
+        turn_id="t-1",
+        inbound_id="in-1",
+    )
 
 
 def _park(

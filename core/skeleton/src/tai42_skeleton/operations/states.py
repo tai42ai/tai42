@@ -9,8 +9,8 @@ call inside :func:`_states_door`, which maps the store's typed errors
 path/value, 412 narrowing-needs-confirmation — so one mapping governs every door.
 
 A write door supplies an empty :class:`~tai42_contract.states.WriteOrigin`: the platform
-write chokepoint completes it with door ``api`` + the request principal (no ambient state
-context is deposited on an HTTP call), so the audit ledger records who wrote through the
+write chokepoint completes it from the state context the request's route deposited (its
+door's name and the request principal), so the audit ledger records who wrote through the
 API without the door forging provenance.
 """
 

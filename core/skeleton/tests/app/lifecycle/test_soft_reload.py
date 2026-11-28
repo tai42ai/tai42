@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -110,6 +111,9 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     async def _on_ready() -> None:
         readies.append("ready")
 
+    # A full collection holds the GIL longer than the TTL on a large test heap and starves the heartbeat thread.
+    gc.collect()
+    gc.disable()
     subscription = asyncio.create_task(bus.subscribe(_apply, _on_ready))
     try:
         async with asyncio.timeout(3.0):
@@ -136,6 +140,7 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
         with contextlib.suppress(asyncio.CancelledError):
             await subscription
         await bus.leave_census()
+        gc.enable()
 
 
 class _RecycleEnvConfig:

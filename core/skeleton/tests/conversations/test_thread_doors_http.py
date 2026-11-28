@@ -91,7 +91,7 @@ async def _seed() -> None:
         ConversationRecord(
             message_id="t0",
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             thread_id=_THREAD,
             client_address=f"{quote(_PRINCIPAL, safe='')}/user-7",
             caller_principal=_PRINCIPAL,
@@ -307,10 +307,9 @@ async def _seed_channel_record(
         ConversationRecord(
             message_id=message_id,
             route_name="chat",
-            door="channel",
+            door="channel:twilio",
             thread_id=thread_id,
             client_address="+15550001111",
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask",

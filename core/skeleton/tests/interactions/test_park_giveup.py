@@ -30,7 +30,7 @@ from tai42_contract.interactions import (
     ResumeBuffered,
     RunFailed,
 )
-from tai42_contract.states import StateAttach, StateBinding
+from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import get_run_delivery, get_run_delivery_id
 from tai42_kit.interactions import park_giveup
@@ -47,11 +47,23 @@ from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.runs.chokepoint import get_resume_origin
+from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.state_binding import current_deferred_binding
 
+from ..states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Postgres fixture)
 from ._continuation_support import configure_interactions_store, make_wired
+from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
 ABANDONED = {"tai42:resume_abandoned": True}
+
+# A park that captured a subject and an actor, and the context its give-up runs under.
+_CAPTURED = StateContext(
+    door="api:tools",
+    candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "p-1"}),
+    thread=None,
+    actor="alice",
+)
+_GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
 
 
 def _abandoned(interaction_id: str) -> ParkGiveUpFailure:
@@ -91,7 +103,14 @@ class _Tools:
         self.calls: list[dict[str, Any]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any], *, offload_sync: bool = False, continues_chain=None):
-        self.calls.append({"key": key, "arguments": dict(arguments), "continues_chain": continues_chain})
+        self.calls.append(
+            {
+                "key": key,
+                "arguments": dict(arguments),
+                "continues_chain": continues_chain,
+                "state_context": current_state_context(),
+            }
+        )
         handler = self.handlers.get(key)
         return None if handler is None else handler(arguments)
 
@@ -135,7 +154,7 @@ def _request(interaction_id: str = "iid-g", **overrides: Any) -> InteractionRequ
         "continuation_identity": "svc-key",
         "expiry_at": now + timedelta(hours=1),
         "run_delivery_id": "rd-g",
-        "delivery": DeliveryAddress(tool="door_address", context=None, thread_id="tg"),
+        "delivery": DeliveryAddress(tool="door_address", context=None),
     }
     fields.update(overrides)
     return InteractionRequest(**fields)
@@ -164,6 +183,7 @@ class _ProbeDriver:
                 "origin": get_resume_origin(),
                 "run_delivery_id": get_run_delivery_id(),
                 "run_delivery": get_run_delivery(),
+                "state_context": current_state_context(),
             }
         )
         tool, payload = terminal_chain_notice(routing, RunFailed(outcome=dict(failure.outcome)))
@@ -207,7 +227,7 @@ async def test_the_owning_driver_tells_its_captured_caller_inside_the_parks_fram
     assert binds == [("svc-key", "fp-g")]
     assert call["origin"] == "iid-g"
     assert call["run_delivery_id"] == "rd-g"
-    assert call["run_delivery"] == DeliveryAddress(tool="door_address", context=None, thread_id="tg")
+    assert call["run_delivery"] == DeliveryAddress(tool="door_address", context=None)
     # The stored caller is told, with the routing the driver captured.
     assert wiring["fired"]["chain_token"] == "probe-caller-key"
     assert wiring["fired"]["status"] == PARK_COMPLETION_FAILED
@@ -257,6 +277,49 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == "the caller's on_error answer"
+
+
+async def test_the_handler_and_the_runs_delivery_run_as_the_parks_run(wired, monkeypatch, binds) -> None:
+    driver, wiring = _probe(RunFailed(outcome={"caller": "failed too"}))
+    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+
+    await giveup_delivery.deliver_park_giveup(
+        wired.store, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g"
+    )
+
+    assert [call["state_context"] for call in driver.calls] == [_GIVEN_UP]
+    assert [(call["key"], call["state_context"]) for call in tools.calls] == [
+        ("probe_chain_deliver", _GIVEN_UP),
+        ("door_address", _GIVEN_UP),
+    ]
+
+
+async def test_with_no_owning_handler_the_run_failed_is_delivered_as_the_parks_run(wired, monkeypatch, binds) -> None:
+    tools = _wire_tools(monkeypatch, {})
+    await giveup_delivery.deliver_park_giveup(
+        wired.store, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g"
+    )
+    assert [(call["key"], call["state_context"]) for call in tools.calls] == [("door_address", _GIVEN_UP)]
+
+
+async def test_a_handled_answers_deferred_binding_writes_through_the_states_chokepoint_as_the_parks_run(
+    wired,
+    monkeypatch,
+    binds,
+    pg: FakeStatesPg,  # noqa: F811
+) -> None:
+    await serve_states_chokepoint(monkeypatch, pg)
+    _driver, wiring = _probe({"ok": 7})
+    _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+    request = _request(
+        continuation_state_context=_CAPTURED, deferred_binding=door_binding(), run_input={}, door_id="door-1"
+    )
+
+    await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
+
+    assert [(origin["door"], origin["actor"]) for origin in completed_origins(pg)] == [
+        (continuation_module.CONTINUATION_DOOR.name, "alice")
+    ]
 
 
 async def test_a_re_park_returned_by_the_handler_delivers_nothing(wired, monkeypatch, binds) -> None:

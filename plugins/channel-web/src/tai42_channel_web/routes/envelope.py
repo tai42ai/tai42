@@ -76,7 +76,7 @@ async def _json_body(request: Request, settings: WebSettings) -> tuple[Any, JSON
         # ``RecursionError`` is what ``json.loads`` raises past the interpreter's
         # recursion limit, and a body far under the byte cap nests deep enough to
         # reach it — the same clean refusal the contract's iterative depth walk
-        # gives deep nesting, never an opaque 500 from a public door.
+        # gives deep nesting, never an opaque 500 from a public route.
         return json.loads(raw), None
     except (ValueError, RecursionError):
         return None, _error("invalid JSON body", 400)

@@ -52,8 +52,8 @@ holds its own conversation:
 
 ```bash
 tai conversations create tg-chat \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel telegram --identity 123456
+  --door channel:telegram --target-name chat --execution-key chat-bot \
+  --identity 123456
 ```
 
 In Studio, pick telegram as the route's Channel; the Our identity field then shows this hint.
@@ -87,7 +87,7 @@ the whole set at most 2048 bytes). Because Telegram redelivers a failed webhook,
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="telegram"}`.
+`tai_entry_params_dropped_total{door="channel:telegram"}`.
 
 ## Inbound media
 

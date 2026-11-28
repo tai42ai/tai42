@@ -50,6 +50,8 @@ from .test_person_erase_absorbed import (
 from .test_person_erase_sends import scheduled  # noqa: F401  # the doors' turn scheduling, held
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 def _state_clear_fails_once(monkeypatch) -> list[str]:
     """The thread state clear raises the retriable error on its first call; answers the calls."""
@@ -203,7 +205,7 @@ async def test_a_thread_continued_between_a_failed_attempt_and_its_retry_is_left
         assert result["removed"] == len(p_ids) + 1
         assert await leftovers(world, _P, _Q, p_send, *q_ids, threads=(thread,), parks=(f"{_Q}-park-thread",)) == {}
         return
-    detached = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    detached = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     n_id = detached.person_id
     n_write = await world.record(f"{n_id}-in-1", LINE, thread, _Q1)
     assert await _writers(world, thread) == {n_id}
@@ -454,7 +456,7 @@ async def test_a_live_intake_in_a_continued_route_thread_is_no_409(world, schedu
     p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=1)
     thread, chat = await _q_chat_on_line(world)
     assert (await world.link(_Q, _P)).person_id == _P
-    detached = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    detached = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     n_write = await world.record("n-in-1", LINE, thread, _Q1)
     pending = await intake_module.accept(
         "twilio", LINE_IDENTITY, _Q1, _Q1, "hi", "PID-N2", medium_message_id="m-PID-N2", reply_to_medium_message_id=None
@@ -700,7 +702,7 @@ async def test_an_absorbed_persons_thread_is_dropped_on_a_route_its_address_left
     await world.seed(person(_P, channel_address(LINE, _P1), age_days=2))
     q_ids = await _two_address_person(world, _Q, _Q1, _Q2, age_days=1)
     assert (await world.link(_Q, _P)).person_id == _P
-    await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_B_IDENTITY, address=_Q2)
+    await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=_Q2)
     q_on_b = [
         message_id
         for message_id in q_ids

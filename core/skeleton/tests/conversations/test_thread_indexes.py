@@ -48,10 +48,9 @@ def _record(message_id: str, *, created_at: float, thread_id: str = _THREAD, **o
     fields = {
         "message_id": message_id,
         "route_name": _ROUTE,
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread_id,
         "client_address": "+15550002222",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "client",
         "inbound_text": f"inbound {message_id}",

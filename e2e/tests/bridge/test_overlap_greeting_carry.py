@@ -9,9 +9,9 @@ yielded by the turn body under a cooperative yield — it delivers nothing, so t
 the first successor turn that delivers prepends it, exactly once.
 
 The greeting is due on every door whose accept builds a multichannel context and creates the person row:
-the CHANNEL door (``turn/intake.py`` ``accept``, ``door="channel"`` — twilio/whatsapp/web), the API door
-(``turn/api_door.py``, ``door="api"``), and the interactions inbound-answer BRIDGE arm (which reaches the
-same ``accept`` seam). The EVENT door is excluded: it runs no person-WRITE path and mints no greeting
+the CHANNEL door (``turn/intake.py`` ``accept``, a ``channel:<name>`` door — twilio/whatsapp/web), the API
+door (``turn/api_door.py``, ``api:conversations-messages``), and the interactions inbound-answer BRIDGE arm
+(which reaches the same ``accept`` seam). The EVENT door is excluded: it runs no person-WRITE path and mints no greeting
 (``turn/target.py`` — "no provisional mint, no greeting"). These legs cover cancel and yield on the
 channel door and cancel on the API and bridge doors; the greeting template is a fixed string so the
 delivered greeting message is exact.

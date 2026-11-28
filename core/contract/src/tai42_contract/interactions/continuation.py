@@ -82,13 +82,13 @@ _FIRE_PAYLOAD_KEYS: Final[frozenset[str]] = frozenset({"thread_id", "result", "c
 class DeliveryAddress(BaseModel, frozen=True, extra="forbid"):
     """Where a run's deferred final answer is delivered.
 
-    The delivery tool, its opaque routing context, and the conversation thread the run belongs
-    to. Every field is required, so a stored address that lacks one fails to decode loudly.
+    The delivery tool and its opaque routing context; the conversation thread the run belongs to
+    is its door context's. Every field is required, so a stored address that lacks one fails to
+    decode loudly.
     """
 
     tool: str | None
     context: dict[str, Any] | None
-    thread_id: str | None
 
     @model_validator(mode="after")
     def _reserved_keys(self) -> DeliveryAddress:
@@ -98,7 +98,7 @@ class DeliveryAddress(BaseModel, frozen=True, extra="forbid"):
         return self
 
 
-_NO_DELIVERY: Final[DeliveryAddress] = DeliveryAddress(tool=None, context=None, thread_id=None)
+_NO_DELIVERY: Final[DeliveryAddress] = DeliveryAddress(tool=None, context=None)
 
 _park_completion: ContextVar[DeliveryAddress] = ContextVar("tai42_park_completion", default=_NO_DELIVERY)
 
@@ -275,7 +275,8 @@ EXPIRY_ANSWER: Final[dict[str, bool]] = {"tai42:interaction_expired": True}
 # vocabulary — the contract is the single shared point.
 #
 # The generic completion-fire payload the platform dispatches the address's delivery tool with
-# is the opaque bound context merged with the thread and the terminal outcome:
+# is the opaque bound context merged with the run's thread (its door context's) and the terminal
+# outcome:
 #
 #     {**address.context, "thread_id": <str|None>, "result": <terminal outcome>,
 #      "completion_id": <str>, "status": <status>[, "reply": <str>]}
@@ -401,22 +402,19 @@ def reset_resume_continuation_tool(token: Token[_ResumeFrame]) -> None:
 def get_park_completion() -> DeliveryAddress:
     """The :class:`DeliveryAddress` a driver fires with a resumed run's FINAL answer.
 
-    An address naming no tool, no context and no thread when no completion delivery is bound
+    An address naming no tool and no context when no completion delivery is bound
     (the default, and any code outside a bound run).
     """
     return _park_completion.get()
 
 
-def set_park_completion(
-    tool: str | None = None, context: Mapping[str, Any] | None = None, *, thread_id: str | None = None
-) -> Token[DeliveryAddress]:
+def set_park_completion(tool: str | None = None, context: Mapping[str, Any] | None = None) -> Token[DeliveryAddress]:
     """Bind the current run's completion address and return the reset token.
 
-    ``context`` is an opaque value the delivery tool reads to route the answer, and ``thread_id``
-    the conversation thread the run belongs to. A driver calls this around a run whose deferred
-    final answer must be delivered out of band; ``context`` is treated as fully opaque here and
-    MUST be JSON-serializable. Pass the returned token to :func:`reset_park_completion` to restore
-    the previous value.
+    ``context`` is an opaque value the delivery tool reads to route the answer. A driver calls
+    this around a run whose deferred final answer must be delivered out of band; ``context`` is
+    treated as fully opaque here and MUST be JSON-serializable. Pass the returned token to
+    :func:`reset_park_completion` to restore the previous value.
 
     ``tool`` defaults to ``None``: a driver on a run-face that carries no out-of-band
     delivery still binds a completion (typically to reset a prior binding for the nested
@@ -434,7 +432,7 @@ def set_park_completion(
     a ``context`` carrying any of them is refused. An address tool bound for a door that shows
     participant-facing text accepts an optional ``reply``.
     """
-    address = DeliveryAddress(tool=tool, context=dict(context) if context is not None else None, thread_id=thread_id)
+    address = DeliveryAddress(tool=tool, context=dict(context) if context is not None else None)
     return _park_completion.set(address)
 
 

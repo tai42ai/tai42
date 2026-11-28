@@ -10,9 +10,11 @@ bound to a no-op fake at import so the route decorators register cleanly under t
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import importlib.resources
 import json
 import os
+import sys
 import types
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -22,9 +24,11 @@ from typing import Any, ClassVar
 
 import psycopg
 import pytest
+import tai42_kit.doors
 from starlette.requests import Request
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_contract.app import HostedUiPaths
+from tai42_contract.doors import DoorDeclaration
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
@@ -145,6 +149,22 @@ def record_provider_settings(settings: object) -> None:
     provider, so ``service.provider_settings()`` resolves them through the accounts facet
     (replacing the deleted module holder)."""
     _fake_app.accounts.providers["accounts-postgres"] = types.SimpleNamespace(settings=settings)
+
+
+def reimport_recording_doors(monkeypatch: pytest.MonkeyPatch, module: str) -> list[DoorDeclaration]:
+    """Re-import the already-imported ``module`` and return the doors it registers at import.
+
+    The module object, its route registrations and its startup hooks are restored after the test.
+    """
+    declared: list[DoorDeclaration] = []
+    monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
+    monkeypatch.setattr(_FakeHttp, "registrations", dict(_FakeHttp.registrations))
+    monkeypatch.setattr(_fake_app.lifecycle, "startup_handlers", [])
+    parent, _, child = module.rpartition(".")
+    monkeypatch.setattr(sys.modules[parent], child, sys.modules[module])
+    monkeypatch.delitem(sys.modules, module)
+    importlib.import_module(module)
+    return declared
 
 
 # -- a psycopg-shaped seam for stores.py ----------------------------------------

@@ -20,6 +20,8 @@ from tai42_skeleton.states.service import StatesService
 
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _FakeApp, _subject, _template_doc
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):

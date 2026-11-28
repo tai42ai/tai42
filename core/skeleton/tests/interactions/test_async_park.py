@@ -259,7 +259,7 @@ async def test_a_park_under_a_plain_delivery_binding_notifies_nothing(
     _wire(monkeypatch, fake_client_ctx)
     # The conversation door's own binding is not a chain: its delivery tool has no horizon to
     # refresh, so it is never fired with a notice it cannot answer.
-    completion = set_park_completion("deliver_agent_completion", thread_id="bridge:r:a")
+    completion = set_park_completion("deliver_agent_completion")
     try:
         await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
     finally:
@@ -314,7 +314,7 @@ def _bind_run(*, with_address: bool):
     """
     tool_token = set_resume_continuation_tool("resume_tool")
     id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
-    completion = set_park_completion("deliver_tool", thread_id="t1") if with_address else None
+    completion = set_park_completion("deliver_tool") if with_address else None
 
     def _reset() -> None:
         if completion is not None:
@@ -328,7 +328,11 @@ def _bind_run(*, with_address: bool):
 async def test_both_to_values_store_the_same_run_delivery_pair(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     store = InteractionStore(InteractionsSettings().key_prefix)
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     reset = _bind_run(with_address=True)
     try:
         with tool_call_frame(), state_context(ctx):
@@ -344,7 +348,7 @@ async def test_both_to_values_store_the_same_run_delivery_pair(monkeypatch, fake
     assert us is not None
     assert cs is not None
     # Every ask of the run stores the RUN's one address and one identity — no ``to`` branch.
-    assert us.request.delivery == DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+    assert us.request.delivery == DeliveryAddress(tool="deliver_tool", context=None)
     assert cs.request.delivery == us.request.delivery
     assert us.request.run_delivery_id is not None
     assert cs.request.run_delivery_id == us.request.run_delivery_id
@@ -358,7 +362,11 @@ async def test_persisted_caller_ask_is_hidden_from_the_read_filter(monkeypatch, 
     # (the read-surface chokepoint) hides a caller ask while a co-persisted user ask lists.
     _wire(monkeypatch, fake_client_ctx)
     store = InteractionStore(InteractionsSettings().key_prefix)
-    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
     reset = _bind_run(with_address=True)
     try:
         with tool_call_frame(), state_context(ctx):

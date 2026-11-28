@@ -1,6 +1,6 @@
 """App-level request body-size cap — the backstop on every route.
 
-Public doors read their bodies bounded already (a 64 KiB-class cap); the AUTHED
+Public routes read their bodies bounded already (a 64 KiB-class cap); the AUTHED
 routes read the whole body unbounded (``request.json()`` and friends). This
 middleware caps EVERY route in one place: the running total of the ACTUAL body
 bytes read is bounded (never a client-declared ``Content-Length``, which is
@@ -22,9 +22,9 @@ raised ``_BodyTooLargeError`` into a 500. Always on; the app-wide cap is tuned v
 ``TAI_BODY_LIMIT_MAX_BODY_BYTES``.
 
 A route MAY raise its own bound above the app cap by declaring
-``DeclaredRouteMetadata.max_body_bytes`` (a media upload door capped per-kind by the
+``DeclaredRouteMetadata.max_body_bytes`` (a media upload route capped per-kind by the
 ingestion seam): the matched route's declared bound drives BOTH the up-front
-Content-Length reject and the running-total guard, so that ONE door streams a large
+Content-Length reject and the running-total guard, so that ONE route streams a large
 payload while every other route keeps the app cap — never a global raise. The
 per-route bounds are compiled into a small table (only the routes that declare one)
 memoized against the route registry version, so a route declaring none costs nothing.
@@ -37,7 +37,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tai42_skeleton.access_control.path_canon import strip_root_path
-from tai42_skeleton.app.route_registry import DoorTable, RouteMetadata, load_all_routes, route_registry
+from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, load_all_routes, route_registry
 from tai42_skeleton.settings.body_limit import body_limit_settings
 
 
@@ -61,7 +61,7 @@ def _project_body_cap(meta: RouteMetadata) -> int | None:
 # The compiled per-route body-bound table, memoized against the registry version that
 # produced it: a reload re-records the route surface and bumps that version, so the next
 # request rebuilds instead of matching against the previous deployment's declarations.
-_body_limit_door_table_obj: DoorTable[int] = DoorTable(
+_body_limit_route_matchers_obj: RouteMatcherTable[int] = RouteMatcherTable(
     _project_body_cap,
     load_routes=lambda: load_all_routes(),
     version_of=lambda: route_registry.version,
@@ -74,17 +74,17 @@ def _body_cap_for(path: str, method: str) -> int | None:
     ``None`` means the app-wide cap applies — the caller falls through to
     ``body_limit_settings().max_body_bytes``.
     """
-    door = _body_limit_door_table_obj.door_for(method, path)
-    return door.payload if door is not None else None
+    matcher = _body_limit_route_matchers_obj.matcher_for(method, path)
+    return matcher.payload if matcher is not None else None
 
 
-def _reset_body_limit_door_table_cache() -> None:
+def _reset_body_limit_route_matchers_cache() -> None:
     """Drop the memoized table so the next request recompiles it.
 
     Production invalidation rides the registry version; this is for a test that swaps the
     route surface underneath the middleware without recording into the live registry.
     """
-    _body_limit_door_table_obj.reset()
+    _body_limit_route_matchers_obj.reset()
 
 
 class BodyLimitMiddleware:
@@ -103,9 +103,9 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # A route that declares its own bound (a per-kind media upload door) caps at THAT
+        # A route that declares its own bound (a per-kind media upload route) caps at THAT
         # bound; every other route caps at the app-wide default — never a global raise. The
-        # door is looked up on the root_path-stripped path — the same canonical path the
+        # route is looked up on the root_path-stripped path — the same canonical path the
         # router and access control match on — so a deployment that carries the mount prefix
         # in ``scope["path"]`` and one whose proxy strips it resolve the same declared bound.
         route_cap = _body_cap_for(strip_root_path(scope["path"], scope.get("root_path", "")), scope["method"].upper())

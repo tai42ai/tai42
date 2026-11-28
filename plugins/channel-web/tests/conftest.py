@@ -58,13 +58,19 @@ class _StubClients:
 
 
 class _StubChannels:
+    """Records channel registrations and door declarations."""
+
     def __init__(self) -> None:
         self.registered: dict[str, Any] = {}
+        self.declared_doors: list[tuple[str, str]] = []
 
     def register(self, name: str, channel: Any) -> None:
         if name in self.registered:
             raise ValueError(f"channel {name!r} already registered")
         self.registered[name] = channel
+
+    def declare_door(self, name: str, module: str) -> None:
+        self.declared_doors.append((name, module))
 
 
 class _StubHttp:
@@ -78,6 +84,7 @@ class _StubHttp:
         name: str | None = None,
         include_in_schema: bool = True,
         *,
+        door: str,
         summary: str,
         tags: list[str],
         response_model: Any,
@@ -98,6 +105,7 @@ class _StubHttp:
             self.routes.append(
                 SimpleNamespace(
                     path=path,
+                    door=door,
                     methods=methods,
                     authed=authed,
                     action=action,
@@ -794,7 +802,7 @@ _NAVIGATION = [(b"sec-fetch-dest", b"document")]
 def _handler(stub_app: _StubApp, path: str) -> Callable[..., Awaitable[Response]]:
     routes = [route for route in stub_app.http.routes if route.path == path]
     assert len(routes) == 1
-    # Every public door passes no explicit ``authed`` (resolved from the declaration)
+    # Every public route passes no explicit ``authed`` (resolved from the declaration)
     # and no action-class — the visitor session cookie is its credential.
     assert routes[0].authed is None
     assert routes[0].action is None

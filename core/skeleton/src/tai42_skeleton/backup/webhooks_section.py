@@ -35,7 +35,7 @@ async def _export_webhooks() -> dict[str, Any]:
     hooks = await manager.list_hooks()
     # Envelope carries hooks + per-topic verifier bindings + trigger-link records (hashes
     # and metadata only, never a raw token). Bindings must travel with the hooks, or a
-    # verified topic restores as a public door.
+    # verified topic restores as an unverified public route.
     return {
         "hooks": [params.model_dump(mode="json") for params in hooks.values()],
         "topic_verifiers": {
@@ -90,10 +90,10 @@ async def _restore_hooks(
             report.details["skipped_existing"] += 1
             continue
         if params.topic in unlocked_topics:
-            # Lock absent: writing the hook would hand an unverified public door its execution key.
+            # Lock absent: writing the hook would hand an unverified public route its execution key.
             report.errors.append(
                 f"hook {name!r}: topic {params.topic!r} is not restored — its verifier binding failed, "
-                "which would leave this hook live on an unverified public door"
+                "which would leave this hook live on an unverified public route"
             )
             report.skipped += 1
             continue
@@ -192,7 +192,7 @@ async def _restore_trigger_links(
 ) -> None:
     """Restore each trigger link, reporting per-item outcomes.
 
-    A link on an unlocked topic is refused (it would go back on an unverified public door).
+    A link on an unlocked topic is refused (it would go back on an unverified public route).
     """
     for item in trigger_links:
         name = item.get("name") if isinstance(item, dict) else None
@@ -207,11 +207,11 @@ async def _restore_trigger_links(
             record = item["record"]
             topic = record.get("topic") if isinstance(record, dict) else None
             if topic in unlocked_topics:
-                # Lock absent: restoring the link would put it back on a verified door.
+                # Lock absent: restoring the link would put it back into service on an unverified public route.
                 raise TriggerLinkError(  # noqa: TRY301 raised to the shared per-item handler below that records it as a per-link error and continues
                     400,
                     f"topic {topic!r} is not restored — its verifier binding failed, which would take this "
-                    "link back into service on an unverified public door",
+                    "link back into service on an unverified public route",
                 )
             outcome = await restore_trigger_link(
                 name=item["name"], token_hash=item["token_hash"], record=record, scan=scan

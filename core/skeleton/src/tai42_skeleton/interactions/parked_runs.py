@@ -35,14 +35,16 @@ async def list_parked_for(context: StateContext | None) -> list[ParkedEntry]:
 
     A door fetches this over its OWN :class:`~tai42_contract.states.StateContext` once and feeds the
     list to :func:`~tai42_kit.utils.door_contract.evaluate_door_contract` as ``$parked``, so the
-    contract evaluation stays a pure function of an injected list. ``None`` context (or an
-    unconfigured store) has no subject to union over and returns an empty list.
+    contract evaluation stays a pure function of an injected list. ``None`` context, a door that
+    resolved no subject (or an unconfigured store) has no subject to union over and returns an
+    empty list.
     """
-    if context is None or not interactions_store_configured():
+    subjects = context.addressed_subjects() if context is not None else None
+    if subjects is None or not interactions_store_configured():
         return []
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        entries = await store.list_parked_for(r, context.candidates)
+        entries = await store.list_parked_for(r, subjects)
     return [ParkedEntry(**entry) for entry in entries]
 
 

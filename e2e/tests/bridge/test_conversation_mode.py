@@ -9,7 +9,7 @@ hand: ``POST /thread/messages`` mints an ``operator`` record, delivers it into t
 visitor surface as the route identity, and appends an ``assistant`` line to the thread's
 memory. It works in either mode and never flips the mode.
 
-The web channel is driven because it has no vendor: its own public doors ARE the medium, so
+The web channel is driven because it has no vendor: its own public routes ARE the medium, so
 the visitor's SSE stream is the client-side surface an answer either does or does not reach.
 
 The full loop rides one route and one visitor: an agent baseline turn, a flip to manual with

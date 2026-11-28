@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import quote
 
 from pydantic import BaseModel
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.storage import Storage, StoragePathConflictError
 
 from tai42_skeleton.app import instance
@@ -62,6 +63,16 @@ from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
 from tai42_skeleton.template.errors import PartialDirectoryDeleteError
+
+#: The storage family's door: both storage routers serve this operation.
+API_STORAGE_DOOR = DoorDeclaration(
+    name="api:storage",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="storage",
+    owner=__name__,
+)
 
 _SURFACE_ROUTERS = (
     ("storage", "tai42_skeleton.routers.storage"),

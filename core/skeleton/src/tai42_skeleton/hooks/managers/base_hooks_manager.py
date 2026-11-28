@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 
+from tai42_contract.doors import DoorDeclaration
+
 if TYPE_CHECKING:
     from tai42_kit.interactions import DoorContractOutcome
 
@@ -44,6 +46,16 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import hook_template_refs
+
+#: The door every hook fire enters through.
+HOOK_DOOR = DoorDeclaration(
+    name="hook",
+    identity="record",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page="hooks",
+    owner=__name__,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +128,11 @@ class BaseHooksManager(ABC):
         payload: dict[str, Any],
         tool_kwargs_override: dict[str, Any] | None = None,
         *,
+        door: str,
         idempotency_key: str,
         mark_acted: Callable[[VisitAct, StartSpec | None], Awaitable[None]],
     ) -> None:
-        """Fire one hook's tool AS the hook's bound execution key, reporting each action it takes.
+        """Fire one hook's tool AS the hook's bound execution key, under ``door``, reporting each action it takes.
 
         The bind stays HERE, inside the attempt's own task, so a hook is never fired under another
         hook's key or the server's unbounded authority. ``mark_acted`` hears every notice the visit
@@ -145,12 +158,9 @@ class BaseHooksManager(ABC):
                 # substitute. Refuse before any work.
                 raise PermissionDeniedError(f"hook {hook.name!r} binds no execution key; refusing to fire")
 
-            hook_context = await _hook_state_context(hook, payload)
-            context_scope: AbstractContextManager[Any] = (
-                state_context(hook_context) if hook_context is not None else nullcontext()
-            )
+            hook_context = await _hook_state_context(hook, payload, door)
             async with bind_execution_identity(hook.execution_key, bound_fingerprint=hook.execution_key_fingerprint):
-                with context_scope:
+                with state_context(hook_context):
                     # The door contract reads the run's own parked interactions as ``$parked``;
                     # fetch them once over the hook's own state context and feed them to the pure
                     # evaluator, so the cancel/resume/start/extras it yields are a function of the
@@ -388,6 +398,7 @@ class BaseHooksManager(ABC):
         dispatch_key: DispatchKey | None = None,
         replay_claim: ReplayClaim | None = None,
         monitoring_disabled: bool = False,
+        door: str = HOOK_DOOR.name,
     ) -> AcceptResult:
         """Keep one run per hook on ``topic``, then return; the runs happen asynchronously.
 
@@ -397,7 +408,8 @@ class BaseHooksManager(ABC):
         every attempt. ``replay_claim`` is a webhook delivery id, claimed in the same atomic step
         as the runs are kept: a delivery already claimed keeps nothing and returns
         ``already_seen``. ``monitoring_disabled`` makes the accept and every attempt of its runs
-        record nothing in monitoring.
+        record nothing in monitoring. ``door`` is the door the event entered through, deposited by
+        every attempt of its runs: ``hook`` unless a minted trigger link fired it.
 
         On the serving loop the runs are kept already claimed by this process and their first
         attempts are spawned at once. Off the serving loop, or once the shutdown stop has begun,
@@ -428,6 +440,7 @@ class BaseHooksManager(ABC):
                         attempts=1 if spawn else 0,
                         next_attempt_at=now,
                         created_at=now,
+                        door=door,
                         tool_kwargs_override=tool_kwargs_override,
                         dispatch_key=dispatch_key,
                         monitoring_disabled=monitoring_disabled,
@@ -491,8 +504,8 @@ def recorded_start(
     return _start
 
 
-async def _hook_state_context(hook: HookParams, payload: dict[str, Any]) -> StateContext | None:
-    """The ambient ``hook``-door state context for a fire, or ``None`` when the hook declares no subject.
+async def _hook_state_context(hook: HookParams, payload: dict[str, Any], door: str) -> StateContext:
+    """The ambient state context a fire deposits under ``door``, with no subject when the hook declares none.
 
     The subject's ``key_expr`` runs over the event payload and MUST yield a non-empty string — an
     empty/blank/non-string key fails the fire loudly, never a silent skip — so a state write during
@@ -501,7 +514,7 @@ async def _hook_state_context(hook: HookParams, payload: dict[str, Any]) -> Stat
     """
     subject: HookSubject | None = hook.subject
     if subject is None:
-        return None
+        return StateContext(door=door, candidates=None, thread=None, actor=hook.execution_key, turn_id=None)
     # Render the templated key_expr to its jq program IMMEDIATELY before evaluating it; a
     # by-id text whose stored resource cannot be fetched raises out of the manager and the
     # fire fails loudly like any hook error.
@@ -510,10 +523,11 @@ async def _hook_state_context(hook: HookParams, payload: dict[str, Any]) -> Stat
     if not isinstance(key, str) or not key.strip():
         raise ValueError(f"hook {hook.name!r} subject key_expr {key_expr!r} must yield a non-empty string, got {key!r}")
     return StateContext(
-        door="hook",
+        door=door,
         candidates=SubjectCandidates(
             target_kind=subject.target_kind, target_name=subject.target_name, by_kind={subject.kind: key}
         ),
+        thread=None,
         actor=hook.execution_key,
         turn_id=None,
     )

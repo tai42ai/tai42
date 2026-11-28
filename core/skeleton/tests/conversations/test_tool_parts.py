@@ -92,12 +92,11 @@ async def test_tool_start_expr_by_id_renders_then_maps(env, monkeypatch):
     # IMMEDIATELY before the map runs, so the tool receives the mapped kwargs.
     route = ChannelConversationRoute(
         route_name="tool-line",
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(id="route-payload"),
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
     )
@@ -561,9 +560,9 @@ async def test_operator_send_runs_no_tool_turn_and_carries_no_turn_block(env, mo
 
 
 async def test_conversation_state_context_deposited_for_the_tool_branch(env, monkeypatch):
-    # The tool a conversation turn dispatches runs inside a ``conversation``-door state
-    # context: candidates carry the thread (a non-multichannel target resolves no person),
-    # actor is the turn's attribution user_id, turn_id is the record id.
+    # The tool a conversation turn dispatches runs inside the route's door state context: it
+    # carries the turn's thread, its candidates no person (a non-multichannel target resolves
+    # none), actor is the turn's attribution user_id, turn_id is the record id.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     seen: list = []
@@ -584,11 +583,16 @@ async def test_conversation_state_context_deposited_for_the_tool_branch(env, mon
     assert len(seen) == 1
     ctx = seen[0]
     assert ctx is not None
-    assert ctx.door == "conversation"
+    assert ctx.door == "channel:twilio"
+    assert ctx.thread == "bridge:tool-line:+15550002222"
+    assert ctx.candidates is not None
     assert ctx.candidates.target_kind == "tool"
     assert ctx.candidates.target_name == "echo-tool"
-    # Non-multichannel: only the thread candidate, no person.
-    assert ctx.candidates.by_kind == {"thread": "bridge:tool-line:+15550002222"}
+    # Non-multichannel: no person; the thread is the only subject the context addresses.
+    assert ctx.candidates.by_kind == {}
+    addressed = ctx.addressed_subjects()
+    assert addressed is not None
+    assert addressed.by_kind == {"thread": "bridge:tool-line:+15550002222"}
     assert ctx.turn_id == message_id
     assert ctx.actor is not None
     # The context is torn down once the turn ends. The agent branch shares this exact seam —

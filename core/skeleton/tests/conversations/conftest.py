@@ -28,6 +28,7 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
     ReplyTexts,
+    conversation_door_kind,
 )
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils import render as door_contract_module
@@ -138,20 +139,24 @@ class FakeRedis:
         Signature-compatible with ``redis.eval(script, numkeys, *keys, *args)``.
         """
         if "conversations:route:put:atomic" in script:
-            names_key, route_key, threads_key, version_key, route_name, route_json, door, token = keys_and_args
+            names_key, route_key, threads_key, version_key, kind_key, route_name, route_json, kind, token = (
+                keys_and_args
+            )
             existing = self._strings.get(route_key)
             if existing is not None:
-                stored_door = json.loads(existing)["door"]
+                stored_kind = self._strings.get(kind_key)
                 held = self.threads_held.get(threads_key, 0)
-                if stored_door != door and held > 0:
-                    return [held, stored_door]
+                if stored_kind != kind and held > 0:
+                    return [held, json.loads(existing)["door"]]
             self._strings[route_key] = route_json
+            self._strings[kind_key] = kind
             self._sets.setdefault(names_key, set()).add(route_name)
             self._strings[version_key] = token
             return 1 if existing is not None else 0
         if "conversations:route:delete:atomic" in script:
-            names_key, route_key, version_key, route_name, token = keys_and_args
+            names_key, route_key, version_key, kind_key, route_name, token = keys_and_args
             removed = 1 if self._strings.pop(route_key, None) is not None else 0
+            self._strings.pop(kind_key, None)
             self._sets.get(names_key, set()).discard(route_name)
             self._strings[version_key] = token
             return removed
@@ -179,8 +184,8 @@ class _DictManager(BaseConversationsManager):
 
     It mirrors each row into the record store's redis, where the real manager keeps it:
     the record create reads the routing row there to decide whether the route still routes,
-    and the real ``put_route`` refuses a door flip in the same step as the write, so this
-    stand-in owes the same refusal."""
+    and the real ``put_route`` refuses a door-kind flip of a route holding threads in the same step
+    as the write, so this stand-in owes the same refusal."""
 
     @property
     def durable(self) -> bool:
@@ -193,7 +198,7 @@ class _DictManager(BaseConversationsManager):
 
     async def put_route(self, route: ConversationRoute) -> bool:
         existing = self.rows.get(route.route_name)
-        if existing is not None and existing.door != route.door:
+        if existing is not None and conversation_door_kind(existing.door) != conversation_door_kind(route.door):
             held = await self._redis.zcard(self.settings.keyspace.route_threads_key(route.route_name))
             if held:
                 raise DoorFlipRefusedError(route.route_name, existing.door, route.door, held)
@@ -652,11 +657,10 @@ def _channel_route(
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
         turns_per_hour_override=turns_per_hour_override,
@@ -672,7 +676,7 @@ def _api_route(
 ) -> ConversationRoute:
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -689,7 +693,7 @@ def _api_route_no_callback(route_name: str = "chat") -> ConversationRoute:
     answer is read back from the poll door."""
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -708,9 +712,8 @@ def standing_person(person_id: str, *routes: str, target_name: str = "relay") ->
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=list(routes),
-                channel="twilio",
                 our_identity="+15550001111",
                 address=f"+{person_id}",
                 linked_at=datetime.now(UTC),
@@ -730,21 +733,20 @@ def sent_ids(record: ConversationRecord) -> list[str]:
 
 
 def route_of(record: ConversationRecord) -> ConversationRoute:
-    """The route a writer holds for ``record``: its route name, door, channel and identity."""
-    if record.door == "channel":
+    """The route a writer holds for ``record``: its route name, door and identity."""
+    if record.door.startswith("channel:"):
         return ChannelConversationRoute(
             route_name=record.route_name,
-            door="channel",
+            door=record.door,
             target_kind="agent",
             target_name="echo",
             execution_key="svc",
-            channel=record.channel or "twilio",
             our_identity=record.our_identity or "+15550001111",
             execution_key_fingerprint="fp-1",
         )
     return ApiConversationRoute(
         route_name=record.route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
@@ -781,13 +783,12 @@ def _tool_channel_route(
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
         reply_expr=_expr(reply_expr),
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
         reply_texts=reply_texts,
@@ -804,7 +805,7 @@ def _tool_api_route(
 ) -> ConversationRoute:
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
@@ -1219,10 +1220,9 @@ def _intake_record(message_id: str, provider_message_id: str):
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id=provider_message_id,
         origin="client",
@@ -1249,15 +1249,18 @@ async def _intake_lease(fake: FakeRecordRedis, message_id: str) -> str:
 # The door rules the route-create union carries, one refused body per rule: (body overrides,
 # the failing location) — refused alike at the HTTP extractor and at the operation.
 DOOR_RULE_REFUSALS = [
-    ({"door": "api", "channel": "twilio"}, "api.channel"),
-    ({"door": "api", "our_identity": "+15550001111"}, "api.our_identity"),
-    ({"door": "api", "callback_url": "https://user@cb.example/x"}, "api.callback_url"),
-    ({"door": "api", "callback_url": "http://cb.example/x"}, "api.callback_url"),
-    ({"door": "channel", "our_identity": "+15550001111"}, "channel.channel"),
-    ({"door": "channel", "channel": "twilio"}, "channel.our_identity"),
-    ({"door": "channel", "channel": "twi:lio", "our_identity": "+15550001111"}, "channel.channel"),
+    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "api.our_identity"),
+    ({"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"}, "api.callback_url"),
+    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "api.callback_url"),
     (
-        {"door": "channel", "channel": "twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
+        {
+            "door": "channel:twilio",
+        },
+        "channel.our_identity",
+    ),
+    ({"door": "channel:twi:lio", "our_identity": "+15550001111"}, "door"),
+    (
+        {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
         "channel.callback_url",
     ),
     ({"door": "email"}, "door"),

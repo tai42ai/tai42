@@ -84,7 +84,7 @@ def check_stream_admission(visitor_id: str, settings: WebSettings) -> None:
     give it back: an async generator the caller never advances runs no ``finally`` at
     all, and a stream aborted between the door and its first frame (a disconnect
     while the response start is being sent) is exactly that case. A slot taken at the
-    door would then be held for the life of the process, on an anonymous public door.
+    door would then be held for the life of the process, on an anonymous public route.
 
     Checking here is what keeps the 503 AHEAD of the SSE headers. The cost is that
     the counts can momentarily exceed a cap by the number of opens in flight between

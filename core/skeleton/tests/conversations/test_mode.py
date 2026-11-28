@@ -9,7 +9,14 @@ from datetime import UTC, datetime
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute, Person, PersonAddress
+from tai42_contract.conversations import (
+    ChannelConversationRoute,
+    ConversationRoute,
+    Person,
+    PersonAddress,
+    channel_door,
+)
+from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
@@ -29,18 +36,27 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.states.context import state_context
 
 from .conftest import FakeManager, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 
-def _turn_context(thread_id: str = "bridge:line:+15550002222") -> BridgeTurnContext:
+def _turn_context() -> BridgeTurnContext:
     return BridgeTurnContext(
-        thread_id=thread_id,
         route_name="line",
         channel="twilio",
         our_identity="+15550001111",
         client_address="+15550002222",
+    )
+
+
+def _turn_door_context(thread_id: str) -> StateContext:
+    """The door context a turn on the ``line`` route deposits for ``thread_id``: no person resolved."""
+    return StateContext(
+        door=channel_door("twilio"),
+        candidates=SubjectCandidates(target_kind="agent", target_name="echo", by_kind={}),
+        thread=thread_id,
     )
 
 
@@ -60,11 +76,10 @@ def _store() -> ConversationModeStore:
 def _route(initial_mode: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
         execution_key_fingerprint="fp-1",
@@ -74,11 +89,10 @@ def _route(initial_mode: str = "agent") -> ConversationRoute:
 def _route_named(route_name: str, initial_mode: str, our_identity: str) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
         execution_key_fingerprint="fp-1",
@@ -108,17 +122,15 @@ def _two_route_person() -> Person:
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat"],
-                channel="twilio",
                 our_identity="+15550001111",
                 address="+1000",
                 linked_at=datetime.now(UTC),
             ),
             PersonAddress(
-                door="channel",
+                door="channel:whatsapp",
                 routes=["chat-b"],
-                channel="whatsapp",
                 our_identity="+15550003333",
                 address="+2000",
                 linked_at=datetime.now(UTC),
@@ -178,7 +190,7 @@ async def test_effective_mode_prefers_the_override_then_the_route_default(fake) 
 async def test_set_current_thread_mode_writes_the_turn_contexts_thread(fake, monkeypatch) -> None:
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: FakeManager(_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _MemoryAgent()})
-    with bridge_turn_context(_turn_context("bridge:line:+15550002222")):
+    with bridge_turn_context(_turn_context()), state_context(_turn_door_context("bridge:line:+15550002222")):
         stored = await set_current_thread_mode("manual")
 
     assert stored == "manual"
@@ -212,10 +224,9 @@ async def _seed_record(store: ConversationRecordStore, *, message_id: str, route
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
-            door="channel",
+            door="channel:twilio",
             thread_id=thread_id,
             client_address="+15550002222",
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask",

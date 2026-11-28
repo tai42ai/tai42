@@ -49,13 +49,16 @@ async def test_declared_subject_establishes_the_hook_door_context(make_app) -> N
             target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=".actor")
         )
     )
-    await InMemoryHooksManager._run_hook(hook, {"actor": "p-42"}, idempotency_key="run-1", mark_acted=MarkRecorder())
+    await InMemoryHooksManager._run_hook(
+        hook, {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+    )
     assert len(seen) == 1
     ctx = seen[0]
     assert ctx is not None
     assert ctx.door == "hook"
     assert ctx.actor == "svc-key"
     assert ctx.turn_id is None
+    assert ctx.candidates is not None
     assert ctx.candidates.target_kind == "tool"
     assert ctx.candidates.target_name == "assistant"
     assert ctx.candidates.by_kind == {"person": "p-42"}
@@ -63,13 +66,20 @@ async def test_declared_subject_establishes_the_hook_door_context(make_app) -> N
     assert current_state_context() is None
 
 
-async def test_no_subject_leaves_no_state_context(make_app) -> None:
+async def test_no_subject_deposits_the_hook_door_with_no_subject(make_app) -> None:
     app = make_app()
     seen = _capture_context(app)
     await InMemoryHooksManager._run_hook(
-        _hook(None), {"actor": "p-42"}, idempotency_key="run-1", mark_acted=MarkRecorder()
+        _hook(None), {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
     )
-    assert seen == [None]
+    assert len(seen) == 1
+    ctx = seen[0]
+    assert ctx is not None
+    assert ctx.door == "hook"
+    assert ctx.candidates is None
+    assert ctx.thread is None
+    assert ctx.actor == "svc-key"
+    assert current_state_context() is None
 
 
 @pytest.mark.parametrize("payload", [{"actor": ""}, {"actor": None}, {}, {"actor": 7}])
@@ -82,7 +92,9 @@ async def test_key_expr_that_is_not_a_nonempty_string_fails_the_fire(make_app, p
         )
     )
     with pytest.raises(ValueError, match="must yield a non-empty string"):
-        await InMemoryHooksManager._run_hook(hook, payload, idempotency_key="run-1", mark_acted=MarkRecorder())
+        await InMemoryHooksManager._run_hook(
+            hook, payload, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+        )
     # The fire failed before running the tool — never a silent skip.
     assert seen == []
 
@@ -95,10 +107,13 @@ async def test_key_expr_by_id_renders_then_resolves_the_subject_key(make_app) ->
     hook = _hook(
         HookSubject(target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(id="hook-key"))
     )
-    await InMemoryHooksManager._run_hook(hook, {"actor": "p-42"}, idempotency_key="run-1", mark_acted=MarkRecorder())
+    await InMemoryHooksManager._run_hook(
+        hook, {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+    )
     assert len(seen) == 1
     ctx = seen[0]
     assert ctx is not None
+    assert ctx.candidates is not None
     assert ctx.candidates.by_kind == {"person": "p-42"}
 
 
@@ -134,7 +149,9 @@ async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_ap
         execution_key_fingerprint="fp",
         state_binding=binding,
     )
-    await InMemoryHooksManager._run_hook(hook, {"actor": "p-42"}, idempotency_key="run-1", mark_acted=MarkRecorder())
+    await InMemoryHooksManager._run_hook(
+        hook, {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+    )
     assert len(seen) == 1
     inv = seen[0]
     assert inv is not None

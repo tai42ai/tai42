@@ -102,7 +102,7 @@ async def test_the_turn_cap_keys_on_the_network_bucket_not_the_resettable_visito
     web_env, stub_app, fake_redis: FakeRedis
 ):
     # The rotate-reset attack: the platform mints the visitor id on an unauthenticated
-    # door and the visitor rotates it at will, so a cap keyed on the visitor id would
+    # route and the visitor rotates it at will, so a cap keyed on the visitor id would
     # reset every message. Two sessions minted from the SAME network client must share
     # ONE accountable cap key — the request's network bucket — so the cap bounds them.
     _SECOND_TOKEN = "MZ3n-visitor_session-token-9876543210"
@@ -481,7 +481,7 @@ async def test_messages_deeply_nested_body_is_a_400_not_a_recursion_error(
 ):
     # ``json.loads`` raises RecursionError (not ValueError) past the interpreter's
     # recursion limit, and a ~40KiB body nests far deeper than that while staying
-    # under the body cap — an unhandled one is an opaque 500 on a public door. The
+    # under the body cap — an unhandled one is an opaque 500 on a public route. The
     # shared body parse refuses it as invalid JSON instead, the same clean refusal
     # the contract's iterative depth walk gives deep nesting.
     nested = b'{"identity": "x", "text": ' + b"[" * 20000 + b"]" * 20000 + b"}"

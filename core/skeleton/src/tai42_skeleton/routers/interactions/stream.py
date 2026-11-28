@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.user import request_identity
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
@@ -30,9 +31,13 @@ from tai42_skeleton.interactions.store import (
     as_str,
 )
 from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
+
+
+register_door(API_INTERACTIONS_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +286,7 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
 
 @http_surface().custom_route(
     "/api/interactions/stream",
+    door=API_INTERACTIONS_DOOR.name,
     methods=["GET"],
     summary="Stream the interactions inbox live tail",
     tags=["interactions"],

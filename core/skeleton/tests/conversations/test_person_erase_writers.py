@@ -44,6 +44,8 @@ from .test_person_erase_absorbed import _operator_send, _park_completes
 from .test_person_erase_sends import scheduled  # noqa: F401  # the doors' turn scheduling, held
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _P, _Q, _M, _N = "p0000001", "q0000001", "m0000001", "n0000001"
 _X, _Y, _Z = "x0000001", "y0000001", "z0000001"
 _P1, _Q1, _M1, _Y1 = "+15550001001", "+15550002001", "+15550003001", "+15550004001"
@@ -90,7 +92,7 @@ async def _threads_of(world: World, writer: str) -> set[str]:
 
 def _door(identity: str, address: str, target: tuple[str, str] = (TARGET.target_kind, TARGET.target_name)) -> str:
     """The writer a twilio write by ``address`` under ``identity`` stamps while nobody holds its door."""
-    dak = json.dumps(["twilio", identity, address], separators=(",", ":"))
+    dak = json.dumps(["channel:twilio", identity, address], separators=(",", ":"))
     return json.dumps([*target, dak], separators=(",", ":"))
 
 
@@ -106,9 +108,7 @@ async def _i2_chat(world: World, person_id: str, thread: str, *, age_days: int =
 
 async def _unlink_q1(world: World, holder: str) -> str:
     """``_Q1`` on ``line`` unlinked from ``holder`` into a fresh person; answers its id."""
-    detached = await world.persons.detach(
-        holder, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1
-    )
+    detached = await world.persons.detach(holder, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     return detached.person_id
 
 
@@ -165,7 +165,7 @@ async def test_a_thread_left_by_one_erase_is_wiped_by_the_erase_of_the_person_wh
     thread, q_ids = await _line_chat(world, _Q, _Q1)
     await world.seed(person(_M, channel_address(LINE_B, _M1), age_days=6))
     assert (await world.link(_Q, _M)).person_id == _M
-    detached = await world.persons.detach(_M, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    detached = await world.persons.detach(_M, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     n_ids = [await world.record("n-in-1", LINE, thread, _Q1)]
 
     first = await ops.delete_conversation_person(_M)

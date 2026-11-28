@@ -15,7 +15,7 @@ from tai42_contract.agent.events import (
     final_event_for_value,
 )
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ConversationRoute, Person
+from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.interactions import (
     LocationElement,
     MediaItem,
@@ -282,9 +282,8 @@ async def _run_agent_turn(
     # is exact, so no run is driven when the refusal is already certain.
     landing = caller_ask_landing_for_route(route)
     turn_context = BridgeTurnContext(
-        thread_id=thread_id,
         route_name=route.route_name,
-        channel=route.channel,
+        channel=door_channel(route.door),
         our_identity=route.our_identity,
         client_address=client_address,
     )
@@ -315,7 +314,6 @@ async def _run_agent_turn(
                 completion_token = set_park_completion(
                     COMPLETION_TOOL_NAME,
                     {"message_id": record.message_id, "inbound_kind": record.inbound_kind},
-                    thread_id=thread_id,
                 )
                 try:
                     # The outermost minting call frame as a PUSH of the agent's name, under the

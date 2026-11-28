@@ -19,6 +19,9 @@ from tai42_contract.conversations import (
     ConversationRouteBody,
     ConversationRouteCreateBody,
     ReplyTexts,
+    channel_door,
+    conversation_door_kind,
+    door_channel,
 )
 from tai42_contract.conversations.routes import _require_https_url  # pyright: ignore[reportPrivateUsage]
 
@@ -26,11 +29,10 @@ from tai42_contract.conversations.routes import _require_https_url  # pyright: i
 def _route_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "route_name": "chat-sms",
-        "door": "channel",
+        "door": "channel:twilio",
         "target_kind": "agent",
         "target_name": "assistant",
         "execution_key": "svc-bridge",
-        "channel": "twilio",
         "our_identity": "+15550001111",
     }
     base.update(overrides)
@@ -40,7 +42,7 @@ def _route_kwargs(**overrides: Any) -> dict[str, Any]:
 def _api_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "route_name": "api-assistant",
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "assistant",
         "execution_key": "svc-bridge",
@@ -60,7 +62,7 @@ def _errors(caught: pytest.ExceptionInfo[ValidationError]) -> list[tuple[str, tu
 def test_channel_route_round_trips_and_is_frozen():
     route = _create(_route_kwargs())
     assert isinstance(route, ChannelConversationRouteCreate)
-    assert route.door == "channel"
+    assert route.door == "channel:twilio"
     assert route.callback_url is None
     with pytest.raises(ValidationError):
         route.target_name = "changed"
@@ -72,7 +74,6 @@ def test_api_route_callback_is_optional_https_when_set_and_forbids_channel_field
     no_callback = _create(_api_kwargs())
     assert isinstance(no_callback, ApiConversationRouteCreate)
     assert no_callback.callback_url is None
-    assert no_callback.channel is None
     assert no_callback.our_identity is None
     ok = _create(_api_kwargs(callback_url="https://host.example/hook"))
     assert ok.callback_url == "https://host.example/hook"
@@ -86,31 +87,40 @@ def test_api_route_callback_is_optional_https_when_set_and_forbids_channel_field
     for residual in ("https://[::1/hook", "https://:443"):
         with pytest.raises(ValidationError, match="callback_url must be an absolute https URL with no userinfo"):
             _create(_api_kwargs(callback_url=residual))
-    # api rows carry no channel/our_identity
-    for field, value in (("channel", "twilio"), ("our_identity", "+15550001111")):
-        with pytest.raises(ValidationError) as caught:
-            _create(_api_kwargs(**{field: value}))
-        assert _errors(caught) == [("none_required", ("api", field))]
+    # api rows carry no our_identity
+    with pytest.raises(ValidationError) as caught:
+        _create(_api_kwargs(our_identity="+15550001111"))
+    assert _errors(caught) == [("none_required", ("api", "our_identity"))]
 
 
-def test_channel_route_requires_channel_and_identity_forbids_callback():
-    for field in ("channel", "our_identity"):
-        with pytest.raises(ValidationError) as caught:
-            _create(_route_kwargs(**{field: None}))
-        assert _errors(caught) == [("string_type", ("channel", field))]
-    for field, blank in (("channel", "  "), ("our_identity", " \t")):
-        with pytest.raises(ValidationError) as caught:
-            _create(_route_kwargs(**{field: blank}))
-        assert _errors(caught) == [("string_pattern_mismatch", ("channel", field))]
+def test_channel_route_requires_identity_forbids_callback():
+    with pytest.raises(ValidationError) as caught:
+        _create(_route_kwargs(our_identity=None))
+    assert _errors(caught) == [("string_type", ("channel", "our_identity"))]
+    with pytest.raises(ValidationError) as caught:
+        _create(_route_kwargs(our_identity=" \t"))
+    assert _errors(caught) == [("string_pattern_mismatch", ("channel", "our_identity"))]
     with pytest.raises(ValidationError) as caught:
         _create(_route_kwargs(callback_url="https://host.example/hook"))
     assert _errors(caught) == [("none_required", ("channel", "callback_url"))]
 
 
-def test_an_unknown_door_is_refused_by_the_discriminator():
+@pytest.mark.parametrize("door", ["email", "api", "channel", "channel:", "channel: ", "api:sessions", "hook"])
+def test_a_door_of_neither_kind_is_refused_by_the_discriminator(door: str):
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(door="email"))
-    assert _errors(caught) == [("union_tag_invalid", ())]
+        _create(_route_kwargs(door=door))
+    assert _errors(caught) == [("conversation_door", ())]
+
+
+def test_the_door_kind_predicate_and_the_channel_reader():
+    assert conversation_door_kind("api:conversations-messages") == "api"
+    assert conversation_door_kind("channel:twilio") == "channel"
+    for other in ("api", "channel", "channel:", "channel:a:b", "api:conversations", "mcp"):
+        assert conversation_door_kind(other) is None
+    assert channel_door("twilio") == "channel:twilio"
+    assert door_channel("channel:twilio") == "twilio"
+    assert door_channel("api:conversations-messages") is None
+    assert door_channel("channel:a:b") is None
 
 
 _DOOR_EXPR_FIELDS = ("start_expr", "cancel_expr", "resume_expr", "extras_expr", "reply_expr")
@@ -355,8 +365,8 @@ def test_channel_route_rejects_a_colon_in_the_channel_name():
     # The channel name prefixes the dedupe/outbound-index keys; a ``:`` in it would let
     # one (channel, provider id) pair read another's entry.
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(channel="twi:lio"))
-    assert _errors(caught) == [("string_pattern_mismatch", ("channel", "channel"))]
+        _create(_route_kwargs(door="channel:twi:lio"))
+    assert _errors(caught) == [("conversation_door", ())]
 
 
 @pytest.mark.parametrize("bad", ["Relay", "relay sms", "relay:sms", "relay/sms", "", "café"])
@@ -394,15 +404,15 @@ def test_stored_route_adds_the_two_server_derived_fields():
 # The stored JSON of one row per door, as the manager persists and backup exports it.
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
-    '"door":"api","target_kind":"tool","target_name":"echo","reply_expr":null,"initial_mode":"agent",'
-    '"execution_key":"svc","channel":null,"our_identity":null,"callback_url":"https://host.example/hook",'
+    '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
+    '"initial_mode":"agent","execution_key":"svc","our_identity":null,"callback_url":"https://host.example/hook",'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
     '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret","execution_key_fingerprint":"fp-1"}'
 )
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
-    '"route_name":"relay-sms","door":"channel","target_kind":"agent","target_name":"assistant",'
-    '"reply_expr":null,"initial_mode":"agent","execution_key":"svc","channel":"twilio",'
+    '"route_name":"relay-sms","door":"channel:twilio","target_kind":"agent","target_name":"assistant",'
+    '"reply_expr":null,"initial_mode":"agent","execution_key":"svc",'
     '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
     '"reply_texts":{"error":"sorry","slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
     '"pairing_not_linked":null,"pairing_code_invalid":null,"pairing_code":null,'
@@ -433,19 +443,12 @@ def _create_document() -> dict[str, Any]:
     return ConversationRouteCreateBody.model_json_schema(ref_template="#/$defs/{model}")
 
 
-def test_the_create_document_is_a_door_discriminated_union():
+def test_the_create_document_is_a_union_of_the_two_door_kinds():
     document = _create_document()
     assert document["oneOf"] == [
         {"$ref": "#/$defs/ApiConversationRouteCreate"},
         {"$ref": "#/$defs/ChannelConversationRouteCreate"},
     ]
-    assert document["discriminator"] == {
-        "propertyName": "door",
-        "mapping": {
-            "api": "#/$defs/ApiConversationRouteCreate",
-            "channel": "#/$defs/ChannelConversationRouteCreate",
-        },
-    }
 
 
 def test_each_variant_publishes_its_door_rules():
@@ -456,22 +459,19 @@ def test_each_variant_publishes_its_door_rules():
         assert variant["properties"]["reply_texts"]["anyOf"][0] == {"$ref": "#/$defs/ReplyTexts"}
     error_text = defs["ReplyTexts"]["properties"]["error"]["anyOf"][0]
     assert error_text == {"maxLength": 2000, "minLength": 1, "pattern": "\\S", "type": "string"}
-    assert api["properties"]["door"]["const"] == "api"
-    assert channel["properties"]["door"]["const"] == "channel"
-    assert api["properties"]["channel"]["type"] == "null"
+    assert api["properties"]["door"]["const"] == "api:conversations-messages"
+    assert channel["properties"]["door"]["pattern"] == "^channel:[^:]*[^:\\s][^:]*$"
     assert api["properties"]["our_identity"]["type"] == "null"
     assert api["properties"]["callback_url"]["anyOf"][0] == {"pattern": HTTPS_CALLBACK_PATTERN, "type": "string"}
     assert channel["properties"]["callback_url"]["type"] == "null"
-    assert channel["properties"]["channel"]["pattern"] == "^[^:]*[^:\\s][^:]*$"
     assert channel["properties"]["our_identity"]["pattern"] == "\\S"
-    assert {"door", "channel", "our_identity"} <= set(channel["required"])
+    assert {"door", "our_identity"} <= set(channel["required"])
     assert "door" in api["required"]
-    assert not {"channel", "our_identity", "callback_url"} & set(api["required"])
+    assert not {"our_identity", "callback_url"} & set(api["required"])
 
 
-def test_the_stored_document_is_a_door_discriminated_union():
+def test_the_stored_document_is_a_union_of_the_two_door_kinds():
     document = ConversationRouteBody.model_json_schema(ref_template="#/$defs/{model}")
-    assert document["discriminator"]["propertyName"] == "door"
     assert document["oneOf"] == [
         {"$ref": "#/$defs/ApiConversationRoute"},
         {"$ref": "#/$defs/ChannelConversationRoute"},

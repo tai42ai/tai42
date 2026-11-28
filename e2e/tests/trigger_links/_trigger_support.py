@@ -23,7 +23,7 @@ MISS_MESSAGE = "unknown or expired trigger link"
 
 def no_auth(stack: TaiStack, port: int | None = None) -> ApiClient:
     """A client carrying NO Authorization header — the public resolver / boundary
-    caller. The resolver door is reachable unauthenticated; the CRUD routes deny it."""
+    caller. The resolver route is reachable unauthenticated; the CRUD routes deny it."""
     return ApiClient(stack.origin(port or stack.port_a))
 
 

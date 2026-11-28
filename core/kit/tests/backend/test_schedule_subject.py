@@ -10,6 +10,7 @@ from tai42_contract.states import StateBinding, StateSubject
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
+    SCHEDULE_DOOR_ARG,
     SCHEDULE_EXECUTION_FINGERPRINT_ARG,
     SCHEDULE_EXECUTION_KEY_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
@@ -18,10 +19,13 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_SUBJECT_ARG,
     ReservedScheduleKeyError,
     assert_no_reserved_schedule_keys,
+    pop_schedule_door,
     pop_schedule_state_binding,
     pop_schedule_subject,
     schedule_create_fire,
+    schedule_subject_context,
 )
+from tai42_kit.utils.state_context import current_state_context
 
 _BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".subject.key"}, "templates": ["summary"]}]}
 
@@ -53,9 +57,40 @@ async def test_scheduled_prepare_outside_the_create_fire_is_refused() -> None:
         await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"message": "hi"}, scheduled=True)
 
 
+async def test_scheduled_prepare_stamps_the_schedule_door_signal_on_a_plain_job() -> None:
+    # A plain schedule carries no subject, identity or contract; the schedule door's signal rides it
+    # anyway, so its fire deposits the ``schedule`` door.
+    with schedule_create_fire():
+        kwargs = await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"message": "hi"}, scheduled=True)
+    assert kwargs[SCHEDULE_DOOR_ARG] is True
+    assert not set(SCHEDULE_STAMPED_DOOR_OPTS) & set(kwargs)
+
+
+def test_pop_schedule_door_strips_the_signal() -> None:
+    kwargs = {SCHEDULE_DOOR_ARG: True, "message": "hi"}
+    assert pop_schedule_door(kwargs) is True
+    assert kwargs == {"message": "hi"}
+    assert pop_schedule_door(kwargs) is False
+    with pytest.raises(TypeError, match=SCHEDULE_DOOR_ARG):
+        pop_schedule_door({SCHEDULE_DOOR_ARG: "yes"})
+
+
+async def test_unscheduled_prepare_refuses_a_forged_schedule_door_signal() -> None:
+    with pytest.raises(ReservedScheduleKeyError, match=SCHEDULE_DOOR_ARG):
+        await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {SCHEDULE_DOOR_ARG: True})
+
+
+def test_schedule_subject_context_with_no_subject_deposits_the_door_with_none() -> None:
+    with schedule_subject_context(None):
+        context = current_state_context()
+    assert context is not None
+    assert (context.door, context.candidates, context.thread, context.actor) == ("schedule", None, None, None)
+
+
 async def test_unscheduled_prepare_stamps_nothing() -> None:
     kwargs = await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"subject": _SUBJECT})
     assert SCHEDULE_SUBJECT_ARG not in kwargs
+    assert SCHEDULE_DOOR_ARG not in kwargs
     # A plain ``subject`` tool kwarg is the tool's own argument, forwarded untouched.
     assert kwargs["subject"] == _SUBJECT
 

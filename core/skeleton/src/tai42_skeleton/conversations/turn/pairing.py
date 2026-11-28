@@ -16,7 +16,7 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
 )
-from tai42_contract.states import PERSON_KIND
+from tai42_contract.states import PERSON_KIND, THREAD_KIND
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.pairing import Link, Redeem, Unlink
@@ -171,7 +171,6 @@ async def _run_pairing_turn(
             await cache.get_conversations_manager().persons.detach(
                 person.person_id,
                 door=multichannel.door,
-                channel=multichannel.channel,
                 our_identity=multichannel.our_identity,
                 address=multichannel.address,
             )
@@ -223,7 +222,6 @@ async def _redeem_turn(
         PersonAddress(
             door=minting.door,
             routes=[minting.route_name],
-            channel=minting.channel,
             our_identity=minting.our_identity,
             address=minting.address,
             linked_at=datetime.now(UTC),
@@ -238,7 +236,7 @@ async def _redeem_turn(
         await rekey_park_subjects(
             [
                 (PERSON_KIND, absorbed_id, survivor.person_id),
-                ("thread", person_thread_id(absorbed_id), person_thread_id(survivor.person_id)),
+                (THREAD_KIND, person_thread_id(absorbed_id), person_thread_id(survivor.person_id)),
             ]
         )
     return _pairing_reply(reply_text(route, "pairing_linked", _LINKED_TEXT))

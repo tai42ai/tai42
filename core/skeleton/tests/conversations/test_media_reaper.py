@@ -19,13 +19,19 @@ import pytest
 from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions.models import MediaKind
+from tai42_contract.states import StateContext
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.doors import lookup_door
+from tai42_kit.doors import registry as door_registry
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.core_doors import declare_core_doors
+from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.conversations import media_meta as store_module
 from tai42_skeleton.conversations import media_reaper
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 tai42_app.bind(instance.build_app())
@@ -63,8 +69,10 @@ class _FakeProvider:
         self.existing = set(existing)
         self.deleted: list[str] = []
         self.fault_on: set[str] = set()
+        self.contexts: list[StateContext | None] = []
 
     async def delete(self, path: str) -> None:
+        self.contexts.append(current_state_context())
         if path in self.fault_on:
             raise RuntimeError("store connection error")
         if path not in self.existing:
@@ -336,6 +344,42 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     assert await media_reaper.reap_expired_media_once() == 1
     assert provider.deleted == [_blob("held")]
     assert await store.get("held") is None
+
+
+_SYSTEM_PASS_CONTEXT = StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)
+
+
+@pytest.mark.parametrize("access_control", ["true", "false"])
+async def test_a_pass_runs_under_the_system_door_with_no_subject_and_no_actor(
+    store, lua_redis, monkeypatch, fixed_now, access_control
+):
+    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", access_control)
+    fixed_now(2000.0)
+    provider = _FakeProvider({_blob("due")})
+    _install_provider(monkeypatch, provider)
+    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+
+    assert await media_reaper.reap_expired_media_once() == 1
+
+    assert provider.contexts == [_SYSTEM_PASS_CONTEXT]
+
+
+async def test_a_pass_after_a_rebuild_deposits_a_system_door_the_new_generation_declares(
+    store, lua_redis, monkeypatch, fixed_now
+):
+    # A build fills a fresh door generation from its declaring step; the pass's door is in it.
+    door_registry.begin_staging()
+    declare_core_doors()
+    door_registry.commit_staging()
+    fixed_now(2000.0)
+    provider = _FakeProvider({_blob("due")})
+    _install_provider(monkeypatch, provider)
+    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+
+    assert await media_reaper.reap_expired_media_once() == 1
+
+    assert provider.contexts == [_SYSTEM_PASS_CONTEXT]
+    assert lookup_door(SYSTEM_DOOR.name) == SYSTEM_DOOR
 
 
 async def test_media_reaper_scan_fault_propagates(store, lua_redis, monkeypatch, fixed_now):

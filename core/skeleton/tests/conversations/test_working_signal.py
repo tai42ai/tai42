@@ -133,7 +133,7 @@ async def test_a_channel_with_no_expiry_never_loops(monkeypatch):
 async def test_an_api_door_record_never_loops(monkeypatch):
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    rec = record(door="api", channel=None, provider_message_id=None)
+    rec = record(door="api:conversations-messages", provider_message_id=None)
 
     working_signal.start_turn(rec)
 

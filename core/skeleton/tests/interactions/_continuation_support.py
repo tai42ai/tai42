@@ -6,10 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, SuspendedInteraction
+from tai42_contract.interactions import (
+    AnswerFormat,
+    InteractionRequest,
+    SuspendedInteraction,
+    current_caller_ask_landing,
+)
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -18,6 +25,8 @@ from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.runs.chokepoint import get_resume_lineage
+from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.interactions_redis import FakeRedis
 
@@ -46,26 +55,39 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
 
 
+def record_frame_binds(monkeypatch) -> list[tuple[str, str]]:
+    """Stand in for the continuation frame's execution-identity bind, recording each rebinding.
+
+    Each entry is the rebound ``(identity, fingerprint)``; the key is never authenticated.
+    """
+    bound: list[tuple[str, str]] = []
+
+    @asynccontextmanager
+    async def _bind(identity, *, bound_fingerprint=""):
+        bound.append((identity, bound_fingerprint))
+        yield
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    return bound
+
+
 def make_captured(monkeypatch) -> list[dict]:
-    # Capture the detached continuation's rebind + dispatch args WITHOUT running the
-    # real execution-identity bind / run_tool machinery.
+    # Capture the detached continuation's frame + dispatch args WITHOUT running the real
+    # execution-identity bind / run_tool machinery: the rebound identity is read at the bind,
+    # the park's context, lineage and landing from the frame the drive holds.
     calls: list[dict] = []
+    bound = record_frame_binds(monkeypatch)
 
     async def _stub(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
+        identity, fingerprint = bound[-1]
         calls.append(
             {
                 "identity": identity,
@@ -73,10 +95,10 @@ def make_captured(monkeypatch) -> list[dict]:
                 "tool": tool,
                 "interaction_id": interaction_id,
                 "answer": answer,
-                "park_context": park_context,
+                "park_context": current_state_context(),
                 "park_asked_by": park_asked_by,
-                "caller_ask_landing": caller_ask_landing,
-                "chain_keys": chain_keys,
+                "caller_ask_landing": current_caller_ask_landing(),
+                "chain_keys": get_resume_lineage(),
                 "reply_to_medium_message_id": reply_to_medium_message_id,
                 "params": params,
             }
@@ -90,7 +112,13 @@ def make_captured(monkeypatch) -> list[dict]:
 
 
 def async_req(
-    store: InteractionStore, *, iid: str, gid: str = "ag", expiry_at: datetime | None = None, on_expiry: str = "resume"
+    store: InteractionStore,
+    *,
+    iid: str,
+    gid: str = "ag",
+    expiry_at: datetime | None = None,
+    on_expiry: str = "resume",
+    state_context: StateContext | None = None,
 ):
     # These continuation suites exercise the RESUME expiry path (the reaper fires the stored
     # continuation), so ``on_expiry`` defaults to ``"resume"`` here; a kill-path request sets it.
@@ -107,6 +135,7 @@ def async_req(
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
+        continuation_state_context=state_context,
         expiry_at=deadline,
         on_expiry=on_expiry,  # type: ignore[arg-type]
     )

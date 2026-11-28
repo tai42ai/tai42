@@ -40,7 +40,7 @@ def _record(
     fields = {
         "message_id": message_id,
         "route_name": "chat",
-        "door": "api",
+        "door": "api:conversations-messages",
         "thread_id": thread_id,
         "client_address": "alice/user-7",
         "callback_url": "https://cb.example/x",

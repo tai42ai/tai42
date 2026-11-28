@@ -79,12 +79,13 @@ async def held_route_park(marker: str) -> object:
     from tai42_skeleton.interactions import ask
 
     context = current_state_context()
-    if context is None:
-        raise RuntimeError("held_route_park ran with no ambient state context — a caller ask has no subject to park on")
+    candidates = context.addressed_subjects() if context is not None else None
+    if candidates is None:
+        raise RuntimeError("held_route_park ran with no ambient subject — a caller ask has no subject to park on")
     subject = {
-        "target_kind": context.candidates.target_kind,
-        "target_name": context.candidates.target_name,
-        "by_kind": dict(context.candidates.by_kind),
+        "target_kind": candidates.target_kind,
+        "target_name": candidates.target_name,
+        "by_kind": dict(candidates.by_kind),
     }
 
     with driving_as(continuation="held_run_resume"):

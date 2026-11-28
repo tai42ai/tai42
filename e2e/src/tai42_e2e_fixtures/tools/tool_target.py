@@ -80,13 +80,17 @@ async def e2e_tool_target_park(
     from tai42_contract.interactions import get_park_completion
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
+    from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
     # The door binds its delivery address around this dispatch; ``ask`` captures it as the park's
-    # stored delivery address. An address without the tool, the thread or the originating route
-    # means the door wired none — fail loud rather than park with no path back.
+    # stored delivery address, and the park records the thread of the door's context. An address
+    # without the tool or the originating route, or a context without the thread, means the door
+    # wired none — fail loud rather than park with no path back.
     address = get_park_completion()
-    if address.tool is None or address.thread_id is None or "route_name" not in (address.context or {}):
+    door_context = current_state_context()
+    thread = door_context.thread if door_context is not None else None
+    if address.tool is None or thread is None or "route_name" not in (address.context or {}):
         raise RuntimeError("e2e_tool_target_park ran with no park-completion binding from the conversation door")
 
     with driving_as(continuation="e2e_tool_target_deliver"):

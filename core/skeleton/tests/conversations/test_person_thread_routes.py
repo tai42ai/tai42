@@ -35,14 +35,14 @@ from .test_person_erase_absorbed import (
 from .test_person_erase_absorbed_refusals import _parks
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 async def _unlinked_on_line_b(world, person_id: str, first: str, second: str, *, age_days: int) -> list[str]:  # noqa: F811
     """A person on ``line`` and ``line-b`` whose ``line-b`` address is unlinked after its writes; its ids."""
     ids = await _two_address_person(world, person_id, first, second, age_days=age_days)
     await world.lua_env.manager.modes.set_mode(person_thread_id(person_id), "manual")
-    await world.persons.detach(
-        person_id, door="channel", channel="twilio", our_identity=LINE_B_IDENTITY, address=second
-    )
+    await world.persons.detach(person_id, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=second)
     assert await world.persons.thread_routes(person_id) == {LINE.route_name, LINE_B.route_name}
     return ids
 
@@ -120,7 +120,7 @@ async def test_a_thread_delete_of_a_person_thread_reaches_every_recorded_route(w
         await world.record(f"{_Q}-in-2", LINE_B, thread, _Q2),
     ]
     await world.lua_env.manager.modes.set_mode(thread, "manual")
-    await world.persons.detach(_Q, door="channel", channel="twilio", our_identity=LINE_B_IDENTITY, address=_Q2)
+    await world.persons.detach(_Q, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=_Q2)
 
     result = await ops.delete_conversation_thread(named_on, thread)
 

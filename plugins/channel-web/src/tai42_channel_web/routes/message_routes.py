@@ -27,6 +27,7 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 from tai42_kit.utils.data.form_text import render_form_text
 
 from tai42_channel_web.channel import _media_frame_item
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import (
     FormSubmissionBody,
     MessageAcceptedResponse,
@@ -50,6 +51,8 @@ from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.forms import read_form_record
 from tai42_channel_web.store.registrations import SessionRegistration
 from tai42_channel_web.store.transcript import append_message, transcript_order
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +113,7 @@ def _turn_params(registration: SessionRegistration, reply_id: str | None) -> dic
     params = dict(registration.params)
     if reply_id is not None:
         params["reply_id"] = reply_id
-    return bound_entry_params(params, mode=OverBoundParamsMode.REFUSE, door="web")
+    return bound_entry_params(params, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME)
 
 
 async def _bind_attachments(
@@ -155,7 +158,7 @@ def _turn_text_and_params_for_media(
     first = bound[0]
     turn_text = text if text.strip() else inbound_media_placeholder(first.item.kind.value, filename=first.item.filename)
     media_params = build_inbound_media_params(
-        door="web",
+        door=CHANNEL_DOOR_NAME,
         kind=first.item.kind.value,
         media_id=first.media_id,
         mime_type=first.mime,
@@ -164,7 +167,9 @@ def _turn_text_and_params_for_media(
         sha256=first.sha256,
     )
     try:
-        merged = bound_entry_params({**(params or {}), **media_params}, mode=OverBoundParamsMode.REFUSE, door="web")
+        merged = bound_entry_params(
+            {**(params or {}), **media_params}, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME
+        )
     except ValueError as exc:
         return text, params, _error(str(exc), 422)
     return turn_text, merged, None
@@ -262,6 +267,7 @@ async def _bridge_inbound_message(
 
 @tai42_app.http.custom_route(
     "/messages",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Send a web chat message into the visitor's conversation",
     tags=["channels"],
@@ -323,7 +329,7 @@ async def web_messages(request: Request) -> Response:
         return _error(str(exc), 422)
     # The conversation identity is the minted visitor id, which a visitor can rotate at
     # will — so it cannot bound spend. The turn cap keys instead on the accountable
-    # NETWORK bucket, the same value the public-door rate limiter derives.
+    # NETWORK bucket, the same value the public-route rate limiter derives.
     cap_key = _client_bucket(request)
     return await _bridge_inbound_message(
         request,
@@ -342,6 +348,7 @@ async def web_messages(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/forms/{token}",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Submit an ask-less web form into the visitor's conversation",
     tags=["channels"],

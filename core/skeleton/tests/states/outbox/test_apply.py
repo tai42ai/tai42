@@ -19,7 +19,7 @@ from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:

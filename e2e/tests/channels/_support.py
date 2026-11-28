@@ -13,7 +13,7 @@ correlation-key prefix.
 has no vendor, no operator recipient policy and no signed inbound door, so the
 shared specs' allowlist/signature/notify assertions describe machinery it does not
 have. It is driven by ``test_web_public_chat`` instead, through the plugin's own
-public doors — see that class for the hook-by-hook account of what does not apply.
+public routes — see that class for the hook-by-hook account of what does not apply.
 
 This module is imported by both ``conftest.py`` (for the fixtures) and the spec
 modules (``from _support import ...``); the test dir carries no package
@@ -366,7 +366,7 @@ class TwilioCase(ChannelCase):
 
 
 class WebChannelCase(ChannelCase):
-    """The web channel, driven through the plugin's OWN public doors — there is no vendor
+    """The web channel, driven through the plugin's OWN public routes — there is no vendor
     and so no recording stub: the transcript stream the plugin writes is the delivered
     message. The visitor holds one credential, the secret token in their
     ``tai_web_session`` cookie; the conversation address that token is registered against
@@ -382,7 +382,7 @@ class WebChannelCase(ChannelCase):
       web address is a visitor's own registered session, not an operator-chosen
       destination, so there is nothing to allowlist.
     * ``secret_env`` / ``build_reply`` / ``assert_inbound_forwarded`` — there is no signed
-      inbound door. An answer is POSTed to the public answer door under the session cookie,
+      inbound door. An answer is POSTed to the public answer route under the session cookie,
       and the fail-closed negatives are a missing cookie and an unregistered token (both
       401) and another visitor's registered session (404), not a bad signature.
     * ``outbound_recipient`` — a transcript entry names no recipient: the pair

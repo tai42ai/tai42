@@ -21,10 +21,9 @@ def quoting_records(route_name: str, thread_id: str, address: str, identity: str
     quote = ReplyTo(message_id="mid-quoted", status=ReplyToStatus.FOUND, text=QUOTED_TEXT)
     shared = {
         "route_name": route_name,
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread_id,
         "client_address": address,
-        "channel": "twilio",
         "our_identity": identity,
         "created_at": now,
         "updated_at": now,

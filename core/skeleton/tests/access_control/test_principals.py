@@ -22,6 +22,7 @@ from starlette.requests import Request
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_kit.access_control import registry
+from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
@@ -537,6 +538,7 @@ async def test_principals_routes_serialize_created_at_over_http(
         path="/api/auth/principals",
         method="GET",
         action="secret",
+        door=TEST_ROUTES_DOOR.name,
     )
     create_handler = register_operation_route(
         _SpecApp(),
@@ -544,6 +546,7 @@ async def test_principals_routes_serialize_created_at_over_http(
         path="/api/auth/principals",
         method="POST",
         action="fenced",
+        door=TEST_ROUTES_DOOR.name,
     )
     update_handler = register_operation_route(
         _SpecApp(),
@@ -551,6 +554,7 @@ async def test_principals_routes_serialize_created_at_over_http(
         path="/api/auth/principals/{user_id}",
         method="PUT",
         action="fenced",
+        door=TEST_ROUTES_DOOR.name,
     )
 
     list_resp = await list_handler(_http_request("GET", "/api/auth/principals"))

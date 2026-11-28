@@ -14,5 +14,6 @@ from tai42_contract.app import tai42_app
 
 import tai42_channel_twilio.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_twilio.channel import TwilioChannel
+from tai42_channel_twilio.channel_door import CHANNEL_NAME
 
-tai42_app.channels.register("twilio", TwilioChannel())
+tai42_app.channels.register(CHANNEL_NAME, TwilioChannel())

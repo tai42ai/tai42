@@ -47,7 +47,7 @@ def build_inbound_media_params(
 
     Pure shaping, no I/O. ``kind`` is coerced through :class:`~tai42_contract.conversations.InboundMediaKind`
     so an unknown wire kind raises ``ValueError`` loudly (a channel that cannot map its vendor kind
-    calls ``notify_inbound_rejected`` instead of bridging). ``door`` names the channel in the drop
+    calls ``notify_inbound_rejected`` instead of bridging). ``door`` is the channel's door name in the drop
     log and counter.
     """
     resolved = InboundMediaKind(kind)

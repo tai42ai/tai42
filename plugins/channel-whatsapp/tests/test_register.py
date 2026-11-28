@@ -8,13 +8,16 @@ import os
 import subprocess
 import sys
 
+import tai42_kit.doors
 from tai42_contract.channels import Channel
+from tai42_contract.doors import DoorDeclaration
 
 import tai42_channel_whatsapp
 from tai42_channel_whatsapp import WhatsAppChannel
 
 
-def test_importing_register_registers_channel_and_route(stub_app):
+def _import_register_module(stub_app) -> None:
+    """(Re-)import the register module and every route module so their side-effects fire freshly."""
     sys.modules.pop("tai42_channel_whatsapp.register", None)
     sys.modules.pop("tai42_channel_whatsapp.provisioning_route", None)
     # ``inbound`` is a package: evict it AND every submodule so re-importing it re-runs
@@ -27,9 +30,13 @@ def test_importing_register_registers_channel_and_route(stub_app):
     ]:
         sys.modules.pop(name, None)
     stub_app.channels.registered.clear()
+    stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
-
     importlib.import_module("tai42_channel_whatsapp.register")
+
+
+def test_importing_register_registers_channel_and_route(stub_app):
+    _import_register_module(stub_app)
 
     assert list(stub_app.channels.registered) == ["whatsapp"]
     assert isinstance(stub_app.channels.registered["whatsapp"], WhatsAppChannel)
@@ -48,6 +55,40 @@ def test_importing_register_registers_channel_and_route(stub_app):
     assert routes["/flow-encryption"].action == "fenced"
     assert routes["/inbound"].action is None
     assert routes["/flow-data"].action is None
+
+
+def test_each_route_registers_under_the_door_of_its_caller(stub_app):
+    _import_register_module(stub_app)
+
+    # The webhook and the Flow data endpoint are called by Meta, the channel's outside party;
+    # the encryption-key door is called by a platform caller.
+    assert {route.path: route.door for route in stub_app.http.routes} == {
+        "/inbound": "channel:whatsapp",
+        "/flow-data": "channel:whatsapp",
+        "/flow-encryption": "plugin:tai42/channel-whatsapp",
+    }
+    assert sorted(stub_app.channels.declared_doors) == [
+        ("whatsapp", "tai42_channel_whatsapp.inbound.flow_data"),
+        ("whatsapp", "tai42_channel_whatsapp.inbound.webhook"),
+    ]
+
+
+def test_the_provisioning_route_module_declares_the_plugin_door(stub_app, monkeypatch):
+    declared: list[DoorDeclaration] = []
+    monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
+
+    _import_register_module(stub_app)
+
+    assert declared == [
+        DoorDeclaration(
+            name="plugin:tai42/channel-whatsapp",
+            identity="caller",
+            thread="none",
+            may_start=(),
+            studio_page=None,
+            owner="tai42/channel-whatsapp",
+        )
+    ]
 
 
 def test_the_registered_channel_declares_an_identity_hint(stub_app):

@@ -21,6 +21,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RES
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
+from tai42_skeleton.interactions.continuation import continuation_state
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution
@@ -61,6 +62,9 @@ class ToolCallKind:
     async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
         """Run the captured call under its captured identity, attribution, state context and trace parent.
 
+        The captured state context is deposited under the ``continuation`` door, its candidates and
+        actor kept: the call resumes deferred work, never under the door that staged it.
+
         With a captured parent the call runs inside a ``deferred-call:<tool>`` span, a child of that parent in
         the caller's trace, opened inside the captured attribution's trace scope so the span carries it even
         when the dispatch refuses before its own scope. The span records the call's arguments as its input and
@@ -75,8 +79,12 @@ class ToolCallKind:
         async with AsyncExitStack() as stack:
             if payload.get("attribution") is not None:
                 stack.enter_context(run_attribution(RunAttribution.model_validate(payload["attribution"])))
-            if payload.get("state_context") is not None:
-                stack.enter_context(state_context(StateContext.model_validate(payload["state_context"])))
+            captured = payload.get("state_context")
+            stack.enter_context(
+                state_context(
+                    continuation_state(StateContext.model_validate(captured) if captured is not None else None)
+                )
+            )
             if payload.get("identity") is not None:
                 from tai42_skeleton.authz.execution import bind_execution_identity
 

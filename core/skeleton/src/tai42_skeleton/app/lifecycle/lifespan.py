@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
+from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
 
 from tai42_skeleton.app import lifecycle as _lifecycle
@@ -27,6 +28,16 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.utils.tasks import cancel_and_wait
+
+#: The door of the jobs the platform starts for itself; its acting principal is the platform.
+SYSTEM_DOOR = DoorDeclaration(
+    name="system",
+    identity="platform",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
 
 logger = logging.getLogger(__name__)
 

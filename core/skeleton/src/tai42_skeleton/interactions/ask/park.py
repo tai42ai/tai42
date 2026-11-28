@@ -21,7 +21,6 @@ from tai42_contract.interactions import (
     chained_lineage,
     current_caller_ask_landing,
     get_chained_resume,
-    get_park_completion,
     get_resume_continuation_tool,
 )
 from tai42_contract.presets import PresetParkStages
@@ -109,9 +108,9 @@ def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncP
         # A caller ask's outcome is handed back through the parking run's subject, read
         # from the ambient state context; with none there is no subject to track it on.
         raise RuntimeError("a caller ask (to='caller') requires an ambient state context")
-    # The run's conversation thread (off its delivery address), so this park joins its thread's
-    # reverse index and a thread delete can cancel it. ``None`` outside a conversation run.
-    park_thread_id = bound_park_thread_id()
+    # The run's conversation thread (its door context's), so this park joins its thread's reverse
+    # index and a thread delete can cancel it. ``None`` where the run's door holds no thread.
+    park_thread_id = continuation_state_context.thread if continuation_state_context is not None else None
     # The RUN's delivery identity + address, bound once at the outermost run start on the
     # ambient run-delivery context. A parkable run ALWAYS started through the frame that
     # mints it, so a missing id is a platform bug — raise, never persist a park the
@@ -154,21 +153,6 @@ def park_chain_keys() -> tuple[str, ...]:
     """
     inherited = get_resume_lineage()
     return inherited + tuple(key for key in chained_lineage() if key not in inherited)
-
-
-def bound_park_thread_id() -> str | None:
-    """The conversation thread this async park belongs to, or ``None`` when none is bound.
-
-    Read off the run's delivery address: the one the run's outermost frame captured when a run
-    delivery is bound — the platform re-establishes it around every out-of-band drive (an answer,
-    an expiry, a reaper redelivery), so a re-park there keeps its thread for both route kinds —
-    else the completion address the door bound. A background tool run or a direct ask binds no
-    thread, so its park is not thread-indexed and a thread delete does not reach it.
-    """
-    run_address = get_run_delivery()
-    if run_address is not None:
-        return run_address.thread_id
-    return get_park_completion().thread_id
 
 
 async def notify_repark(expiry_at: datetime | None, *, interaction_id: str) -> None:

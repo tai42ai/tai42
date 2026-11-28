@@ -105,11 +105,10 @@ class _FakeApp:
 def _channel_route(target_kind: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind=target_kind,  # pyright: ignore[reportArgumentType]
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15550001111",
         execution_key_fingerprint="fp-1",
     )

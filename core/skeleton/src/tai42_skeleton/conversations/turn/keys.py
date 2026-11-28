@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-from tai42_contract.conversations import ConversationDoor
+from tai42_contract.conversations import ConversationDoor, conversation_door_kind
 
 
 def _api_client_address(caller_principal: str, address: str) -> str:
@@ -48,9 +48,9 @@ def _throttle_source_key(door: ConversationDoor, accountable: str) -> str:
     Same accountability model the rate caps use — the api door keys on its
     authenticated ``caller_principal`` (:func:`_api_bucket_key`), the channel door on
     the provider-attested ``cap_key`` (:func:`_channel_bucket_key``). A deterministic
-    JSON array (no delimiter joining) whose leading door element keeps an api
+    JSON array (no delimiter joining) whose leading door-kind element keeps an api
     principal string and a channel value from ever colliding, and whose accountable
     part an attacker cannot rotate per attempt — so the lock actually arms against a
     brute-force run.
     """
-    return json.dumps([door, accountable], separators=(",", ":"))
+    return json.dumps([conversation_door_kind(door), accountable], separators=(",", ":"))

@@ -25,6 +25,8 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _ORIGIN = WriteOrigin(consumer="probe")
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 _SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}}

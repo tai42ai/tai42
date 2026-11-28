@@ -13,7 +13,7 @@ loudly on one that does not:
 * twilio advertises no form delivery, so the ask is refused with a loud ``ValueError`` naming
   the channel BEFORE any state is written — nothing pending, nothing sent.
 
-web's own in-chat form widget is driven through the web plugin's public doors in
+web's own in-chat form widget is driven through the web plugin's public routes in
 ``test_web_public_chat``. The whatsapp Flow + nfm_reply leg needs the conversations backend
 and lives on the bridge stack (``tests/bridge/test_whatsapp_cloud``).
 """

@@ -1,11 +1,11 @@
-"""The webhook ingress door is PUBLIC BY DECLARATION on a real access-controlled deployment.
+"""The webhook ingress route is PUBLIC BY DECLARATION on a real access-controlled deployment.
 
 The stripe stack runs access control ON with NO route row for the webhook ingress (see
-``seed_stripe_authz``): the door is reachable only because it registers ``authed=False``, so
+``seed_stripe_authz``): the route is reachable only because it registers ``authed=False``, so
 the verifier's declared-public tier publics it above the route table. A bound topic's verifier
-is then the door's only lock. This proves, end to end, the operator's named contract: an
+is then the route's only lock. This proves, end to end, the operator's named contract: an
 unsigned delivery to a verifier-bound topic is refused by the TOPIC VERIFIER (401), never by
-access control (403 "Forbidden: Route not configured") — if the door were not public by
+access control (403 "Forbidden: Route not configured") — if the route were not public by
 declaration, the row's absence would 403 it before the verifier ever ran.
 """
 
@@ -37,7 +37,7 @@ def _sign(secret: bytes, body: bytes, *, timestamp: int) -> str:
     return f"t={timestamp},v1={digest}"
 
 
-async def test_webhook_door_is_public_by_declaration(
+async def test_webhook_route_is_public_by_declaration(
     stripe_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     stack, _root_token = stripe_stack
@@ -64,7 +64,7 @@ async def test_webhook_door_is_public_by_declaration(
     accepted = await api.request_raw("POST", path, headers={"Stripe-Signature": signed}, content=body)
     assert accepted.status_code == 200, accepted.text
 
-    # (c) A fresh UNBOUND topic has no verifier, so the declared-public door accepts straight away.
+    # (c) A fresh UNBOUND topic has no verifier, so the declared-public route accepts straight away.
     unbound_topic = uniq("unbound").replace("_", "-")
     unbound = await api.request_raw("POST", f"/universal_webhook/{unbound_topic}", content=body)
     assert unbound.status_code == 200, unbound.text

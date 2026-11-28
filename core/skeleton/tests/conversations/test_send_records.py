@@ -25,6 +25,7 @@ from tai42_contract.conversations import (
     reset_conversation_turn,
     set_conversation_turn,
 )
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.app.instance import app as skeleton_app
@@ -38,6 +39,7 @@ from tai42_skeleton.conversations.channel_refusal import notify_refusal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_send import SETTLE_ERROR
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.states.context import state_context
 
 from .conftest import (
     FakeChannel,
@@ -325,10 +327,9 @@ async def _lead(lua_env: LuaEnv, address: str = _ADDRESS) -> ConversationRecord:
     lead = ConversationRecord(
         message_id="lead-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", address),
         client_address=address,
-        channel="twilio",
         our_identity=_IDENTITY,
         provider_message_id="inbound-1",
         origin="client",
@@ -345,9 +346,10 @@ async def test_notify_inside_a_turn_lands_in_the_turn_thread_naming_the_turn(lua
     await _routed(lua_env)
     lead = await _lead(lua_env)
     channels(FakeChannel())
-    token = set_conversation_turn(ConversationTurnRef(thread_id=lead.thread_id, message_id="lead-1", route_name="line"))
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
     try:
-        await notify_user("from the turn", channel="twilio", recipient=_ADDRESS)
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=lead.thread_id)):
+            await notify_user("from the turn", channel="twilio", recipient=_ADDRESS)
     finally:
         reset_conversation_turn(token)
 
@@ -395,9 +397,10 @@ async def test_notify_inside_a_turn_to_another_participant_lands_in_that_partici
     await _routed(lua_env)
     lead = await _lead(lua_env)
     channels(FakeChannel())
-    token = set_conversation_turn(ConversationTurnRef(thread_id=lead.thread_id, message_id="lead-1", route_name="line"))
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
     try:
-        await notify_user("for someone else", channel="twilio", recipient="+15550004444")
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=lead.thread_id)):
+            await notify_user("for someone else", channel="twilio", recipient="+15550004444")
     finally:
         reset_conversation_turn(token)
 
@@ -515,10 +518,9 @@ async def _refused_reply(lua_env: LuaEnv) -> ConversationRecord:
     reply = ConversationRecord(
         message_id="reply-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", _ADDRESS),
         client_address=_ADDRESS,
-        channel="twilio",
         our_identity=_IDENTITY,
         provider_message_id="inbound-1",
         origin="client",

@@ -60,7 +60,7 @@ channel_modules: ["tai42_channel_web"]
 At app load the runtime imports every module under the package, and `register.py`
 fires the registrations as its import side-effect: the `"web"` channel on
 `tai42_app.channels`, and — via the `routes` import — the public
-`/api/channels/web` doors on `tai42_app.http`. A bare `import tai42_channel_web`
+`/api/channels/web` routes on `tai42_app.http`. A bare `import tai42_channel_web`
 registers **nothing** — the package is library-safe; only the register module
 carries the side-effect. The plugin contributes the entry-gate panel to a web route's
 drill-in in the Studio (studio-plugin item `web`); its visitor surface is the public chat
@@ -203,7 +203,7 @@ eviction tool; to cut a live visitor off, end the session.
 ### Managing the gate
 
 Four **authed** management doors administer a route's gate. Unlike the public visitor
-doors below, these require the platform API key:
+routes below, these require the platform API key:
 
 - `GET /api/channels/web/gates/{identity}` — the gate's state:
   `{"data": {"enabled": bool, "codes": [{"code_id": <sha256hex>, "label": str|null, "created_at": <iso>, "expires_at": <iso|null>}]}}`.
@@ -288,7 +288,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | no (10) | [Entry gate](#entry-gate): entry-code guesses one client bucket may make per throttle window |
 | `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | no (300) | [Entry gate](#entry-gate): the throttle window, seconds |
 
-Flood control on these public doors is the app-level rate limiter's; the plugin
+Flood control on these public routes is the app-level rate limiter's; the plugin
 declares the budgets on its routes. The chat doors (page, assets, stream, session
 rotate, messages, forms, answer, react) charge the `channels_web` family at 120
 requests a minute and 30 per 10 s; the upload door charges `channels_web_uploads` at
@@ -355,7 +355,7 @@ transcript is untouched and ages out on its own TTL.
 
 ## Doors
 
-Every door is public (`authed=False`); the visitor's session cookie is the only
+Every route here is public (`authed=False`); the visitor's session cookie is the only
 credential, and no door takes a conversation address from a body or query value.
 Every door that names an identity serves it only when the caller's session was
 minted on that same web route, and answers a foreign one exactly as it answers an
@@ -594,15 +594,15 @@ notification is refused loudly — a template is a vendor construct this channel
   refreshed TTL; the durable record of a turn lives in the conversation bridge.
 - Every transcript frame is `json.dumps`'d, so a newline or `data:` sequence in a
   message body cannot inject an extra SSE frame.
-- Flood control is **not** this plugin's. Abuse control on these public doors belongs
-  to the platform's public-door rate limiter, which throttles the whole
+- Flood control is **not** this plugin's. Abuse control on these public routes belongs
+  to the platform's public-route rate limiter, which throttles the whole
   `/api/channels/web/*` family per caller ahead of them, and to the operator's ingress.
   What the plugin bounds is the one resource it owns: an open SSE stream pins a
   dedicated store connection for its whole life, so the stream door caps concurrent
   streams per visitor and per process (a loud `503` over either). Behind those, the
   conversation bridge's per-address turn cap bounds LLM spend — and because a visitor
   mints and rotates their own visitor id, the messages door keys that cap on the
-  request's network client bucket (the same value the public-door limiter derives), not
+  request's network client bucket (the same value the public-route limiter derives), not
   on the resettable visitor id.
 - An answer forward the callback door refuses restores the question so the visitor
   can re-answer, but only `MAX_ANSWER_RESTORES` times: each forward spends a slot of
@@ -626,7 +626,7 @@ notification is refused loudly — a template is a vendor construct this channel
 | Link parameters | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store |
 | Entry gate | A route can require a live `?tai_entry=` code to serve its page; refusal is uniform (no oracle) and guess-throttled. The gate admits a code-**bearer**, not a person; revocation cuts new entries only |
 | One route per session | A session serves the web route it was minted on; a visitor who opens a second route's chat page holds a second, separate conversation |
-| No plugin-side flood control | Abuse control on these public doors is the platform limiter's and the operator's ingress; the plugin caps only concurrent SSE streams |
+| No plugin-side flood control | Abuse control on these public routes is the platform limiter's and the operator's ingress; the plugin caps only concurrent SSE streams |
 | Store required | Every door but the assets door refuses `501` without `CHANNEL_WEB_REDIS_URL` — a session cannot be registered, so nothing downstream can work |
 | Per-process stream cap | `MAX_STREAMS_TOTAL` is counted per worker, so a multi-worker deployment admits that many streams per worker |
 

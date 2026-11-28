@@ -249,7 +249,9 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
     from tai42_channel_slack.inbound.routing import bridge_message
 
     def _dropped() -> float:
-        return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "slack", "unit": "set"}) or 0.0
+        return (
+            REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:slack", "unit": "set"}) or 0.0
+        )
 
     before = _dropped()
     over_bound = {f"k{i}": "v" for i in range(17)}
@@ -265,4 +267,4 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
     assert _dropped() == before + 1
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "entry params dropped" in r.getMessage()]
     assert len(warnings) == 1
-    assert "slack" in warnings[0].getMessage()
+    assert "channel:slack" in warnings[0].getMessage()

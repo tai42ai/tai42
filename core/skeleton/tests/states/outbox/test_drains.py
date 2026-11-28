@@ -29,7 +29,7 @@ from tai42_skeleton.states.outbox.keys import record_key
 
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -375,7 +375,9 @@ async def test_the_target_drain_waits_for_running_calls_then_names_them_past_the
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.4", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     name = f"T{bed.state}"
     ctx = StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="tool", target_name=name, by_kind={"thread": "t-1"})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="tool", target_name=name, by_kind={"thread": "t-1"}),
+        thread=None,
     )
     with state_context(ctx):
         row = await bed.enqueue(calls=(("echo", {}),))

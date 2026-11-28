@@ -3,7 +3,7 @@ indexes under it.
 
 The synchronous run-tool door (``POST /api/run-tool``) and the background submit door
 (``POST /api/tool-runs``) both accept a ``{tool_name, arguments, subject}`` body and deposit the
-same ``door="api"`` state context, so a tool whose ``ask(mode="async")`` parks lands the park on
+same ``api:tools`` state context with that subject, so a tool whose ``ask(mode="async")`` parks lands the park on
 the named subject and a later run on that same subject finds it, while a run on a different
 subject does not.
 

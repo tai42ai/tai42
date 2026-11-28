@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
@@ -73,7 +73,7 @@ AskReplyOutcome = Literal["recorded", "gone", "unknown"]
 
 def send_placement_warning(record: ConversationRecord, placement: SendPlacement) -> str | None:
     """The WARNING text a send record's placement answer calls for, or ``None`` when it was placed."""
-    who = f"send record {record.message_id} on {record.channel} to {record.client_address}"
+    who = f"send record {record.message_id} on {door_channel(record.door)} to {record.client_address}"
     if placement.code == 0:
         return f"{who}: its route {record.route_name} was deleted while the send was going out; no thread names it"
     if placement.code != -1:
@@ -179,16 +179,17 @@ class RecordSendMixin(RecordWriteMixin):
         the route it was begun on, whose in-flight set holds it; a landing in a route-keyed thread
         stamps the writer of the door that route gives the outcome's thread.
         """
-        if record.channel is None or record.our_identity is None:
+        channel = door_channel(record.door)
+        our_identity = record.our_identity
+        if channel is None or our_identity is None:
             raise ValueError(f"send record {record.message_id} completes without a channel and our_identity")
         _check_route(record, route)
         now = time.time()
         keys, person = self._send_keys(record, DeliveryStatus.PROVISIONAL, sending_route=route.route_name)
         ids = _unique([pid for sent in record.sends for pid in sent.provider_message_ids])
-        keys.extend(self.settings.keyspace.outbound_index_key(record.channel, pid) for pid in ids)
+        keys.extend(self.settings.keyspace.outbound_index_key(channel, pid) for pid in ids)
         keys.extend(
-            self.settings.keyspace.message_ref_key(record.channel, record.our_identity, record.client_address, pid)
-            for pid in ids
+            self.settings.keyspace.message_ref_key(channel, our_identity, record.client_address, pid) for pid in ids
         )
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             reply = await eval_script(
@@ -343,11 +344,12 @@ class RecordSendMixin(RecordWriteMixin):
         keys = self._record_keys(record.message_id, DeliveryStatus.DELIVERED)
         ref = ""
         if reply.medium_message_id is not None:
-            if record.channel is None or record.our_identity is None:
+            channel = door_channel(record.door)
+            if channel is None or record.our_identity is None:
                 raise ValueError(f"send record {record.message_id} carries no channel and our_identity")
             keys.append(
                 self.settings.keyspace.message_ref_key(
-                    record.channel, record.our_identity, record.client_address, reply.medium_message_id
+                    channel, record.our_identity, record.client_address, reply.medium_message_id
                 )
             )
             ref = "1"

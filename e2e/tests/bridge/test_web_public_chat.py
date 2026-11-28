@@ -3,7 +3,7 @@
 A visitor opens the chat page and is minted a ``tai_web_session`` cookie holding a SECRET
 token; the server registers that token against an opaque ``visitor_id`` which is the
 conversation's durable address and is never sent to the client. A message POSTed to the
-public message door routes to the bridge under that address, runs a deterministic agent
+public message route reaches to the bridge under that address, runs a deterministic agent
 turn, and the answer is delivered back into the same visitor transcript, where the
 visitor's SSE stream receives it live. Reopening the stream replays the whole exchange in
 order — the reconnect a browser does on every navigation.

@@ -27,6 +27,8 @@ from .._fakes.template_holders import app_held_by
 from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _ORIGIN = WriteOrigin(consumer="c")
 _BROKEN = "{{ oops"
 _DIVIDES_BY_ZERO = "{{ 1 / 0 }}"

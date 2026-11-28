@@ -71,6 +71,13 @@ class HookSubject(BaseModel):
         ),
     ]
 
+    @field_validator("target_kind")
+    @classmethod
+    def _refuse_session_target(cls, value: ConversationTargetKind) -> ConversationTargetKind:
+        if value == "session":
+            raise ValueError("a hook cannot target a session")
+        return value
+
     @field_validator("kind")
     @classmethod
     def _check_kind(cls, value: str) -> str:

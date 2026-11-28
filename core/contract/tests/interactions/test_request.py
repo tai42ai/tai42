@@ -394,7 +394,7 @@ def test_on_expiry_defaults_to_kill_and_round_trips():
 
 
 def test_delivery_and_run_delivery_id_round_trip_as_a_delivery_address():
-    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "chat"}, thread_id="t1")
+    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "chat"})
     req = _caller(run_delivery_id="rid-1", delivery=address)
     restored = InteractionRequest.model_validate_json(req.model_dump_json())
     assert restored.run_delivery_id == "rid-1"

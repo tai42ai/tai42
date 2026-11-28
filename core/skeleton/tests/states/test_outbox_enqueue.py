@@ -38,6 +38,8 @@ from tai42_skeleton.tools.state_binding import apply_binding_updates
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
 
 
@@ -112,8 +114,9 @@ async def test_the_row_carries_every_item_subject_key_and_origin(
     }
     pg.seed_record("notes", "agent", "a", "thread", "t1", {"n": 1})
     ctx = StateContext(
-        door="conversation",
-        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1", "person": "p-1"}),
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "p-1"}),
+        thread="t1",
         actor="alice",
         turn_id="turn-1",
     )
@@ -143,7 +146,7 @@ async def test_the_row_carries_every_item_subject_key_and_origin(
     first, second = row["records"]
     assert first["kind"] == "batch"
     assert first["write"]["ops"] == [{"op": "set", "path": ["n"], "value": 2}]
-    assert first["completed_origin"]["door"] == "conversation"
+    assert first["completed_origin"]["door"] == "api:conversations-messages"
     assert first["completed_origin"]["actor"] == "alice"
     assert first["completed_origin"]["turn_id"] == "turn-1"
     assert first["paths"] == [["n"]]

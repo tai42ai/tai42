@@ -79,7 +79,7 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     assert item["delivery_status"] == "failed"
     # The turn itself answered; only its delivery failed.
     assert item["answer_status"] == "answered"
-    assert item["channel"] == "twilio"
+    assert item["door"] == "channel:twilio"
 
 
 @pytest.mark.needs("kind:channels:whatsapp", "helper:whatsapp")
@@ -115,4 +115,4 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     item = await drive_status_to_failed(bridge, post_failed, send["wamid"])
     assert item["delivery_status"] == "failed"
     assert item["answer_status"] == "answered"
-    assert item["channel"] == "whatsapp"
+    assert item["door"] == "channel:whatsapp"

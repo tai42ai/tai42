@@ -35,8 +35,7 @@ def _conversation(**over) -> MintingConversation:
         "target_kind": "agent",
         "target_name": "assistant",
         "route_name": "line-a",
-        "door": "channel",
-        "channel": "twilio",
+        "door": "channel:twilio",
         "our_identity": "+15550001111",
         "address": "+15550002222",
     }

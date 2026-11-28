@@ -39,11 +39,10 @@ _PERSON_THREAD = "bridge:@person:p1"
 def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
         execution_key_fingerprint="fp-1",
@@ -112,10 +111,9 @@ async def _seed_record(
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
-            door="channel",
+            door=f"channel:{channel}",
             thread_id=thread_id,
             client_address=address,
-            channel=channel,
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask",
@@ -401,17 +399,15 @@ def _person() -> Person:
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat"],
-                channel="twilio",
                 our_identity="+15550001111",
                 address="+1000",
                 linked_at=datetime.now(UTC),
             ),
             PersonAddress(
-                door="channel",
+                door="channel:whatsapp",
                 routes=["chat-b"],
-                channel="whatsapp",
                 our_identity="+15550003333",
                 address="+2000",
                 linked_at=datetime.now(UTC),

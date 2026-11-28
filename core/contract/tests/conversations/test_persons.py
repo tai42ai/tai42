@@ -11,9 +11,8 @@ from pydantic import ValidationError
 
 def _address_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "door": "channel",
+        "door": "channel:twilio",
         "routes": ["line"],
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "address": "+15550002222",
         "linked_at": datetime(2026, 8, 8, 12, 0, tzinfo=UTC),
@@ -22,34 +21,41 @@ def _address_kwargs(**overrides: Any) -> dict[str, Any]:
     return base
 
 
-def test_person_address_channel_row_carries_channel_and_identity():
-    from tai42_contract.conversations import PersonAddress
+def test_person_address_channel_row_carries_the_channel_once_in_its_door():
+    from tai42_contract.conversations import PersonAddress, door_channel
 
     addr = PersonAddress(**_address_kwargs())
-    assert addr.channel == "twilio"
+    assert addr.door == "channel:twilio"
+    assert door_channel(addr.door) == "twilio"
     assert addr.our_identity == "+15550001111"
     with pytest.raises(ValidationError):
         addr.address = "changed"  # frozen
 
 
-def test_person_address_api_row_carries_no_channel_identity():
+def test_person_address_api_row_carries_no_identity():
     from tai42_contract.conversations import PersonAddress
 
-    addr = PersonAddress(**_address_kwargs(door="api", channel=None, our_identity=None, address="svc/end"))
-    assert addr.channel is None
+    addr = PersonAddress(**_address_kwargs(door="api:conversations-messages", our_identity=None, address="svc/end"))
     assert addr.our_identity is None
-    # An api row that smuggles a channel/identity is refused.
-    with pytest.raises(ValidationError):
-        PersonAddress(**_address_kwargs(door="api", channel="twilio", our_identity=None, address="svc/end"))
+    # An api row that carries an our_identity is refused.
+    with pytest.raises(ValidationError, match="an api-door address carries no our_identity"):
+        PersonAddress(**_address_kwargs(door="api:conversations-messages", address="svc/end"))
 
 
-def test_person_address_channel_row_requires_channel_and_identity():
+def test_person_address_channel_row_requires_a_non_blank_identity():
+    from tai42_contract.conversations import PersonAddress
+
+    for blank in (None, "   "):
+        with pytest.raises(ValidationError, match="a channel-door address requires a non-blank our_identity"):
+            PersonAddress(**_address_kwargs(our_identity=blank))
+
+
+@pytest.mark.parametrize("door", ["channel", "api", "hook", "channel:"])
+def test_person_address_refuses_a_door_of_neither_kind(door: str):
     from tai42_contract.conversations import PersonAddress
 
     with pytest.raises(ValidationError):
-        PersonAddress(**_address_kwargs(channel=None))
-    with pytest.raises(ValidationError):
-        PersonAddress(**_address_kwargs(our_identity="   "))
+        PersonAddress(**_address_kwargs(door=door))
 
 
 @pytest.mark.parametrize("routes", [[], ["", "line"], ["dup", "dup"]])

@@ -240,7 +240,7 @@ async def test_the_schedule_referee_propagates_a_store_fault(monkeypatch: pytest
 def _route(name: str, expr: TemplatedText) -> ApiConversationRoute:
     return ApiConversationRoute(
         route_name=name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo",
         execution_key="k-fire",

@@ -55,6 +55,8 @@ from .test_person_erase_writers import (  # noqa: F401  # the linked-erase world
     world,
 )
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _I3 = "+15550009999"
 _X2 = "+15550006001"
 _API = "alice/u-7"
@@ -475,7 +477,7 @@ async def test_an_unlink_of_the_other_writers_address_during_the_erase_leaves_th
     paused = pause_call(monkeypatch, threads_delete_module, "_clear_route_thread", when=_deciding(_Q, thread))
     erase = asyncio.ensure_future(ops.delete_conversation_person(_Q))
     await asyncio.wait_for(paused.reached.wait(), 10)
-    fresh = await world.persons.detach(_X, door="channel", channel="twilio", our_identity=_I2, address=_Q1)
+    fresh = await world.persons.detach(_X, door="channel:twilio", our_identity=_I2, address=_Q1)
     paused.go.set()
 
     assert (await asyncio.wait_for(erase, 30))["erased"] is True

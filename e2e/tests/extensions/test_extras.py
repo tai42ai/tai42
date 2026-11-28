@@ -82,11 +82,10 @@ async def _create_extras_route(
         "/api/auth/api-keys", json={"user_id": execution_key, "description": "e2e extras key", "scopes": ["e2e-all"]}
     )
     body = {
-        "door": "channel",
+        "door": "channel:web",
         "target_kind": "agent",
         "target_name": _EXTRAS_AGENT,
         "execution_key": execution_key,
-        "channel": "web",
         "our_identity": identity,
         "extras_expr": {"content": extras_expr},
     }

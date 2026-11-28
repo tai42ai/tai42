@@ -24,6 +24,7 @@ from tai42_contract.access_control import (
     set_request_secret_capability,
 )
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import mask_secrets
 from tai42_kit.clients.impl.redis import RedisClient
@@ -40,7 +41,7 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
-from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.binding import ToolResultEncodingError, find_lone_surrogate
 
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.monitoring import RunAttribution
-    from tai42_contract.states import StateSubject
+    from tai42_contract.states import StateContext
 
     from tai42_skeleton.authz.identity import CallerIdentity
 
@@ -221,9 +222,7 @@ class _SupervisedRunContext:
             reset_execution_identity(identity_token)
 
 
-def _spawn_supervisor(
-    run_id: str, tool_name: str, arguments: dict[str, Any], subject: StateSubject | None = None
-) -> None:
+def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext) -> None:
     """Detach the task that runs ``tool_name`` and persists its outcome, as a fresh root of execution.
 
     The task is a NEW root: it runs in a fresh context (:func:`spawn_root_task`) and inherits none
@@ -234,12 +233,19 @@ def _spawn_supervisor(
     the run attribution its trace carries, and the acting ``(user_id, restricted)`` it records as its
     principal (see :class:`_SupervisedRunContext`).
 
-    ``subject`` is the submit door's named subject: the detached run runs under its
-    ``door="api"`` :class:`StateContext`, so a tool that async-parks indexes the park
-    under that subject and a later run on the same subject finds and resumes it.
+    ``submit_context`` is the submit door's :class:`StateContext` — its door, its named subject
+    (``None`` when it named none) and its caller: the detached run runs under it, so a tool that
+    async-parks indexes the park under that subject and a later run on the same subject finds and
+    resumes it.
     """
     task = spawn_root_task(
-        _supervise(run_id, tool_name, arguments, subject=subject, acting_context=_SupervisedRunContext.capture())
+        _supervise(
+            run_id,
+            tool_name,
+            arguments,
+            submit_context=submit_context,
+            acting_context=_SupervisedRunContext.capture(),
+        )
     )
     _enroll_supervisor(task)
     task.add_done_callback(lambda t: _on_supervisor_done(t, run_id, tool_name))
@@ -327,6 +333,13 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     return fields
 
 
+def _required_submit_context(submit_context: StateContext | None) -> StateContext:
+    """The submit door's context a background run deposits; a submit run with none is refused."""
+    if submit_context is None:
+        raise MissingDoorContextError("a background tool-run submit")
+    return submit_context
+
+
 async def _supervise(
     run_id: str,
     tool_name: str,
@@ -334,7 +347,7 @@ async def _supervise(
     *,
     acting_context: _SupervisedRunContext,
     propagate_failure: bool = False,
-    subject: StateSubject | None = None,
+    submit_context: StateContext | None = None,
     extras: Mapping[str, Any] | None = None,
 ) -> None:
     """Run ``tool_name`` and persist its terminal record, refreshing liveness while it runs.
@@ -351,20 +364,14 @@ async def _supervise(
     to propagate to, so a recorded failure is the whole outcome (a re-raise would only reach
     the done-callback's generic task-failure log).
 
-    ``subject`` (set on the submit-door path) deposits the ``door="api"``
-    :class:`StateContext` around the run, so the tool's async park indexes under the caller's
-    named subject; the inline ``run_recorded`` path passes none, running under the fire door's
-    own already-deposited context.
+    ``submit_context`` (set on the submit-door path) is deposited around the run, so the tool's
+    async park indexes under the caller's named subject; the inline ``run_recorded`` path passes
+    none, running under the fire door's own already-deposited context.
     """
-    from tai42_skeleton.states.api_context import api_state_context
-
     # The run reads its settings through the cached accessor at each use and keeps only what it
     # derives from them: it is a root task that can outlive the generation that admitted it, so a
     # settings instance bound here would hold that generation's configuration for the whole run.
     store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    # The run's accountable principal is the acting ``(user_id, restricted)`` the spawning caller
-    # resolved; ``actor`` is the ``actor`` on the subject context a park records.
-    actor, _restricted = acting_context.acting
     # Rebind the run-acting facts the spawning caller captured (the bound execution identity the
     # dispatch authorizes as, its secret-read capability, and the run attribution) for the whole
     # run: a background submit's task inherited none of them (fresh root), an inline fire re-binds
@@ -404,10 +411,10 @@ async def _supervise(
                             outcome = await tai42_app.interactions.normalise_started(result)
                         else:
                             # The background-submit path starts through the shared visit under the
-                            # caller's ``door="api"`` subject context, so an async park of the run
-                            # indexes under the named subject and the terminal record carries the same
-                            # park answer the sync door returns.
-                            with api_state_context(subject, actor):
+                            # submit door's context, so an async park of the run indexes under the
+                            # named subject and the terminal record carries the same park answer the
+                            # sync door returns.
+                            with state_context(_required_submit_context(submit_context)):
                                 outcome = await tai42_app.interactions.visit(
                                     target_name=tool_name,
                                     cancel=[],

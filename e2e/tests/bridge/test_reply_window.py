@@ -191,7 +191,7 @@ async def test_web_channel_and_api_door_turns_have_no_window(bridge: BridgeHarne
     await bridge.api().post(
         f"/api/conversations/{api_route}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_record",
             "execution_key": exec_key,

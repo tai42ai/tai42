@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
@@ -96,11 +98,16 @@ async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="api", candidates=_CANDIDATES),
+        continuation_state_context=StateContext(door="api:tools", candidates=_CANDIDATES, thread=None),
         expiry_at=expiry,
         asked_by=[],
     )
     await store.add(fake, request, idle_ttl=86400, to="caller")
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The submit door reads the door its request entered through, as the route's entry deposited it."""
 
 
 @pytest.fixture(autouse=True)
@@ -312,7 +319,9 @@ async def test_hook_run_recorded_of_a_caller_asking_tool_records_the_ask_entries
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
 
-    with state_context(StateContext(door="conversation", candidates=_CANDIDATES, actor="u-1")):
+    with state_context(
+        StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
+    ):
         await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
 
     entries = await ops.list_tool_runs("alpha")
@@ -331,7 +340,9 @@ async def test_hook_run_recorded_of_a_user_parking_tool_records_the_suspended_se
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="u-hook")
 
-    with state_context(StateContext(door="conversation", candidates=_CANDIDATES, actor="u-1")):
+    with state_context(
+        StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
+    ):
         await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
 
     entries = await ops.list_tool_runs("alpha")
@@ -392,7 +403,7 @@ async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_sub
         return await original(key, arguments, offload_sync=offload_sync, extras=extras)
 
     tools.run_tool = _capturing
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES, actor="svc-key")
+    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None, actor="svc-key")
     record = {
         "tool_name": "alpha",
         "arguments": "{}",
@@ -423,7 +434,13 @@ async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wi
         raise RunTerminalFailed({"reason": "aborted"})
 
     tools.run_tool = _raise
-    record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}"}
+    fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
+    record = {
+        "tool_name": "alpha",
+        "arguments": "{}",
+        "extras": "{}",
+        "state_context": json.dumps(fire_context.model_dump(mode="json")),
+    }
     with pytest.raises(RunTerminalFailed):
         await reconcile._crash_resume("r-x", record)
 
@@ -442,7 +459,7 @@ async def test_crash_resume_re_drive_records_the_suspended_sentinel_for_a_user_p
     _wire_interactions_store(wired.monkeypatch)
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="i-detached")
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES)
+    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None)
     record = {
         "tool_name": "alpha",
         "arguments": "{}",
@@ -466,29 +483,19 @@ async def test_crash_resume_re_drive_records_the_suspended_sentinel_for_a_user_p
     }
 
 
-async def test_crash_resume_re_drive_deposits_no_context_without_a_stored_one(wired):
-    # A record with no stored context (a fire that ran under no subject) re-drives with NO context
-    # deposited: the run executes and records its result, the ambient context left ``None``.
+async def test_crash_resume_skips_a_record_with_no_stored_context(wired, caplog):
+    # A record with no stored context has no door to re-drive under: the re-drive is skipped loudly
+    # and nothing runs under the reconciling reader's context.
     from tai42_skeleton.operations.tool_runs import reconcile
-    from tai42_skeleton.states.context import current_state_context
 
-    _wire_interactions_store(wired.monkeypatch)
     tools = wired.install()
-    tools.result = {"ok": 1}
-    seen: dict = {}
-    original = tools.run_tool
-
-    async def _capturing(key, arguments, *, offload_sync=False, extras=None):
-        seen["ctx"] = current_state_context()
-        return await original(key, arguments, offload_sync=offload_sync, extras=extras)
-
-    tools.run_tool = _capturing
     record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}"}
-    await reconcile._crash_resume("r-z", record)
+    with caplog.at_level(logging.ERROR):
+        await asyncio.create_task(reconcile._crash_resume("r-z", record), context=contextvars.Context())
 
-    assert seen["ctx"] is None
-    entries = await ops.list_tool_runs("alpha")
-    assert [entry["status"] for entry in entries] == ["succeeded"]
+    assert tools.calls == []
+    assert "unreadable or missing arguments/extras/context blob" in caplog.text
+    assert await ops.list_tool_runs("alpha") == []
 
 
 async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired):
@@ -521,7 +528,7 @@ async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_par
     assert record["crash_resume"] == "1"
     assert json.loads(record["arguments"]) == {"x": 1}
     stored_context = json.loads(record["state_context"])
-    assert stored_context["door"] == "api"
+    assert stored_context["door"] == API_TOOLS_DOOR.name
     assert stored_context["candidates"]["by_kind"] == {"person": "pA"}
 
     # The supervisor's liveness key lapses (the crash), so the GET-by-id reconcile door marks the

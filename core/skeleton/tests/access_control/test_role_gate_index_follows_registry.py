@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
@@ -31,7 +32,11 @@ def test_a_mount_recorded_after_the_index_was_built_resolves_as_a_served_surface
     before = role_gate.resolve_served_surface("/probe-xport/svc/sse", "GET")
     assert before is None or before.public
     route_registry.record_mounted(
-        path="/probe-xport/{path:path}", methods=MOUNT_METHODS, name="probe_mount", summary="probe mount"
+        path="/probe-xport/{path:path}",
+        methods=MOUNT_METHODS,
+        name="probe_mount",
+        summary="probe mount",
+        door=TEST_ROUTES_DOOR.name,
     )
     served = role_gate.resolve_served_surface("/probe-xport/svc/sse", "GET")
     assert served is not None
@@ -42,7 +47,11 @@ def test_a_mount_recorded_after_the_index_was_built_resolves_as_a_served_surface
 def test_a_transport_recorded_after_the_index_was_built_resolves_as_a_served_surface() -> None:
     assert role_gate.resolve_served_surface("/probe-endpoint", "POST") is None
     route_registry.record_mounted(
-        path="/probe-endpoint", methods=["GET", "POST", "DELETE"], name="probe_transport", summary="probe"
+        path="/probe-endpoint",
+        methods=["GET", "POST", "DELETE"],
+        name="probe_transport",
+        summary="probe",
+        door=TEST_ROUTES_DOOR.name,
     )
     served = role_gate.resolve_served_surface("/probe-endpoint", "POST")
     assert served is not None
@@ -60,7 +69,11 @@ def test_a_record_taken_while_the_index_enumerates_is_not_missed(monkeypatch: py
         if not raced:
             raced.append(True)
             route_registry.record_mounted(
-                path="/probe-raced/{path:path}", methods=MOUNT_METHODS, name="probe_raced", summary="probe raced"
+                path="/probe-raced/{path:path}",
+                methods=MOUNT_METHODS,
+                name="probe_raced",
+                summary="probe raced",
+                door=TEST_ROUTES_DOOR.name,
             )
         return routes
 

@@ -123,11 +123,10 @@ class _FakeTemplateApp:
 def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door=f"channel:{channel}",
         target_kind="agent",
         target_name="assistant",
         execution_key="svc",
-        channel=channel,
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
     )
@@ -136,7 +135,7 @@ def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_iden
 def _api_route(route_name: str = "chat"):
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="assistant",
         execution_key="svc",
@@ -214,12 +213,11 @@ def _tool_route(
 ):
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="pinger",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
         execution_key="svc",
-        channel="twilio",
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
     )
@@ -324,7 +322,7 @@ async def test_link_mints_a_code_reply(env, monkeypatch):
     assert code.startswith("LINK-")
     # A provisional person was created for the sender, and NO agent turn ran for /link.
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+15550002222"
+        _TARGET, door="channel:twilio", our_identity="+15550001111", address="+15550002222"
     )
     assert person is not None
 
@@ -358,7 +356,7 @@ async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(en
 
     # The two addresses now belong to one person.
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -414,7 +412,7 @@ async def test_unlink_detaches_and_returns_to_the_route_thread(env, monkeypatch)
     assert "no longer linked" in (await _answer_of(unlink_mid)).lower()
 
     solo = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert solo is not None
     assert [a.address for a in solo.addresses] == ["+2000"]
@@ -484,11 +482,10 @@ async def test_cross_target_redeem_is_an_answered_refusal(env, monkeypatch):
     env.seed_target_config(other)
     tool_route = ChannelConversationRoute(
         route_name="tool-line",
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="pinger",
         execution_key="svc",
-        channel="twilio",
         our_identity="+15557770000",
         execution_key_fingerprint="fp-1",
     )
@@ -714,8 +711,7 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(env, monk
             target_kind="agent",
             target_name="assistant",
             route_name="line-a",
-            door="channel",
-            channel="twilio",
+            door="channel:twilio",
             our_identity="+15550001111",
             address="+1000",
         )
@@ -733,7 +729,7 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(env, monk
     await _settle()
     assert "linked" in (await _answer_of(mid)).lower()
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -891,7 +887,7 @@ async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(env,
     assert agent.calls == [(text, "bridge:line-a:+2000")]
     assert (await _answer_of(mid)) == f"echo: {text}"
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+2000"
+        _TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
     )
     assert person is None
 
@@ -948,7 +944,7 @@ async def test_redelivery_of_a_redeem_does_not_double_redeem(env, monkeypatch):
     await _settle()
     assert first == second
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -1036,7 +1032,7 @@ async def test_a_rate_shed_first_contact_creates_no_person_row(env, monkeypatch)
     assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
     # No person row for the shed first contact.
     person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="visitor-b"
+        _TARGET, door="channel:twilio", our_identity="+15550001111", address="visitor-b"
     )
     assert person is None
 
@@ -1172,7 +1168,7 @@ def _cancel_agent_route(route_name: str = "line-a", our_identity: str = _OUR) ->
 def _tool_api_route(route_name: str = "chat") -> ConversationRoute:
     return ApiConversationRoute(
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="pinger",
         execution_key="svc",
@@ -1461,7 +1457,7 @@ async def test_a_carried_greeting_code_is_still_live_and_redeemable(env, monkeyp
     await _settle()
     assert "linked" in (await _answer_of(redeem_mid)).lower()
     person = await _person_store().get_person(
-        _TOOL_TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+        _TOOL_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}

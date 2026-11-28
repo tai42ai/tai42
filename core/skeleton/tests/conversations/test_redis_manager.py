@@ -22,7 +22,7 @@ def _manager(monkeypatch, fake) -> RedisConversationsManager:
 def _api_route(name: str = "chat", **over) -> ConversationRoute:
     fields: dict[str, Any] = {
         "route_name": name,
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
         "execution_key": "svc",
@@ -37,11 +37,10 @@ def _api_route(name: str = "chat", **over) -> ConversationRoute:
 def _channel_route(name: str = "line", **over) -> ConversationRoute:
     fields: dict[str, Any] = {
         "route_name": name,
-        "door": "channel",
+        "door": "channel:twilio",
         "target_kind": "agent",
         "target_name": "relay",
         "execution_key": "svc",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "execution_key_fingerprint": "fp-1",
     }
@@ -94,8 +93,8 @@ async def test_list_routes_returns_every_row(monkeypatch):
 
     listed, unreadable = await manager.list_routes()
     assert set(listed) == {"a", "b"}
-    assert listed["a"].door == "api"
-    assert listed["b"].door == "channel"
+    assert listed["a"].door == "api:conversations-messages"
+    assert listed["b"].door.startswith("channel:")
     assert unreadable == 0
 
 

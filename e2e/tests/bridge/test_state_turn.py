@@ -8,7 +8,7 @@ backend, the web + twilio channels):
 - a WEB participant on a normal (single-channel) tool target: the state's
   ``default_subject_kind`` is ``thread``, so the turn's ``state_merge`` — carrying no
   subject — lands the record under the participant's thread, and the write ledger records the
-  ``conversation`` door with the turn id and the actor (the route's execution key). A
+  route's ``channel:web`` door with the turn id and the actor (the route's execution key). A
   SECOND participant on the same route writes its OWN record under a different thread.
 - a twilio participant on a MULTICHANNEL tool target: the state's ``default_subject_kind`` is
   ``person``, so the same door resolves the record onto the participant's person id (the
@@ -142,7 +142,7 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
     writes = (await api.get(f"{_record_path(state, subject)}/writes"))["items"]
     assert writes, "the conversation turn wrote no ledger row"
     origin = writes[0]["origin"]
-    assert origin["door"] == "conversation"
+    assert origin["door"] == "channel:web"
     # The actor is the turn's accountable principal (the participant's caller identity the
     # attribution stamped), never the route's static execution key — the platform stamps
     # it, so the tool cannot forge who wrote.
@@ -206,7 +206,7 @@ async def test_multichannel_target_turn_keys_state_on_person(bridge: BridgeHarne
     record = await api.get(_record_path(state, subject))
     assert record["data"]["last"] == marker
     writes = (await api.get(f"{_record_path(state, subject)}/writes"))["items"]
-    assert writes[0]["origin"]["door"] == "conversation"
+    assert writes[0]["origin"]["door"] == "channel:twilio"
     # The accountable principal of a person-keyed turn is that very person — the actor the
     # platform stamps equals the subject's person id.
     assert writes[0]["origin"]["actor"] == subject["key"], writes[0]["origin"]

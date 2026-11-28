@@ -5,7 +5,7 @@ the bytes under a random capability id, and appends ONE ``chat.media`` card to t
 transcript whose media url is the ABSOLUTE served reference
 (``<public_base_url>/api/interactions/media/<id>``) — a vendor (or the visitor's browser)
 fetches it from that url, never the inline bytes. The served-media door returns the exact
-bytes with the right mime. The web channel is driven because its own public doors ARE the
+bytes with the right mime. The web channel is driven because its own public routes ARE the
 medium — the visitor's SSE stream is the card surface. The stack pins
 ``TAI_PUBLIC_BASE_URL`` to replica B's origin (``replica_b_origin_env_keys``), which
 is what the seam mints the absolute url from.

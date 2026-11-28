@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_kit.clients.impl.http import HttpxClient
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import ReactionResultResponse, _reaction_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
@@ -36,6 +37,8 @@ from tai42_channel_web.routes.session_access import (
 from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.questions import QuestionRecord, peek_question
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +67,7 @@ def _door_error_detail(response: httpx.Response) -> str | None:
     Only a body in this platform's envelope is relayed. Anything else — a proxy or WAF
     page, a framework traceback, an upstream banner — is replaced and logged: it is
     written by an intermediary, names hosts and software the visitor is not entitled to,
-    and this is an anonymous public door.
+    and this is an anonymous public route.
     """
     try:
         payload = response.json()
@@ -160,6 +163,7 @@ def _apply_reaction_result(forwarded: httpx.Response) -> Response:
 
 @tai42_app.http.custom_route(
     "/questions/{interaction_id}/react",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="React to a pending web chat form question",
     tags=["channels"],

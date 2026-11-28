@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
 from tai42_kit.utils.detached_util import in_detached_run
 
@@ -32,6 +33,7 @@ from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.tool_runs_redis import FakeRedis
@@ -417,8 +419,11 @@ async def test_the_submit_seam_still_flags_a_crash_resume_tool(wired, monkeypatc
     app = wired.bind(gate=gate)
     app.tools.flagged = {"echo_tool"}
 
+    # A crash-resume record keeps the door context its fire ran under, as a hook fire deposits it.
+    fire = StateContext(door="hook", candidates=None, thread=None, actor="k-fire")
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
-        run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
+        with state_context(fire):
+            run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
     try:
         while not app.tools.calls:
             await asyncio.sleep(0)

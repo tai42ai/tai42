@@ -73,7 +73,9 @@ async def test_a_keyless_record_that_reaches_the_fire_is_refused_and_runs_nothin
     app = make_app()
     keyless = HookParams.model_construct(name="h", topic="t", tool="noop", execution_key="", tool_kwargs={})
     with pytest.raises(PermissionDeniedError, match="binds no execution key"):
-        await InMemoryHooksManager._run_hook(keyless, {}, idempotency_key="run-1", mark_acted=MarkRecorder())
+        await InMemoryHooksManager._run_hook(
+            keyless, {}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+        )
     assert app.tools.runs == []
 
 

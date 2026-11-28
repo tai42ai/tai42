@@ -288,7 +288,7 @@ async def test_stream_add_frame_omits_ticket_though_one_exists(
 
     async def ask_over_channel() -> object:
         # A channel-delivered ask mints a callback ticket and hands it to the channel
-        # out-of-band; the reply bridges back through the public callback door, so the in-app
+        # out-of-band; the reply bridges back through the public callback route, so the in-app
         # add-frame must never carry the ticket — its silence is a real containment claim.
         async with owned_keys_stack.mcp(port=port, auth=owned_raw) as mcp:
             result = await mcp.call_tool(
@@ -312,7 +312,7 @@ async def test_stream_add_frame_omits_ticket_though_one_exists(
         for entry in await _visible_pending(owned_keys_stack, port, owned_raw):
             assert ticket not in json.dumps(entry), "a pending-list item leaked the callback ticket"
 
-        # Unblock through the public callback door so the waiter completes cleanly.
+        # Unblock through the public callback route so the waiter completes cleanly.
         callback = await root.request_raw("POST", f"/api/interactions/callback/{ticket}", json={"answer": "done"})
         assert callback.status_code == 200, callback.text
         await asyncio.wait_for(ask_task, timeout=10.0)

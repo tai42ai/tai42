@@ -29,11 +29,10 @@ from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 #: The one route the fake routing table holds, so a read on any other name is a 404.
 _ROUTE = ChannelConversationRoute(
     route_name="chat",
-    door="channel",
+    door="channel:twilio",
     target_kind="agent",
     target_name="relay",
     execution_key="svc",
-    channel="twilio",
     our_identity="+15550001111",
     execution_key_fingerprint="fp",
 )
@@ -42,7 +41,7 @@ _ROUTE = ChannelConversationRoute(
 #: The same route name as an ``api`` row, for reads exercised over an api-door thread.
 _API_ROUTE = ApiConversationRoute(
     route_name="chat",
-    door="api",
+    door="api:conversations-messages",
     target_kind="agent",
     target_name="relay",
     execution_key="svc",
@@ -100,9 +99,8 @@ def _record(
         thread_id=thread_id or f"bridge:chat:{message_id}",
         client_address="user-7",
         inbound_text=f"ask {message_id}",
-        channel="twilio" if door == "channel" else None,
-        our_identity="+15550001111" if door == "channel" else None,
-        callback_url="https://cb.example/x" if door == "api" else None,
+        our_identity="+15550001111" if door.startswith("channel:") else None,
+        callback_url="https://cb.example/x" if door == "api:conversations-messages" else None,
         caller_principal=caller_principal,
         origin="client",
         answer_status="answered",
@@ -141,7 +139,10 @@ def _as_api_route(monkeypatch) -> None:
 
 
 async def test_api_record_readable_by_its_invoking_caller(store, monkeypatch):
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     view = await ops.get_conversation_message("chat", "m1")
     assert view["message_id"] == "m1"
@@ -151,7 +152,10 @@ async def test_api_record_readable_by_its_invoking_caller(store, monkeypatch):
 async def test_api_record_readable_by_another_grant_holder_as_projection(store, monkeypatch):
     # Grant-gated: another authenticated non-admin grant-holder reads the record too, as the
     # caller-safe projection that withholds the route key's run detail.
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("bob", is_admin=False))
     view = await ops.get_conversation_message("chat", "m1")
     assert view["message_id"] == "m1"
@@ -159,7 +163,10 @@ async def test_api_record_readable_by_another_grant_holder_as_projection(store, 
 
 
 async def test_api_record_readable_by_admin(store, monkeypatch):
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("root", is_admin=True))
     view = await ops.get_conversation_message("chat", "m1")
     assert view["message_id"] == "m1"
@@ -169,7 +176,7 @@ async def test_api_record_readable_by_admin(store, monkeypatch):
 
 #: The internal detail of a turn that ran as the ROUTE's execution key — a principal the
 #: invoking caller has no authority over — plus the delivery machine's own bookkeeping.
-_INTERNAL_FIELDS = ("error", "attempts", "sends", "callback_url", "channel", "our_identity")
+_INTERNAL_FIELDS = ("error", "attempts", "sends", "callback_url", "door", "our_identity")
 
 
 async def test_a_non_admin_caller_never_reads_the_internal_turn_detail(store, monkeypatch):
@@ -177,7 +184,14 @@ async def test_a_non_admin_caller_never_reads_the_internal_turn_detail(store, mo
     # caller reads the outcome and nothing about that principal.
     denial = "turn denied: access denied: POST /api/agents/foo/runs is not permitted for 'metrics-svc'"
     await create_record(
-        store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.FAILED, error=denial)
+        store,
+        _record(
+            "m1",
+            door="api:conversations-messages",
+            caller_principal="alice",
+            status=DeliveryStatus.FAILED,
+            error=denial,
+        ),
     )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     view = await ops.get_conversation_message("chat", "m1")
@@ -193,7 +207,14 @@ async def test_a_non_admin_caller_never_reads_the_internal_turn_detail(store, mo
 async def test_an_admin_reads_the_whole_record_including_the_internal_detail(store, monkeypatch):
     denial = "turn denied: access denied for 'metrics-svc'"
     await create_record(
-        store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.FAILED, error=denial)
+        store,
+        _record(
+            "m1",
+            door="api:conversations-messages",
+            caller_principal="alice",
+            status=DeliveryStatus.FAILED,
+            error=denial,
+        ),
     )
     _as_caller(monkeypatch, _Caller("root", is_admin=True))
     view = await ops.get_conversation_message("chat", "m1")
@@ -209,7 +230,9 @@ async def test_an_admin_reads_the_whole_record_including_the_internal_detail(sto
 async def test_channel_record_readable_by_a_grant_holder_as_projection(store, monkeypatch):
     # A channel record names no caller principal; grant-gated, a non-admin grant-holder still
     # reads it as the caller-safe projection.
-    await create_record(store, _record("c1", door="channel", caller_principal=None, status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store, _record("c1", door="channel:twilio", caller_principal=None, status=DeliveryStatus.DELIVERED)
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     view = await ops.get_conversation_message("chat", "c1")
     assert view["message_id"] == "c1"
@@ -217,14 +240,19 @@ async def test_channel_record_readable_by_a_grant_holder_as_projection(store, mo
 
 
 async def test_channel_record_readable_by_admin(store, monkeypatch):
-    await create_record(store, _record("c1", door="channel", caller_principal=None, status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store, _record("c1", door="channel:twilio", caller_principal=None, status=DeliveryStatus.DELIVERED)
+    )
     _as_caller(monkeypatch, _Caller("root", is_admin=True))
     view = await ops.get_conversation_message("chat", "c1")
     assert view["message_id"] == "c1"
 
 
 async def test_unknown_or_cross_route_record_is_404(store, monkeypatch):
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     with pytest.raises(NotFoundError, match="conversation record not found"):
         await ops.get_conversation_message("chat", "missing")
@@ -238,7 +266,10 @@ async def test_unknown_or_cross_route_record_is_404(store, monkeypatch):
 
 
 async def test_both_projections_carry_the_inbound_text(store, monkeypatch):
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     assert (await ops.get_conversation_message("chat", "m1"))["inbound_text"] == "ask m1"
     _as_caller(monkeypatch, _Caller("root", is_admin=True))
@@ -249,7 +280,10 @@ async def test_both_projections_carry_the_inbound_text(store, monkeypatch):
 
 
 async def test_thread_listing_is_admin_only(store, monkeypatch):
-    await create_record(store, _record("m1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store,
+        _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     with pytest.raises(ForbiddenError, match="restricted to administrators"):
         await ops.list_conversation_threads("chat")
@@ -262,7 +296,7 @@ async def test_thread_listing_summarizes_and_pages(store, monkeypatch):
             store,
             _record(
                 f"m{index}",
-                door="channel",
+                door="channel:twilio",
                 caller_principal=None,
                 status=DeliveryStatus.DELIVERED,
                 thread_id=f"bridge:chat:+1555000{index}",
@@ -305,7 +339,7 @@ async def test_a_page_size_above_the_cap_is_capped_not_refused(store, monkeypatc
 _THREAD = "bridge:chat:alice/user-7"
 
 
-async def _seed_thread(store, *, caller_principal: str | None, door: str = "api") -> None:
+async def _seed_thread(store, *, caller_principal: str | None, door: str = "api:conversations-messages") -> None:
     now = time.time()
     for index in range(2):
         await create_record(
@@ -385,7 +419,7 @@ async def test_a_thread_reads_for_another_grant_holder(store, monkeypatch):
 async def test_a_channel_thread_reads_for_a_grant_holder(store, monkeypatch):
     # A channel thread names no caller principal; grant-gated, a non-admin grant-holder still
     # reads it as the caller-safe projection.
-    await _seed_thread(store, caller_principal=None, door="channel")
+    await _seed_thread(store, caller_principal=None, door="channel:twilio")
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
 
     read = await ops.get_conversation_thread("chat", _THREAD)
@@ -505,15 +539,22 @@ async def test_the_transcript_refuses_a_bad_page(store, monkeypatch):
 
 
 async def test_failed_listing_is_admin_only(store, monkeypatch):
-    await create_record(store, _record("f1", door="api", caller_principal="alice", status=DeliveryStatus.FAILED))
+    await create_record(
+        store, _record("f1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.FAILED)
+    )
     _as_caller(monkeypatch, _Caller("alice", is_admin=False))
     with pytest.raises(ForbiddenError, match="restricted to administrators"):
         await ops.list_failed_conversations()
 
 
 async def test_failed_listing_returns_only_failed_records_for_admin(store, monkeypatch):
-    await create_record(store, _record("f1", door="api", caller_principal="alice", status=DeliveryStatus.FAILED))
-    await create_record(store, _record("d1", door="api", caller_principal="alice", status=DeliveryStatus.DELIVERED))
+    await create_record(
+        store, _record("f1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.FAILED)
+    )
+    await create_record(
+        store,
+        _record("d1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
+    )
     _as_caller(monkeypatch, _Caller("root", is_admin=True))
     listed = await ops.list_failed_conversations()
     assert listed["total"] == 1

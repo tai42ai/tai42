@@ -40,7 +40,9 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.manifest import ExtensionElement
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.manifest import Manifest  # noqa: F401 — the model-validate seam tests patch
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
@@ -49,6 +51,17 @@ from tai42_skeleton.operations.presets.readers import read_element
 from tai42_skeleton.operations.tool_extensions import get_tool_extensions as _get_tool_extensions_op
 from tai42_skeleton.operations.tool_extensions import modify_tool_extension_combos as _modify_tool_extension_combos_op
 from tai42_skeleton.operations.tool_extensions import set_tool_extensions as _set_tool_extensions_op
+
+#: The tool-extensions family's door.
+API_TOOL_EXTENSIONS_DOOR = DoorDeclaration(
+    name="api:tool-extensions",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_TOOL_EXTENSIONS_DOOR)
 
 
 def _read_combo_members(combos: list[Any]) -> list[list[ExtensionElement]]:
@@ -113,6 +126,7 @@ async def _extract_combo_changes(request: Request) -> dict:
 get_tool_extensions = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_tool_extensions_op),
+    door=API_TOOL_EXTENSIONS_DOOR.name,
     path="/api/tools/{name}/extensions",
     method="GET",
     action="read",
@@ -121,6 +135,7 @@ get_tool_extensions = register_operation_route(
 set_tool_extensions = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_tool_extensions_op),
+    door=API_TOOL_EXTENSIONS_DOOR.name,
     path="/api/tools/{name}/extensions",
     method="POST",
     context_extractor=_extract_combos,
@@ -130,6 +145,7 @@ set_tool_extensions = register_operation_route(
 modify_tool_extension_combos = register_operation_route(
     tai42_app,
     operation_metadata_of(_modify_tool_extension_combos_op),
+    door=API_TOOL_EXTENSIONS_DOOR.name,
     path="/api/tools/{name}/extensions/combos",
     method="POST",
     context_extractor=_extract_combo_changes,

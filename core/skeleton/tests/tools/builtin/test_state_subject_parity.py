@@ -31,6 +31,7 @@ from ...states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Po
 _CTX = StateContext(
     door="hook",
     candidates=SubjectCandidates(target_kind="agent", target_name="relay", by_kind={"thread": "t-1"}),
+    thread=None,
 )
 
 

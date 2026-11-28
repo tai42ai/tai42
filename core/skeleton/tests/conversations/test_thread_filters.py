@@ -46,10 +46,9 @@ def _record(message_id: str, *, created_at: float, thread_id: str, **over) -> Co
     fields = {
         "message_id": message_id,
         "route_name": _ROUTE,
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread_id,
         "client_address": thread_id.split(":")[-1],
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "client",
         "inbound_text": f"inbound {message_id}",

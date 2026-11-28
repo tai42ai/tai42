@@ -86,7 +86,7 @@ async def test_external_callback_answer_is_single_use(replicas_stack: TaiStack, 
     question = uniq("question")
 
     async def ask() -> object:
-        # An EXTERNAL-format question mints the callback ticket the public door
+        # An EXTERNAL-format question mints the callback ticket the public route
         # claims against; the caller blocks on the callback exactly as a text ask
         # blocks on POST /answer.
         async with replicas_stack.mcp(port=replicas_stack.port_a) as mcp:
@@ -106,7 +106,7 @@ async def test_external_callback_answer_is_single_use(replicas_stack: TaiStack, 
         interaction_id = add["interaction_id"]
         api_b = replicas_stack.api(port=replicas_stack.port_b)
         # Resolve the ticket for this interaction, then answer via the public
-        # callback door twice: first answers, second is an idempotent duplicate.
+        # callback route twice: first answers, second is an idempotent duplicate.
         ticket = _resolve_ticket(replicas_stack, interaction_id)
         first = await api_b.request_raw("POST", f"/api/interactions/callback/{ticket}", json={"answer": "once"})
         assert first.status_code == 200

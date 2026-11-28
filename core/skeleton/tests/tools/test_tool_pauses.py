@@ -136,7 +136,9 @@ def test_the_mcp_edge_refuses_an_undeclared_park_as_a_tool_error(runs):
                 return _marker_result("undeclared")
 
             with pytest.raises(ToolError) as caught:
-                await DispatchScopeMiddleware(app).on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+                await DispatchScopeMiddleware(app, door="mcp").on_call_tool(
+                    cast(MiddlewareContext[Any], context), call_next
+                )
             assert str(caught.value) == _REFUSAL.format("mcp_undeclared")
             assert isinstance(caught.value.__cause__, UndeclaredPauseError)
 
@@ -155,7 +157,9 @@ def test_the_mcp_edge_records_a_declared_park(runs):
             async def call_next(_ctx: object) -> ToolResult:
                 return _marker_result("declared")
 
-            return await DispatchScopeMiddleware(app).on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+            return await DispatchScopeMiddleware(app, door="mcp").on_call_tool(
+                cast(MiddlewareContext[Any], context), call_next
+            )
 
     result = asyncio.run(run())
     assert read_suspended_interaction_marker(result.structured_content) is not None

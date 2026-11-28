@@ -30,9 +30,7 @@ _REDEEMER = "+2000"
 
 
 async def _person_of(address: str, our_identity: str):
-    return await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity=our_identity, address=address
-    )
+    return await _person_store().get_person(_TARGET, door="channel:twilio", our_identity=our_identity, address=address)
 
 
 async def _index_of(fake, person) -> dict[str, str]:

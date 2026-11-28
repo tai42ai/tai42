@@ -45,6 +45,8 @@ from .route_thread_writes import writers
 from .test_person_erase_sends import scheduled  # noqa: F401  # the doors' turn scheduling, held
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 # The package re-exports the ``operator_send`` function under the module's own name.
 operator_send_module = importlib.import_module("tai42_skeleton.conversations.turn.operator_send")
 
@@ -195,9 +197,7 @@ async def test_an_erase_clears_the_route_thread_of_a_single_address_person_it_ab
     assert intake.thread_id == q_thread
     assert await world.record_ids() == {fresh}
     assert await world.lua_env.store.get_record(fresh) is not None
-    newcomer = await world.persons.get_person(
-        TARGET, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1
-    )
+    newcomer = await world.persons.get_person(TARGET, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     # The address is unlinked again: the door mints no person, its next turn starts one from nothing.
     assert newcomer is None
 
@@ -487,7 +487,7 @@ _LINE_ON_OTHER = LINE.model_copy(update={"target_name": _OTHER[1]})
 
 def _door(identity: str, address: str, target_name: str = TARGET.target_name) -> str:
     """The writer a twilio write by ``address`` under ``identity`` stamps while nobody holds its door."""
-    dak = json.dumps(["twilio", identity, address], separators=(",", ":"))
+    dak = json.dumps(["channel:twilio", identity, address], separators=(",", ":"))
     return json.dumps([TARGET.target_kind, target_name, dak], separators=(",", ":"))
 
 
@@ -729,7 +729,7 @@ async def _unlinked_after_the_link(world: World) -> tuple[list[str], str, list[s
     p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=1)
     q_thread, q_ids = await _single_address_person(world, _Q, _Q1)
     assert (await world.link(_Q, _P)).person_id == _P
-    detached = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    detached = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     assert detached.person_id not in (_P, _Q)
     return p_ids, q_thread, q_ids, detached.person_id
 
@@ -747,9 +747,7 @@ async def _assert_left_for_n(
     assert await _writers(world, thread) == {_Q, n_id}
     address = channel_address(LINE, _Q1)
     assert (await world.index())[world.index_field(address)] == n_id
-    n = await world.persons.get_person(
-        TARGET, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1
-    )
+    n = await world.persons.get_person(TARGET, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     assert n is not None
     assert n.person_id == n_id
 
@@ -868,8 +866,8 @@ async def test_a_thread_continued_after_its_route_moved_to_another_target_is_lef
 async def _p_left_with_only(world: World, scheduled, thread: str) -> tuple[str, str]:  # noqa: F811
     """P's two own addresses unlinked, a write from P in ``thread`` from its one address left, then
     P's first address linked back; answers the write's id and the person P's first address was."""
-    first = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_P1)
-    await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_B_IDENTITY, address=_P2)
+    first = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_P1)
+    await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=_P2)
     await _n_inbound("PID-P")
     written = await _answered(world, scheduled)
     record = await world.lua_env.store.get_record(written)
@@ -904,7 +902,7 @@ async def test_a_write_after_the_link_stamps_the_survivor_and_a_later_link_of_th
         p_ids = await _standing_records(world, p_ids)
         absorbed = sorted([_Q, first])
     assert await _writers(world, q_thread) == {_Q, _P}
-    n = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    n = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     m_ids = await _two_address_person(world, _M, _M1, _M2, age_days=2)
     assert (await world.link(n.person_id, _M)).person_id == _M
     assert q_thread not in (await world.persons.read_for_erase(_M)).route_threads
@@ -939,7 +937,7 @@ async def test_a_thread_two_survivors_wrote_in_is_left_by_the_first_erase_and_wi
     q_thread, q_ids = await _single_address_person(world, _Q, _Q1)
     assert (await world.link(_Q, _P)).person_id == _P
     q_ids.append(await _park_completes(world, monkeypatch, q_thread, "q-park-done"))
-    n = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1)
+    n = await world.persons.detach(_P, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     m_ids = await _two_address_person(world, _M, _M1, _M2, age_days=2)
     assert (await world.link(n.person_id, _M)).person_id == _M
     # The address's index field names M now: the write stamps M.
@@ -1127,7 +1125,7 @@ async def test_a_thread_an_unlinked_absorbed_address_wrote_before_its_link_is_wi
     ids.append(await world.record(f"{z}-in-1", _LINE_I2, thread, _Q1, our_identity=_I2))
     assert (await world.link(z, _P)).person_id == _P
     # Z's address leaves P and never writes again.
-    detached = await world.persons.detach(_P, door="channel", channel="twilio", our_identity=_I2, address=_Q1)
+    detached = await world.persons.detach(_P, door="channel:twilio", our_identity=_I2, address=_Q1)
     assert detached.person_id not in (_P, _Q, z)
     await world.lua_env.manager.put_route(LINE)
     assert (await world.link(_Q, _P)).person_id == _P
@@ -1205,9 +1203,7 @@ async def _fresh_writer_on_line(world: World, absorber: str) -> tuple[str, str, 
     w_thread = route_thread_id(_LINE_W.route_name, _Q1)
     q_chat = await world.record(f"{_Q}-in-w", _LINE_W, w_thread, _Q1)
     assert (await world.link(_Q, absorber)).person_id == absorber
-    detached = await world.persons.detach(
-        absorber, door="channel", channel="twilio", our_identity=LINE_IDENTITY, address=_Q1
-    )
+    detached = await world.persons.detach(absorber, door="channel:twilio", our_identity=LINE_IDENTITY, address=_Q1)
     assert detached.person_id not in (_P, _Q, absorber)
     await world.lua_env.manager.delete_route(_LINE_W.route_name)
     await world.lua_env.manager.put_route(LINE)

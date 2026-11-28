@@ -1,4 +1,4 @@
-"""The poll-only api door (a ``door=api`` route that declares no callback).
+"""The poll-only api door (an ``api:conversations-messages`` route that declares no callback).
 
 An api route MAY omit ``callback_url``: created (no callback secret minted), a sent
 message whose turn outruns the sync wait answers ``202 {message_id, thread_id}``, and the
@@ -35,7 +35,7 @@ _HTTP_CALLBACK = "http://127.0.0.1:9/callback"
 
 
 async def _poll_only_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> str:
-    """Create a ``door=api`` route with NO ``callback_url`` and return its name. Asserts the
+    """Create an ``api:conversations-messages`` route with NO ``callback_url`` and return its name. Asserts the
     create succeeds and mints no callback secret (the poll-only shape)."""
     route_name = uniq("l28-route").replace("_", "-")
     execution_key = uniq("l28-exec")
@@ -43,7 +43,7 @@ async def _poll_only_route(bridge: BridgeHarness, uniq: Callable[[str], str]) ->
     created = await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": "tools_agent",
             "execution_key": execution_key,
@@ -96,7 +96,7 @@ async def test_http_callback_still_refused(bridge: BridgeHarness, uniq: Callable
         "POST",
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": "tools_agent",
             "execution_key": execution_key,

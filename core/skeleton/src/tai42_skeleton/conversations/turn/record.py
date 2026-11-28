@@ -16,6 +16,7 @@ from tai42_contract.conversations import (
     ConversationDoor,
     ConversationRoute,
     ReplyTo,
+    conversation_door_kind,
     joined_answer_text,
 )
 from tai42_contract.interactions import LocationElement, MediaItem
@@ -80,7 +81,7 @@ def _new_record(
                 f"conversations: an operator record on route {route.route_name!r} requires the sending "
                 "operator principal in caller_principal"
             )
-    elif (route.door == "api") != bool(caller_principal and caller_principal.strip()):
+    elif (conversation_door_kind(route.door) == "api") != bool(caller_principal and caller_principal.strip()):
         raise RuntimeError(
             f"conversations: a {route.door} record cannot carry caller_principal={caller_principal!r}; "
             "the api door requires one and the channel door has none"
@@ -92,7 +93,6 @@ def _new_record(
         door=route.door,
         thread_id=thread_id,
         client_address=client_address,
-        channel=route.channel,
         our_identity=route.our_identity,
         callback_url=route.callback_url,
         caller_principal=caller_principal,
@@ -169,7 +169,7 @@ def _nothing_sent_fields(
     route declares one, else terminal-readable for the poll door). ``detail`` is the internal
     detail kept in the record's ``error`` field, never sent.
     """
-    if door == "channel":
+    if conversation_door_kind(door) == "channel":
         answer_status, delivery_status = channel_answer_status, DeliveryStatus.SILENT
     else:
         answer_status, delivery_status = api_answer_status, DeliveryStatus.PENDING_DELIVERY
@@ -228,7 +228,7 @@ def _overlap_record(
     marker exactly as a ``silent`` outcome is (the ``silent`` split). Either way the record names
     its successor turn and carries no answer.
     """
-    if intake.door == "channel":
+    if conversation_door_kind(intake.door) == "channel":
         overlay = {"answer_status": None, "delivery_status": channel_status}
     else:
         overlay = {"answer_status": api_answer_status, "delivery_status": DeliveryStatus.PENDING_DELIVERY}

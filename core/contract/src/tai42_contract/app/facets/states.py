@@ -418,7 +418,7 @@ class AppStates(Protocol):
     def context(self) -> StateContext | None:
         """The ambient :class:`~tai42_contract.states.StateContext` the current door deposited.
 
-        ``None`` outside a door (an ``api`` write completes from the request principal instead).
+        ``None`` outside a door, where a write is refused.
         """
         ...
 

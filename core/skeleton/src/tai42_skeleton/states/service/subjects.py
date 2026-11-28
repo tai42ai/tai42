@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError
-from tai42_contract.states.models import StateContext, StateSubject
+from tai42_contract.states.models import StateContext, StateSubject, SubjectCandidates
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
 
@@ -38,35 +38,48 @@ def _from_mapping(state: str, ref: Mapping[str, Any], ctx: StateContext | None) 
         )
     if has_target_kind:
         return _validated(state, ref, ref)
-    if ctx is None:
-        raise SubjectRefusedError(
-            f"state {state!r}: subject {dict(ref)!r} names no target and no ambient context is in scope "
-            "to supply one — give target_kind and target_name"
-        )
-    target = {"target_kind": ctx.candidates.target_kind, "target_name": ctx.candidates.target_name}
+    candidates = _ambient_candidates(state, f"subject {dict(ref)!r}", ctx)
+    target = {"target_kind": candidates.target_kind, "target_name": candidates.target_name}
     return _validated(state, ref, {**target, **ref})
 
 
-def _ambient_key(state: str, ref: str | None, default_kind: str, ctx: StateContext | None) -> tuple[str, StateContext]:
-    """The key a key string or an omitted subject names, with the ambient context its target comes from."""
+def _ambient_candidates(state: str, named: str, ctx: StateContext | None) -> SubjectCandidates:
+    """The ambient door's resolved candidates a target-less reference takes its target from."""
+    if ctx is None:
+        raise SubjectRefusedError(
+            f"state {state!r}: {named} names no target and no ambient context is in scope "
+            "to supply one — give target_kind and target_name"
+        )
+    if ctx.candidates is None:
+        raise SubjectRefusedError(
+            f"state {state!r}: {named} names no target and the ambient {ctx.door!r} door resolved no subject "
+            "to supply one — give target_kind and target_name"
+        )
+    return ctx.candidates
+
+
+def _ambient_key(
+    state: str, ref: str | None, default_kind: str, ctx: StateContext | None
+) -> tuple[str, SubjectCandidates]:
+    """The key a key string or an omitted subject names, with the ambient candidates its target comes from."""
     if ref is None:
         if ctx is None:
             raise SubjectRefusedError(f"state {state!r}: no subject in scope: pass subject explicitly")
-        candidate = ctx.candidates.by_kind.get(default_kind)
-        if candidate is None:
+        if ctx.candidates is None:
+            raise SubjectRefusedError(
+                f"state {state!r}: the ambient {ctx.door!r} door resolved no subject — pass subject explicitly"
+            )
+        addressed = ctx.addressed_subjects()
+        candidate = addressed.by_kind.get(default_kind) if addressed is not None else None
+        if addressed is None or candidate is None:
             raise SubjectRefusedError(
                 f"state {state!r}: the ambient {ctx.door!r} door resolved no subject of kind "
                 f"{default_kind!r} (the state's default_subject_kind) — pass subject explicitly"
             )
-        return candidate, ctx
+        return candidate, addressed
     if not ref.strip():
         raise SubjectRefusedError(f"state {state!r}: a subject key must be a non-empty string, got {ref!r}")
-    if ctx is None:
-        raise SubjectRefusedError(
-            f"state {state!r}: subject {ref!r} names no target and no ambient context is in scope "
-            "to supply one — give target_kind and target_name"
-        )
-    return ref, ctx
+    return ref, _ambient_candidates(state, f"subject {ref!r}", ctx)
 
 
 class _SubjectMixin(_StatesServiceBase):
@@ -99,8 +112,8 @@ class _SubjectMixin(_StatesServiceBase):
         default_kind = scalars[2]
         key, ambient = _ambient_key(state, ref, default_kind, ctx)
         fields = {
-            "target_kind": ambient.candidates.target_kind,
-            "target_name": ambient.candidates.target_name,
+            "target_kind": ambient.target_kind,
+            "target_name": ambient.target_name,
             "kind": default_kind,
             "key": key,
         }

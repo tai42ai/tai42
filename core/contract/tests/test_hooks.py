@@ -156,3 +156,15 @@ def test_hook_subject_is_frozen_and_validates_its_shape():
         HookSubject.model_validate(
             {"target_kind": "tool", "target_name": "a", "kind": "person", "key_expr": {"content": ".x"}, "bogus": 1}
         )
+
+
+def test_hook_subject_refuses_a_session_target():
+    with pytest.raises(ValidationError, match="a hook cannot target a session"):
+        HookSubject(target_kind="session", target_name="s-1", kind="person", key_expr=TemplatedText(content=".actor"))
+
+
+def test_a_state_subject_scope_accepts_a_session_target():
+    from tai42_contract.states import StateSubject, SubjectCandidates
+
+    assert StateSubject(target_kind="session", target_name="s-1", kind="person", key="p").target_kind == "session"
+    assert SubjectCandidates(target_kind="session", target_name="s-1").target_kind == "session"

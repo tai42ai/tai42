@@ -1,7 +1,7 @@
 """Shared helpers for the overlap bridge suite.
 
 The overlap specs drive the ``e2e_overlap_probe`` / ``e2e_overlap_yield`` tool targets over the
-web channel (its own public doors are the medium, and each opened page mints a fresh visitor so
+web channel (its own public routes are the medium, and each opened page mints a fresh visitor so
 no per-address cap is shared between specs) and read back the per-turn payloads the probe RPUSHes.
 These helpers build the tool ``start_expr`` that maps the turn's overlap keys onto the probe
 kwargs, open a visitor, send a message, and match a reply frame — the shape every overlap spec

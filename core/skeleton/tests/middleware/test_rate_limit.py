@@ -1,6 +1,6 @@
 """The app-level ``RateLimitMiddleware``: it derives its coverage from the route
-registry (every ``authed=False`` route is throttled, a plugin's new public door
-included), groups doors into families with disjoint budgets, leaves authed routes —
+registry (every ``authed=False`` route is throttled, a plugin's new public route
+included), groups routes into families with disjoint budgets, leaves authed routes —
 the mounted MCP transport surfaces among them — and unregistered paths untouched,
 honours the declared and operator budgets, and trips both the burst and the
 per-minute window."""
@@ -62,12 +62,13 @@ def _meta(path: str, methods: list[str], *, authed: bool, rate_limit_family: str
         additional_success_statuses=(),
         success_media_types={},
         action="read",
+        door="health",
         rate_limit_family=rate_limit_family,
     )
 
 
-# The registered surface the tests match against: the skeleton's own public doors, an
-# authed family, the Studio SPA catch-all, and a plugin door the limiter has never
+# The registered surface the tests match against: the skeleton's own public routes, an
+# authed family, the Studio SPA catch-all, and a plugin route the limiter has never
 # heard of.
 _SURFACE: list[RouteMetadata] = [
     _meta("/universal_webhook/{topic}", ["GET", "POST"], authed=False),
@@ -105,7 +106,7 @@ _ROUTES = [
 @pytest.fixture(autouse=True)
 def _registered_surface(monkeypatch):
     """Every test matches against ``_SURFACE`` rather than the live registry, and each
-    starts from a cold door table (the memoized one is keyed on the registry version,
+    starts from a cold route-matcher table (the memoized one is keyed on the registry version,
     which a swapped-in surface does not move)."""
     monkeypatch.setattr(rate_limit, "load_all_routes", lambda: list(_SURFACE))
     # The family budgets are read from the same swapped-in surface (it declares none, so every
@@ -113,9 +114,9 @@ def _registered_surface(monkeypatch):
     monkeypatch.setattr(
         rate_limit, "_live_family_budgets", lambda: rate_limit.family_budgets(rate_limit.load_all_routes())
     )
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
     yield
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
 
 
 def _mount_registry(monkeypatch):
@@ -137,7 +138,7 @@ def _match_against_mounts(monkeypatch, registry) -> None:
     """Match every request against ``_SURFACE`` plus whatever the mount recording left in
     ``registry``."""
     monkeypatch.setattr(rate_limit, "load_all_routes", lambda: [*_SURFACE, *registry.routes()])
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
 
 
 @pytest.fixture
@@ -153,7 +154,7 @@ def _transport_surface(monkeypatch):
     app_http.record_sub_mcp_mount("/app")
     _match_against_mounts(monkeypatch, registry)
     yield
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -207,7 +208,7 @@ def _settings(**overrides) -> RateLimitSettings:
         ("/", "root"),
     ],
 )
-def test_family_of_derives_the_door_stem(path: str, expected: str):
+def test_family_of_derives_the_route_stem(path: str, expected: str):
     assert rate_limit.family_of(path) == expected
 
 
@@ -234,8 +235,8 @@ def test_trigger_family_limited_after_burst(monkeypatch):
     assert statuses[-1] == 429
 
 
-def test_a_public_door_the_limiter_never_heard_of_is_throttled(monkeypatch):
-    # THE point of deriving coverage: a plugin's public door is throttled on the
+def test_a_public_route_the_limiter_never_heard_of_is_throttled(monkeypatch):
+    # THE point of deriving coverage: a plugin's public route is throttled on the
     # strength of its ``authed=False`` registration alone — no prefix, no setting, no
     # entry anywhere in this package names it.
     client = _build_client(monkeypatch, _settings(), FakeRedis())
@@ -244,38 +245,38 @@ def test_a_public_door_the_limiter_never_heard_of_is_throttled(monkeypatch):
     assert statuses[-1] == 429
 
 
-def test_public_door_matched_under_a_prefix_stripping_proxy(monkeypatch):
+def test_public_route_matched_under_a_prefix_stripping_proxy(monkeypatch):
     # A proxy that strips the mount prefix leaves ``scope["path"]`` unprefixed while
-    # ``root_path`` names the mount. The door lookup runs on the root_path-stripped path
-    # (unchanged here — it never carried the prefix), so the public door is still throttled.
+    # ``root_path`` names the mount. The route lookup runs on the root_path-stripped path
+    # (unchanged here — it never carried the prefix), so the public route is still throttled.
     client = _build_client(monkeypatch, _settings(), FakeRedis(), root_path="/prefix")
     statuses = [client.get("/trigger/tok").status_code for _ in range(3)]
     assert statuses[0] == 200
     assert statuses[-1] == 429
 
 
-def test_public_door_matched_when_prefix_carried_in_path(monkeypatch):
+def test_public_route_matched_when_prefix_carried_in_path(monkeypatch):
     # A deployment that keeps the mount prefix IN ``scope["path"]`` (a first-class
     # ``Mount("/x", app)`` or a proxy that forwards the prefix under ``--root-path /x``).
     # The lookup strips ``root_path`` first — the same canonical path the router matches —
-    # so ``/x/trigger/tok`` resolves to the same ``/trigger/{token}`` door and is throttled.
+    # so ``/x/trigger/tok`` resolves to the same ``/trigger/{token}`` route and is throttled.
     client = _build_client(monkeypatch, _settings(), FakeRedis(), root_path="/x")
     statuses = [client.get("/x/trigger/tok").status_code for _ in range(3)]
     assert statuses[0] == 200
     assert statuses[-1] == 429
 
 
-def test_a_path_under_a_different_prefix_matches_no_door(monkeypatch):
+def test_a_path_under_a_different_prefix_matches_no_route(monkeypatch):
     # ``strip_root_path`` strips ONLY when the path starts with ``root_path``: a POST under
     # ``/y`` while ``root_path`` is ``/x`` is left intact, so it resolves to no registered
-    # POST door (the SPA catch-all is GET-only) and the limiter passes it straight through.
+    # POST route (the SPA catch-all is GET-only) and the limiter passes it straight through.
     client = _build_client(monkeypatch, _settings(), FakeRedis(), root_path="/x")
     statuses = [client.post("/y/api/channels/newvendor/inbound").status_code for _ in range(10)]
     assert 429 not in statuses
 
 
-def test_a_new_public_door_has_its_own_budget(monkeypatch):
-    # ... and it is its OWN family, so exhausting it leaves the webhook door alone.
+def test_a_new_public_route_has_its_own_budget(monkeypatch):
+    # ... and it is its OWN family, so exhausting it leaves the webhook route alone.
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     for _ in range(3):
         client.post("/api/channels/newvendor/inbound")
@@ -283,14 +284,14 @@ def test_a_new_public_door_has_its_own_budget(monkeypatch):
     assert client.get("/universal_webhook/events").status_code == 200
 
 
-def test_public_health_door_is_throttled(monkeypatch):
+def test_public_health_route_is_throttled(monkeypatch):
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     statuses = [client.get("/health").status_code for _ in range(3)]
     assert statuses[-1] == 429
 
 
 def test_spa_catch_all_is_the_root_family(monkeypatch):
-    # The SPA shell is a public door like any other; its family is the stem-less root.
+    # The SPA shell is a public route like any other; its family is the stem-less root.
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     for _ in range(3):
         client.get("/settings/profiles")
@@ -313,7 +314,7 @@ def test_authed_trigger_links_crud_never_limited(monkeypatch):
 
 
 def test_unregistered_path_passes_through(monkeypatch):
-    # A POST no route in the registered surface describes is no declared public door:
+    # A POST no route in the registered surface describes is no declared public route:
     # the limiter never touches it.
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     statuses = [client.post("/mcp").status_code for _ in range(10)]
@@ -339,7 +340,7 @@ def test_the_mcp_transport_passes_through_on_its_write_methods_too(monkeypatch):
 
 def test_a_stateless_transport_leaves_its_get_to_the_public_catch_all(monkeypatch):
     # fastmcp binds no GET on a STATELESS endpoint — there is no session to stream from —
-    # so the recorder must claim none either. A phantom authed GET door outranks the SPA
+    # so the recorder must claim none either. A phantom authed GET route outranks the SPA
     # catch-all and would leave GET/HEAD /mcp unthrottled on a surface nothing serves.
     from tai42_skeleton.app import serving_core
 
@@ -358,10 +359,10 @@ def test_a_stateless_transport_leaves_its_get_to_the_public_catch_all(monkeypatc
     assert {client.delete("/mcp").status_code for _ in range(10)} == {200}
 
 
-def test_an_epoch_mounting_a_narrower_method_set_leaves_no_wider_door_behind(monkeypatch):
+def test_an_epoch_mounting_a_narrower_method_set_leaves_no_wider_route_behind(monkeypatch):
     # Every epoch re-records what it mounts. A mounted record keyed on the method set as
     # well as the path would ACCUMULATE across a settings change: the stateful epoch's
-    # GET,POST,DELETE door would survive the stateless rebuild, outrank the SPA catch-all
+    # GET,POST,DELETE route would survive the stateless rebuild, outrank the SPA catch-all
     # and leave GET /mcp unthrottled on a surface this deployment no longer serves.
     from tai42_skeleton.app import serving_core
 
@@ -386,9 +387,9 @@ def test_the_public_catch_all_still_governs_everything_the_mounts_do_not_serve(m
     assert client.get("/some/other/deep/link").status_code == 429
 
 
-def test_head_on_a_public_get_door_is_throttled(monkeypatch):
+def test_head_on_a_public_get_route_is_throttled(monkeypatch):
     # Starlette answers HEAD from a GET route, so the limiter must too: a table built
-    # from the DECLARED methods alone would leave every public GET door open to a HEAD
+    # from the DECLARED methods alone would leave every public GET route open to a HEAD
     # flood that reaches the same handler.
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     statuses = [client.head("/trigger/tok").status_code for _ in range(3)]
@@ -397,17 +398,17 @@ def test_head_on_a_public_get_door_is_throttled(monkeypatch):
 
 
 def test_a_route_recorded_after_the_first_request_is_covered(monkeypatch):
-    # The door table is memoized against the registry version. A reload that records a
-    # new public door moves that version, and THAT is what makes the next request
+    # The route-matcher table is memoized against the registry version. A reload that records a
+    # new public route moves that version, and THAT is what makes the next request
     # rebuild — without it the limiter keeps matching against the previous deployment's
-    # doors and the new door is unthrottled for the life of the process.
+    # routes and the new route is unthrottled for the life of the process.
     surface = list(_SURFACE)
     registry = SimpleNamespace(version=1)
     monkeypatch.setattr(rate_limit, "load_all_routes", lambda: list(surface))
     monkeypatch.setattr(rate_limit, "route_registry", registry)
     client = _build_client(monkeypatch, _settings(), FakeRedis())
 
-    # Not yet a declared door: the limiter passes the request on to the app, however many
+    # Not yet a declared route: the limiter passes the request on to the app, however many
     # times it is repeated.
     assert 429 not in {client.post("/api/channels/reloaded/inbound").status_code for _ in range(10)}
 
@@ -427,7 +428,7 @@ def test_a_route_recorded_after_the_first_request_is_covered(monkeypatch):
 )
 def test_two_clients_do_not_share_one_budget(monkeypatch, budget: dict[str, int]):
     # BOTH window counters key on the client bucket: one address exhausting a family must
-    # leave every other address its own budget, or a single flooder locks the door for
+    # leave every other address its own budget, or a single flooder locks the family for
     # the world.
     fake = FakeRedis()
     settings = _settings(**budget)
@@ -437,7 +438,7 @@ def test_two_clients_do_not_share_one_budget(monkeypatch, budget: dict[str, int]
     assert bystander.get("/trigger/tok").status_code == 200
 
 
-def test_web_chat_family_shares_one_budget_across_its_doors(monkeypatch):
+def test_web_chat_family_shares_one_budget_across_its_routes(monkeypatch):
     client = _build_client(monkeypatch, _settings(), FakeRedis())
     client.get("/api/channels/web/chat/site-alpha")
     client.post("/api/channels/web/messages")
@@ -528,9 +529,9 @@ def test_declared_family_overrides_path_derivation(monkeypatch):
         Route("/api/channels/web/messages", _ok, methods=["POST"]),
     ]
     monkeypatch.setattr(rate_limit, "load_all_routes", lambda: surface)
-    rate_limit._reset_door_table_cache()
-    # The declared family bursts at 1, the derived one at 5 — so the uploads door trips on its own
-    # counter while the sibling message door, on the disjoint channels_web counter, stays open.
+    rate_limit._reset_route_matchers_cache()
+    # The declared family bursts at 1, the derived one at 5 — so the uploads route trips on its own
+    # counter while the sibling message route, on the disjoint channels_web counter, stays open.
     settings = RateLimitSettings(
         default_limit=1000,
         default_burst=100,
@@ -552,10 +553,10 @@ def test_declared_family_overrides_path_derivation(monkeypatch):
     try:
         assert client.post("/api/channels/web/uploads").status_code == 200
         assert client.post("/api/channels/web/uploads").status_code == 429
-        # The sibling message door charges channels_web — a DISJOINT counter, still open.
+        # The sibling message route charges channels_web — a DISJOINT counter, still open.
         assert client.post("/api/channels/web/messages").status_code == 200
     finally:
-        rate_limit._reset_door_table_cache()
+        rate_limit._reset_route_matchers_cache()
 
 
 def test_operator_override_beats_the_declared_budget():
@@ -582,13 +583,13 @@ def test_family_override_reads_from_nested_env(monkeypatch):
 
 def test_family_override_key_case_is_folded(monkeypatch):
     # Env-set keys arrive in whatever case the operator typed; the derived family name is
-    # always lower-case, so an upper-case override must still find its door.
+    # always lower-case, so an upper-case override must still find its family.
     monkeypatch.setenv("TAI_RATE_LIMIT_FAMILIES", '{"TRIGGER": {"limit": 4}}')
     assert RateLimitSettings().budget_for("trigger", declared=None).limit == 4
 
 
-def test_an_override_cannot_open_a_door_the_registry_never_declared(monkeypatch):
-    # An override TUNES a family; it can never decide that something is covered. No door
+def test_an_override_cannot_open_a_route_the_registry_never_declared(monkeypatch):
+    # An override TUNES a family; it can never decide that something is covered. No route
     # in the registered surface answers a POST to /mcp, so naming its family — even at a
     # limit of one — leaves the request passing through.
     client = _build_client(monkeypatch, _settings(families={"mcp": FamilyOverride(limit=1, burst=1)}), FakeRedis())
@@ -628,7 +629,7 @@ def test_any_family_enabled_tracks_the_switches():
 
 
 def test_a_429_emits_one_refusal_audit_line_marked_unauthenticated(monkeypatch, caplog):
-    # The limiter rejects at the OUTER door, before the gate: the refusal audit line is
+    # The limiter rejects at the app's OUTER edge, before the gate: the refusal audit line is
     # unauthenticated, records the matched route's TEMPLATE (never the token riding in
     # its parameter), and carries no DenialCause reason.
     monkeypatch.setattr(rate_limit, "audit_log_settings", lambda: AuditLogSettings())
@@ -676,8 +677,8 @@ def test_minute_window_trips_with_bounded_retry_after(monkeypatch):
     assert 0 < int(resp.headers["retry-after"]) <= 60
 
 
-def test_rate_limit_config_owns_the_public_door_budgets():
-    # The public-door limiter's config lives on the app-level ``RateLimitSettings``,
+def test_rate_limit_config_owns_the_public_route_budgets():
+    # The public-route limiter's config lives on the app-level ``RateLimitSettings``,
     # and the ``InteractionsSettings`` carries no limiter fields of its own.
     from tai42_skeleton.interactions.settings import InteractionsSettings
 
@@ -693,8 +694,8 @@ def test_rate_limit_config_owns_the_public_door_budgets():
 # -- OFF (no Redis) → pass-through + one boot WARNING --------------------
 
 
-def test_no_redis_passes_through_every_door_with_zero_client_ctx(monkeypatch):
-    # OFF (no Redis anywhere): every public door flows straight through unthrottled and
+def test_no_redis_passes_through_every_route_with_zero_client_ctx(monkeypatch):
+    # OFF (no Redis anywhere): every public route flows straight through unthrottled and
     # the limiter opens no client.
     monkeypatch.delenv("TAI_RATE_LIMIT_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
@@ -786,9 +787,9 @@ def test_boot_warns_when_the_limiter_is_on_but_no_proxy_trust_is_declared(monkey
 @pytest.mark.parametrize(
     ("path", "redis_configured"),
     [
-        ("/universal_webhook/events", True),  # a throttled public door, under budget
+        ("/universal_webhook/events", True),  # a throttled public route, under budget
         ("/api/hooks", True),  # an authed route
-        ("/mcp", True),  # a path that declares no door
+        ("/mcp", True),  # a path no registered route answers
         ("/universal_webhook/events", False),  # rate limiting off: no Redis
     ],
 )

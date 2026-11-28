@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
-from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute
+from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute, conversation_door_kind
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
@@ -89,18 +89,15 @@ async def _resolve_event_thread(
                 )
             latest = addressed
             client_address = addressed.client_address
-        record_caller_principal = latest.caller_principal if route.door == "api" else None
+        record_caller_principal = latest.caller_principal if conversation_door_kind(route.door) == "api" else None
         multichannel = await _multichannel_context(
             route,
-            door=route.door,
-            channel=route.channel,
-            our_identity=route.our_identity,
             address=client_address,
             accountable=caller_principal,
         )
         return thread_id, client_address, record_caller_principal, multichannel
     address = canonical_address(submission.address or "")
-    if route.door == "channel":
+    if conversation_door_kind(route.door) == "channel":
         composed = address
         record_caller_principal = None
     else:
@@ -108,9 +105,6 @@ async def _resolve_event_thread(
         record_caller_principal = caller_principal
     multichannel = await _multichannel_context(
         route,
-        door=route.door,
-        channel=route.channel,
-        our_identity=route.our_identity,
         address=composed,
         accountable=caller_principal,
     )
@@ -217,7 +211,7 @@ async def submit_event(
         caps.release_thread_slot(thread_id)
         return ApiSubmitResult(message_id=claimed_owner, thread_id=thread_id, answer=None)
 
-    deliver_on_completion = route.door == "channel"
+    deliver_on_completion = conversation_door_kind(route.door) == "channel"
     task = await _schedule_turn(
         caps,
         route=route,

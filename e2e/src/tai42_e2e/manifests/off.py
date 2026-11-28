@@ -29,13 +29,13 @@ def build_off_stack(res: StackResources, variants: Variants) -> StackConfig:
     the ``default`` database block (``_pg_env("TAI_DATABASE_DEFAULT_", res)``). With
     neither present, no DB-backed feature is configured, so each answers OFF: reads
     200-empty, writes 501 + ``<feature>-not-configured``, named reads 404
-    byte-identical to a genuine miss, public doors uniform-404, the SSE stream 501
+    byte-identical to a genuine miss, public routes uniform-404, the SSE stream 501
     before any body, ``/ready`` 200 with empty checks, ``GET /api/system/kinds`` an
     ``off`` row per feature, and exactly one rate-limit boot WARNING. Auth off; no
     backend, storage, or metrics — an absent provider is itself part of the OFF
     surface the doctrine covers.
 
-    The web chat plugin is loaded here for its OWN store gate: its public doors carry a
+    The web chat plugin is loaded here for its OWN store gate: its public routes carry a
     plugin-owned store (``CHANNEL_WEB_REDIS_URL``, falling back to the shared default)
     that this profile sets neither of, so the whole channel is switched off and every one
     of its doors — the visitor-facing page included — refuses 501 with its own code."""

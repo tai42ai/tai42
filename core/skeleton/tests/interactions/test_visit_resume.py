@@ -44,7 +44,9 @@ def _candidates() -> SubjectCandidates:
 
 
 def _context() -> StateContext:
-    return StateContext(door="conversation", candidates=_candidates(), actor="u-1", turn_id="t-1")
+    return StateContext(
+        door="api:conversations-messages", candidates=_candidates(), thread=None, actor="u-1", turn_id="t-1"
+    )
 
 
 def _caller_park(
@@ -180,6 +182,24 @@ async def test_a_caller_resume_hands_the_continuation_no_quote_and_no_params(sto
     assert outcome.result["ask_result_received"] == {"answer": {"value": 7}, "reply_to": None, "params": None}
 
 
+async def test_an_inline_resume_runs_as_the_parks_run_under_the_continuation_door(store, fake_redis):
+    # The resumer enters under its own door, subject and actor; the continuation runs under the
+    # park's captured context, its door ``continuation``.
+    resumer = StateContext(
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA", "thread": "tB"}),
+        thread=None,
+        actor="u-2",
+    )
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    async with _app_under(resumer):
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
+        )
+    resumed = _context().model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+    assert outcome.result["state_context_received"] == resumed.model_dump(mode="json")
+
+
 async def test_inline_resume_reparks_user_only(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     async with _app():
@@ -296,7 +316,9 @@ async def test_inline_resume_repark_entries_read_where_the_resume_stored_them(st
     # re-park's FULL entries — read where the resume stored them, not off the resumer's ambient
     # subject.
     b_candidates = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA", "thread": "tB"})
-    b_context = StateContext(door="conversation", candidates=b_candidates, actor="u-2", turn_id="t-2")
+    b_context = StateContext(
+        door="api:conversations-messages", candidates=b_candidates, thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
     async with _app_under(b_context):

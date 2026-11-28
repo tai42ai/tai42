@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.states import StateContext, SubjectCandidates
 
 import tai42_skeleton.operations.tool_runs as ops
@@ -26,7 +27,7 @@ from .._fakes.tool_runs_redis import FakeRedis
 # A fire's ambient subject: the ``door="hook"`` context an inline fire runs under, persisted on a
 # crash-resume record so the re-drive replays under the same subject.
 _CANDIDATES = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
-_STATE_CONTEXT = StateContext(door="hook", candidates=_CANDIDATES, actor="svc-key")
+_STATE_CONTEXT = StateContext(door="hook", candidates=_CANDIDATES, thread=None, actor="svc-key")
 
 
 @pytest.fixture
@@ -72,28 +73,26 @@ async def test_create_run_persists_arguments_and_flag_when_crash_resume(wired) -
     assert json.loads(record["state_context"]) == _STATE_CONTEXT.model_dump(mode="json")
 
 
-async def test_create_run_omits_state_context_when_the_fire_had_no_subject(wired) -> None:
-    # A crash-resume run whose fire ran under no subject stores no ``state_context``; its re-drive
-    # deposits none.
+async def test_create_run_refuses_a_crash_resume_run_with_no_door_context(wired) -> None:
+    # A crash-resume run's re-drive deposits the context its fire ran under; with none it would run
+    # under the reconciling reader's, so the record is refused before anything is written.
     store, fake, settings = wired
-    await store.create_run(
-        fake,
-        "r1n",
-        "alpha",
-        "2026-01-01T00:00:00",
-        1.0,
-        result_ttl_seconds=settings.result_ttl_seconds,
-        liveness_ttl_seconds=settings.liveness_ttl_seconds,
-        recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
-        arguments={"x": 1},
-        state_context=None,
-        crash_resume=True,
-    )
-    record = await store.get_run(fake, "r1n")
-    assert record is not None
-    assert record["crash_resume"] == "1"
-    assert "state_context" not in record
+    with pytest.raises(MissingDoorContextError):
+        await store.create_run(
+            fake,
+            "r1n",
+            "alpha",
+            "2026-01-01T00:00:00",
+            1.0,
+            result_ttl_seconds=settings.result_ttl_seconds,
+            liveness_ttl_seconds=settings.liveness_ttl_seconds,
+            recent_runs_limit=settings.recent_runs_limit,
+            user_id="u1",
+            arguments={"x": 1},
+            state_context=None,
+            crash_resume=True,
+        )
+    assert await store.get_run(fake, "r1n") is None
 
 
 async def test_crash_resume_re_drive_passes_the_recorded_extras(wired, monkeypatch) -> None:
@@ -109,7 +108,12 @@ async def test_crash_resume_re_drive_passes_the_recorded_extras(wired, monkeypat
         )
 
     monkeypatch.setattr(supervisor, "run_recorded", _fake_run_recorded)
-    record = {"tool_name": "alpha", "arguments": json.dumps({"x": 1}), "extras": json.dumps({"warm": "y"})}
+    record = {
+        "tool_name": "alpha",
+        "arguments": json.dumps({"x": 1}),
+        "extras": json.dumps({"warm": "y"}),
+        "state_context": _STATE_CONTEXT.model_dump_json(),
+    }
     await reconcile._crash_resume("r-x", record)
     # The re-driven record stays crash-resume eligible, so it keeps its tool's flag.
     assert captured == {
@@ -145,7 +149,13 @@ async def test_crash_resume_re_drive_uses_the_original_runs_secret_capability_no
 
     monkeypatch.setattr(supervisor, "run_recorded", _fake_run_recorded)
 
-    record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}", "user_id": "svc-key"}
+    record = {
+        "tool_name": "alpha",
+        "arguments": "{}",
+        "extras": "{}",
+        "user_id": "svc-key",
+        "state_context": _STATE_CONTEXT.model_dump_json(),
+    }
 
     # Non-admin original key, admin reader: fence must stay CLOSED.
     async def _non_admin(user_id):
@@ -195,7 +205,13 @@ async def test_crash_resume_fails_closed_on_the_secret_fence_when_the_key_lost_a
         return None
 
     monkeypatch.setattr(reconcile, "_rebuild_crash_resume_identity", _revoked)
-    record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}", "user_id": "svc-key"}
+    record = {
+        "tool_name": "alpha",
+        "arguments": "{}",
+        "extras": "{}",
+        "user_id": "svc-key",
+        "state_context": _STATE_CONTEXT.model_dump_json(),
+    }
     token = set_request_secret_capability(True)
     try:
         await reconcile._crash_resume("r-sec-revoked", record)
@@ -242,6 +258,7 @@ async def test_reconcile_redispatches_a_flagged_lost_run(wired, monkeypatch) -> 
         recent_runs_limit=settings.recent_runs_limit,
         user_id="u1",
         arguments={"x": 1},
+        state_context=_STATE_CONTEXT,
         crash_resume=True,
     )
     record = await store.get_run(fake, "r3")
@@ -311,6 +328,7 @@ async def test_reconcile_leaves_a_live_run_untouched(wired, monkeypatch) -> None
         recent_runs_limit=settings.recent_runs_limit,
         user_id="u1",
         arguments={},
+        state_context=_STATE_CONTEXT,
         crash_resume=True,
     )
     record = await store.get_run(fake, "r5")
@@ -338,7 +356,9 @@ async def test_a_crash_resume_spawned_inside_a_bounded_run_starts_as_a_root_that
 
     monkeypatch.setattr(supervisor, "run_recorded", _fake_run_recorded)
     async with bounded_run(60):
-        reconcile._spawn_crash_resume("r-root", {"tool_name": "alpha"})
+        reconcile._spawn_crash_resume(
+            "r-root", {"tool_name": "alpha", "state_context": _STATE_CONTEXT.model_dump_json()}
+        )
         (task,) = [t for t in supervisor._SUPERVISORS if t.get_name() == "tai-crash-resume-r-root"]
     await task
 

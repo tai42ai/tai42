@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.access_control import AccessPolicy
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants
@@ -90,6 +91,7 @@ def level_route(tag: str) -> Iterator[None]:
         response_model=None,
         no_body_reason="test fixture: response body not under test",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:

@@ -170,7 +170,7 @@ def _web_channel_env(res: StackResources) -> dict[str, str]:
     stub base URL to point at and no real/mock split. Its own transcript store, the
     plain-http cookie relaxation (the harness serves the chat page over ``http``, and a
     ``Secure`` cookie is never stored there — every visitor would get a fresh session),
-    and the limiter windows for its own public door family.
+    and the limiter windows for its own public route family.
 
     ``/api/channels/web/*`` is a rate-limited PUBLIC family whose per-IP bucket collapses
     every harness client into one 127.0.0.1 entry, and one visitor action is several
@@ -249,7 +249,7 @@ def build_channel_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     Loads four channel plugins so one stack exercises telegram + slack + twilio + web:
     the first three each register a channel, a signed inbound door, and (telegram) a
-    setWebhook hook; web registers its channel and its PUBLIC chat doors, whose credential
+    setWebhook hook; web registers its channel and its PUBLIC chat routes, whose credential
     is the visitor's session cookie. Two replicas give the deterministic act-on-A /
     inbound-on-B addressing the loop needs; ``run_backend=False`` makes the module honestly
     ``backendless``, so it runs on the default backend leg only. Auth off. Carries

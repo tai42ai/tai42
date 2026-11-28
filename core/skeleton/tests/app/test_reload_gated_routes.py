@@ -9,6 +9,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import http as app_http
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
@@ -50,6 +51,7 @@ def _register(monkeypatch: pytest.MonkeyPatch, *, reload_gated: bool):
         declared=DeclaredRouteMetadata(
             reload_gated=reload_gated, reads_body=False, error_statuses=(), success_status=200
         ),
+        door=TEST_ROUTES_DOOR.name,
     )(_synthetic)
     return registry, fast, returned
 

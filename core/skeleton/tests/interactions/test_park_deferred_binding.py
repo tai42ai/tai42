@@ -187,19 +187,13 @@ def _terminal_stub(output: Any):
     """A ``_run_continuation`` stub that returns a real terminal ``output`` (never a re-park)."""
 
     async def _stub(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         return output
 
@@ -303,7 +297,7 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
                 "pm", "parker", {}, [], "a parking preset", state_binding=_door_binding(), version=1
             )
 
-            mw = DispatchScopeMiddleware(app)
+            mw = DispatchScopeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pm", arguments={"x": 5})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -475,7 +469,7 @@ async def test_person_erase_scrubs_the_stored_run_input(monkeypatch, fake_redis)
     from tai42_contract.states import StateContext, SubjectCandidates
 
     candidates = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "alice"})
-    ctx = StateContext(door="api", candidates=candidates)
+    ctx = StateContext(door="api:tools", candidates=candidates, thread=None)
     req = InteractionRequest(
         interaction_id="pe1",
         group_id="pg",
@@ -535,19 +529,13 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
             asked = {"again": False}
 
             async def _reask_then_finish(
-                identity,
-                fingerprint,
                 tool,
                 interaction_id,
                 answer,
-                park_context=None,
                 park_asked_by=(),
-                caller_ask_landing=None,
-                chain_keys=(),
                 *,
                 reply_to_medium_message_id,
                 params,
-                mark_detached=True,
             ):
                 # The first resume asks AGAIN (a re-park) under the SAME run; the second returns a
                 # clean terminal. The re-ask captures whatever binding the drive re-established.

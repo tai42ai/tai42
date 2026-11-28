@@ -235,10 +235,10 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     checkpoint provider (conversation continuity lives in the serve worker that ran the
     turn, so a spec pins its inbound fires to one replica), the twilio + whatsapp + web
     channel plugins (twilio/whatsapp outbound pointed at their in-process stubs; web has no
-    vendor — its public chat page, message door and SSE stream ARE the medium), and the
+    vendor — its public chat page, message route and SSE stream ARE the medium), and the
     ``tools_agent`` + ``langchain_deep_agent`` agents on the scripted LLM stub. Access control is ON so
     the API door resolves a caller principal and the turn runs AS a route's bound execution
-    key; the ``bridge_stack`` fixture seeds the root key + the public-channel-door route
+    key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
     platform stored through a backup export: the ``versioned_documents`` section a preset save
     leaves (exported and restored), and the ``storage`` section the media ingest writes."""
@@ -381,7 +381,7 @@ def build_media_bridge_no_store_stack(res: StackResources, variants: Variants) -
 def build_web_media_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The bridge profile tuned for the WEB inbound-media (upload door + attachment bridging) suite.
 
-    Identical to :func:`build_bridge_stack` (the web channel + its public chat doors, the redis
+    Identical to :func:`build_bridge_stack` (the web channel + its public chat routes, the redis
     conversations backend a bridged turn accepts into, and the ``storage_module`` blob provider the
     ingest chokepoint writes through — already live on the base stack) with only the ``MEDIA_INGEST_*``
     byte caps pinned: every per-kind cap is small so the upload door's declared body bound

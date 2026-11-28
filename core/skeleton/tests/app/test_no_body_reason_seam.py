@@ -16,6 +16,7 @@ import pytest
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.route_registry import RouteRegistry
@@ -55,6 +56,7 @@ def _record(registry: RouteRegistry, **overrides: object) -> None:
         "action": "write",
         "request_model": None,
         "response_model": None,
+        "door": TEST_ROUTES_DOOR.name,
     }
     kwargs.update(overrides)
     registry.record(**kwargs)  # type: ignore[arg-type]
@@ -123,9 +125,15 @@ def _surface(monkeypatch: pytest.MonkeyPatch) -> HttpSurface:
 def test_custom_route_bare_none_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     surface = _surface(monkeypatch)
     with pytest.raises(ValueError, match="declares no response_model and no no_body_reason"):
-        surface.custom_route("/api/thing", ["POST"], summary="s", tags=["t"], response_model=None, action="write")(
-            _handler
-        )
+        surface.custom_route(
+            "/api/thing",
+            ["POST"],
+            summary="s",
+            tags=["t"],
+            response_model=None,
+            action="write",
+            door=TEST_ROUTES_DOOR.name,
+        )(_handler)
 
 
 def test_custom_route_both_supplied_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,6 +147,7 @@ def test_custom_route_both_supplied_raises(monkeypatch: pytest.MonkeyPatch) -> N
             response_model=_Model,
             no_body_reason="oops",
             action="write",
+            door=TEST_ROUTES_DOOR.name,
         )(_handler)
 
 
@@ -152,6 +161,7 @@ def test_custom_route_reasoned_no_body_passes(monkeypatch: pytest.MonkeyPatch) -
         response_model=None,
         no_body_reason="serves a redirect",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
     meta = surface._registry.match("/api/thing", "POST")  # type: ignore[attr-defined]
     assert meta is not None
@@ -162,14 +172,28 @@ def test_custom_route_enveloped_false_without_model_raises(monkeypatch: pytest.M
     surface = _surface(monkeypatch)
     with pytest.raises(ValueError, match="declares enveloped=False but no response_model"):
         surface.custom_route(
-            "/api/thing", ["POST"], summary="s", tags=["t"], response_model=None, enveloped=False, action="write"
+            "/api/thing",
+            ["POST"],
+            summary="s",
+            tags=["t"],
+            response_model=None,
+            enveloped=False,
+            action="write",
+            door=TEST_ROUTES_DOOR.name,
         )(_handler)
 
 
 def test_custom_route_unwrapped_typed_body_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     surface = _surface(monkeypatch)
     surface.custom_route(
-        "/api/thing", ["POST"], summary="s", tags=["t"], response_model=_Model, enveloped=False, action="write"
+        "/api/thing",
+        ["POST"],
+        summary="s",
+        tags=["t"],
+        response_model=_Model,
+        enveloped=False,
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
     meta = surface._registry.match("/api/thing", "POST")  # type: ignore[attr-defined]
     assert meta is not None
@@ -190,7 +214,9 @@ def _register_op(monkeypatch: pytest.MonkeyPatch, **op_kwargs: object):
         """An op."""
         return {"value": value}
 
-    register_operation_route(SpecApp(), operation_metadata_of(op), path="/api/op", method="POST", action="write")
+    register_operation_route(
+        SpecApp(), operation_metadata_of(op), path="/api/op", method="POST", action="write", door=TEST_ROUTES_DOOR.name
+    )
     return registry
 
 

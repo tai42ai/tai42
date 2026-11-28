@@ -19,6 +19,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteRegistry
 from tai42_skeleton.middleware import rate_limit
@@ -62,6 +63,7 @@ def _record(
             rate_limit_family=family,
             rate_limit_budget=budget,
         ),
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -71,9 +73,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[RouteRegistry]:
     fresh = RouteRegistry()
     monkeypatch.setattr(rate_limit, "route_registry", fresh)
     monkeypatch.setattr(rate_limit, "load_all_routes", fresh.routes)
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
     yield fresh
-    rate_limit._reset_door_table_cache()
+    rate_limit._reset_route_matchers_cache()
 
 
 def _client(monkeypatch: pytest.MonkeyPatch, paths: list[str]) -> TestClient:
@@ -152,7 +154,7 @@ def test_the_skeleton_doors_declare_sixty_and_ten() -> None:
         "/api/interactions/callback/{ticket}",
         "/api/interactions/callback/{ticket}/react",
     ):
-        assert routes[path].rate_limit_budget == rate_limit.SKELETON_DOOR_BUDGET == RateLimitBudget(limit=60, burst=10)
+        assert routes[path].rate_limit_budget == rate_limit.SKELETON_ROUTE_BUDGET == RateLimitBudget(limit=60, burst=10)
     assert routes["/universal_webhook/{topic}"].error_statuses == (400, 401, 405, 413, 500)
     assert routes["/trigger/{token}"].error_statuses == (400, 403, 404, 413, 500, 501)
 

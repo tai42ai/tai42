@@ -28,6 +28,8 @@ from tai42_skeleton.states.service import reconcile as reconcile_mod
 from .._fakes.recording_storage import MappedStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _ORIGIN = WriteOrigin(consumer="c")
 
 # The stored jq resources a by-id ``template_jq``/``reconcile`` program names, keyed by id →

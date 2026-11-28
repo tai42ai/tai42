@@ -55,7 +55,7 @@ _ADDR = "+15550002222"
 # -- route builders carrying an overlap policy -------------------------------
 
 
-def _agent_route(policy: OverlapPolicy, *, door: str = "channel", route_name: str = "line") -> ConversationRoute:
+def _agent_route(policy: OverlapPolicy, *, door: str = "channel:twilio", route_name: str = "line") -> ConversationRoute:
     kwargs: dict = {
         "route_name": route_name,
         "door": door,
@@ -65,8 +65,8 @@ def _agent_route(policy: OverlapPolicy, *, door: str = "channel", route_name: st
         "execution_key_fingerprint": "fp-1",
         "overlap": policy,
     }
-    if door == "channel":
-        kwargs |= {"channel": "twilio", "our_identity": _OUR}
+    if door.startswith("channel:"):
+        kwargs |= {"our_identity": _OUR}
     else:
         kwargs |= {"callback_url": "https://cb.example/x", "callback_secret": "sec-1"}
     return ConversationRouteBody.model_validate(kwargs).root
@@ -77,12 +77,11 @@ def _tool_route(
 ) -> ConversationRoute:
     return ChannelConversationRoute(
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
         execution_key="svc",
-        channel="twilio",
         our_identity=_OUR,
         execution_key_fingerprint="fp-1",
         overlap=policy,
@@ -517,7 +516,12 @@ async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
     agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"), door="api", route_name="chat")))
+    _wire(
+        monkeypatch,
+        FakeManager(
+            _agent_route(OverlapPolicy(running="cancel"), door="api:conversations-messages", route_name="chat")
+        ),
+    )
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
 
     first = asyncio.create_task(
@@ -551,7 +555,9 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(env, monkeypat
         return 200
 
     monkeypatch.setattr(delivery_module, "_post_callback", _post)
-    route = _agent_route(OverlapPolicy(deliver="all", settle_seconds=1), door="api", route_name="chat")
+    route = _agent_route(
+        OverlapPolicy(deliver="all", settle_seconds=1), door="api:conversations-messages", route_name="chat"
+    )
     _wire(monkeypatch, FakeManager(route))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
 
@@ -643,7 +649,7 @@ async def test_the_ambient_turn_ref_is_set_around_the_tool_branch(env, monkeypat
     mid = await _accept("hi", "P1")
     await _settle()
     # Deposited around the run with the turn's lead id, and reset once the turn is over.
-    assert seen[0] == ConversationTurnRef(thread_id=f"bridge:tool-line:{_ADDR}", message_id=mid, route_name="tool-line")
+    assert seen[0] == ConversationTurnRef(message_id=mid, route_name="tool-line")
     assert current_conversation_turn() is None
 
 
@@ -660,7 +666,7 @@ async def test_the_ambient_turn_ref_is_set_around_the_agent_branch(env, monkeypa
 
     mid = await _accept("hi", "P1")
     await _settle()
-    assert seen[0] == ConversationTurnRef(thread_id=f"bridge:line:{_ADDR}", message_id=mid, route_name="line")
+    assert seen[0] == ConversationTurnRef(message_id=mid, route_name="line")
     assert current_conversation_turn() is None
 
 
@@ -682,16 +688,20 @@ async def test_a_tool_that_yields_resolves_the_turn_superseded(env, monkeypatch)
 # -- the payload shapes: whole text, batch, superseded ------------------------
 
 
-def _msg_record(message_id: str, created_at: float, text: str, door: str = "channel") -> ConversationRecord:
+def _msg_record(message_id: str, created_at: float, text: str, door: str = "channel:twilio") -> ConversationRecord:
     channel_route = _tool_route(OverlapPolicy(deliver="all"))
-    route = channel_route if door == "channel" else _agent_route(OverlapPolicy(), door="api")
+    route = (
+        channel_route
+        if door.startswith("channel:")
+        else _agent_route(OverlapPolicy(), door="api:conversations-messages")
+    )
     record = record_module._new_record(
         route=route,
         message_id=message_id,
         thread_id="bridge:tool-line:x",
-        client_address="x" if door == "api" else _ADDR,
-        caller_principal="alice" if door == "api" else None,
-        provider_message_id=None if door == "api" else f"PID-{message_id}",
+        client_address="x" if door == "api:conversations-messages" else _ADDR,
+        caller_principal="alice" if door == "api:conversations-messages" else None,
+        provider_message_id=None if door == "api:conversations-messages" else f"PID-{message_id}",
         inbound_text=text,
         delivery_status=DeliveryStatus.ACCEPTED,
     )

@@ -24,14 +24,13 @@ from pydantic import BaseModel, ConfigDict
 class ConversationTurnRef(BaseModel):
     """The conversation turn currently in flight.
 
-    ``thread_id`` is the turn's canonical thread, ``message_id`` the lead message the turn runs
-    on, ``route_name`` the route it runs under. Frozen — a deposited reference is a fact of the
-    active turn, never mutated in place.
+    ``message_id`` is the lead message the turn runs on, ``route_name`` the route it runs under;
+    the turn's thread is its door context's (:attr:`~tai42_contract.states.StateContext.thread`).
+    Frozen — a deposited reference is a fact of the active turn, never mutated in place.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    thread_id: str
     message_id: str
     route_name: str
 

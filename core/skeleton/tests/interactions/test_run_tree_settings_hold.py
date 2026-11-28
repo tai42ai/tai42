@@ -153,7 +153,7 @@ def _assert_nothing_held(held: list[Any], caplog: pytest.LogCaptureFixture) -> N
 
 def _visit(**kwargs: Any) -> Callable[[], Coroutine[Any, Any, Any]]:
     async def _door() -> Any:
-        with state_context(StateContext(door="api", candidates=_CANDIDATES)):
+        with state_context(StateContext(door="api:tools", candidates=_CANDIDATES, thread=None)):
             return await visit_module.visit(
                 target_name="t",
                 cancel=kwargs.get("cancel", []),
@@ -237,7 +237,7 @@ async def test_normalise_started_suspended_on_the_store_holds_no_retired_setting
     sentinel = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"], caller_interaction_ids=["i-1"])
 
     async def _door() -> Any:
-        with state_context(StateContext(door="api", candidates=_CANDIDATES)):
+        with state_context(StateContext(door="api:tools", candidates=_CANDIDATES, thread=None)):
             return await visit_module.normalise_started(sentinel)
 
     _assert_nothing_held(await _held_while_parked(_door, gate, caplog), caplog)
@@ -249,7 +249,9 @@ async def test_list_parked_for_suspended_on_the_store_holds_no_retired_settings(
     parked_at(InteractionStore, "list_parked_for", [])
 
     async def _door() -> Any:
-        return await parked_runs_module.list_parked_for(StateContext(door="api", candidates=_CANDIDATES))
+        return await parked_runs_module.list_parked_for(
+            StateContext(door="api:tools", candidates=_CANDIDATES, thread=None)
+        )
 
     _assert_nothing_held(await _held_while_parked(_door, gate, caplog), caplog)
 

@@ -78,16 +78,19 @@ from fastapi import Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.hooks import HookRegister, TopicVerifierBinding
 from tai42_contract.webhooks import FreshnessWindow, SeenSetClaim
+from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.hooks.cache import get_hooks_manager
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.payload_parser import parse_any_payload
 from tai42_skeleton.hooks.runs.models import DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, resolve_trigger_token
-from tai42_skeleton.middleware.rate_limit import SKELETON_DOOR_BUDGET
+from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations import (
     BadRequestError,
     operation_metadata_of,
@@ -110,9 +113,42 @@ from tai42_skeleton.operations.hooks import unregister_hook as _unregister_hook_
 from tai42_skeleton.webhooks.settings import webhook_ingress_settings
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
+#: The hooks family's door.
+API_HOOKS_DOOR = DoorDeclaration(
+    name="api:hooks",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_HOOKS_DOOR)
+
+#: The trigger-link management routes.
+API_TRIGGER_LINKS_DOOR = DoorDeclaration(
+    name="api:trigger-links",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_TRIGGER_LINKS_DOOR)
+
+#: The door a minted trigger link fires a hook topic through.
+TRIGGER_LINK_DOOR = DoorDeclaration(
+    name="trigger-link",
+    identity="record",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page="hooks",
+    owner=__name__,
+)
+register_door(TRIGGER_LINK_DOOR)
+
 logger = logging.getLogger(__name__)
 
-# nosniff + no-store ride every ingress response: the door is public and its
+# nosniff + no-store ride every ingress response: the route is public and its
 # body reflects attacker-influenced content the caller should never cache or
 # have content-sniffed.
 _INGRESS_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
@@ -159,8 +195,9 @@ class WebhookIngressResult(BaseModel):
 
 @tai42_app.http.custom_route(
     "/universal_webhook/{topic}",
+    door=HOOK_DOOR.name,
     methods=["POST", "GET"],
-    summary="Public webhook ingress door for a topic",
+    summary="Public webhook ingress route for a topic",
     tags=["hooks"],
     response_model=WebhookIngressResult,
     enveloped=False,
@@ -170,7 +207,7 @@ class WebhookIngressResult(BaseModel):
         reads_body=True,
         error_statuses=(400, 401, 405, 413, 500),
         success_status=200,
-        rate_limit_budget=SKELETON_DOOR_BUDGET,
+        rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
 )
 async def universal_webhook(request: Request) -> Response:
@@ -237,8 +274,9 @@ class TriggerResult(BaseModel):
 
 @tai42_app.http.custom_route(
     "/trigger/{token}",
+    door=TRIGGER_LINK_DOOR.name,
     methods=["POST", "GET"],
-    summary="Public trigger-link door",
+    summary="Public trigger-link route",
     tags=["hooks"],
     response_model=TriggerResult,
     enveloped=False,
@@ -248,7 +286,7 @@ class TriggerResult(BaseModel):
         reads_body=True,
         error_statuses=(400, 403, 404, 413, 500, 501),
         success_status=200,
-        rate_limit_budget=SKELETON_DOOR_BUDGET,
+        rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
 )
 async def trigger_link(request: Request) -> Response:
@@ -314,6 +352,7 @@ async def trigger_link(request: Request) -> Response:
             payload=payload,
             tool_kwargs_override=resolved.tool_kwargs,
             dispatch_key=DispatchKey(resolved.execution_key, resolved.execution_key_fingerprint),
+            door=TRIGGER_LINK_DOOR.name,
         )
     except Exception:
         # Nothing was kept. Loud 500, logged; the topic stays out of the body.
@@ -326,7 +365,7 @@ def _authenticated_caller(request: Request) -> bool:
     """Whether the request carries a valid authenticated principal.
 
     With access control DISABLED, unconditionally ``True``.
-    The door is registered ``authed=False`` (a static flag a per-record requirement cannot
+    The route is registered ``authed=False`` (a static flag a per-record requirement cannot
     flip), but the authentication backend still runs and has already denied every
     credential it does not admit — so ``request.user`` is the decision here.
     """
@@ -440,6 +479,7 @@ async def _extract_binding(request: Request) -> dict:
 list_hooks = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_hooks_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks",
     method="GET",
     context_extractor=_extract_list_query,
@@ -449,6 +489,7 @@ list_hooks = register_operation_route(
 register_hook = register_operation_route(
     tai42_app,
     operation_metadata_of(_register_hook_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks",
     method="POST",
     context_extractor=_extract_hook_params,
@@ -458,6 +499,7 @@ register_hook = register_operation_route(
 list_verifiers = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_verifiers_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks/verifiers",
     method="GET",
     action="read",
@@ -466,6 +508,7 @@ list_verifiers = register_operation_route(
 unregister_hook = register_operation_route(
     tai42_app,
     operation_metadata_of(_unregister_hook_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks/{name}",
     method="DELETE",
     action="write",
@@ -474,6 +517,7 @@ unregister_hook = register_operation_route(
 set_topic_verifier = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_topic_verifier_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks/topics/{topic}/verifier",
     method="PUT",
     context_extractor=_extract_binding,
@@ -483,6 +527,7 @@ set_topic_verifier = register_operation_route(
 delete_topic_verifier = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_topic_verifier_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hooks/topics/{topic}/verifier",
     method="DELETE",
     action="fenced",
@@ -491,6 +536,7 @@ delete_topic_verifier = register_operation_route(
 create_trigger_link = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_trigger_link_op),
+    door=API_TRIGGER_LINKS_DOOR.name,
     path="/api/hooks/trigger-links",
     method="POST",
     context_extractor=_extract_trigger_link_params,
@@ -500,6 +546,7 @@ create_trigger_link = register_operation_route(
 list_trigger_links = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_trigger_links_op),
+    door=API_TRIGGER_LINKS_DOOR.name,
     path="/api/hooks/trigger-links",
     method="GET",
     action="read",
@@ -508,6 +555,7 @@ list_trigger_links = register_operation_route(
 delete_trigger_link = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_trigger_link_op),
+    door=API_TRIGGER_LINKS_DOOR.name,
     path="/api/hooks/trigger-links/{name}",
     method="DELETE",
     action="write",
@@ -516,6 +564,7 @@ delete_trigger_link = register_operation_route(
 list_hook_runs = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_hook_runs_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hook-runs",
     method="GET",
     context_extractor=_extract_hook_runs_query,
@@ -525,6 +574,7 @@ list_hook_runs = register_operation_route(
 retry_hook_run = register_operation_route(
     tai42_app,
     operation_metadata_of(_retry_hook_run_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hook-runs/{id}/retry",
     method="POST",
     action="write",
@@ -533,6 +583,7 @@ retry_hook_run = register_operation_route(
 discard_hook_run = register_operation_route(
     tai42_app,
     operation_metadata_of(_discard_hook_run_op),
+    door=API_HOOKS_DOOR.name,
     path="/api/hook-runs/{id}",
     method="DELETE",
     action="write",

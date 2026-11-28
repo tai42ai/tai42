@@ -49,11 +49,11 @@ items, no cross-repository references.
 
 ## Route target kinds
 
-A conversation route targets one of two kinds — `agent` or `tool`. Every
-route-level feature is DESIGNED for both kinds; behavior that differs by kind
-is implemented and tested for each kind. A kind asymmetry may exist only as an
-explicitly documented decision naming both kinds; an undocumented asymmetry is
-a defect. A mechanism identical for both kinds by construction needs no
+A conversation route targets one of three kinds — `agent`, `tool` or `session`.
+Every route-level feature is DESIGNED for every kind; behavior that differs by
+kind is implemented and tested for each kind. A kind asymmetry may exist only as
+an explicitly documented decision naming the kinds; an undocumented asymmetry is
+a defect. A mechanism identical for every kind by construction needs no
 per-kind duplicate test.
 
 ## Rules

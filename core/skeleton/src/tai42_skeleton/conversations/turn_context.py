@@ -6,7 +6,7 @@ bound execution identity relies on (a contextvar set around the agent invocation
 tool, and a task spawned inside the turn runs on a copy that keeps it). This carries the
 CURRENT conversation's identifiers so a builtin like ``set_conversation_mode`` can act on the
 live thread without the agent supplying them, which an agent turn cannot: it receives only
-the message text and its thread id.
+the message text.
 
 ``None`` (the default) means no bridge turn is in flight, so a builtin that requires a
 current conversation refuses loudly rather than acting on nothing.
@@ -24,12 +24,10 @@ from dataclasses import dataclass
 class BridgeTurnContext:
     """The current bridge turn's conversation identifiers.
 
-    ``thread_id`` is the memory/mode key;
-    ``route_name``/``channel``/``our_identity``/``client_address`` describe the medium the
-    turn is on, carried for builtins that need to name it.
+    ``route_name``/``channel``/``our_identity``/``client_address`` describe the medium the turn is
+    on, carried for builtins that need to name it; the turn's thread is its door context's.
     """
 
-    thread_id: str
     route_name: str
     channel: str | None
     our_identity: str | None
