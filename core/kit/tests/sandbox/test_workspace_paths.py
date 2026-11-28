@@ -21,3 +21,14 @@ def test_an_absolute_path_is_returned_as_given() -> None:
 def test_a_relative_path_that_escapes_the_root_raises(path: str) -> None:
     with pytest.raises(SandboxError, match=r"^path '.*' escapes the workspace root '/workspace'$"):
         resolve_workspace_path(path, root="/workspace")
+
+
+def test_a_contained_absolute_path_inside_the_root_resolves() -> None:
+    assert resolve_workspace_path("/workspace/a/../b", root="/workspace", contain_absolute=True) == "/workspace/b"
+    assert resolve_workspace_path("a.txt", root="/workspace", contain_absolute=True) == "/workspace/a.txt"
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "/workspace/../etc", "/workspace2/x", "/home/user/.ssh"])
+def test_a_contained_absolute_path_outside_the_root_raises(path: str) -> None:
+    with pytest.raises(SandboxError, match="escapes the workspace root"):
+        resolve_workspace_path(path, root="/workspace", contain_absolute=True)

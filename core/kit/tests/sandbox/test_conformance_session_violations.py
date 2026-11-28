@@ -8,6 +8,7 @@ session resolvable, answers a missing file, or accepts a spec it should reject.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import ClassVar
 
 import pytest
@@ -16,7 +17,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import SandboxConformanceConfig
+from tai42_kit.sandbox import KitSandboxSession
 from tai42_kit.sandbox.conformance_session import (
     check_file_transfer,
     check_persistent_survives_reap,
@@ -51,15 +52,14 @@ class _ClingySandbox(FakeSandbox):
 
     def __init__(self) -> None:
         super().__init__()
-        self._seen: dict[str, FakeSandboxSession] = {}
+        self._seen: dict[str, KitSandboxSession] = {}
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> FakeSandboxSession:
-        session = await super()._create_session_resources(spec)
-        assert isinstance(session, FakeSandboxSession)
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        session = await super().create_session(spec)
         self._seen[session.id] = session
         return session
 
-    async def get_session(self, session_id: str) -> FakeSandboxSession:
+    async def get_session(self, session_id: str) -> KitSandboxSession:
         return self._seen[session_id]
 
 
@@ -81,6 +81,6 @@ async def test_a_reaped_session_still_resolvable_is_caught() -> None:
 
 
 async def test_a_spec_the_provider_should_reject_but_accepts_is_caught() -> None:
-    config = SandboxConformanceConfig(image="fake:image", reject_specs=[_capped_spec()])
+    config = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, reject_specs=[_capped_spec()])
     with pytest.raises(AssertionError, match="was not rejected"):
         await check_spec_rejection(with_permissive_policy(FakeSandbox(reject_caps=False)), config)

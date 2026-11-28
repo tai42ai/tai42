@@ -14,12 +14,11 @@ from __future__ import annotations
 import asyncio
 import time
 
-from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxStreamChunk, SandboxStreamExit
+from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxSession, SandboxStreamChunk, SandboxStreamExit
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
-from tai42_kit.sandbox.session import ManagedSandboxSession
 
 # The ``timeout_seconds`` of the deadline cases' execs.
 _LEFT_IN_GROUP_TIMEOUT_SECONDS = 1.0
@@ -206,7 +205,7 @@ def _assert_no_holder_noted(timeout: SandboxExecTimeoutError, what: str) -> None
         ) from timeout
 
 
-async def _assert_left_process_killed(session: ManagedSandboxSession, case: str, started: float, how: str) -> None:
+async def _assert_left_process_killed(session: SandboxSession, case: str, started: float, how: str) -> None:
     """Once the ``case`` case's left process would have left its late marker, assert it did not.
 
     ``started`` is when the case started its exec (:func:`time.monotonic`); ``how`` names the

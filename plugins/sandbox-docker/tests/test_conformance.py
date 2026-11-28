@@ -15,6 +15,12 @@ from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.settings import DockerSandboxSettings
+from tai42_sandbox_docker.testing import session_objects_reader
+
+# The verbs this provider answers with the refusal of a verb it lacks.
+_REFUSED_VERBS = frozenset(
+    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
+)
 
 pytestmark = pytest.mark.docker
 
@@ -31,7 +37,14 @@ _TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
 )
 async def test_docker_sandbox_conformance() -> None:
     assert _TEST_HOST is not None  # guarded by the skipif above
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=_TEST_HOST))
+    settings = DockerSandboxSettings(host=_TEST_HOST)
+    sandbox = DockerSandbox(settings=settings)
+    peers: list[DockerSandbox] = []
+
+    def make_peer() -> DockerSandbox:
+        peers.append(DockerSandbox(settings=settings))
+        return peers[-1]
+
     # The provider-appropriate reject spec: a `vm` isolation floor is above the
     # container boundary this provider can give.
     reject = SandboxSessionSpec(
@@ -42,14 +55,21 @@ async def test_docker_sandbox_conformance() -> None:
         isolation="vm",
         ttl_seconds=300,
     )
-    config = SandboxConformanceConfig(image=_TEST_IMAGE, reject_specs=(reject,))
+    config = SandboxConformanceConfig(
+        image=_TEST_IMAGE,
+        make_peer=make_peer,
+        describe_session_objects=session_objects_reader(settings),
+        reject_specs=(reject,),
+        refused_verbs=_REFUSED_VERBS,
+    )
     try:
         await run_sandbox_conformance(sandbox, config)
     finally:
-        # The provider exposes no public close; the aiodocker client it lazily built and the
-        # connector it dials through are the resources to release, and an unclosed aiohttp
-        # session or connector fails the run under ``filterwarnings = ["error"]``.
-        client = sandbox._client
-        if client is not None:
-            await client.close()
-            await client.connector.close()
+        # The provider exposes no public close; the aiodocker client each instance lazily built
+        # and the connector it dials through are the resources to release, and an unclosed
+        # aiohttp session or connector fails the run under ``filterwarnings = ["error"]``.
+        for instance in (sandbox, *peers):
+            client = instance._client
+            if client is not None:
+                await client.close()
+                await client.connector.close()

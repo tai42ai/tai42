@@ -13,6 +13,9 @@ own unit conftest does — before the provider module loads. Nothing else in the
 pytest process touches ``tai42_app`` (the SUT app runs in the harness's spawned
 subprocesses, never in-process), so the stub bind is inert for every other suite.
 
+The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E2E_REDIS_URL``,
+the harness's own Redis) as a deployment configures it, through the ``TAI_SANDBOX_`` env.
+
 A live rootless-dind engine is addressed by ``SANDBOX_DOCKER_TEST_HOST`` (the tcp
 endpoint the harness ``sandbox`` compose profile exposes on loopback). When that is
 unset every test skips LOUDLY with the reason — the engine env is a hard
@@ -23,13 +26,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, TypedDict
 
 import pytest
-from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
-from tai42_kit.sandbox import ManagedSandbox, ManagedSandboxSession, permissive_policy
+from tai42_contract.sandbox import SandboxError, SandboxSession, SandboxSessionSpec
+from tai42_kit.sandbox import ManagedSandbox, permissive_policy
 
 
 class _StubSandboxes:
@@ -51,6 +55,15 @@ tai42_app.bind(_StubApp())
 
 from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (registers against the bound stub)
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
+from tai42_sandbox_docker.testing import session_objects_reader  # noqa: E402
+
+from tai42_e2e.settings import HarnessSettings  # noqa: E402
+
+# The provider's ledger reads ``TAI_SANDBOX_REDIS_URL`` and ``TAI_SANDBOX_KEY_PREFIX``, exactly as
+# in a deployment: the job's Redis, under a key prefix this pytest process alone uses. Set before
+# any provider reads its settings; a value the environment already names wins.
+os.environ.setdefault("TAI_SANDBOX_REDIS_URL", HarnessSettings().redis_url)
+os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4().hex}:")
 
 # -- engine coordinates ----------------------------------------------------------
 
@@ -97,8 +110,8 @@ def _shared_cert_settings() -> _CertOverrides:
     return overrides
 
 
-def build_sandbox(*, readiness: bool = False) -> DockerSandbox:
-    """A ``DockerSandbox`` pointed at the live engine. ``host`` comes from
+def engine_settings(*, readiness: bool = False) -> DockerSandboxSettings:
+    """The provider's settings for the live engine. ``host`` comes from
     ``SANDBOX_DOCKER_TEST_HOST`` (a ``tcp://`` endpoint — the provider normalizes it
     to mTLS ``https://`` itself); the mTLS cert paths resolve to the engine's shared
     bind-mount dir (see :func:`_shared_cert_settings`); every other ``SANDBOX_DOCKER_*``
@@ -112,7 +125,24 @@ def build_sandbox(*, readiness: bool = False) -> DockerSandbox:
     if readiness:
         overrides["readiness_probe_enabled"] = True
         overrides["readiness_probe_image"] = TEST_IMAGE
-    return DockerSandbox(settings=DockerSandboxSettings(host=TEST_HOST, **overrides))
+    return DockerSandboxSettings(host=TEST_HOST, **overrides)
+
+
+def build_sandbox(*, readiness: bool = False) -> DockerSandbox:
+    """A ``DockerSandbox`` pointed at the live engine (:func:`engine_settings`), its ledger on the job's Redis."""
+    return DockerSandbox(settings=engine_settings(readiness=readiness))
+
+
+async def close_engine_client(sandbox: DockerSandbox) -> None:
+    """Close the engine client ``sandbox`` lazily built and the connector it dials through.
+
+    The provider exposes no public close; an unclosed aiohttp session or connector is a hard error
+    under the harness's ``filterwarnings=error``.
+    """
+    client = sandbox._client
+    if client is not None:
+        await client.close()
+        await client.connector.close()
 
 
 @contextlib.asynccontextmanager
@@ -124,9 +154,7 @@ async def open_sandbox(*, readiness: bool = False) -> AsyncIterator[DockerSandbo
     persistent allowed) so only a PROVIDER limitation — never the policy chokepoint
     — shapes what a session gets; the negatives below prove the ENGINE topology, not
     the operator policy. ``readiness`` turns on the egress-firewall readiness probe
-    (see :func:`build_sandbox`). Closing the client and its connector keeps the suite clean
-    under the harness's ``filterwarnings=error`` (an unclosed aiohttp session or connector is
-    a hard error)."""
+    (see :func:`build_sandbox`)."""
     sandbox = build_sandbox(readiness=readiness)
     sandbox.bind_policy(permissive_policy())
     try:
@@ -135,12 +163,7 @@ async def open_sandbox(*, readiness: bool = False) -> AsyncIterator[DockerSandbo
         for info in await sandbox.list_sessions():
             with contextlib.suppress(SandboxError):
                 await sandbox.destroy_session(info.id)
-        # The provider exposes no public close; the aiodocker client it lazily built and the
-        # connector it dials through are the resources to release.
-        client = sandbox._client
-        if client is not None:
-            await client.close()
-            await client.connector.close()
+        await close_engine_client(sandbox)
 
 
 def egress_spec(*, workspace_key: str) -> SandboxSessionSpec:
@@ -160,7 +183,7 @@ def egress_spec(*, workspace_key: str) -> SandboxSessionSpec:
 _PROBE_WAIT = 4
 
 
-async def tcp_dials(session: ManagedSandboxSession, host: str, port: int, *, payload: bytes = b"") -> bool:
+async def tcp_dials(session: SandboxSession, host: str, port: int, *, payload: bytes = b"") -> bool:
     """Whether a busybox ``nc`` TCP dial from INSIDE the session established a
     connection to ``host:port``. Exit 0 means the socket opened; a refused peer or a
     firewall-DROPPED destination exits nonzero once ``-w`` elapses. ``payload`` is
@@ -173,7 +196,7 @@ async def tcp_dials(session: ManagedSandboxSession, host: str, port: int, *, pay
     return result.exit_code == 0
 
 
-async def http_over_tcp(session: ManagedSandboxSession, host: str, port: int, path: str) -> str:
+async def http_over_tcp(session: SandboxSession, host: str, port: int, path: str) -> str:
     """The raw response text of a plaintext HTTP request to ``host:port`` over
     ``nc``. Used to prove an endpoint is NOT a usable Docker control API — a
     TLS-only daemon never answers a plaintext request with a version payload."""
@@ -186,7 +209,7 @@ async def http_over_tcp(session: ManagedSandboxSession, host: str, port: int, pa
     return result.stdout
 
 
-async def session_resolver(session: ManagedSandboxSession) -> str:
+async def session_resolver(session: SandboxSession) -> str:
     """The address of the session's own DNS resolver — the first ``nameserver`` in its
     ``/etc/resolv.conf``.
 
@@ -204,7 +227,7 @@ async def session_resolver(session: ManagedSandboxSession) -> str:
     raise AssertionError(f"no nameserver in the session's /etc/resolv.conf: {resolv!r}")
 
 
-async def default_gateway(session: ManagedSandboxSession) -> str:
+async def default_gateway(session: SandboxSession) -> str:
     """The session's default-route gateway address — the inner-bridge gateway the
     dind engine's control API is reachable at from an inner container."""
     result = await session.exec(["ip", "route", "show", "default"], stdin=b"", timeout_seconds=25)
@@ -215,7 +238,7 @@ async def default_gateway(session: ManagedSandboxSession) -> str:
     raise AssertionError(f"no default gateway in `ip route` output: {result.stdout!r}")
 
 
-async def sh(session: ManagedSandboxSession, script: str) -> str:
+async def sh(session: SandboxSession, script: str) -> str:
     """Run a ``sh -c`` snippet in the session and return its stdout (stripped)."""
     result = await session.exec(["sh", "-c", script], stdin=b"", timeout_seconds=25)
     return result.stdout.strip()
@@ -226,12 +249,15 @@ __all__ = [
     "TEST_IMAGE",
     "DockerSandbox",
     "ManagedSandbox",
-    "ManagedSandboxSession",
+    "SandboxSession",
+    "close_engine_client",
     "default_gateway",
     "egress_spec",
+    "engine_settings",
     "http_over_tcp",
     "open_sandbox",
     "requires_engine",
+    "session_objects_reader",
     "session_resolver",
     "sh",
     "tcp_dials",

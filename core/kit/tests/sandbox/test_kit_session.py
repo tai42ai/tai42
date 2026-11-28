@@ -1,0 +1,195 @@
+"""The kit session: the bounds, the containment and the marker it holds, and its reader's handle's refusals."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import tarfile
+from collections.abc import Awaitable, Callable
+
+import pytest
+from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
+    ExecResult,
+    SandboxError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
+    SandboxPutFileBoundError,
+    SandboxSession,
+    SandboxSessionNotHeldError,
+    SandboxSessionSpec,
+)
+
+from tai42_kit.sandbox import KitSandboxSession, permissive_policy
+from tai42_kit.sandbox.conformance_harness import held_runtime, overridden_settings
+
+from .fakes import FakeSandbox
+
+
+def _spec(key: str) -> SandboxSessionSpec:
+    return SandboxSessionSpec(image="fake:image", workspace_key=key, durability="ephemeral", ttl_seconds=300)
+
+
+async def _session(key: str) -> tuple[FakeSandbox, KitSandboxSession]:
+    sandbox = FakeSandbox()
+    sandbox.bind_policy(permissive_policy())
+    return sandbox, await sandbox.create_session(_spec(key))
+
+
+def _peer(sandbox: FakeSandbox) -> FakeSandbox:
+    peer = sandbox.peer()
+    peer.bind_policy(permissive_policy())
+    return peer
+
+
+def _tar(*names: str) -> bytes:
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name in names:
+            entry = tarfile.TarInfo(name)
+            entry.size = 1
+            archive.addfile(entry, io.BytesIO(b"x"))
+    return stream.getvalue()
+
+
+async def _plant_marker(session: KitSandboxSession) -> None:
+    runtime = held_runtime(session)
+    await runtime.put_file(f"{session.workspace_path}/{SESSION_MARKER_NAME}", b"the-key\n")
+
+
+async def test_a_put_past_the_bound_is_refused_before_it_starts() -> None:
+    sandbox, session = await _session("bound")
+    with overridden_settings(sandbox, put_file_max_bytes=2):
+        with pytest.raises(SandboxPutFileBoundError, match="put_file of 3 bytes is refused"):
+            await session.put_file("f.txt", b"abc")
+        await session.put_file("f.txt", b"ab")
+    assert await session.get_file("f.txt") == b"ab"
+
+
+@pytest.mark.parametrize("path", ["../out.txt", "/etc/passwd", "/ws/bound/../other/x"])
+async def test_a_path_outside_the_workspace_is_refused_on_every_files_verb(path: str) -> None:
+    _, session = await _session("bound")
+    for call in (session.put_file(path, b"x"), session.get_file(path), session.list_dir(path)):
+        with pytest.raises(SandboxPathOutsideWorkspaceError):
+            await call
+
+
+@pytest.mark.parametrize("path", [SESSION_MARKER_NAME, f"./{SESSION_MARKER_NAME}", f"dir/../{SESSION_MARKER_NAME}"])
+async def test_a_put_and_a_get_at_the_marker_are_refused_with_the_one_text(path: str) -> None:
+    _, session = await _session("marker")
+    await _plant_marker(session)
+    for call in (session.put_file(path, b"forged"), session.get_file(path)):
+        with pytest.raises(SandboxPlatformPathError, match=f"^path {path} is the platform's$"):
+            await call
+
+
+async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_lands_nothing() -> None:
+    _, session = await _session("marker-tar")
+    with pytest.raises(SandboxPlatformPathError, match=f"path {SESSION_MARKER_NAME} is the platform's"):
+        await session.put_file(".", _tar("kept.txt", SESSION_MARKER_NAME), directory=True)
+    with pytest.raises(SandboxPlatformPathError):
+        await session.put_file("sub", _tar(f"../{SESSION_MARKER_NAME}"), directory=True)
+    names = {entry.name for entry in await session.list_dir(".")}
+    assert "kept.txt" not in names
+
+
+async def test_the_marker_is_in_no_listing_and_no_directory_get_of_the_root() -> None:
+    _, session = await _session("marker-hidden")
+    await _plant_marker(session)
+    await session.put_file("seen.txt", b"seen")
+    await session.put_file("sub/inner.txt", b"inner")
+
+    assert {entry.name for entry in await session.list_dir(".")} == {"seen.txt", "sub"}
+    with tarfile.open(fileobj=io.BytesIO(await session.get_file(".", directory=True))) as archive:
+        assert sorted(member.name for member in archive.getmembers()) == ["seen.txt", "sub/inner.txt"]
+    with tarfile.open(fileobj=io.BytesIO(await session.get_file("sub", directory=True))) as archive:
+        assert [member.name for member in archive.getmembers()] == ["inner.txt"]
+
+
+async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:
+    sandbox, session = await _session("reader")
+    reader = await _peer(sandbox).get_session(session.id)
+    refused: list[Callable[[SandboxSession], Awaitable[object]]] = [
+        lambda handle: handle.exec(["true"], timeout_seconds=5),
+        lambda handle: handle.exec_start(["cat"], timeout_seconds=5),
+        lambda handle: handle.put_file("x", b"x"),
+        lambda handle: handle.get_file("x"),
+        lambda handle: handle.list_dir("."),
+        lambda handle: handle.touch(),
+    ]
+    for act in refused:
+        with pytest.raises(
+            SandboxSessionNotHeldError, match=f"^sandbox session {session.id} is not held by this worker$"
+        ):
+            await act(reader)
+    assert (await reader.info()).state == "running"
+
+
+async def test_the_session_carries_the_policy_it_runs_under() -> None:
+    sandbox, session = await _session("policy")
+    assert session.policy == permissive_policy()
+    assert (await _peer(sandbox).get_session(session.id)).policy == permissive_policy()
+
+
+async def test_a_destroy_kills_every_exec_the_handle_started_and_not_the_ones_its_caller_killed() -> None:
+    sandbox, session = await _session("execs")
+    running = await session.exec_start(["cat"], timeout_seconds=60)
+    stopped = await session.exec_start(["cat"], timeout_seconds=60)
+    await stopped.kill()
+
+    await session.destroy()
+
+    items = [item async for item in running.output]
+    assert items[-1].exit_code == 0  # pyright: ignore[reportAttributeAccessIssue]
+    assert sandbox.held_sessions._held.get(session.id) is None
+
+
+async def test_a_one_shot_exec_its_session_s_destroy_ends_raises_a_sandbox_error_to_its_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox, session = await _session("ended-exec")
+    started = asyncio.Event()
+
+    async def running_until_ended(*_args: object, **_kwargs: object) -> ExecResult:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the exec was never ended")
+
+    monkeypatch.setattr(held_runtime(session), "exec", running_until_ended)
+    caller = asyncio.create_task(session.exec(["true"], timeout_seconds=60))
+    await started.wait()
+
+    await sandbox.destroy_session(session.id)
+
+    with pytest.raises(SandboxError, match=f"^sandbox session {session.id} ended while its exec ran$"):
+        await caller
+    assert not caller.cancelled()
+
+
+async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_and_the_one_shot_still_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _sandbox, session = await _session("slow-to-die")
+    started = asyncio.Event()
+
+    async def slow_to_die(*_args: object, **_kwargs: object) -> ExecResult:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.3)
+            raise
+        raise AssertionError("the exec was never ended")
+
+    monkeypatch.setattr(held_runtime(session), "exec", slow_to_die)
+    caller = asyncio.create_task(session.exec(["true"], timeout_seconds=60))
+    await started.wait()
+    ender = asyncio.create_task(session.kill_execs())
+    await asyncio.sleep(0.1)
+    ender.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await ender
+    assert ender.cancelled()
+    with pytest.raises(SandboxError, match=f"^sandbox session {session.id} ended while its exec ran$"):
+        await caller

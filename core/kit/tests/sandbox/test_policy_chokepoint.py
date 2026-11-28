@@ -102,4 +102,6 @@ async def test_scrub_transcript_is_not_a_create_time_gate() -> None:
     for scrub in (True, False):
         sandbox = FakeSandbox()
         sandbox.bind_policy(_policy(scrub_transcript=scrub))
-        await sandbox.create_session(_spec())
+        session = await sandbox.create_session(_spec(workspace_key=f"scrub-{scrub}"))
+        # The session carries the policy it runs under: the one place a consumer reads the flag.
+        assert session.policy.scrub_transcript is scrub

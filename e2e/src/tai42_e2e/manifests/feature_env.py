@@ -75,6 +75,8 @@ def _redis_feature_env(res: StackResources) -> dict[str, str]:
         "SUB_MCP_PREFIX": f"{res.bus_namespace}:sub_mcp",
         "CONNECTOR_STORE_REDIS_URL": res.redis_url,
         "CONNECTOR_STORE_KEY_PREFIX": f"{res.bus_namespace}:connectors:",
+        "TAI_SANDBOX_REDIS_URL": res.redis_url,
+        "TAI_SANDBOX_KEY_PREFIX": f"{res.bus_namespace}:sandbox:",
         "E2E_PROBE_REDIS_URL": res.probe_redis_url,
     }
 
@@ -198,6 +200,9 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     # Harness targets all bind 127.0.0.1, which the SSRF/URL guard refuses by default.
     # Opt the loopback ranges in, keeping the guard ON for everything else.
     env["TAI_URL_GUARD_ALLOW_CIDRS"] = json.dumps(["127.0.0.0/8", "::1/128"])
+    # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
+    # shares, as its workers share the stack's sandbox ledger.
+    env["SANDBOX_FAKE_ROOT"] = os.path.join(res.storage_root, "sandbox-fake")
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access
     # control) binds to the ``default`` named database, which points at this stack's
     # isolated PG clone. Declaring the default database configures them all — a store

@@ -9,8 +9,10 @@ host subprocess is always available, so this is a real engine, not a fake.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import contextlib
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -35,6 +37,22 @@ tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
 import tai42_sandbox_local  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def ledger_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
+    import fakeredis
+    from tai42_kit.sandbox import ledger
+
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+
+    @contextlib.asynccontextmanager
+    async def _client(_settings: Any) -> AsyncIterator[Any]:
+        yield redis
+
+    monkeypatch.setattr(ledger, "default_ledger_client", _client)
+    return redis
 
 
 @pytest.fixture

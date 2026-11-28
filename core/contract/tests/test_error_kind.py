@@ -60,9 +60,17 @@ from tai42_contract.sandbox.errors import (
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
+    SandboxPutFileBoundError,
+    SandboxRefusedError,
+    SandboxSessionHasNoTtlError,
     SandboxSessionNotFoundError,
+    SandboxSessionNotHeldError,
     SandboxSpecRejectedError,
     SandboxUnavailableError,
+    SandboxVerbNotSupportedError,
+    SandboxWorkspaceHeldError,
 )
 from tai42_contract.settings_profiles.errors import (
     SettingsProfileError,
@@ -128,6 +136,14 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (SandboxFileNotFoundError("/w/a.txt"), ErrorKind.NOT_FOUND),
     (SandboxExecTimeoutError(timeout_seconds=1.0, stdout_len=0, stderr_len=0), ErrorKind.TIMED_OUT),
     (SandboxSpecRejectedError("x"), ErrorKind.BAD_INPUT),
+    (SandboxRefusedError("x"), ErrorKind.CONFLICT),
+    (SandboxSessionHasNoTtlError("s"), ErrorKind.CONFLICT),
+    (SandboxWorkspaceHeldError("k", "running"), ErrorKind.CONFLICT),
+    (SandboxSessionNotHeldError("s"), ErrorKind.CONFLICT),
+    (SandboxVerbNotSupportedError("v", "P"), ErrorKind.UNAVAILABLE),
+    (SandboxPathOutsideWorkspaceError("..", "/workspace"), ErrorKind.BAD_INPUT),
+    (SandboxPlatformPathError(".tai42-session"), ErrorKind.BAD_INPUT),
+    (SandboxPutFileBoundError(2, 1), ErrorKind.BAD_INPUT),
     # agent
     (AgentInterruptedError([]), ErrorKind.CANCELLED),
     # versioned-document store

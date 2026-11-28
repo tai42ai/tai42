@@ -1,0 +1,770 @@
+"""The host-process compute record: its write, its reading in three states, and its removal under the lock."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import fcntl
+import json
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import NoReturn
+
+import pytest
+from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
+
+from tai42_kit.sandbox import (
+    LABEL_SESSION,
+    ComputeHolder,
+    ComputeState,
+    LabelledObject,
+    StandingCompute,
+    destroy_compute_object,
+    list_compute_directories,
+    list_compute_objects,
+    make_compute_directory,
+    read_standing_computes,
+    remove_compute_directory,
+    write_compute_record,
+)
+from tai42_kit.sandbox.claims import run_held
+from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
+
+from .proc_stat import stat_start_time
+
+_FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
+_SESSION_ID = "sbx-record"
+
+
+class _Ends:
+    """The test provider's end of a held compute's holder: it records each end and what it saw then."""
+
+    def __init__(self) -> None:
+        self.ended: list[StandingCompute] = []
+        self.directory_there: list[bool] = []
+
+    async def __call__(self, compute: StandingCompute) -> None:
+        self.ended.append(compute)
+        self.directory_there.append(compute.directory.is_dir())
+
+
+@pytest.fixture
+def ends() -> _Ends:
+    return _Ends()
+
+
+@pytest.fixture
+def sleeper() -> Iterator[subprocess.Popen[bytes]]:
+    child = subprocess.Popen(["sleep", "120"])
+    yield child
+    child.kill()
+    child.wait()
+
+
+def _compute_dir(root: Path, name: str = "c1") -> Path:
+    directory = root / name
+    directory.mkdir()
+    return directory
+
+
+def _raw_record(directory: Path, *, boot_id: str, holder: dict[str, int] | None, key: str = "ws-1") -> None:
+    """Write a record's bytes as another writer leaves them."""
+    payload = {
+        "workspace_key": key,
+        "session_id": _SESSION_ID,
+        "durability": "persistent",
+        "boot_id": boot_id,
+        "holder": holder,
+        "fields": {},
+    }
+    (directory / RECORD_NAME).write_text(json.dumps(payload))
+
+
+def _hold_lock(directory: Path) -> int:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+@pytest.fixture
+def lock_holder(tmp_path: Path) -> Iterator[tuple[Path, subprocess.Popen[bytes]]]:
+    """A compute directory with a record whose lock another process holds until the test ends."""
+    directory = _compute_dir(tmp_path)
+    _raw_record(directory, boot_id=current_boot_id(), holder=None)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY); "
+            "fcntl.flock(fd, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(120)",
+            str(directory),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline() == b"locked\n"
+    yield directory, holder
+    holder.kill()
+    holder.wait()
+    holder.stdout.close()
+
+
+def _lock_is_free(directory: Path) -> bool:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+async def test_a_record_of_this_boot_not_yet_held_lists_as_its_object_with_no_holder(
+    tmp_path: Path, ends: _Ends
+) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None, fields=_FIELDS
+    )
+
+    [compute] = await read_standing_computes([directory], end_holder=ends)
+
+    assert compute.state is ComputeState.NOT_YET_HELD
+    assert compute.record.holder is None
+    assert compute.record.boot_id == current_boot_id()
+    assert compute.record.fields == _FIELDS
+    assert compute.record.session_id == _SESSION_ID
+    assert (compute.labelled_object.workspace_key, compute.labelled_object.durability) == ("ws-1", "ephemeral")
+    assert compute.labelled_object.descriptor == str(directory)
+    assert ends.ended == []
+
+
+async def test_a_record_whose_holder_stands_lists_as_held_with_the_provider_s_fields(
+    tmp_path: Path, ends: _Ends, sleeper: subprocess.Popen[bytes]
+) -> None:
+    directory = _compute_dir(tmp_path)
+    holder = ComputeHolder.of_process(sleeper.pid)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="persistent", holder=holder, fields=_FIELDS
+    )
+
+    [compute] = await read_standing_computes([directory], end_holder=ends)
+
+    assert compute.state is ComputeState.HELD
+    assert compute.record.holder == ComputeHolder(pid=sleeper.pid, start_time=stat_start_time(sleeper.pid))
+    assert compute.record.fields == _FIELDS
+    assert compute.record.session_id == _SESSION_ID
+    assert directory.is_dir()
+
+
+async def test_a_record_naming_a_dead_pid_lists_nothing_and_its_directory_is_removed(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    child = subprocess.Popen(["sleep", "120"])
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory,
+        workspace_key="ws-dead",
+        session_id=_SESSION_ID,
+        durability="persistent",
+        holder=ComputeHolder.of_process(child.pid),
+    )
+    child.kill()
+    child.wait()
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.host_compute_record"):
+        assert await read_standing_computes([directory], end_holder=ends) == []
+
+    assert not directory.exists()
+    assert ends.ended == []
+    assert any("ws-dead" in message and "no longer runs" in message for message in caplog.messages)
+
+
+async def test_a_record_whose_holder_ended_unreaped_is_dead(tmp_path: Path, ends: _Ends) -> None:
+    child = subprocess.Popen(["sleep", "120"])
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory,
+        workspace_key="ws-1",
+        session_id=_SESSION_ID,
+        durability="persistent",
+        holder=ComputeHolder.of_process(child.pid),
+    )
+    os.kill(child.pid, signal.SIGKILL)
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+    try:
+        assert await read_standing_computes([directory], end_holder=ends) == []
+        assert not directory.exists()
+    finally:
+        child.wait()
+
+
+async def test_a_record_naming_a_live_pid_with_another_start_time_is_dead(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    own = ComputeHolder.of_process(os.getpid())
+    _raw_record(directory, boot_id=current_boot_id(), holder={"pid": own.pid, "start_time": own.start_time - 1})
+
+    assert await read_standing_computes([directory], end_holder=ends) == []
+    assert not directory.exists()
+    assert ends.ended == []
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["not-yet-held", "held"])
+async def test_a_record_of_another_boot_is_dead(tmp_path: Path, ends: _Ends, held: bool) -> None:
+    directory = _compute_dir(tmp_path)
+    own = ComputeHolder.of_process(os.getpid())
+    _raw_record(
+        directory,
+        boot_id="00000000-0000-0000-0000-000000000000",
+        holder={"pid": own.pid, "start_time": own.start_time} if held else None,
+    )
+
+    assert await read_standing_computes([directory], end_holder=ends) == []
+    assert not directory.exists()
+    assert ends.ended == []
+
+
+async def test_a_write_interrupted_before_its_rename_leaves_the_record_as_it_was(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="persistent", holder=None, fields=_FIELDS
+    )
+    before = (directory / RECORD_NAME).read_bytes()
+
+    def interrupted(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted before the rename")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupted)
+        with pytest.raises(SandboxError, match="cannot be written"):
+            await write_compute_record(
+                directory,
+                workspace_key="ws-1",
+                session_id=_SESSION_ID,
+                durability="persistent",
+                holder=ComputeHolder.of_process(os.getpid()),
+            )
+
+    assert (directory / RECORD_NAME).read_bytes() == before
+    [compute] = await read_standing_computes([directory], end_holder=ends)
+    assert compute.state is ComputeState.NOT_YET_HELD
+    assert compute.record.fields == _FIELDS
+    assert compute.record.session_id == _SESSION_ID
+
+
+async def test_a_compute_directory_with_no_record_is_passed_over(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+
+    assert await read_standing_computes([directory], end_holder=ends) == []
+    assert await remove_compute_directory(directory, end_holder=ends) is False
+    assert directory.is_dir()
+
+
+async def test_a_record_gone_between_the_root_s_listing_and_its_read_lists_nothing(tmp_path: Path, ends: _Ends) -> None:
+    assert await read_standing_computes([tmp_path / "gone"], end_holder=ends) == []
+    assert await remove_compute_directory(tmp_path / "gone", end_holder=ends) is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"\x00\xffnot json", b'{"workspace_key": "ws-1"}', b'{"workspace_key": 7, "durability": "x"}'],
+    ids=["bytes", "part-of-a-record", "wrong-types"],
+)
+async def test_a_record_whose_bytes_are_no_record_fails_the_listing(
+    tmp_path: Path, ends: _Ends, content: bytes
+) -> None:
+    directory = _compute_dir(tmp_path)
+    (directory / RECORD_NAME).write_bytes(content)
+
+    with pytest.raises(SandboxError, match="holds no compute record"):
+        await read_standing_computes([directory], end_holder=ends)
+    assert directory.is_dir()
+
+
+async def test_a_write_into_a_directory_gone_fails(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match="is gone"):
+        await write_compute_record(
+            tmp_path / "gone", workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
+        )
+
+
+async def test_the_holder_write_first_then_the_removal_ends_the_holder_before_the_directory_goes(
+    tmp_path: Path, ends: _Ends
+) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
+    )
+    [listed] = await read_standing_computes([directory], end_holder=ends)
+    assert listed.state is ComputeState.NOT_YET_HELD
+    # The holder's write holds the lock; the removal of the not-yet-held listing waits on it.
+    writer_lock = _hold_lock(directory)
+    try:
+        removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
+        await asyncio.sleep(0.2)
+        assert not removal.done()
+        _raw_record(directory, boot_id=current_boot_id(), holder=ComputeHolder.of_process(os.getpid()).model_dump())
+    finally:
+        os.close(writer_lock)
+
+    assert await removal is True
+    assert [compute.state for compute in ends.ended] == [ComputeState.HELD]
+    assert ends.ended[0].record.holder == ComputeHolder.of_process(os.getpid())
+    assert ends.directory_there == [True]
+    assert not directory.exists()
+
+
+async def test_the_removal_first_then_the_holder_write_fails_as_a_directory_gone(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
+    )
+    # The removal holds the lock; the write of the holder waits on it and finds the directory gone.
+    removal_lock = _hold_lock(directory)
+    try:
+        write = asyncio.create_task(
+            write_compute_record(
+                directory,
+                workspace_key="ws-1",
+                session_id=_SESSION_ID,
+                durability="ephemeral",
+                holder=ComputeHolder.of_process(os.getpid()),
+            )
+        )
+        await asyncio.sleep(0.2)
+        assert not write.done()
+        shutil.rmtree(directory)
+    finally:
+        os.close(removal_lock)
+
+    with pytest.raises(SandboxError, match="is gone"):
+        await write
+    assert not directory.exists()
+    assert ends.ended == []
+
+
+async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
+    )
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY); "
+            "fcntl.flock(fd, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(120)",
+            str(directory),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline() == b"locked\n"
+        removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
+        await asyncio.sleep(0.2)
+        assert not removal.done()
+        holder.kill()
+        holder.wait()
+        assert await asyncio.wait_for(removal, 10) is True
+    finally:
+        holder.kill()
+        holder.wait()
+        assert holder.stdout is not None
+        holder.stdout.close()
+    assert not directory.exists()
+
+
+async def test_a_cancelled_wait_on_the_lock_releases_it(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
+    )
+    other = _hold_lock(directory)
+    removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
+    await asyncio.sleep(0.2)
+    removal.cancel()
+    await asyncio.sleep(0.1)
+    os.close(other)
+    with pytest.raises(asyncio.CancelledError):
+        await removal
+    assert directory.is_dir()
+    assert await asyncio.wait_for(remove_compute_directory(directory, end_holder=ends), 10) is True
+
+
+async def test_two_readers_of_one_root_over_one_dead_record_remove_it_once_and_neither_errs(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    directory = _compute_dir(tmp_path)
+    _raw_record(directory, boot_id="00000000-0000-0000-0000-000000000000", holder=None, key="ws-twice")
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.host_compute_record"):
+        first, second = await asyncio.gather(
+            read_standing_computes([directory], end_holder=ends),
+            read_standing_computes([directory], end_holder=ends),
+        )
+
+    assert (first, second) == ([], [])
+    assert not directory.exists()
+    assert sum("ws-twice" in message for message in caplog.messages) == 1
+
+
+async def test_the_destroy_s_removal_of_a_held_compute_ends_its_holder_first(
+    tmp_path: Path, ends: _Ends, sleeper: subprocess.Popen[bytes]
+) -> None:
+    directory = _compute_dir(tmp_path)
+    (directory / "scratch").mkdir()
+    (directory / "scratch" / "file").write_text("x")
+    await write_compute_record(
+        directory,
+        workspace_key="ws-1",
+        session_id=_SESSION_ID,
+        durability="ephemeral",
+        holder=ComputeHolder.of_process(sleeper.pid),
+    )
+
+    assert await remove_compute_directory(directory, end_holder=ends) is True
+
+    assert [compute.record.holder for compute in ends.ended] == [ComputeHolder.of_process(sleeper.pid)]
+    assert ends.directory_there == [True]
+    assert not directory.exists()
+
+
+async def test_a_removal_whose_holder_end_raises_keeps_the_directory(tmp_path: Path) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(
+        directory,
+        workspace_key="ws-1",
+        session_id=_SESSION_ID,
+        durability="ephemeral",
+        holder=ComputeHolder.of_process(os.getpid()),
+    )
+
+    async def failing(compute: StandingCompute) -> None:
+        raise SandboxError("the holder could not be ended")
+
+    with pytest.raises(SandboxError, match="could not be ended"):
+        await remove_compute_directory(directory, end_holder=failing)
+    assert (directory / RECORD_NAME).is_file()
+
+
+def test_a_process_that_does_not_stand_cannot_hold_a_compute() -> None:
+    child = subprocess.Popen(["true"])
+    child.wait()
+    with pytest.raises(SandboxError, match="does not stand"):
+        ComputeHolder.of_process(child.pid)
+
+
+async def test_a_removal_waiting_on_a_lock_another_process_holds_ends_at_its_cancel_and_takes_no_lock(
+    lock_holder: tuple[Path, subprocess.Popen[bytes]], ends: _Ends
+) -> None:
+    directory, holder = lock_holder
+    loop = asyncio.get_running_loop()
+    removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
+    await asyncio.sleep(0.2)
+    assert not removal.done()
+
+    removal.cancel()
+    started = loop.time()
+    done, _ = await asyncio.wait([removal], timeout=2)
+
+    assert done
+    assert loop.time() - started < 0.5
+    assert removal.cancelled()
+    holder.kill()
+    holder.wait()
+    assert _lock_is_free(directory)
+    assert (directory / RECORD_NAME).is_file()
+
+
+async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_ends_within_the_claim_s_timeout(
+    lock_holder: tuple[Path, subprocess.Popen[bytes]], ends: _Ends
+) -> None:
+    directory, _ = lock_holder
+    loop = asyncio.get_running_loop()
+
+    async def renew() -> bool:
+        return True
+
+    async def release(_removed: bool) -> bool:
+        return True
+
+    async def abort() -> None:
+        return None
+
+    held = asyncio.create_task(
+        run_held(
+            lambda: remove_compute_directory(directory, end_holder=ends),
+            renew=renew,
+            release=release,
+            abort=abort,
+            timeout_seconds=0.3,
+            what="the destroy",
+        )
+    )
+    await asyncio.sleep(0.1)
+    held.cancel()
+    started = loop.time()
+    done, _ = await asyncio.wait([held], timeout=3)
+
+    assert done
+    assert loop.time() - started < 0.3
+    assert held.cancelled()
+    assert directory.is_dir()
+
+
+def _dead_holder() -> ComputeHolder:
+    child = subprocess.Popen(["true"])
+    holder = ComputeHolder(pid=child.pid, start_time=stat_start_time(child.pid))
+    child.wait()
+    return holder
+
+
+async def _dead_compute(root: Path) -> Path:
+    """A compute directory whose record names a dead holder, with a scratch directory holding a file."""
+    directory = _compute_dir(root)
+    await write_compute_record(
+        directory, workspace_key="ws-dead", session_id=_SESSION_ID, durability="ephemeral", holder=_dead_holder()
+    )
+    (directory / "scratch").mkdir()
+    (directory / "scratch" / "f").write_text("x")
+    return directory
+
+
+def _busy(*args: object, **kwargs: object) -> NoReturn:
+    raise OSError(errno.EBUSY, "busy")
+
+
+def _busy_at(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the ``rmdir`` of ``directory`` itself fail as busy; every other ``rmdir`` runs."""
+    rmdir = os.rmdir
+
+    def busy_rmdir(path: str | os.PathLike[str], *, dir_fd: int | None = None) -> None:
+        if path == directory:
+            _busy()
+        rmdir(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "rmdir", busy_rmdir)
+
+
+async def test_a_removal_failing_in_the_entries_leaves_the_record_standing_for_the_next_reading(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", _busy)
+        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy"):
+            await read_standing_computes([directory], end_holder=ends)
+
+    assert (directory / RECORD_NAME).is_file()
+    assert await read_standing_computes([directory], end_holder=ends) == []
+    assert not directory.exists()
+
+
+async def test_a_removal_whose_directory_cannot_go_writes_its_record_back_for_the_next_reading(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    before = (directory / RECORD_NAME).read_bytes()
+
+    with monkeypatch.context() as patch:
+        _busy_at(directory, patch)
+        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy") as raised:
+            await read_standing_computes([directory], end_holder=ends)
+
+    assert getattr(raised.value, "__notes__", []) == []
+    assert sorted(path.name for path in directory.iterdir()) == [RECORD_NAME]
+    assert (directory / RECORD_NAME).read_bytes() == before
+    assert await read_standing_computes([directory], end_holder=ends) == []
+    assert not directory.exists()
+
+
+async def test_a_removal_whose_directory_cannot_go_and_whose_record_cannot_be_written_back_says_so(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+
+    with monkeypatch.context() as patch:
+        _busy_at(directory, patch)
+        patch.setattr(os, "replace", _busy)
+        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy") as raised:
+            await read_standing_computes([directory], end_holder=ends)
+
+    [note] = raised.value.__notes__
+    assert note.startswith(f"its record could not be written back: the compute record in {directory} cannot be written")
+    assert not (directory / RECORD_NAME).exists()
+    assert await read_standing_computes([directory], end_holder=ends) == []
+
+
+def _create_spec(workspace_key: str, durability: SandboxDurability) -> SandboxSessionSpec:
+    """A policy-resolved spec as a provider's create receives it, its row named by its label."""
+    return SandboxSessionSpec(
+        image="img:1",
+        workspace_key=workspace_key,
+        durability=durability,
+        network="egress",
+        ttl_seconds=300,
+        labels={LABEL_SESSION: _SESSION_ID},
+    )
+
+
+async def test_a_made_compute_directory_holds_its_record_this_process_its_holder(tmp_path: Path) -> None:
+    spec = _create_spec("ws-made", "ephemeral")
+
+    made = await make_compute_directory(tmp_path / "computes", spec, end_holder=_Ends())
+
+    assert made.directory.parent == tmp_path / "computes"
+    assert made.directory.name.partition(".")[0] == "ws-made"
+    assert made.scratch is not None
+    assert made.scratch.parent == made.directory
+    assert list_compute_directories(tmp_path / "computes") == [made.directory]
+    [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
+    assert compute.state is ComputeState.HELD
+    assert compute.record.holder == ComputeHolder.of_process(os.getpid())
+    assert compute.record.session_id == _SESSION_ID
+
+
+async def test_a_made_persistent_compute_directory_has_no_scratch(tmp_path: Path) -> None:
+    spec = _create_spec("ws-kept", "persistent")
+
+    made = await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+
+    assert made.scratch is None
+    assert sorted(path.name for path in made.directory.iterdir()) == [RECORD_NAME]
+
+
+async def test_a_spec_with_no_row_label_makes_no_compute_directory(tmp_path: Path) -> None:
+    spec = _create_spec("ws-unlabelled", "ephemeral").model_copy(update={"labels": {}})
+
+    with pytest.raises(SandboxError, match=r"no 'tai42\.sandbox\.session' label"):
+        await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+    assert list_compute_directories(tmp_path) == []
+
+
+async def test_a_compute_directory_whose_record_cannot_be_written_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _create_spec("ws-1", "ephemeral")
+
+    def interrupted(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted before the rename")
+
+    monkeypatch.setattr(os, "replace", interrupted)
+    with pytest.raises(SandboxError, match="cannot be written"):
+        await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+    assert list_compute_directories(tmp_path) == []
+
+
+async def test_a_compute_directory_whose_record_cannot_be_written_nor_its_directory_removed_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _create_spec("ws-1", "ephemeral")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", _busy)
+        patch.setattr(shutil, "rmtree", _busy)
+        with pytest.raises(SandboxError, match="cannot be written") as raised:
+            await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+
+    [directory] = list_compute_directories(tmp_path)
+    assert raised.value.__notes__ == [f"the compute directory {directory} could not be removed: [Errno 16] busy"]
+
+
+def test_the_compute_directories_of_a_parent_not_there_are_none(tmp_path: Path) -> None:
+    assert list_compute_directories(tmp_path / "absent") == []
+
+
+async def test_the_compute_objects_of_a_parent_are_its_standing_computes_its_dead_one_removed(
+    tmp_path: Path, ends: _Ends, sleeper: subprocess.Popen[bytes]
+) -> None:
+    held = _compute_dir(tmp_path, "held")
+    await write_compute_record(
+        held,
+        workspace_key="ws-held",
+        session_id=_SESSION_ID,
+        durability="persistent",
+        holder=ComputeHolder.of_process(sleeper.pid),
+    )
+    not_yet_held = _compute_dir(tmp_path, "not-yet-held")
+    await write_compute_record(
+        not_yet_held, workspace_key="ws-new", session_id=_SESSION_ID, durability="ephemeral", holder=None
+    )
+    dead = _compute_dir(tmp_path, "dead")
+    await write_compute_record(
+        dead, workspace_key="ws-dead", session_id=_SESSION_ID, durability="ephemeral", holder=_dead_holder()
+    )
+    recordless = _compute_dir(tmp_path, "recordless")
+
+    listed = await list_compute_objects(tmp_path, end_holder=ends)
+
+    assert listed == [
+        LabelledObject(workspace_key="ws-held", durability="persistent", descriptor=str(held)),
+        LabelledObject(workspace_key="ws-new", durability="ephemeral", descriptor=str(not_yet_held)),
+    ]
+    assert not dead.exists()
+    assert recordless.is_dir()
+    assert ends.ended == []
+
+
+async def test_the_compute_objects_of_a_parent_not_there_are_none(tmp_path: Path, ends: _Ends) -> None:
+    assert await list_compute_objects(tmp_path / "absent", end_holder=ends) == []
+
+
+def _symlinked(root: Path) -> Path:
+    link = root.parent / "link-root"
+    link.symlink_to(root, target_is_directory=True)
+    return link
+
+
+def _dotted(root: Path) -> Path:
+    return root / ".." / root.name
+
+
+@pytest.mark.parametrize("spell", [_symlinked, _dotted], ids=["symlink", "dotdot"])
+async def test_a_compute_made_under_another_spelling_of_its_parent_has_one_name_under_every_spelling(
+    tmp_path: Path, ends: _Ends, spell: Callable[[Path], Path]
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    spelled = spell(root)
+
+    made = await make_compute_directory(spelled / "computes", _create_spec("ws-1", "persistent"), end_holder=ends)
+
+    assert made.directory.parent == root / "computes"
+    for parent in (root / "computes", spelled / "computes"):
+        [obj] = await list_compute_objects(parent, end_holder=ends)
+        assert obj.descriptor == str(made.directory)
+
+
+async def test_the_destroy_of_a_listed_held_compute_ends_its_holder_and_removes_it_and_again_is_a_no_op(
+    tmp_path: Path, ends: _Ends, sleeper: subprocess.Popen[bytes]
+) -> None:
+    directory = _compute_dir(tmp_path)
+    (directory / "scratch").mkdir()
+    (directory / "scratch" / "file").write_text("x")
+    await write_compute_record(
+        directory,
+        workspace_key="ws-1",
+        session_id=_SESSION_ID,
+        durability="ephemeral",
+        holder=ComputeHolder.of_process(sleeper.pid),
+    )
+    [obj] = await list_compute_objects(tmp_path, end_holder=ends)
+
+    await destroy_compute_object(obj, end_holder=ends)
+
+    assert [compute.directory for compute in ends.ended] == [directory]
+    assert ends.directory_there == [True]
+    assert not directory.exists()
+    await destroy_compute_object(obj, end_holder=ends)
+    assert len(ends.ended) == 1

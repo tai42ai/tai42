@@ -58,8 +58,9 @@ For enforced isolation, install a container provider instead.
   created-if-absent / adopted-if-present. It survives the session and a reap; only
   an explicit teardown removes it. This is the durable workspace persistent
   sessions share by `workspace_key`.
-- **Ephemeral** — a fresh temp directory under `<SANDBOX_LOCAL_ROOT>/.ephemeral/`,
-  removed on reap and on destroy. Scratch that dies with the session.
+- **Ephemeral** — a fresh scratch directory inside the session's compute directory
+  under `<SANDBOX_LOCAL_ROOT>/.tai-sandbox/`, removed with the compute on reap and on
+  destroy. Scratch that dies with the session.
 
 Whether a persistent workspace survives a **node move** depends on the storage
 under `SANDBOX_LOCAL_ROOT`: it must be durable, node-independent storage, or a
@@ -68,27 +69,31 @@ typically a single-box deployment where the box's own disk is that storage.)
 
 ### Cross-worker teardown
 
-The session ledger is per process: one app worker cannot see that another holds a
-live session over the same persistent directory, and a plain host directory has no
-kernel "in use" refusal. So a reap never removes a persistent directory
-(`remove_workspace=False`), and an explicit teardown that does remove it is a
-deliberate operation the consumer issues outside a live turn — guarded by the
-consumer's per-`workspace_key` lease (the same lease that serializes turns), not by
-a filesystem lock.
+The session ledger is shared on Redis across app workers, so every worker sees every
+session. Acts on one `workspace_key` are serialised by the ledger's hold on the key,
+and a compute directory is removed under an exclusive `flock` on it. A reap never
+removes a persistent directory (`remove_workspace=False`). A destroy with
+`remove_workspace` removes it on the worker that holds the session; from any other
+worker it is refused (`remove_workspace: not supported by LocalSandbox`) before
+anything is ended, because this provider does not offer the removal of a workspace's
+disks on its own. A destroy or a reap from another worker ends the session's
+compute, not the holding worker's commands: those end when that worker next reads the
+session or at their own timeouts.
 
 ## Stopping a command
 
 The provider starts every command in a process group of its own and keeps a small
 shell process in that group, so the group keeps its id after the command itself has
 exited. Stopping a command (a `kill()`, a timeout, a one-shot call that fails or is
-cancelled, an interactive start that is cancelled, or the session's teardown, which
-stops the session's interactive commands) kills its whole process group: the command
-stops, and so does every process it started that is still in its group, even when
-the command itself has already exited. After a `kill()`, an interactive command's
+cancelled, an interactive start that is cancelled, or the session's teardown on the
+worker that holds it, which stops every command that worker started) kills its whole
+process group: the command stops, and so does every process it started that is still
+in its group, even when the command itself has already exited. After a `kill()`, an interactive command's
 output still gives every chunk the provider had received from the command before the
-kill, read or not, in order, before it ends. The teardown does not stop a one-shot
-call: one still running when its session is torn down runs on until it ends or
-reaches its timeout. For an interactive command the provider keeps that hold — one
+kill, read or not, in order, before it ends. The teardown on the holding worker
+stops a one-shot call too: one still running is cancelled, its caller gets a
+`SandboxError` naming the session's end, and its process group is killed; a teardown
+from another worker leaves it running (see Cross-worker teardown). For an interactive command the provider keeps that hold — one
 shell process and one descriptor — until `kill()` or the session's teardown, so a
 finished interactive command's group stays reachable until then; a consumer done
 with a handle calls `kill()`. A stop never signals anything outside the command's

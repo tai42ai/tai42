@@ -69,7 +69,7 @@ def test_a_managed_sandbox_exposes_its_dispatch_settings_as_the_contract_propert
         async def _destroy_session_resources(self, session, *, remove_workspace):  # type: ignore[no-untyped-def]
             raise NotImplementedError
 
-        async def _list_orphan_resources(self):  # type: ignore[no-untyped-def]
+        async def _list_labelled_objects(self):  # type: ignore[no-untyped-def]
             raise NotImplementedError
 
     sandbox = _SyntheticSandbox()
@@ -87,7 +87,7 @@ def test_a_managed_sandbox_without_dispatch_settings_cannot_be_instantiated() ->
         async def _destroy_session_resources(self, session, *, remove_workspace):  # type: ignore[no-untyped-def]
             raise NotImplementedError
 
-        async def _list_orphan_resources(self):  # type: ignore[no-untyped-def]
+        async def _list_labelled_objects(self):  # type: ignore[no-untyped-def]
             raise NotImplementedError
 
     with pytest.raises(TypeError, match="dispatch_settings"):

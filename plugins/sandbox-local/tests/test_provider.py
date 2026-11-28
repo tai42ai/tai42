@@ -9,21 +9,59 @@ cannot enforce, and orphan recovery.
 from __future__ import annotations
 
 import os
+import subprocess
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
     SandboxError,
     SandboxExecTimeoutError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxSession,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
+    SandboxStreamExit,
+    SandboxVerbNotSupportedError,
 )
+from tai42_kit.sandbox import (
+    ComputeHolder,
+    LabelledObject,
+    permissive_policy,
+    read_standing_computes,
+    write_compute_record,
+)
+from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
 
 import tai42_sandbox_local
 
 LocalSandbox = tai42_sandbox_local.LocalSandbox
+
+
+def _compute_dirs(root: Path, key: str) -> list[Path]:
+    """The compute directories of ``key`` under the provider's control directory."""
+    return sorted(path for path in (root / ".tai-sandbox").glob(f"{key}.*") if path.is_dir())
+
+
+async def _dead_holder_compute(root: Path, key: str) -> Path:
+    """A compute directory whose record names a holder that ran and ended: a crashed worker's leftover."""
+    holder = subprocess.Popen(["true"])
+    identity = ComputeHolder(pid=holder.pid, start_time=stat_start_time(holder.pid))
+    holder.wait()
+    directory = root / ".tai-sandbox" / f"{key}.0123"
+    directory.mkdir(parents=True)
+    await write_compute_record(
+        directory, workspace_key=key, session_id=f"sbx-{key}", durability="ephemeral", holder=identity
+    )
+    return directory
+
+
+def stat_start_time(pid: int) -> int:
+    """The start time of process ``pid``, in clock ticks since boot: the 22nd field of its ``stat``."""
+    return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
 def _spec(
@@ -53,9 +91,12 @@ def _spec(
     )
 
 
-def _expire_and_reap(sandbox: LocalSandbox, session_id: str) -> None:
-    record = sandbox._ledger[session_id]
-    record.expires_at = record.created_at
+async def _reap_expired(sandbox: LocalSandbox, session: SandboxSession) -> list[str]:
+    """Reap with the kit's clock moved past ``session``'s expiry."""
+    expires_at = (await session.info()).expires_at
+    assert expires_at is not None
+    with moved_clock(sandbox, expires_at + timedelta(seconds=1)):
+        return await sandbox.reap()
 
 
 # -- registration ----------------------------------------------------------------
@@ -141,8 +182,7 @@ async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, loc
     persistent_dir = local_root / "dur-keep"
     assert persistent_dir.is_dir()
 
-    _expire_and_reap(sandbox, first.id)
-    reaped = await sandbox.reap()
+    reaped = await _reap_expired(sandbox, first)
     assert first.id in reaped
     assert persistent_dir.is_dir(), "reap removed a persistent workspace"
     assert (persistent_dir / "kept.txt").read_bytes() == b"survives"
@@ -155,19 +195,104 @@ async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, loc
         await second.destroy()
 
 
-async def test_ephemeral_dir_gone_after_reap(sandbox: LocalSandbox) -> None:
+async def test_ephemeral_dir_gone_after_reap(sandbox: LocalSandbox, local_root: Path) -> None:
     session = await sandbox.create_session(_spec(workspace_key="dur-scratch", durability="ephemeral"))
     scratch = session.workspace_path
     assert os.path.isdir(scratch)
 
-    _expire_and_reap(sandbox, session.id)
-    await sandbox.reap()
+    await _reap_expired(sandbox, session)
     assert not os.path.exists(scratch), "an ephemeral workspace outlived its session"
+    assert _compute_dirs(local_root, "dur-scratch") == [], "the session's compute directory outlived it"
+
+
+async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_directory(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    first = await sandbox.create_session(_spec(workspace_key="eph-key"))
+    first_path = first.workspace_path
+    [first_compute] = _compute_dirs(local_root, "eph-key")
+    await first.destroy()
+    second = await sandbox.create_session(_spec(workspace_key="eph-key"))
+    try:
+        [second_compute] = _compute_dirs(local_root, "eph-key")
+        assert os.path.dirname(first_path) == os.path.realpath(first_compute)
+        assert os.path.dirname(second.workspace_path) == os.path.realpath(second_compute)
+        assert second_compute != first_compute
+        assert second.workspace_path != first_path
+    finally:
+        await second.destroy()
+
+
+async def test_a_spec_naming_home_path_is_refused_naming_the_facet(sandbox: LocalSandbox) -> None:
+    spec = _spec(workspace_key="with-home", durability="persistent").model_copy(update={"home_path": "/home/user"})
+    with pytest.raises(SandboxSpecRejectedError, match="home_path"):
+        await sandbox.create_session(spec)
+
+
+@pytest.mark.parametrize(
+    "verb",
+    ["sleep_session", "remove_workspace", "list_dir", "put_file(directory=True)", "prepare_environment"],
+)
+async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
+    sandbox: LocalSandbox, verb: str
+) -> None:
+    session = await sandbox.create_session(_spec(workspace_key="refusing", durability="persistent"))
+    try:
+        calls = {
+            "sleep_session": lambda: sandbox.sleep_session(session.id),
+            "remove_workspace": lambda: sandbox.remove_workspace("rowless-key"),
+            "list_dir": lambda: session.list_dir("."),
+            "put_file(directory=True)": lambda: session.put_file(".", b"", directory=True),
+            "prepare_environment": lambda: sandbox.prepare_environment(
+                PreparedEnvironment(image="host", home_path="/home/user")
+            ),
+        }
+        with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
+            await calls[verb]()
+        assert refused.value.verb == verb
+        info = await session.info()
+        assert info.state == "running"
+        row, hold = await sandbox.session_ledger.read_key("rowless-key")
+        assert (row, hold) == (None, None)
+        await session.exec(["true"], timeout_seconds=30)
+    finally:
+        await session.destroy()
+
+
+async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_session_is_refused_with_nothing_ended(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    session = await sandbox.create_session(_spec(workspace_key="unheld-destroy", durability="persistent"))
+    row = await sandbox.session_ledger.read_row(session.id)
+    assert row is not None
+    compute = Path(row.object_descriptor)
+    peer = LocalSandbox()
+    peer.bind_policy(permissive_policy())
+
+    with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
+        await peer.destroy_session(session.id)
+
+    assert refused.value.verb == "remove_workspace"
+    after = await sandbox.session_ledger.read_row(session.id)
+    assert after is not None
+    assert after.state == "running"
+    assert compute.is_dir()
+    assert [obj.descriptor for obj in await sandbox._list_labelled_objects()] == [str(compute)]
+    assert (local_root / "unheld-destroy").is_dir()
+    assert (local_root / ".tai-sandbox" / "unheld-destroy.json").is_file()
+
+    await peer.destroy_session(session.id, remove_workspace=False)
+
+    assert await sandbox.session_ledger.read_row(session.id) is None
+    assert not compute.exists()
+    assert (local_root / "unheld-destroy").is_dir()
 
 
 async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local_root: Path) -> None:
     first = await sandbox.create_session(_spec(workspace_key="adopt", durability="persistent"))
     await first.put_file("pre.txt", b"pre-existing")
+
+    await first.destroy(remove_workspace=False)
 
     second = await sandbox.create_session(_spec(workspace_key="adopt", durability="persistent"))
     try:
@@ -177,7 +302,6 @@ async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local
         assert (local_root / "adopt").is_dir()
     finally:
         await second.destroy()
-        await first.destroy()
 
 
 async def test_image_recorded_in_sidecar(sandbox: LocalSandbox, local_root: Path) -> None:
@@ -263,7 +387,7 @@ async def test_secret_never_in_repr_or_error(sandbox: LocalSandbox) -> None:
 
 
 async def test_interactive_exec_stream_and_lifetime(sandbox: LocalSandbox) -> None:
-    from tai42_contract.sandbox import SandboxStreamChunk, SandboxStreamExit
+    from tai42_contract.sandbox import SandboxStreamChunk
 
     session = await sandbox.create_session(_spec())
     try:
@@ -342,94 +466,150 @@ async def test_destroy_removes_persistent_and_is_idempotent(sandbox: LocalSandbo
     await sandbox.destroy_session(session.id)
 
 
-# -- orphan recovery -------------------------------------------------------------
+# -- the listing and the destroy of a listed object ---------------------------------
 
 
-async def test_orphan_recovery_keeps_persistent_and_destroys_scratch(sandbox: LocalSandbox, local_root: Path) -> None:
-    import json
-
-    # A persistent workspace + sidecar the live ledger does not know.
-    orphan_ws = local_root / "orphaned"
-    orphan_ws.mkdir()
-    (orphan_ws / "data.txt").write_bytes(b"durable")
-    sidecar_dir = local_root / ".tai-sandbox"
-    sidecar_dir.mkdir()
-    (sidecar_dir / "orphaned.json").write_text(json.dumps({"workspace_key": "orphaned"}), encoding="utf-8")
-
-    # A leftover ephemeral scratch dir from a crashed process.
-    ephemeral_parent = local_root / ".ephemeral"
-    ephemeral_parent.mkdir()
-    scratch = ephemeral_parent / "crashed-scratch"
-    scratch.mkdir()
-
-    descriptors = await sandbox.recover_orphans()
-
-    assert orphan_ws.is_dir(), "a persistent orphan workspace was not left in place"
-    assert not scratch.exists(), "a leftover ephemeral scratch dir was not destroyed"
-    assert any("orphaned" in d for d in descriptors)
-    assert any("crashed-scratch" in d for d in descriptors)
-
-
-async def test_orphan_scan_skips_control_dirs(sandbox: LocalSandbox, local_root: Path) -> None:
-    (local_root / ".ephemeral").mkdir()
-    (local_root / ".tai-sandbox").mkdir()
-
-    descriptors = await sandbox.recover_orphans()
-
-    # Neither control dir is ever reported as an orphan workspace.
-    assert not any(".ephemeral" in d and "persistent workspace" in d for d in descriptors)
-    assert not any(".tai-sandbox" in d for d in descriptors)
+async def test_the_listing_names_a_live_session_s_compute_persistent_and_ephemeral(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    live = await sandbox.create_session(_spec(workspace_key="eph-live"))
+    persistent = await sandbox.create_session(_spec(workspace_key="kept-ws", durability="persistent"))
+    (local_root / ".tai-sandbox" / "no-record.0").mkdir()
+    try:
+        [ephemeral_compute] = _compute_dirs(local_root, "eph-live")
+        [persistent_compute] = _compute_dirs(local_root, "kept-ws")
+        listed = await sandbox._list_labelled_objects()
+        assert sorted(listed, key=lambda obj: obj.workspace_key) == [
+            LabelledObject(workspace_key="eph-live", durability="ephemeral", descriptor=str(ephemeral_compute)),
+            LabelledObject(workspace_key="kept-ws", durability="persistent", descriptor=str(persistent_compute)),
+        ]
+        standing = await read_standing_computes(
+            [ephemeral_compute, persistent_compute], end_holder=sandbox._end_held_compute
+        )
+        assert [compute.record.session_id for compute in standing] == [live.id, persistent.id]
+        assert [held_runtime(session).id for session in (live, persistent)] == [
+            str(ephemeral_compute),
+            str(persistent_compute),
+        ]
+        assert (local_root / ".tai-sandbox" / "no-record.0").is_dir(), "a directory with no record was removed"
+    finally:
+        await live.destroy()
+        await persistent.destroy()
 
 
-async def test_orphan_scan_returns_empty_when_root_absent(sandbox: LocalSandbox, tmp_path: Path) -> None:
-    """A root that is not a directory (never created / recycled away) yields no
-    descriptors rather than raising — the scan is a best-effort sweep."""
+async def test_a_record_of_a_dead_holder_lists_nothing_and_its_compute_directory_is_removed(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    leftover = await _dead_holder_compute(local_root, "crashed-key")
+    (leftover / "scratch-1").mkdir()
+
+    assert await sandbox._list_labelled_objects() == []
+    assert not leftover.exists()
+
+
+async def test_the_listing_is_empty_with_no_control_directory_or_no_root(sandbox: LocalSandbox, tmp_path: Path) -> None:
     from tai42_kit.settings import reset_all_settings
 
+    assert await sandbox._list_labelled_objects() == []
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SANDBOX_LOCAL_ROOT", str(tmp_path / "never-created"))
         reset_all_settings()
         try:
-            assert await sandbox.recover_orphans() == []
+            assert await sandbox._list_labelled_objects() == []
         finally:
             reset_all_settings()
 
 
-async def test_orphan_scan_skips_non_dir_and_non_workspace_entries(sandbox: LocalSandbox, local_root: Path) -> None:
-    """A plain file in the root, a name outside the workspace-key charset, and a name
-    the live ledger already knows are all skipped — never reported as an orphan."""
-    # A regular file directly in the root (not a directory).
-    (local_root / "stray-file").write_bytes(b"x")
-    # A directory whose name cannot be a workspace key (a space is outside the charset).
-    (local_root / "not a key").mkdir()
-    # A live persistent session, so its key is a KNOWN entry the scan must skip.
-    live = await sandbox.create_session(_spec(workspace_key="live-known", durability="persistent"))
+async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whole_with_its_scratch(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    session = await sandbox.create_session(_spec(workspace_key="eph-destroyed"))
+    await session.put_file("residue.txt", b"x")
+    handle = await session.exec_start(["sleep", "60"], timeout_seconds=60)
+    [obj] = await sandbox._list_labelled_objects()
+
+    await sandbox._destroy_labelled_object(obj)
+    await sandbox._destroy_labelled_object(obj)
+
+    assert not Path(obj.descriptor).exists()
+    assert not os.path.exists(session.workspace_path)
+    ended = [item async for item in handle.output if isinstance(item, SandboxStreamExit)]
+    assert ended, "the destroy of the listed object left its exec running"
+    assert ended[-1].exit_code != 0
+    await sandbox.destroy_session(session.id)
+
+
+async def test_the_recovery_removes_a_dead_holder_s_compute_and_keeps_a_persistent_workspace(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    orphan_ws = local_root / "orphaned"
+    orphan_ws.mkdir()
+    (orphan_ws / "data.txt").write_bytes(b"durable")
+    leftover = await _dead_holder_compute(local_root, "crashed-key")
+
+    acts = await sandbox.recover_orphans()
+
+    assert orphan_ws.is_dir(), "a persistent workspace was not left in place"
+    assert not leftover.exists(), "a dead holder's compute directory was not removed"
+    assert acts == []
+
+
+async def test_the_recovery_under_another_spelling_of_the_root_leaves_a_running_session_alone(
+    sandbox: LocalSandbox, local_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_kit.settings import reset_all_settings
+
+    session = await sandbox.create_session(_spec(workspace_key="kept-ws", durability="persistent"))
     try:
-        descriptors = await sandbox.recover_orphans()
-        assert not any("stray-file" in d for d in descriptors)
-        assert not any("not a key" in d for d in descriptors)
-        assert not any("live-known" in d for d in descriptors), "a live-known workspace was reported as orphan"
+        link = tmp_path / "link-root"
+        link.symlink_to(local_root, target_is_directory=True)
+        monkeypatch.setenv("SANDBOX_LOCAL_ROOT", str(link))
+        reset_all_settings()
+
+        acts = await sandbox.recover_orphans()
+
+        assert acts == []
+        row = await sandbox.session_ledger.read_row(session.id)
+        assert row is not None
+        assert [obj.descriptor for obj in await sandbox._list_labelled_objects()] == [row.object_descriptor]
+        assert (await session.info()).state == "running"
+        await session.exec(["true"], timeout_seconds=30)
     finally:
-        await live.destroy()
+        await session.destroy()
 
 
 # -- provider host-error branches ------------------------------------------------
 
 
-async def test_ephemeral_mkdtemp_failure_names_root(sandbox: LocalSandbox, local_root: Path) -> None:
-    """An unwritable ephemeral parent makes ``mkdtemp`` fail, surfacing a typed error
-    NAMING the configured root rather than a silent scratch downgrade."""
+async def test_an_unwritable_control_directory_names_root(sandbox: LocalSandbox, local_root: Path) -> None:
+    """An unwritable control directory makes the compute directory's ``mkdir`` fail, surfacing a
+    typed error NAMING the configured root rather than a silent scratch downgrade."""
     if os.geteuid() == 0:
         pytest.skip("root bypasses directory permission bits")
-    ephemeral_parent = local_root / ".ephemeral"
-    ephemeral_parent.mkdir()
-    os.chmod(ephemeral_parent, 0o500)
+    control = local_root / ".tai-sandbox"
+    control.mkdir()
+    os.chmod(control, 0o500)
     try:
         with pytest.raises(SandboxError) as excinfo:
             await sandbox.create_session(_spec(workspace_key="eph-denied", durability="ephemeral"))
         assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     finally:
-        os.chmod(ephemeral_parent, 0o700)
+        os.chmod(control, 0o700)
+
+
+async def test_ephemeral_mkdtemp_failure_names_root_and_removes_the_compute_directory(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    def refused(*args: object, **kwargs: object) -> str:
+        raise PermissionError("scratch refused")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", refused)
+    with pytest.raises(SandboxError) as excinfo:
+        await sandbox.create_session(_spec(workspace_key="eph-denied", durability="ephemeral"))
+    assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
+    assert _compute_dirs(local_root, "eph-denied") == []
 
 
 async def test_sidecar_write_failure_names_root(sandbox: LocalSandbox, local_root: Path) -> None:
@@ -488,9 +668,9 @@ async def test_absolute_path_outside_workspace_refused(sandbox: LocalSandbox, tm
     session = await sandbox.create_session(_spec())
     try:
         outside = str(tmp_path / "outside.txt")
-        with pytest.raises(SandboxError, match="escapes the sandbox workspace"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match="escapes the workspace root"):
             await session.put_file(outside, b"nope")
-        with pytest.raises(SandboxError, match="escapes the sandbox workspace"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match="escapes the workspace root"):
             await session.get_file("/etc/passwd")
     finally:
         await session.destroy()

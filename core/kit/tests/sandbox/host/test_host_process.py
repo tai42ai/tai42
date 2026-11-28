@@ -50,6 +50,9 @@ from .children import (
     spawn,
 )
 
+# An exec output bound no case reaches.
+OUTPUT_UNBOUNDED = 1 << 40
+
 
 async def test_output_chunks_are_tallied_and_end_after_the_exit() -> None:
     process = await spawn("sh", "-c", "printf out; printf errs >&2; exit 3")
@@ -383,7 +386,7 @@ async def test_no_process_keeps_the_exec_group_after_a_kill_or_a_completed_run()
     finally:
         kill_pid(survivor_pid)
     completed = await spawn("true")
-    await run_host_process(completed, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    await run_host_process(completed, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED)
     assert await group_becomes(completed._transport.get_pid(), set())
 
 
@@ -517,7 +520,9 @@ async def test_a_spawn_does_not_wait_on_a_busy_default_executor() -> None:
             timeout=PROMPT_SECONDS,
         )
         SPAWNED.append(process)
-        result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+        result = await run_host_process(
+            process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        )
     assert result.exit_code == 0
 
 

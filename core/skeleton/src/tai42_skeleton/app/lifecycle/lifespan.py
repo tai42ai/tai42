@@ -170,6 +170,9 @@ class LifespanMixin(LifecycleState):
             # Start the async-park expiry reaper so a parked ask's continuation
             # fires once its expiry passes even with no blocking waiter to trip it.
             self._spawn_interactions_reaper()
+            # Reconcile the registered sandbox provider's ledger with its objects before its
+            # reaper starts; a failed recovery fails the start loudly.
+            await self._recover_sandbox_orphans()
             # Start the sandbox session reap loop, but only when a provider backs the
             # slot — the reaper is a no-op door otherwise, so it is never spawned
             # without a provider to reap through.
@@ -362,6 +365,14 @@ class LifespanMixin(LifecycleState):
         """
         task, self._interactions_reaper_task = self._interactions_reaper_task, None
         await self._cancel_perpetual_task(task)
+
+    async def _recover_sandbox_orphans(self) -> None:
+        """Run the registered sandbox provider's recovery, the first sandbox act of the start; a no-op with none."""
+        sandbox = self._sandbox_holder.sandbox
+        if sandbox is None:
+            return
+        for act in await sandbox.recover_orphans():
+            logger.info("sandbox recovery at start: %s", act)
 
     def _spawn_sandbox_reaper(self) -> None:
         """Start the sandbox session reap loop on the serving loop, but ONLY when a provider is registered.

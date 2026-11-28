@@ -1,21 +1,16 @@
-"""The sandbox ABCs — the provider face, one session, and one interactive exec.
+"""The sandbox ABCs — the provider face, one session, its narrowed handle, and one interactive exec.
 
 The app core depends only on these interfaces and stays sandbox-agnostic;
-concrete providers implement them (the kit ships a :class:`Sandbox` /
-:class:`SandboxSession` base carrying the shared ledger/TTL bookkeeping so a
-provider writes only its runtime I/O) and register via
-``@tai42_app.sandboxes.register_sandbox``. The contract carries no logic.
+concrete providers implement them (the kit ships a :class:`Sandbox` base carrying the
+durable ledger, the claims and the session handle, so a provider writes only its runtime
+I/O) and register via ``@tai42_app.sandboxes.register_sandbox``. The contract carries no logic.
 
-PATH CONTRACT (``exec``/``exec_start`` ``cwd`` and ``put_file``/``get_file``
-``path``): a value is WORKSPACE-RELATIVE by DEFAULT — the provider resolves a
-relative value against ``workspace_path`` with realpath containment, and an unset
-``cwd`` defaults to ``workspace_path``. An ABSOLUTE value remains allowed but is
-the CALLER's own responsibility. A consumer needing an absolute path builds it
-from ``session.workspace_path``, never a hardcoded root. A direct-host
-(``isolation="none"``) provider MAY reject a file-transfer ``path`` that resolves
-outside the workspace — containment is a permitted tightening where the provider
-itself performs the I/O; an absolute path built from ``workspace_path`` is accepted
-by every provider.
+PATH CONTRACT: the ``path`` of ``put_file`` / ``get_file`` / ``list_dir`` is
+WORKSPACE-RELATIVE and CONTAINED on every provider: a value resolving outside the
+workspace — an absolute one included — is refused, and the home disk is never served.
+The ``cwd`` of ``exec`` / ``exec_start`` is WORKSPACE-RELATIVE by default (resolved
+against ``workspace_path`` with containment; unset defaults to ``workspace_path``); an
+absolute ``cwd`` is the caller's own responsibility.
 """
 
 from __future__ import annotations
@@ -27,11 +22,16 @@ from pydantic import SecretStr
 
 from tai42_contract.sandbox.models import (
     ExecResult,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    SandboxDirEntry,
+    SandboxNetwork,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxStreamChunk,
     SandboxStreamExit,
 )
+from tai42_contract.sandbox.policy import SandboxPolicy
 
 
 class SandboxExecHandle(ABC):
@@ -96,27 +96,17 @@ class SandboxExecHandle(ABC):
         """
 
 
-class SandboxSession(ABC):
-    """One live sandbox session — the unit a consumer runs code in."""
+class SessionSandbox(ABC):
+    """The narrowed handle a kind receives: it runs code and moves files, and nothing else.
+
+    It carries none of the session's lifecycle (``touch``, ``destroy``, ``info``, ``id``):
+    those are the platform's acts.
+    """
 
     @property
     @abstractmethod
-    def id(self) -> str:
-        """This session's provider-assigned id."""
-
-    @property
-    @abstractmethod
-    def workspace_path(self) -> str:
-        """The provider's ABSOLUTE root path for THIS session's workspace.
-
-        Also carried on :class:`SandboxSessionInfo` so a caller can read it off
-        ``info()`` too. Anchors the workspace-relative resolution of ``cwd`` /
-        ``path`` (see the module path contract).
-        """
-
-    @abstractmethod
-    async def info(self) -> SandboxSessionInfo:
-        """This session's observable state."""
+    def policy(self) -> SandboxPolicy:
+        """The policy the session runs under, read-only: the one place a consumer reads its flags."""
 
     @abstractmethod
     async def exec(
@@ -130,11 +120,11 @@ class SandboxSession(ABC):
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        ``timeout_seconds`` is REQUIRED: on expiry the provider kills the exec and
-        raises :class:`SandboxExecTimeoutError`. ``env`` overlays the session's
-        base ``spec.env`` (per-exec keys override on collision). ``cwd`` is
-        WORKSPACE-RELATIVE by default (resolved against ``workspace_path``; unset
-        defaults to ``workspace_path``) per the module path contract.
+        ``timeout_seconds`` is REQUIRED: on expiry the exec is killed and
+        :class:`SandboxExecTimeoutError` raised. ``env`` overlays the session's
+        base ``spec.env`` (per-exec keys override on collision); ``env`` and ``stdin`` are
+        credential channels. ``cwd`` follows the module path contract. Output past the exec
+        output bound ends the exec and the result carries ``output_truncated``.
         """
 
     @abstractmethod
@@ -148,73 +138,177 @@ class SandboxSession(ABC):
     ) -> SandboxExecHandle:
         """Start ``argv`` as an INTERACTIVE exec, returning a :class:`SandboxExecHandle`.
 
-        ``timeout_seconds`` is REQUIRED: on expiry the provider kills the exec and
-        the handle's ``output`` iterator raises :class:`SandboxExecTimeoutError`.
-        ``env`` and ``cwd`` follow the same rules as :meth:`exec`.
+        ``timeout_seconds`` is REQUIRED: on expiry the exec is killed and the handle's
+        ``output`` iterator raises :class:`SandboxExecTimeoutError`. ``env`` and ``cwd``
+        follow the same rules as :meth:`exec`; output past the exec output bound kills the
+        exec and its exit item carries ``output_truncated``.
         """
 
     @abstractmethod
-    async def put_file(self, path: str, data: bytes) -> None:
-        """Write ``data`` to ``path`` (WORKSPACE-RELATIVE by default) in the workspace."""
+    async def put_file(self, path: str, data: bytes, *, directory: bool = False) -> None:
+        """Write ``data`` to the workspace ``path``; with ``directory``, ``data`` is a tar stream unpacked there.
+
+        Refused before the transfer starts: past the put-file bound with
+        :class:`SandboxPutFileBoundError`, a path outside the workspace with
+        :class:`SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
+        as a tar entry — with :class:`SandboxPlatformPathError`.
+        """
 
     @abstractmethod
-    async def get_file(self, path: str) -> bytes:
-        """Read ``path`` (WORKSPACE-RELATIVE by default) from the workspace.
+    async def get_file(self, path: str, *, directory: bool = False) -> bytes:
+        """Read the workspace ``path``; with ``directory``, the directory as a tar stream.
 
         Raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when ``path`` does not
         exist; any other read failure raises the base :class:`SandboxError` with the real message.
+        The containment and marker refusals are :meth:`put_file`'s; a directory's tar never
+        carries the marker.
         """
 
     @abstractmethod
-    async def touch(self) -> None:
-        """Extend ``expires_at`` by the session's ttl — a keep-alive turn."""
+    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+        """The entries of the workspace directory ``path``, the platform's marker never among them."""
+
+
+class SandboxSession(SessionSandbox):
+    """One sandbox session: its handle plus its identity and lifecycle."""
+
+    @property
+    @abstractmethod
+    def id(self) -> str:
+        """This session's ledger id, minted by the platform."""
+
+    @property
+    @abstractmethod
+    def workspace_path(self) -> str:
+        """The provider's ABSOLUTE root path for THIS session's workspace.
+
+        Also carried on :class:`SandboxSessionInfo`. Anchors the workspace-relative
+        resolution of ``cwd`` / ``path`` (see the module path contract).
+        """
 
     @abstractmethod
-    async def destroy(self) -> None:
-        """Tear this session down."""
+    async def info(self) -> SandboxSessionInfo:
+        """This session's observable state, read from its ledger row."""
+
+    @abstractmethod
+    async def touch(self) -> None:
+        """Refresh ``expires_at`` by the session's ttl — a keep-alive turn.
+
+        Refused with :class:`SandboxSessionHasNoTtlError` on a session with no TTL, with
+        :class:`SandboxSessionNotFoundError` on a row that is not ``running``, and with
+        :class:`SandboxSessionNotHeldError` on a handle whose runtime session this worker does not
+        hold — one :meth:`Sandbox.get_session` built from the row alone, or a held session its row
+        no longer serves, which is then ended; a failed kill of its execs raises
+        :class:`SandboxActsFailedError`.
+        """
+
+    @abstractmethod
+    async def destroy(self, *, remove_workspace: bool = True) -> None:
+        """End this session: :meth:`Sandbox.destroy_session` on its id."""
 
 
 class Sandbox(ABC):
     """Abstract sandbox provider for a Tai app.
 
-    A provider creates/destroys disposable :class:`SandboxSession` instances and
-    reaps expired ones. The app core depends only on this interface and stays
-    sandbox-agnostic; concrete providers (a container runtime, a direct-host
-    runner) implement it and register via
-    ``@tai42_app.sandboxes.register_sandbox``.
+    A provider creates, sleeps, wakes and destroys :class:`SandboxSession` instances over
+    durable workspace disks, prepares environments once, and reaps expired sessions. The app
+    core depends only on this interface and stays sandbox-agnostic; concrete providers
+    implement it and register via ``@tai42_app.sandboxes.register_sandbox``.
 
-    The provider owns the lifetime of every session object it returns: it holds a
-    strong reference to each one from :meth:`create_session` until
-    :meth:`destroy_session` or :meth:`reap` ends that session, and releases it then.
-    A consumer may therefore hold a returned session by weak reference and rely on
-    the provider keeping it alive until the session ends.
+    The provider owns the lifetime of every session object it returns: on the worker that
+    created it, it holds a strong reference to each one from :meth:`create_session` until the
+    session ends (:meth:`sleep_session`, :meth:`destroy_session`, :meth:`reap` or
+    :meth:`recover_orphans`), and :meth:`get_session` there returns that same object. A consumer
+    may therefore hold a returned session by weak reference and rely on the provider keeping it
+    alive until the session ends.
     """
 
     @abstractmethod
     async def create_session(self, spec: SandboxSessionSpec) -> SandboxSession:
         """Create a session from ``spec`` or REJECT it with :class:`SandboxSpecRejectedError`.
 
-        The provider holds the returned object until :meth:`destroy_session` or :meth:`reap` ends the session.
+        Over a key whose row is ``asleep`` the create is the wake, the new spec applied; over a
+        ``creating`` or ``running`` row it is refused with :class:`SandboxWorkspaceHeldError`,
+        whatever the row's durability, and an ephemeral spec over a persistent row is refused in
+        every state. The provider holds the returned object until the session ends.
         """
 
     @abstractmethod
     async def get_session(self, session_id: str) -> SandboxSession:
-        """Fetch a live session by id: the same object :meth:`create_session` returned for it.
+        """Fetch a session by its ledger id: on the worker holding it, the object :meth:`create_session` returned.
 
-        Raise :class:`SandboxSessionNotFoundError` if absent.
+        Raise :class:`SandboxSessionNotFoundError` if the ledger holds no such row. A held session
+        the read finds its row no longer serves is ended; a failed kill of its execs raises
+        :class:`SandboxActsFailedError`.
         """
 
     @abstractmethod
     async def list_sessions(self) -> list[SandboxSessionInfo]:
-        """The observable state of every live session."""
+        """The observable state of every ledger row."""
 
     @abstractmethod
-    async def destroy_session(self, session_id: str) -> None:
-        """Tear a session down and release the provider's hold on its object. Idempotent on an already-gone session."""
+    async def sleep_session(self, session_id: str) -> None:
+        """Stop the session's compute and keep its disks; the row becomes ``asleep``.
+
+        Idempotent on an ``asleep`` row; a gone row raises :class:`SandboxSessionNotFoundError`.
+        """
+
+    @abstractmethod
+    async def destroy_session(self, session_id: str, remove_workspace: bool = True) -> None:
+        """End the session's compute and every exec in it, releasing its object.
+
+        With ``remove_workspace`` its disks go too; without, they are kept (the reaper's form). Idempotent on an
+        already-gone session.
+        """
+
+    @abstractmethod
+    async def remove_workspace(self, workspace_key: str) -> None:
+        """Remove the kept disks of a key no ledger row holds.
+
+        Idempotent; refused with :class:`SandboxWorkspaceHeldError` while a row holds the key.
+        """
 
     @abstractmethod
     async def reap(self) -> list[str]:
-        """Destroy every session past its ``expires_at``, releasing each one's object, and return the destroyed ids."""
+        """End every session whose ``ttl_seconds`` is a number and whose ``expires_at`` passed.
+
+        The disks are kept and each ended session's object released; a session with no TTL is
+        never reaped. Returns the ended ids. A failed act raises :class:`SandboxActsFailedError`
+        after the last item, every act tried.
+        """
+
+    @abstractmethod
+    async def recover_orphans(self) -> list[str]:
+        """Reconcile the ledger's rows with the provider's labelled objects, each case one act.
+
+        Returns a descriptor of each act; it logs none. A failed act raises
+        :class:`SandboxActsFailedError` after the last item, every act tried.
+        """
+
+    @abstractmethod
+    async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+        """Prepare ``environment`` once and return its ref; a second call with its key returns the cached ref."""
+
+    @abstractmethod
+    async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
+        """The prepared environments cached and ready."""
+
+    @abstractmethod
+    async def remove_expired_prepared_environments(self) -> list[str]:
+        """Remove each prepared environment past its retention that no session row names; return their keys.
+
+        A failed act raises :class:`SandboxActsFailedError` after the last item, every act tried.
+        """
+
+    @property
+    @abstractmethod
+    def network_tiers(self) -> list[SandboxNetwork]:
+        """The network tiers this provider enforces as the contract means them."""
+
+    @property
+    @abstractmethod
+    def enforces_egress_allow_list(self) -> bool:
+        """Whether this provider enforces the deployment's egress allow-list on an ``egress`` session."""
 
     @property
     @abstractmethod

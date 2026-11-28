@@ -12,16 +12,23 @@ provider-specific rejection and recovery paths.
 from __future__ import annotations
 
 import asyncio
+import io
+import tarfile
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    SandboxDirEntry,
     SandboxError,
     SandboxExecHandle,
     SandboxExecTimeoutError,
+    SandboxFileNotFoundError,
+    SandboxSession,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxStreamChunk,
@@ -29,19 +36,49 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import (
+    LabelledObject,
     ManagedSandbox,
     ManagedSandboxSession,
     SandboxConformanceConfig,
     SandboxDispatchSettings,
+    SandboxSettings,
+    conformance_bounds,
     conformance_deadline,
     conformance_exec,
     conformance_group_stop,
+    conformance_ledger,
     permissive_policy,
 )
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
+from tai42_kit.sandbox.ledger import SessionRow
 
 # The cases of the group-stop checks, each with its own exec and markers.
 _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
+
+# What the bound case's command writes before it lingers.
+_PAST_BOUND_LEN = len(conformance_bounds._OUTPUT)
+
+
+def _late_marker(door: str) -> str:
+    return conformance_bounds._LATE_MARKERS[door]
+
+
+def _bounded(result: ExecResult, max_bytes: int) -> ExecResult:
+    """A fabricated result held to the exec output bound: the first bytes kept, the rest counted dropped."""
+    stdout, stderr = result.stdout.encode(), result.stderr.encode()
+    total = len(stdout) + len(stderr)
+    if total <= max_bytes:
+        return result
+    kept_stdout = stdout[:max_bytes]
+    kept_stderr = stderr[: max_bytes - len(kept_stdout)]
+    return result.model_copy(
+        update={
+            "stdout": kept_stdout.decode(errors="ignore"),
+            "stderr": kept_stderr.decode(errors="ignore"),
+            "output_truncated": True,
+            "output_bytes_dropped": total - max_bytes,
+        }
+    )
 
 
 class FakeExecHandle(SandboxExecHandle):
@@ -147,6 +184,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         self.durability = durability
         self._env = env
         self._files = files
+        # The command line of every exec this session was asked to run, as its process list shows it.
+        self.command_lines: list[str] = []
 
     @property
     def workspace_path(self) -> str:
@@ -163,11 +202,38 @@ class FakeSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
+    ) -> ExecResult:
+        self.command_lines.append(" ".join(argv))
+        if list(argv) == conformance_bounds.past_bound_argv("one-shot") and output_max_bytes >= _PAST_BOUND_LEN:
+            self._files[self._resolve(_late_marker("one-shot"))] = b""
+        return _bounded(
+            await self._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds), output_max_bytes
+        )
+
+    async def _run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None,
+        env: dict[str, SecretStr] | None,
+        stdin: bytes | None,
+        timeout_seconds: float,
     ) -> ExecResult:
         merged = dict(self._env)
         if env:
             merged.update({key: value.get_secret_value() for key, value in env.items()})
         cmd = list(argv)
+        if tuple(cmd) == conformance_exec._PROCESS_LIST_ARGV:
+            return ExecResult(exit_code=0, stdout="\n".join(self.command_lines), stderr="")
+        for door in ("one-shot", "interactive"):
+            if cmd == conformance_bounds.late_marker_probe_argv(door):
+                return ExecResult(
+                    exit_code=4 if self._resolve(_late_marker(door)) in self._files else 0, stdout="", stderr=""
+                )
+        if cmd == conformance_bounds.past_bound_argv("one-shot"):
+            # Its output passes any bound the suite sets; held to it, the exec is killed before its marker.
+            return ExecResult(exit_code=0, stdout="\0" * _PAST_BOUND_LEN, stderr="")
         if cmd[0] == "printenv":
             name = cmd[1]
             if name not in merged:
@@ -202,6 +268,15 @@ class FakeSandboxSession(ManagedSandboxSession):
             await asyncio.sleep(conformance_deadline._HELD_TO_END_SECONDS)
             lines = "".join(f"{i}\n" for i in range(1, conformance_deadline._HELD_TO_END_LINES + 1))
             return ExecResult(exit_code=conformance_deadline._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
+        if tuple(cmd) == conformance_ledger._IN_FLIGHT_ARGV:
+            # The exec in flight across a walk: it writes its start file and ends once its go file is there.
+            self._files[self._resolve(conformance_ledger._STARTED_FILE)] = b""
+            deadline = asyncio.get_running_loop().time() + timeout_seconds
+            while self._resolve(conformance_ledger._GO_FILE) not in self._files:
+                if asyncio.get_running_loop().time() > deadline:
+                    raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
+                await asyncio.sleep(0.01)
+            return ExecResult(exit_code=0, stdout="done\n", stderr="")
         if cmd[0] == "sleep":
             if float(cmd[1]) > timeout_seconds:
                 raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
@@ -224,6 +299,16 @@ class FakeSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
+        self.command_lines.append(" ".join(argv))
+        if list(argv) == conformance_bounds.past_bound_argv("interactive"):
+            # Its output passes the bound at once; it leaves its late marker unless it is killed first.
+            late_marker = self._resolve(_late_marker("interactive"))
+            return self.handle_cls(
+                argv,
+                timeout_seconds=timeout_seconds,
+                output=bytes(_PAST_BOUND_LEN),
+                late=(conformance_bounds._LINGER_SECONDS, lambda: self._files.__setitem__(late_marker, b"")),
+            )
         if tuple(argv) == conformance_deadline._LARGE_OUTPUT_ARGV:
             # The large-output late-read case's exec: its output written, it ends at once.
             output = bytes(conformance_deadline._LARGE_OUTPUT_LEN)
@@ -276,13 +361,54 @@ class FakeSandboxSession(ManagedSandboxSession):
     async def get_file(self, path: str) -> bytes:
         resolved = self._resolve(path)
         if resolved not in self._files:
-            raise SandboxError(f"no file at {path!r}")
+            raise SandboxFileNotFoundError(path)
         return self._files[resolved]
+
+    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+        prefix = path.rstrip("/") + "/"
+        names = sorted({name[len(prefix) :].split("/")[0] for name in self._files if name.startswith(prefix)})
+        stamp = datetime(2020, 1, 1, tzinfo=UTC)
+        entries: list[SandboxDirEntry] = []
+        for name in names:
+            full = prefix + name
+            if full in self._files:
+                entries.append(SandboxDirEntry(name=name, kind="file", bytes=len(self._files[full]), modified_at=stamp))
+            else:
+                entries.append(SandboxDirEntry(name=name, kind="directory", bytes=0, modified_at=stamp))
+        return entries
+
+    async def put_directory(self, path: str, tar_stream: bytes) -> None:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
+            for member in archive.getmembers():
+                if member.isfile():
+                    extracted = archive.extractfile(member)
+                    assert extracted is not None
+                    self._files[f"{path.rstrip('/')}/{member.name}"] = extracted.read()
+
+    async def get_directory(self, path: str) -> bytes:
+        prefix = path.rstrip("/") + "/"
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for name, data in sorted(self._files.items()):
+                if name.startswith(prefix):
+                    info = tarfile.TarInfo(name[len(prefix) :])
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
 
 
 class FakeSandbox(ManagedSandbox):
     """The in-memory provider. Records the effective spec each create received so a
-    test can assert the chokepoint's isolation/label resolution."""
+    test can assert the chokepoint's isolation/label resolution.
+
+    It meets every verb: a session's object is its entry in ``objects``, by descriptor, so a key
+    may hold several, and a runtime's destroy ends its own alone; a persistent key's disks are its
+    workspace file map and, where the spec names a ``home_path``, its home map, both kept across
+    sleep and reap until ``remove_workspace``; an ephemeral session's one disk dies with its object.
+    ``orphans`` are objects it lists that no session of its own made. A peer (:meth:`peer`) is a
+    second worker over the same hosting layer: it shares the objects, the disks and the prepared
+    environments.
+    """
 
     # Seam so a non-conformant variant can inject a misbehaving session.
     session_cls: ClassVar[type[FakeSandboxSession]] = FakeSandboxSession
@@ -293,18 +419,60 @@ class FakeSandbox(ManagedSandbox):
         reject_caps: bool = True,
         supports_persistent: bool = True,
         ephemeral_persists: bool = False,
-        orphans: Sequence[str] = (),
+        orphans: Sequence[LabelledObject] = (),
+        hosting: FakeSandbox | None = None,
+        settings: SandboxSettings | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(settings=settings)
         self.reject_caps = reject_caps
         self.supports_persistent = supports_persistent
         self.ephemeral_persists = ephemeral_persists
-        self.orphans = list(orphans)
         self.clock = datetime(2020, 1, 1, tzinfo=UTC)
         self.created_specs: list[SandboxSessionSpec] = []
         self.destroyed: list[tuple[str, bool]] = []
-        self._persistent: dict[str, dict[str, bytes]] = {}
+        self.prepare_calls = 0
         self._counter = 0
+        if hosting is None:
+            self.orphans = list(orphans)
+            self.objects: dict[str, LabelledObject] = {}
+            self.homes: dict[str, dict[str, bytes]] = {}
+            self.prepared: dict[str, str] = {}
+            self._persistent: dict[str, dict[str, bytes]] = {}
+            self.sessions: dict[str, FakeSandboxSession] = {}
+        else:
+            self.orphans = hosting.orphans
+            self.objects = hosting.objects
+            self.homes = hosting.homes
+            self.prepared = hosting.prepared
+            self._persistent = hosting._persistent
+            self.sessions = hosting.sessions
+
+    def peer(self) -> FakeSandbox:
+        """A second worker over this fake's hosting layer, built as this one is."""
+        return type(self)(
+            reject_caps=self.reject_caps,
+            supports_persistent=self.supports_persistent,
+            ephemeral_persists=self.ephemeral_persists,
+            hosting=self,
+            settings=self._sandbox_settings_override,
+        )
+
+    def objects_of(self, workspace_key: str) -> list[LabelledObject]:
+        """The objects the hosting layer holds for ``workspace_key``, in the order they were made."""
+        return [obj for obj in self.objects.values() if obj.workspace_key == workspace_key]
+
+    async def describe_session_objects(self, session: SandboxSession) -> str:
+        """The hosting layer's account of the objects of ``session``'s key: each listed object and its command lines."""
+        key = (await session.info()).workspace_key
+        objects = self.objects_of(key)
+        if not objects:
+            raise AssertionError(f"the fake's hosting layer shows no object for workspace {key}")
+        accounts = []
+        for obj in objects:
+            runtime = self.sessions.get(obj.descriptor)
+            execs = "" if runtime is None else "\n".join(runtime.command_lines)
+            accounts.append(f"{obj!r}\n{execs}")
+        return "\n".join(accounts)
 
     def _now(self) -> datetime:
         return self.clock
@@ -318,36 +486,81 @@ class FakeSandbox(ManagedSandbox):
             raise SandboxSpecRejectedError("provider cannot enforce resource caps")
         if not self.supports_persistent and spec.durability == "persistent":
             raise SandboxSpecRejectedError("provider has no durable storage")
+        key = str(spec.workspace_key)
         self.created_specs.append(spec)
-        session_id = f"sess-{self._counter}"
+        session_id = f"sess-{id(self)}-{self._counter}"
         self._counter += 1
-        env = {key: value.get_secret_value() for key, value in spec.env.items()}
+        env = {name: value.get_secret_value() for name, value in spec.env.items()}
         # A persistent workspace shares one file map per key (it survives reap); an
         # ephemeral one gets a fresh map that dies with the session. A broken
         # variant may share the map for ephemeral too, so the suite catches it.
         durable_map = spec.durability == "persistent" or self.ephemeral_persists
-        files = self._persistent.setdefault(spec.workspace_key, {}) if durable_map else {}
-        return self.session_cls(
+        files = self._persistent.setdefault(key, {}) if durable_map else {}
+        if spec.home_path is not None:
+            self.homes.setdefault(key, {})
+        self.objects[session_id] = LabelledObject(workspace_key=key, durability=spec.durability, descriptor=session_id)
+        session = self.session_cls(
             sandbox=self,
             session_id=session_id,
-            workspace_key=spec.workspace_key,
+            workspace_key=key,
             durability=spec.durability,
             env=env,
             files=files,
         )
+        self.sessions[session_id] = session
+        return session
 
     async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
         assert isinstance(session, FakeSandboxSession)
         self.destroyed.append((session.id, remove_workspace))
+        self.objects.pop(session.id, None)
         if remove_workspace and session.durability == "persistent":
             self._persistent.pop(session.workspace_key, None)
+            self.homes.pop(session.workspace_key, None)
 
-    async def _list_orphan_resources(self) -> list[str]:
-        return list(self.orphans)
+    async def _list_labelled_objects(self) -> list[LabelledObject]:
+        return [*self.objects.values(), *self.orphans]
+
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
+        self.destroyed.append((obj.descriptor, False))
+        self.objects.pop(obj.descriptor, None)
+        if obj in self.orphans:
+            self.orphans.remove(obj)
+
+    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
+        await self._end_compute(row, runtime, remove_workspace=False)
+
+    async def _remove_workspace_disks(self, workspace_key: str) -> None:
+        self._persistent.pop(workspace_key, None)
+        self.homes.pop(workspace_key, None)
+
+    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+        self.prepare_calls += 1
+        ref = f"fake-env-{len(self.prepared)}"
+        self.prepared[environment.cache_key] = ref
+        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=ref)
+
+    async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
+        self.prepared.pop(ref.cache_key, None)
 
 
-# The config the kit's tests run a conformance check under against a fake.
-FAKE_CONFORMANCE_CONFIG = SandboxConformanceConfig(image="fake:image")
+async def _describe_fake_objects(session: SandboxSession) -> str:
+    sandbox = session._sandbox  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]
+    assert isinstance(sandbox, FakeSandbox)
+    return await sandbox.describe_session_objects(session)
+
+
+def fake_config(sandbox: FakeSandbox, **fields: Any) -> SandboxConformanceConfig:
+    """The conformance config of ``sandbox``: its peers share its hosting layer, its reader is its own."""
+    return SandboxConformanceConfig(
+        image="fake:image", make_peer=sandbox.peer, describe_session_objects=sandbox.describe_session_objects, **fields
+    )
+
+
+# The config the kit's tests run a single conformance check under against a fake.
+FAKE_CONFORMANCE_CONFIG = SandboxConformanceConfig(
+    image="fake:image", make_peer=FakeSandbox, describe_session_objects=_describe_fake_objects
+)
 
 
 def with_permissive_policy(sandbox: FakeSandbox) -> FakeSandbox:

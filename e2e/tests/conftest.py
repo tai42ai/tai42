@@ -1037,7 +1037,7 @@ def admin_bypass_authz_stack(
 def sandbox_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """MULTIWORKER(1), no backend — the deterministic sandbox-kind surface over the process-based
     fake provider (the ``e2e_sandbox_probe`` + ``sandbox_exec`` doors, the kit conformance through
-    the running SUT). Single worker so the probe's process-level session registry is coherent."""
+    the running SUT). Single worker, so every probe call lands on the worker holding its session."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox"), build_sandbox_stack)
 
 

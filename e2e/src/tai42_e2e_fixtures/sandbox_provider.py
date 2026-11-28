@@ -1,51 +1,64 @@
 """A process-based FAKE sandbox provider the deterministic e2e sandbox suites ride.
 
-Built on :class:`~tai42_kit.sandbox.ManagedSandbox` / :class:`ManagedSandboxSession`
-exactly as a real provider is — it implements ONLY the three runtime primitives and a
-session subclass, so the shared kit ledger, TTL/reap bookkeeping, orphan recovery, and
-the session-create POLICY CHOKEPOINT all exercise the SHIPPED base, and the importable
-kit conformance suite green-lights it unchanged. Each session runs its code as a REAL
-host subprocess in a temp workspace directory (no docker, no vendor SDK), so a consumer's
-``exec`` / ``exec_start`` / file transfer travels the genuine spawn + stream + teardown
-path a container provider would.
+Built on :class:`~tai42_kit.sandbox.ManagedSandbox` / :class:`ManagedSandboxSession` exactly as a
+real provider is: it implements only the provider primitives and a session subclass, so the
+ledger, the claims, the verbs, the recovery and the session-create POLICY CHOKEPOINT all run the
+SHIPPED kit, and the importable kit conformance suite green-lights it unchanged. Each exec is a
+REAL host subprocess (no docker, no vendor SDK), so a consumer's ``exec`` / ``exec_start`` / file
+transfer travels the genuine spawn + stream + teardown path a container provider would.
+
+Every directory lives under the provider's root (``SANDBOX_FAKE_ROOT``), which the workers of one
+stack share as they share the ledger:
+
+* a persistent key's disks are ``tai-sbx-<key>`` (the workspace) and, where the spec names a
+  ``home_path``, ``tai-sbx-<key>.home`` — kept across sleep and reap until ``remove_workspace``
+  or a destroy that removes the workspace;
+* every session's compute, persistent or ephemeral, is a compute directory
+  ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
+  compute record with this worker's process as the holder; an ephemeral session's workspace is a
+  fresh directory made inside it and its home (where the spec names a ``home_path``) ``home``
+  inside it, all dying with the compute; the listing is the kit's reading of those records, never
+  a kept disk;
+* a prepared environment is ``.prepared/<cache key>``, whose ``home`` seeds a new home disk.
+
+A host process mounts nothing, so the home disk reaches an exec as its ``HOME``. A host process is
+uncapped and unconfined: a cpu/memory cap and the ``none`` and ``internal`` tiers are refused at
+create, and the provider declares no tier.
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
-operator-resolved policy onto the instance), so a manifest activates it by naming this
-module in the scalar ``sandbox_module`` slot.
+operator-resolved policy onto the instance), so a manifest activates it by naming this module in
+the scalar ``sandbox_module`` slot.
 
-RUNNER-SELECTION SEAM (keeps the ``claude_code`` adapter byte-identical to production):
-the adapter always drives ``exec_start(["python", "-m", "tai_runner"], ...)``. This
-provider recognises that argv and routes it by the ``SANDBOX_FAKE_RUNNER`` env var —
-``stub:<script>`` runs the scripted :mod:`tai42_e2e_fixtures.claude_runner_stub` (the pure
-JSONL emulator, no vendor import), while UNSET / ``real`` runs the actual materialized
-``tai_runner`` payload under this interpreter (the real-SDK smoke leg). The interception
-lives entirely here, so the adapter code under test never learns it is faked.
-
-SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a
-CLEAN env (a fixed ``PATH`` base plus the session's ``spec.env`` and any per-exec overlay,
-never the host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call;
-teardown kills each interactive exec's process group through the kit's :class:`HostProcess`, which
-signals a group only while its own anchor holds it.
+SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env
+(a fixed ``PATH`` base, the home, the session's ``spec.env`` and any per-exec overlay, never the
+host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call; every kill goes
+through the kit's :class:`HostProcess`, which signals a group only while its own anchor holds it.
 """
 
 from __future__ import annotations
 
-import contextlib
+import io
 import os
 import shutil
-import sys
-import tempfile
-import uuid
+import tarfile
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ExecResult,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    SandboxDirEntry,
+    SandboxDirEntryKind,
+    SandboxDurability,
     SandboxError,
     SandboxExecHandle,
     SandboxFileNotFoundError,
+    SandboxResourceReading,
+    SandboxSession,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
@@ -53,91 +66,98 @@ from tai42_kit.sandbox import (
     ExecDeadline,
     HostExecHandle,
     HostProcess,
+    LabelledObject,
     ManagedSandbox,
     ManagedSandboxSession,
     SandboxDispatchSettings,
+    SandboxSettings,
+    StandingCompute,
+    destroy_compute_object,
+    list_compute_directories,
+    list_compute_objects,
+    make_compute_directory,
+    remove_compute_directory,
+    resolve_workspace_path,
     run_host_process,
 )
+from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 
-# A fixed PATH base so a spawned subprocess never inherits the host environment; the
+from tai42_e2e_fixtures.sandbox_runner import resolve_launch
+
+# A fixed PATH base so a spawned subprocess never inherits the host environment; the home, the
 # session's ``spec.env`` and any per-exec overlay are layered on top of it.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
-# The runner-selection env var. ``stub:<script>`` routes ``tai_runner`` to the scripted
-# emulator with ``<script>`` named in the child env; UNSET or ``real`` runs the actual
-# materialized payload under this interpreter.
-_RUNNER_ENV = "SANDBOX_FAKE_RUNNER"
+# The directory every disk, object and prepared environment of the provider lives under.
+_ROOT_ENV = "SANDBOX_FAKE_ROOT"
 
-# The env var the scripted stub reads its script name off (set by this provider from the
-# ``stub:<script>`` selector).
-_RUNNER_SCRIPT_ENV = "SANDBOX_FAKE_RUNNER_SCRIPT"
-
-# The env var the scripted stub reads the pinned SDK version off (set by this provider,
-# resolved from the plugin pin at spawn time — the stub itself imports nothing vendor).
-_SDK_VERSION_ENV = "CLAUDE_AGENT_SDK_VERSION"
-
-# When truthy the provider is single-tier: a ``persistent`` request is REJECTED loudly, so
-# a suite can drive the conformance spec-reject / policy-refusal persistent path against a
-# provider that genuinely cannot honor durability.
+# When truthy the provider is single-tier: a ``persistent`` request is REJECTED loudly, so a
+# suite can drive the spec-reject / policy-refusal persistent path against a provider that
+# genuinely cannot honor durability.
 _EPHEMERAL_ONLY_ENV = "SANDBOX_FAKE_EPHEMERAL_ONLY"
 
-# The argv the ``claude_code`` adapter always drives its in-session runner with.
-_RUNNER_ARGV = ["python", "-m", "tai_runner"]
+# The control subdirectories under the root, the compute directories' and the prepared
+# environments'; the workspace-key charset forbids a leading dot, so no disk is ever named like
+# one, and a dot, so a compute directory's name parts back into its key and its suffix.
+_COMPUTE_SUBDIR = ".compute"
+_PREPARED_SUBDIR = ".prepared"
 
-# The scripted stub script beside this module.
-_STUB_PATH = str(Path(__file__).with_name("claude_runner_stub.py"))
+# What a prepared environment's directory holds: its definition, and the home a new home disk is
+# seeded from, which names the environment it came from.
+_PREPARED_DEFINITION = "definition.json"
+_PREPARED_HOME = "home"
+_PREPARED_HOME_MARK = ".prepared-environment"
+
+# Why the provider reports no cpu and no memory reading.
+_UNCAPPED_REASON = "a host process is uncapped"
 
 
 def _truthy(value: str | None) -> bool:
     return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _runner_launch(env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
-    """Resolve the ``tai_runner`` invocation against ``SANDBOX_FAKE_RUNNER``.
-
-    Returns the argv to actually spawn and the extra env the child needs. ``stub:<script>``
-    routes to the scripted emulator (the script name + the pinned SDK version injected);
-    UNSET / ``real`` runs the materialized payload under this interpreter."""
-    selector = os.environ.get(_RUNNER_ENV)
-    if selector is None or selector == "real":
-        return [sys.executable, "-m", "tai_runner"], {}
-    if not selector.startswith("stub:"):
-        raise SandboxError(
-            f"{_RUNNER_ENV}={selector!r} is not a valid runner selector (expected 'real' or 'stub:<script>')"
-        )
-    script = selector[len("stub:") :]
-    if not script:
-        raise SandboxError(f"{_RUNNER_ENV}={selector!r} names no stub script after 'stub:'")
-    # The stub imports nothing vendor; the provider resolves the pinned SDK version here (only
-    # on a stack whose claude_code plugin is installed) and hands it over via the child env.
-    from tai42_agents.claude_code.protocol import CLAUDE_AGENT_SDK_VERSION
-
-    extra = {_RUNNER_SCRIPT_ENV: script, _SDK_VERSION_ENV: CLAUDE_AGENT_SDK_VERSION}
-    return [sys.executable, _STUB_PATH], extra
+def _root_from_env() -> str:
+    root = os.environ.get(_ROOT_ENV)
+    if not root:
+        raise SandboxError(f"{_ROOT_ENV} is unset: the fake sandbox provider has no directory for its disks")
+    return root
 
 
-def _resolve_launch(argv: Sequence[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
-    """Map the requested ``argv`` onto the interpreter subprocess to spawn.
+def _remove_tree(path: str) -> None:
+    """Remove a directory tree; a missing one is the idempotent no-op, any other failure raises typed."""
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise SandboxError(f"sandbox teardown failed to remove {path!r}: {exc}") from exc
 
-    The ``tai_runner`` argv routes through the runner-selection seam; a bare ``python`` /
-    ``python3`` argv runs under this interpreter (so the child is the SUT venv's Python,
-    never a PATH-resolved one); everything else spawns as given (a real host binary — the
-    conformance vocabulary of ``printenv`` / ``pwd`` / ``sleep`` / ``cat`` is coreutils)."""
-    cmd = list(argv)
-    if cmd == _RUNNER_ARGV:
-        return _runner_launch(env)
-    if cmd and cmd[0] in {"python", "python3"}:
-        return [sys.executable, *cmd[1:]], {}
-    return cmd, {}
+
+def _make_dir(path: str) -> None:
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as exc:
+        raise SandboxError(f"sandbox could not make the directory {path!r}: {exc}") from exc
+
+
+def _entry_kind(entry: os.DirEntry[str]) -> SandboxDirEntryKind:
+    if entry.is_symlink():
+        return "symlink"
+    if entry.is_dir():
+        return "directory"
+    if entry.is_file():
+        return "file"
+    return "other"
 
 
 class FakeSandboxSession(ManagedSandboxSession):
-    """One host-subprocess session over a temp workspace directory.
+    """One session's runtime I/O as host subprocesses over its workspace directory.
 
-    Implements only the runtime I/O (``workspace_path`` / ``exec`` / ``exec_start`` /
-    ``put_file`` / ``get_file``); ``id`` / ``info`` / ``touch`` / ``destroy`` are inherited
-    from the kit session base. The ``tai_runner`` argv is intercepted by the shared
-    runner-selection seam; every other argv spawns as a genuine subprocess.
+    Its ``id`` is its compute directory: its record, and an ephemeral session's workspace and home.
+
+    Paths of the file verbs arrive absolute and contained in the workspace (the kit session's
+    containment). Every process an exec spawns is held until it ends or the session's processes
+    are ended.
     """
 
     def __init__(
@@ -145,28 +165,49 @@ class FakeSandboxSession(ManagedSandboxSession):
         *,
         sandbox: FakeSandbox,
         session_id: str,
+        workspace_key: str,
+        durability: SandboxDurability,
         workspace_path: str,
+        home_dir: str | None,
         spec_env: dict[str, SecretStr],
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
-        # The ABSOLUTE realpath workspace root (the child's default cwd and the anchor for
-        # workspace-relative path resolution), exactly as the docker/local providers expose.
+        self._workspace_key = workspace_key
+        self._durability: SandboxDurability = durability
         self._workspace_path = workspace_path
+        self._home_dir = home_dir
         self._spec_env = dict(spec_env)
         self._handles: list[HostExecHandle] = []
+        # Each process an exec spawned that may still run, with its command line.
+        self._processes: dict[HostProcess, str] = {}
 
     @property
     def workspace_path(self) -> str:
         return self._workspace_path
 
-    # -- env + path resolution --------------------------------------------------------------
+    @property
+    def workspace_key(self) -> str:
+        """The workspace key the session's disks and object are named from."""
+        return self._workspace_key
+
+    @property
+    def durability(self) -> SandboxDurability:
+        """The session's durability tier, as its spec named it."""
+        return self._durability
+
+    def command_lines(self) -> list[str]:
+        """The command line of every process of the session still running."""
+        return [line for process, line in self._processes.items() if process.running]
+
+    # -- env + cwd --------------------------------------------------------------------------
 
     def _build_env(self, env: dict[str, SecretStr] | None, extra: dict[str, str]) -> dict[str, str]:
-        """The CLEAN subprocess env: the fixed ``PATH`` base, overlaid by ``spec.env``, the
-        per-exec ``env`` overlay (per-exec keys win — the credential channel), and any
-        provider-supplied ``extra`` (the runner-stub selector/version). ``SecretStr`` values
-        are unwrapped ONLY here, never logged."""
+        """The CLEAN subprocess env: ``PATH``, the home disk as ``HOME``, ``spec.env``, the per-exec
+        ``env`` (per-exec keys win) and the runner seam's ``extra``. ``SecretStr`` values are
+        unwrapped ONLY here, never logged."""
         merged: dict[str, str] = {"PATH": _BASE_PATH}
+        if self._home_dir is not None:
+            merged["HOME"] = self._home_dir
         for key, value in self._spec_env.items():
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
@@ -177,35 +218,28 @@ class FakeSandboxSession(ManagedSandboxSession):
     def _resolve_cwd(self, cwd: str | None) -> str:
         if cwd is None:
             return self._workspace_path
-        if os.path.isabs(cwd):
-            return cwd
-        return self._contained(cwd)
+        return resolve_workspace_path(cwd, root=self._workspace_path)
 
-    def _contained(self, path: str) -> str:
-        """Resolve a workspace-relative ``path`` against the root and REJECT one that escapes
-        it (realpath containment), so a ``..`` component cannot walk out of the workspace."""
-        root = self._workspace_path
-        resolved = os.path.realpath(os.path.join(root, path))
-        if resolved != root and not resolved.startswith(root + os.sep):
-            raise SandboxError(f"path {path!r} escapes the sandbox workspace")
-        return resolved
+    async def _spawn(
+        self, argv: Sequence[str], *, cwd: str | None, env: dict[str, SecretStr] | None, stdin: bool
+    ) -> HostProcess:
+        """Spawn a subprocess in its own process group, anchored by the kit, and hold it.
 
-    async def _spawn(self, argv: Sequence[str], *, cwd: str, env: dict[str, str], stdin: bool) -> HostProcess:
-        """Spawn a subprocess in its own session/process-group, anchored by the kit.
-
-        The anchor lets a later kill reach what the command leaves in its group. A spawn
-        failure (a missing binary, an unwritable cwd, an env the host cannot hold) raises a
-        typed error NAMING the binary, never any env value.
+        A spawn failure (a missing binary, an unwritable cwd, an env the host cannot hold)
+        raises a typed error NAMING the binary, never any env value.
         """
-        launch, extra = _resolve_launch(argv, env)
+        launch, extra = resolve_launch(argv)
         if not launch:
             raise SandboxError("sandbox exec requires a non-empty argv")
-        if extra:
-            env = {**env, **extra}
+        workdir = self._resolve_cwd(cwd)
+        child_env = self._build_env(env, extra)
         try:
-            return await HostProcess.spawn(launch, cwd=cwd, env=env, stdin=stdin)
+            process = await HostProcess.spawn(launch, cwd=workdir, env=child_env, stdin=stdin)
         except (OSError, ValueError) as exc:
             raise SandboxError(f"sandbox exec could not spawn {launch[0]!r}: {exc}") from exc
+        self._processes = {held: line for held, line in self._processes.items() if held.running}
+        self._processes[process] = " ".join(argv)
+        return process
 
     # -- exec -------------------------------------------------------------------------------
 
@@ -217,11 +251,15 @@ class FakeSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
-        process = await self._spawn(
-            argv, cwd=self._resolve_cwd(cwd), env=self._build_env(env, {}), stdin=stdin is not None
-        )
-        return await run_host_process(process, stdin=stdin, timeout_seconds=timeout_seconds)
+        process = await self._spawn(argv, cwd=cwd, env=env, stdin=stdin is not None)
+        try:
+            return await run_host_process(
+                process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+            )
+        finally:
+            self._processes.pop(process, None)
 
     async def exec_start(
         self,
@@ -232,15 +270,15 @@ class FakeSandboxSession(ManagedSandboxSession):
         timeout_seconds: float,
     ) -> SandboxExecHandle:
         deadline = ExecDeadline.from_now(timeout_seconds)
-        process = await self._spawn(argv, cwd=self._resolve_cwd(cwd), env=self._build_env(env, {}), stdin=True)
+        process = await self._spawn(argv, cwd=cwd, env=env, stdin=True)
         handle = HostExecHandle(process, deadline=deadline)
         self._handles.append(handle)
         return handle
 
-    # -- file transfer ----------------------------------------------------------------------
+    # -- files ------------------------------------------------------------------------------
 
     async def put_file(self, path: str, data: bytes) -> None:
-        target = Path(self._contained(path))
+        target = Path(path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -248,50 +286,145 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxError(f"sandbox put_file failed for {path!r}: {exc}") from exc
 
     async def get_file(self, path: str) -> bytes:
-        target = Path(self._contained(path))
         try:
-            return target.read_bytes()
+            return Path(path).read_bytes()
         except FileNotFoundError as exc:
             raise SandboxFileNotFoundError(path) from exc
         except OSError as exc:
             raise SandboxError(f"sandbox get_file failed for {path!r}: {exc}") from exc
 
+    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+        try:
+            with os.scandir(path) as scan:
+                entries = sorted(scan, key=lambda entry: entry.name)
+                return [
+                    SandboxDirEntry(
+                        name=entry.name,
+                        kind=_entry_kind(entry),
+                        bytes=entry.stat(follow_symlinks=False).st_size if entry.is_file() else 0,
+                        modified_at=datetime.fromtimestamp(entry.stat(follow_symlinks=False).st_mtime, tz=UTC),
+                    )
+                    for entry in entries
+                ]
+        except FileNotFoundError as exc:
+            raise SandboxFileNotFoundError(path) from exc
+        except OSError as exc:
+            raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
+
+    async def put_directory(self, path: str, tar_stream: bytes) -> None:
+        """Unpack ``tar_stream`` into ``path``; an entry the tar ``data`` filter refuses (one that
+        would land outside ``path``, a device, a link out of it) fails the whole put."""
+        _make_dir(path)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+                archive.extractall(path, filter="data")
+        except (tarfile.TarError, OSError) as exc:
+            raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
+
+    async def get_directory(self, path: str) -> bytes:
+        """The directory ``path`` as a tar stream rooted at its content."""
+        if not os.path.exists(path):
+            raise SandboxFileNotFoundError(path)
+        if not os.path.isdir(path):
+            raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: not a directory")
+        buffer = io.BytesIO()
+        try:
+            with tarfile.open(fileobj=buffer, mode="w") as archive:
+                archive.add(path, arcname=".")
+        except OSError as exc:
+            raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
+        return buffer.getvalue()
+
     # -- teardown ---------------------------------------------------------------------------
 
-    async def terminate_handles(self) -> None:
-        """Kill every interactive subprocess this session started, and whatever each left running in its process group.
+    async def end_processes(self) -> None:
+        """Kill every process the session's execs started, and whatever each left in its process group.
 
-        Idempotent on an already-killed handle. Called by the provider teardown primitive.
+        Idempotent on a process already ended.
         """
-        for handle in self._handles:
+        handles, self._handles = self._handles, []
+        processes, self._processes = self._processes, {}
+        for handle in handles:
             await handle.kill()
+        for process in processes:
+            await process.kill()
 
 
 class FakeSandbox(ManagedSandbox):
     """Process-based fake provider registered into the scalar sandbox slot.
 
-    Implements only the three runtime primitives; the kit base owns the ledger, TTL, reap,
-    orphan recovery, and the policy chokepoint. A ``persistent`` workspace is keyed by
-    ``workspace_key`` under a stable temp root and SURVIVES a reap (a later ``create_session``
-    on the same key re-attaches the bytes); an ``ephemeral`` one gets a throwaway temp dir
-    that dies with the session on every teardown path.
+    It meets every verb over the directories of its root (the module's layout). ``root`` replaces
+    ``SANDBOX_FAKE_ROOT``; ``ledger_client`` and ``settings`` replace the kit's pooled ledger client
+    and ``TAI_SANDBOX_`` settings. Two instances on one root and one ledger are two workers over
+    one hosting layer. The processes a
+    worker's sessions run are that worker's: it ends them, and no other worker reaches them.
     """
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._root = tempfile.mkdtemp(prefix="tai-e2e-fake-sbx-")
-        # A single-tier provider rejects persistent loudly, so the conformance / policy
-        # spec-reject persistent path is real rather than stubbed. Read once at construction
-        # (recycle re-imports this module and rebuilds the provider on a settings flip).
+    def __init__(
+        self,
+        *,
+        root: str | None = None,
+        ledger_client: LedgerClientFactory | None = None,
+        settings: SandboxSettings | None = None,
+    ) -> None:
+        super().__init__(ledger_client=ledger_client, settings=settings)
+        self._given_ledger_client = ledger_client
+        self._given_settings = settings
+        self._root = os.path.realpath(root if root is not None else _root_from_env())
+        # Read once at construction (recycle re-imports this module and rebuilds the provider on
+        # a settings flip).
         self._ephemeral_only = _truthy(os.environ.get(_EPHEMERAL_ONLY_ENV))
+        # This worker's runtime session on each key it runs one on.
+        self._runtimes: dict[str, FakeSandboxSession] = {}
+
+    @property
+    def root(self) -> str:
+        """The directory every disk, object and prepared environment lives under."""
+        return self._root
+
+    def peer(self) -> FakeSandbox:
+        """A second worker over this provider's root and ledger settings."""
+        return type(self)(root=self._root, ledger_client=self._given_ledger_client, settings=self._given_settings)
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        # Provider-capability rejections (the kit already enforced the operator policy floor/
-        # ceiling before this runs): an unenforceable cap, and — when single-tier — durability.
+    # -- the layout -------------------------------------------------------------------------
+
+    def workspace_disk(self, workspace_key: str) -> str:
+        """The persistent workspace disk of ``workspace_key``."""
+        return os.path.join(self._root, f"tai-sbx-{workspace_key}")
+
+    def home_disk(self, workspace_key: str) -> str:
+        """The persistent home disk of ``workspace_key``."""
+        return os.path.join(self._root, f"tai-sbx-{workspace_key}.home")
+
+    def compute_dirs(self, workspace_key: str) -> list[str]:
+        """The compute directories of ``workspace_key`` there now."""
+        return [
+            str(directory)
+            for directory in list_compute_directories(self._compute_parent())
+            if directory.name.partition(".")[0] == workspace_key
+        ]
+
+    def _compute_parent(self) -> Path:
+        """The control directory the compute directories lie in."""
+        return Path(self._root, _COMPUTE_SUBDIR)
+
+    def prepared_dir(self, cache_key: str) -> str:
+        """The directory a prepared environment of ``cache_key`` is materialised in."""
+        return os.path.join(self._root, _PREPARED_SUBDIR, cache_key.replace(":", "-"))
+
+    # -- create -----------------------------------------------------------------------------
+
+    def _reject_unenforceable(self, spec: SandboxSessionSpec) -> None:
+        """REJECT loudly every spec facet a host process cannot honor; never a silent downgrade."""
+        if spec.network != "egress":
+            raise SandboxSpecRejectedError(
+                f"provider cannot enforce: network {spec.network!r} — the process-based fake runs on the "
+                "host network and cannot confine a host process to none/internal"
+            )
         if spec.cpu is not None or spec.memory_mb is not None:
             raise SandboxSpecRejectedError(
                 "provider cannot enforce: a cpu/memory_mb cap — the process-based fake has no "
@@ -303,51 +436,132 @@ class FakeSandbox(ManagedSandbox):
                 f"single-tier ({_EPHEMERAL_ONLY_ENV}) and never downgrades a durable request to scratch"
             )
 
+    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+        self._reject_unenforceable(spec)
+        key = str(spec.workspace_key)
         if spec.durability == "persistent":
-            workspace = os.path.join(self._root, "ws", spec.workspace_key)
-            os.makedirs(workspace, exist_ok=True)
+            _make_dir(self.workspace_disk(key))
+        made = await make_compute_directory(self._compute_parent(), spec, end_holder=self._end_held_compute)
+        compute_dir = str(made.directory)
+        if made.scratch is None:
+            workspace = self.workspace_disk(key)
+            home = None if spec.home_path is None else self.home_disk(key)
         else:
-            os.makedirs(os.path.join(self._root, "ephemeral"), exist_ok=True)
-            workspace = tempfile.mkdtemp(dir=os.path.join(self._root, "ephemeral"))
-        return FakeSandboxSession(
+            workspace = str(made.scratch)
+            home = None if spec.home_path is None else os.path.join(compute_dir, "home")
+        if home is not None:
+            self._make_home(home, spec.prepared_environment)
+        runtime = FakeSandboxSession(
             sandbox=self,
-            session_id=uuid.uuid4().hex,
+            session_id=compute_dir,
+            workspace_key=key,
+            durability=spec.durability,
             workspace_path=os.path.realpath(workspace),
+            home_dir=None if home is None else os.path.realpath(home),
             spec_env=dict(spec.env),
         )
+        self._runtimes[key] = runtime
+        return runtime
+
+    def _make_home(self, home: str, prepared: PreparedEnvironmentRef | None) -> None:
+        """Keep an existing home disk (a wake); make a new one from the prepared environment's home, or empty."""
+        if os.path.isdir(home):
+            return
+        if prepared is None:
+            _make_dir(home)
+            return
+        source = os.path.join(self.prepared_dir(prepared.cache_key), _PREPARED_HOME)
+        if not os.path.isdir(source):
+            raise SandboxError(f"the prepared environment {prepared.cache_key} has no home at {source!r}")
+        try:
+            shutil.copytree(source, home)
+        except OSError as exc:
+            raise SandboxError(f"sandbox could not seed the home {home!r} from {source!r}: {exc}") from exc
+
+    # -- teardown ---------------------------------------------------------------------------
+
+    def _as_fake(self, session: ManagedSandboxSession) -> FakeSandboxSession:
+        if not isinstance(session, FakeSandboxSession):
+            raise SandboxError("sandbox teardown received a foreign session type")
+        return session
+
+    async def _end_runtime(self, runtime: FakeSandboxSession) -> None:
+        await runtime.end_processes()
+        if self._runtimes.get(runtime.workspace_key) is runtime:
+            del self._runtimes[runtime.workspace_key]
 
     async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        if not isinstance(session, FakeSandboxSession):  # pragma: no cover - the base only holds our sessions
-            raise SandboxError("sandbox teardown received a foreign session type")
-        await session.terminate_handles()
-        # The ledger record still exists here (the base forgets it AFTER this primitive), so
-        # the durability tier is read off it. Ephemeral scratch dies on BOTH paths; a persistent
-        # workspace is removed only on an explicit destroy (``remove_workspace=True``), never a reap.
-        record = self._ledger.get(session.id)
-        durability = record.durability if record is not None else "ephemeral"
-        if durability == "ephemeral" or remove_workspace:
-            with contextlib.suppress(FileNotFoundError):
-                shutil.rmtree(session.workspace_path)
+        runtime = self._as_fake(session)
+        await self._end_runtime(runtime)
+        await remove_compute_directory(Path(runtime.id), end_holder=self._end_held_compute)
+        if remove_workspace and runtime.durability == "persistent":
+            await self._remove_workspace_disks(runtime.workspace_key)
 
-    async def _list_orphan_resources(self) -> list[str]:
-        # The fake holds no cross-process residue to reconcile — every workspace lives under a
-        # per-process temp root reaped on shutdown.
-        return []
+    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
+        """Stop the row's compute, its disks kept: this worker's runtime of it, else its key's listed computes."""
+        await self._end_compute(row, runtime, remove_workspace=False)
 
-    def dispose(self) -> None:
-        """Remove the whole temp root — the shutdown hook, so the fixture leaks no temp dir."""
-        with contextlib.suppress(FileNotFoundError):
-            shutil.rmtree(self._root)
+    async def _remove_workspace_disks(self, workspace_key: str) -> None:
+        _remove_tree(self.workspace_disk(workspace_key))
+        _remove_tree(self.home_disk(workspace_key))
+
+    # -- the listing ------------------------------------------------------------------------
+
+    async def _list_labelled_objects(self) -> list[LabelledObject]:
+        return await list_compute_objects(self._compute_parent(), end_holder=self._end_held_compute)
+
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
+        await destroy_compute_object(obj, end_holder=self._end_held_compute)
+
+    async def _end_held_compute(self, compute: StandingCompute) -> None:
+        """End the processes this worker runs in a held compute, where this worker holds it."""
+        runtime = self._runtimes.get(compute.record.workspace_key)
+        if runtime is not None and runtime.id == str(compute.directory):
+            await self._end_runtime(runtime)
+
+    async def describe_session_objects(self, session: SandboxSession) -> str:
+        """The host's account of ``session``'s objects: its directories and the command lines of its processes.
+
+        Raises :class:`SandboxError` where no directory of the session's key is there.
+        """
+        key = (await session.info()).workspace_key
+        places = [
+            path
+            for path in (*self.compute_dirs(key), self.workspace_disk(key), self.home_disk(key))
+            if os.path.isdir(path)
+        ]
+        if not places:
+            raise SandboxError(f"the host shows no directory for workspace {key}")
+        listing = [str(path) for place in places for path in [Path(place), *sorted(Path(place).rglob("*"))]]
+        runtime = self._runtimes.get(key)
+        processes = [] if runtime is None else runtime.command_lines()
+        return "\n".join([*listing, *processes])
+
+    # -- prepared environments --------------------------------------------------------------
+
+    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+        """Materialise ``environment`` as its directory: its definition, and a home naming it."""
+        target = self.prepared_dir(environment.cache_key)
+        home = os.path.join(target, _PREPARED_HOME)
+        _make_dir(home)
+        try:
+            Path(target, _PREPARED_DEFINITION).write_text(environment.model_dump_json(), encoding="utf-8")
+            Path(home, _PREPARED_HOME_MARK).write_text(environment.cache_key, encoding="utf-8")
+        except OSError as exc:
+            raise SandboxError(f"sandbox could not prepare {environment.cache_key} in {target!r}: {exc}") from exc
+        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=target)
+
+    async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
+        _remove_tree(self.prepared_dir(ref.cache_key))
+
+    # -- readings ---------------------------------------------------------------------------
+
+    async def _report_resources(
+        self, row: SessionRow, runtime: ManagedSandboxSession | None
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        return SandboxResourceReading(reason=_UNCAPPED_REASON), SandboxResourceReading(reason=_UNCAPPED_REASON)
 
 
 # Plain call (not a decorator) so ``FakeSandbox`` keeps its concrete class type; the skeleton
 # registry instantiates it and binds the operator-resolved policy onto the instance.
 tai42_app.sandboxes.register_sandbox(FakeSandbox)
-
-
-@tai42_app.lifecycle.on_shutdown
-def _dispose_fake_sandbox() -> None:
-    """Reap the registered fake provider's temp root on process shutdown."""
-    sandbox = tai42_app.sandboxes.sandbox
-    if isinstance(sandbox, FakeSandbox):
-        sandbox.dispose()

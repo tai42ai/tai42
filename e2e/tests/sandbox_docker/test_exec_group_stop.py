@@ -20,12 +20,12 @@ import time
 import pytest
 from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
+    SandboxSession,
     SandboxSessionSpec,
     SandboxStreamChunk,
     SandboxStreamExit,
 )
 from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
-from tai42_kit.sandbox.session import ManagedSandboxSession
 
 from tai42_e2e.waiting import wait_for_async
 
@@ -73,7 +73,7 @@ def _spec(workspace_key: str) -> SandboxSessionSpec:
     )
 
 
-async def _left_process_state(session: ManagedSandboxSession) -> str:
+async def _left_process_state(session: SandboxSession) -> str:
     """``ended`` or ``running``: the state of the process the command left, by the pid it recorded."""
     left = await session.exec(["cat", _LEFT_PID], timeout_seconds=30)
     assert left.exit_code == 0, left.stderr
@@ -81,7 +81,7 @@ async def _left_process_state(session: ManagedSandboxSession) -> str:
     return state.stdout.strip()
 
 
-async def _until_the_command_exited(session: ManagedSandboxSession, left_pid: str) -> None:
+async def _until_the_command_exited(session: SandboxSession, left_pid: str) -> None:
     """Return once the exec's command has exited, leaving the process whose pid ``left_pid`` names in its group."""
 
     async def exited() -> bool:

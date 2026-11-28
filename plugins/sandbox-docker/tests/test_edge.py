@@ -117,7 +117,7 @@ async def test_reconcile_swallows_missing_ephemeral_orphan(fake_docker: FakeDock
     fake_docker.store_containers.append(orphan)
     sandbox = _sandbox(fake_docker)
     handled = await sandbox.recover_orphans()
-    assert any("orphan-eph" in line for line in handled)
+    assert handled == ["destroyed the object orphan-eph with no row on workspace x, disks kept"]
 
 
 # -- exec handle lifetime --------------------------------------------------------

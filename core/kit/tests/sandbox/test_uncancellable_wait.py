@@ -1,12 +1,13 @@
-"""A wait on cleanup work runs the work to its end through every cancellation of the caller."""
+"""Cleanup work runs to its end through every cancellation of the caller, within its deadline, then the cancel."""
 
 from __future__ import annotations
 
 import asyncio
 
 import anyio
+import pytest
 
-from tai42_kit.sandbox.uncancellable_wait import wait_through_cancellation
+from tai42_kit.sandbox.uncancellable_wait import finish_after_failure, wait_through_cancellation
 
 
 class _Work:
@@ -94,3 +95,115 @@ async def test_a_wait_never_cancels_the_work_it_waits_on() -> None:
     await waiter
     assert not task.cancelled()
     assert task.result() == "finished"
+
+
+async def test_a_bounded_wait_cancels_the_task_at_its_deadline_and_awaits_its_end() -> None:
+    dying: list[str] = []
+
+    async def _slow_to_die() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.02)
+            dying.append("ended")
+            raise
+
+    loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(_slow_to_die())
+    started = loop.time()
+
+    assert await wait_through_cancellation(task, until=started + 0.05) is None
+    assert task.cancelled()
+    assert dying == ["ended"]
+    assert 0.05 <= loop.time() - started < 1
+
+
+async def test_a_bounded_wait_cancelled_returns_the_first_cancellation_once_the_deadline_cut_the_task() -> None:
+    task = asyncio.ensure_future(asyncio.Event().wait())
+    loop = asyncio.get_running_loop()
+    waiter = asyncio.ensure_future(wait_through_cancellation(task, until=loop.time() + 0.05))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    await asyncio.sleep(0.01)
+    waiter.cancel()
+
+    cancelled = await waiter
+    assert isinstance(cancelled, asyncio.CancelledError)
+    assert task.cancelled()
+
+
+async def test_a_wait_whose_task_ends_before_its_deadline_leaves_the_task_as_it_ended() -> None:
+    work = _Work(steps=2)
+    task = asyncio.ensure_future(work.run())
+    loop = asyncio.get_running_loop()
+
+    assert await wait_through_cancellation(task, until=loop.time() + 0.05) is None
+    await asyncio.sleep(0.1)
+    assert task.result() == "finished"
+
+
+async def _fails_after(work: _Work) -> None:
+    await work.run()
+    raise RuntimeError("delete failed")
+
+
+async def test_a_finish_after_a_cancellation_runs_the_work_through_further_cancels_then_raises_the_first() -> None:
+    work = _Work(steps=5)
+    landed = asyncio.CancelledError("the first")
+
+    async def _after() -> None:
+        await finish_after_failure(_fails_after(work), landed, timeout_seconds=5, what="the end")
+
+    finishing = asyncio.ensure_future(_after())
+    await work.started.wait()
+    finishing.cancel()
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await finishing
+    assert raised.value is landed
+    assert work.done_steps == 5
+    assert raised.value.__notes__ == ["the end failed: RuntimeError('delete failed')"]
+
+
+async def test_a_finish_whose_work_outlives_its_bound_cuts_it_and_notes_the_cut() -> None:
+    failed = RuntimeError("the create failed")
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    with pytest.raises(RuntimeError) as raised:
+        await asyncio.wait_for(
+            finish_after_failure(asyncio.Event().wait(), failed, timeout_seconds=0.1, what="the end"), 5
+        )
+    assert raised.value is failed
+    assert raised.value.__notes__ == ["the end was cut at 0.1 s"]
+    assert 0.1 <= loop.time() - started < 1
+
+
+async def test_a_finish_after_an_error_raises_a_cancellation_met_during_the_work_with_the_error_noted() -> None:
+    release = asyncio.Event()
+    failed = RuntimeError("the create failed")
+
+    async def _held() -> None:
+        await release.wait()
+
+    finishing = asyncio.ensure_future(finish_after_failure(_held(), failed, timeout_seconds=5, what="the end"))
+    await asyncio.sleep(0)
+    finishing.cancel()
+    await asyncio.sleep(0.01)
+    assert not finishing.done()
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await finishing
+    assert raised.value.__notes__ == ["the end follows a failure: RuntimeError('the create failed')"]
+
+
+async def test_a_finish_after_an_error_whose_work_ends_raises_that_error() -> None:
+    work = _Work(steps=2)
+    failed = RuntimeError("the create failed")
+
+    with pytest.raises(RuntimeError) as raised:
+        await finish_after_failure(work.run(), failed, timeout_seconds=5, what="the end")
+    assert raised.value is failed
+    assert work.done_steps == 2
+    assert getattr(raised.value, "__notes__", []) == []

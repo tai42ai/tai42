@@ -52,7 +52,13 @@ def test_plain_preset_over_sandbox_exec_authors(pg: FakeVersioningPg):
             assert "sbx_plain" in await app.tools.get_tools()
             # The preset inherits the base tool's ``ExecResult`` output schema.
             tool = await app.tools.get_tool("sbx_plain")
-            assert set((tool.output_schema or {}).get("properties", {})) == {"exit_code", "stdout", "stderr"}
+            assert set((tool.output_schema or {}).get("properties", {})) == {
+                "exit_code",
+                "stdout",
+                "stderr",
+                "output_truncated",
+                "output_bytes_dropped",
+            }
 
     asyncio.run(run())
 
@@ -86,7 +92,13 @@ def test_input_schema_preset_over_sandbox_exec_authors_validates_and_routes(
             # The exposed tool advertises the AUTHORED schema as its input contract and inherits
             # the base tool's ``ExecResult`` output schema (so the result reconstructs typed).
             assert tool.parameters == _SANDBOX_INPUT_SCHEMA
-            assert set((tool.output_schema or {}).get("properties", {})) == {"exit_code", "stdout", "stderr"}
+            assert set((tool.output_schema or {}).get("properties", {})) == {
+                "exit_code",
+                "stdout",
+                "stderr",
+                "output_truncated",
+                "output_bytes_dropped",
+            }
 
             # A caller object violating the schema is rejected LOUDLY before routing — never
             # forwarded into the base tool (wrong type, then a forbidden extra field).

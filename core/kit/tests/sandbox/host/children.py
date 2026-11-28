@@ -22,6 +22,9 @@ from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, run_hos
 # descendant prints its pid once it is in its own session.
 PIPE_HOLDER = ("sh", "-c", "setsid sh -c 'echo \"$$\"; exec sleep 120' & exec cat")
 
+# An exec output bound no case reaches.
+OUTPUT_UNBOUNDED = 1 << 40
+
 
 # A child that leaves a descendant in its own session holding the child's stdin as well, never
 # reading it, then sleeps. The descendant prints its pid once it is in its own session.
@@ -79,7 +82,7 @@ async def open_the_loops_own_fds() -> None:
     snapshot taken after this call holds it, so it never counts as an fd a later spawn left open.
     """
     process = await HostProcess.spawn(["true"], cwd=os.getcwd(), env={"PATH": os.environ["PATH"]}, stdin=False)
-    await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED)
 
 
 def group_members(pgid: int) -> set[int]:

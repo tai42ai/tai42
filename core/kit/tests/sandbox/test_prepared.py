@@ -1,0 +1,193 @@
+"""The prepared environments: prepared once under its claim, a hit moving ``last_used_at``, the retention."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+
+import pytest
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    SandboxActsFailedError,
+    SandboxError,
+    SandboxSessionSpec,
+)
+
+from tai42_kit.sandbox import permissive_policy
+from tai42_kit.sandbox.claims import ClaimLostError
+from tai42_kit.sandbox.conformance_harness import delayed, overridden_settings, raising, wrapped_primitive
+
+from .fakes import FakeSandbox
+
+
+def _env(tag: str) -> PreparedEnvironment:
+    return PreparedEnvironment(image=f"img:{tag}", home_path="/home/user")
+
+
+def _bound() -> FakeSandbox:
+    sandbox = FakeSandbox()
+    sandbox.bind_policy(permissive_policy())
+    return sandbox
+
+
+async def test_a_second_prepare_of_one_definition_is_a_hit_with_no_work() -> None:
+    sandbox = _bound()
+    first = await sandbox.prepare_environment(_env("a"))
+    assert await sandbox.prepare_environment(_env("a")) == first
+    assert sandbox.prepare_calls == 1
+    assert await sandbox.list_prepared_environments() == [first]
+
+
+async def test_a_prepare_that_raises_after_its_claim_removes_its_row_and_raises_its_error() -> None:
+    sandbox = _bound()
+    failure = SandboxError("build failed")
+    with wrapped_primitive(sandbox, "_prepare_environment", raising(failure)), pytest.raises(SandboxError) as raised:
+        await sandbox.prepare_environment(_env("b"))
+    assert raised.value is failure
+    assert await sandbox.list_prepared_environments() == []
+    assert (await sandbox.prepare_environment(_env("b"))).cache_key == _env("b").cache_key
+
+
+async def test_the_retention_removes_an_unused_environment_and_keeps_one_a_row_names() -> None:
+    sandbox = _bound()
+    named = await sandbox.prepare_environment(_env("named"))
+    unused = await sandbox.prepare_environment(_env("unused"))
+    session = await sandbox.create_session(
+        SandboxSessionSpec(prepared_environment=named, workspace_key="w", durability="persistent", ttl_seconds=60)
+    )
+    await sandbox.sleep_session(session.id)
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    sandbox.clock += timedelta(seconds=retention * 2)
+
+    assert await sandbox.remove_expired_prepared_environments() == [unused.cache_key]
+    assert await sandbox.list_prepared_environments() == [named]
+    assert unused.cache_key not in sandbox.prepared
+
+
+async def test_a_retention_whose_first_removal_raises_removes_every_other_expired_environment_then_raises() -> None:
+    sandbox = _bound()
+    for tag in ("a", "b", "c"):
+        await sandbox.prepare_environment(_env(tag))
+    failing, *others = await sandbox.list_prepared_environments()
+    failure = SandboxError("removal failed")
+
+    def remove(original: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
+        async def _remove(ref: PreparedEnvironmentRef) -> None:
+            if ref.cache_key == failing.cache_key:
+                raise failure
+            await original(ref)
+
+        return _remove
+
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    sandbox.clock += timedelta(seconds=retention * 2)
+    with (
+        wrapped_primitive(sandbox, "_remove_prepared_environment", remove),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.remove_expired_prepared_environments()
+
+    assert raised.value.exceptions == (failure,)
+    assert failure.__notes__ == [f"the act that failed: the retention's removal of {failing.cache_key}"]
+    assert raised.value.__notes__ == [f"made before the failure: {ref.cache_key}" for ref in others]
+    assert await sandbox.list_prepared_environments() == [failing]
+
+
+async def test_a_create_naming_a_prepared_environment_moves_its_last_used_at() -> None:
+    sandbox = _bound()
+    ref = await sandbox.prepare_environment(_env("used"))
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    sandbox.clock += timedelta(seconds=retention - 1)
+    session = await sandbox.create_session(
+        SandboxSessionSpec(prepared_environment=ref, workspace_key="u", durability="ephemeral", ttl_seconds=60)
+    )
+    await session.destroy()
+    sandbox.clock += timedelta(seconds=retention - 1)
+
+    assert await sandbox.remove_expired_prepared_environments() == []
+
+
+async def test_the_retention_s_claim_is_renewed_while_a_slow_removal_runs() -> None:
+    sandbox = _bound()
+    slow = await sandbox.prepare_environment(_env("slow"))
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    sandbox.clock += timedelta(seconds=retention * 2)
+
+    with (
+        overridden_settings(sandbox, create_timeout_seconds=0.15),
+        wrapped_primitive(sandbox, "_remove_prepared_environment", delayed(0.5)),
+    ):
+        assert await sandbox.remove_expired_prepared_environments() == [slow.cache_key]
+    assert await sandbox.list_prepared_environments() == []
+
+
+async def test_a_prepare_cancelled_during_its_ready_write_leaves_the_environment_ready() -> None:
+    sandbox = _bound()
+    prepared = sandbox.prepared_environments
+    releasing = asyncio.Event()
+    original_release = prepared._release
+
+    async def slow_release(*args: object, **kwargs: object) -> bool:
+        releasing.set()
+        await asyncio.sleep(0.05)
+        return await original_release(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(prepared, "_release", slow_release)
+        preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
+        await releasing.wait()
+        preparing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await preparing
+
+    [ready] = await sandbox.list_prepared_environments()
+    assert ready.cache_key == _env("cut").cache_key
+    assert ready.cache_key in sandbox.prepared
+
+
+def _ready_write_that_lost_its_claim(sandbox: FakeSandbox, patch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Make the ready write of ``sandbox``'s prepares find its claim gone; the event is set as one starts."""
+    prepared = sandbox.prepared_environments
+    original_release = prepared._release
+    releasing = asyncio.Event()
+
+    async def lost_release(cache_key: str, *args: object, mode: str, **kwargs: object) -> bool:
+        if mode == "ready":
+            releasing.set()
+            await asyncio.sleep(0.05)
+            async with prepared._store.client() as redis:
+                await redis.delete(prepared._hold_key(cache_key))
+        return await original_release(cache_key, *args, mode=mode, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    patch.setattr(prepared, "_release", lost_release)
+    return releasing
+
+
+async def test_a_prepare_whose_ready_write_lost_its_claim_removes_what_it_made_and_raises() -> None:
+    sandbox = _bound()
+    with pytest.MonkeyPatch.context() as patch:
+        _ready_write_that_lost_its_claim(sandbox, patch)
+        with pytest.raises(ClaimLostError, match=r"the hold of the prepare of .* was lost before its release"):
+            await sandbox.prepare_environment(_env("lost"))
+
+    assert sandbox.prepared == {}
+    assert await sandbox.list_prepared_environments() == []
+
+
+async def test_a_prepare_cancelled_during_a_ready_write_that_lost_its_claim_removes_what_it_made() -> None:
+    sandbox = _bound()
+    with pytest.MonkeyPatch.context() as patch:
+        releasing = _ready_write_that_lost_its_claim(sandbox, patch)
+        preparing = asyncio.create_task(sandbox.prepare_environment(_env("lost-cut")))
+        await releasing.wait()
+        preparing.cancel()
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await preparing
+
+    assert sandbox.prepared == {}
+    assert await sandbox.list_prepared_environments() == []
+    [note] = raised.value.__notes__
+    assert "ClaimLostError" in note
+    assert "was lost before its release" in note

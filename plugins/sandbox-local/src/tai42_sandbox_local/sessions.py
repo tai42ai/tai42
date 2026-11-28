@@ -45,7 +45,10 @@ if TYPE_CHECKING:
 
 
 class LocalSandboxSession(ManagedSandboxSession):
-    """One host-subprocess session over a workspace directory on the host filesystem."""
+    """One host-subprocess session over a workspace directory on the host filesystem.
+
+    Its ``id`` is its compute directory: its record, and an ephemeral session's scratch workspace inside.
+    """
 
     def __init__(
         self,
@@ -56,10 +59,9 @@ class LocalSandboxSession(ManagedSandboxSession):
         durability: SandboxDurability,
         base_path: str,
         spec_env: dict[str, SecretStr],
-        teardown_dir: str,
         sidecar_path: str | None,
     ) -> None:
-        """Bind the session to its realpath-resolved ``workspace_path``, base env, and teardown paths."""
+        """Bind the session to its realpath-resolved ``workspace_path``, base env and sidecar."""
         super().__init__(sandbox=sandbox, session_id=session_id)
         # The ABSOLUTE, realpath-resolved workspace root (equal to the child's cwd for
         # an unset cwd, and the anchor for workspace-relative path resolution).
@@ -67,9 +69,6 @@ class LocalSandboxSession(ManagedSandboxSession):
         self._durability: SandboxDurability = durability
         self._base_path = base_path
         self._spec_env = dict(spec_env)
-        # The directory to remove on teardown (the workspace for ephemeral, the named
-        # persistent dir otherwise) and the sidecar to remove alongside a persistent one.
-        self._teardown_dir = teardown_dir
         self._sidecar_path = sidecar_path
         self._handles: list[HostExecHandle] = []
 
@@ -84,13 +83,8 @@ class LocalSandboxSession(ManagedSandboxSession):
         return self._durability
 
     @property
-    def teardown_dir(self) -> str:
-        """The directory removed on teardown (the workspace for ephemeral, the named persistent dir otherwise)."""
-        return self._teardown_dir
-
-    @property
     def sidecar_path(self) -> str | None:
-        """The sidecar file removed alongside a persistent workspace, or ``None`` for an ephemeral session."""
+        """The sidecar file of a persistent workspace disk, removed with it; ``None`` for an ephemeral session."""
         return self._sidecar_path
 
     # -- env + path resolution ----------------------------------------------------
@@ -165,11 +159,13 @@ class LocalSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        A host-side timeout kills the process and raises :class:`SandboxExecTimeoutError`; any other
-        failure (a failed stdin write, a cancelled call) kills it and propagates.
+        A host-side timeout kills the process and raises :class:`SandboxExecTimeoutError`; output past
+        ``output_max_bytes`` kills it and returns its result kept to the bound, marked truncated; any
+        other failure (a failed stdin write, a cancelled call) kills it and propagates.
         """
         process = await self._spawn(
             argv,
@@ -177,7 +173,9 @@ class LocalSandboxSession(ManagedSandboxSession):
             env=self._build_env(env),
             stdin=stdin is not None,
         )
-        return await run_host_process(process, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await run_host_process(
+            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
     async def exec_start(
         self,

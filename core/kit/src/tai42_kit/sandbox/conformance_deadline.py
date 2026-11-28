@@ -24,7 +24,12 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec, stop_descendant
+from tai42_kit.sandbox.conformance_harness import (
+    SandboxConformanceConfig,
+    conformance_spec,
+    output_bound_out_of_reach,
+    stop_descendant,
+)
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 
 # The ``timeout_seconds`` of the exec the kill-after-deadline case lets run past its deadline.
@@ -337,23 +342,24 @@ async def check_exec_timeout_counts_output(sandbox: ManagedSandbox, config: Sand
     :class:`SandboxExecTimeoutError` counts no stderr and at least the recorded total, at most
     one chunk more, the chunk the kill may have cut before its record.
     """
-    session = await sandbox.create_session(conformance_spec(config))
-    try:
+    with output_bound_out_of_reach(sandbox):
+        session = await sandbox.create_session(conformance_spec(config))
         try:
-            await session.exec(list(_RECORDED_WRITER_ARGV), timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS)
-        except SandboxExecTimeoutError as exc:
-            timeout = exc
-        else:
-            raise AssertionError("an exec writing past its timeout was not killed")
-        written = int(await session.get_file(_WRITTEN_RECORD))
-        counted = (timeout.stdout_len, timeout.stderr_len)
-        if not (written <= counted[0] <= written + _WRITTEN_CHUNK_LEN and counted[1] == 0):
-            raise AssertionError(
-                f"an exec's timeout counted stdout {counted[0]} and stderr {counted[1]} bytes of the"
-                f" {written} to {written + _WRITTEN_CHUNK_LEN} stdout bytes it produced before its kill"
-            ) from timeout
-    finally:
-        await session.destroy()
+            try:
+                await session.exec(list(_RECORDED_WRITER_ARGV), timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS)
+            except SandboxExecTimeoutError as exc:
+                timeout = exc
+            else:
+                raise AssertionError("an exec writing past its timeout was not killed")
+            written = int(await session.get_file(_WRITTEN_RECORD))
+            counted = (timeout.stdout_len, timeout.stderr_len)
+            if not (written <= counted[0] <= written + _WRITTEN_CHUNK_LEN and counted[1] == 0):
+                raise AssertionError(
+                    f"an exec's timeout counted stdout {counted[0]} and stderr {counted[1]} bytes of the"
+                    f" {written} to {written + _WRITTEN_CHUNK_LEN} stdout bytes it produced before its kill"
+                ) from timeout
+        finally:
+            await session.destroy()
 
 
 async def check_interactive_exec_timeout(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -586,35 +592,36 @@ async def _assert_held_output_times_out(
     ``kill()`` returns, and the run stops its writer through a one-shot exec. ``what`` names the
     exec in the failures.
     """
-    session = await sandbox.create_session(conformance_spec(config))
-    try:
-        for pause_seconds, first_read_past_deadline, how in _OUTPUT_HOLDER_READS:
-            deadline = asyncio.get_running_loop().time() + _TIMED_OUT_EXEC_TIMEOUT_SECONDS
-            handle = await session.exec_start(list(argv), timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS)
-            try:
-                if first_read_past_deadline:
-                    await asyncio.sleep(_TIMED_OUT_EXEC_TIMEOUT_SECONDS * 1.5)
-                failure = f"an exec {what}, its output still held by a process it started, {how},"
-                timeout, received = await _held_timeout_of(handle, deadline, pause_seconds, failure)
-                if timeout.stdout_len < received:
-                    raise AssertionError(
-                        f"{failure} timed out counting {timeout.stdout_len} stdout bytes of the {received} it gave"
-                    ) from timeout
-                if OUTPUT_HELD_NOTE not in getattr(timeout, "__notes__", ()):
-                    raise AssertionError(
-                        f"{failure} timed out without noting that a process still held its output"
-                    ) from timeout
+    with output_bound_out_of_reach(sandbox):
+        session = await sandbox.create_session(conformance_spec(config))
+        try:
+            for pause_seconds, first_read_past_deadline, how in _OUTPUT_HOLDER_READS:
+                deadline = asyncio.get_running_loop().time() + _TIMED_OUT_EXEC_TIMEOUT_SECONDS
+                handle = await session.exec_start(list(argv), timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS)
                 try:
-                    async with asyncio.timeout(_KILLED_EXEC_END_SECONDS):
-                        await handle.kill()
-                except TimeoutError as exc:
-                    raise AssertionError(
-                        f"{failure} did not return from kill() within {_KILLED_EXEC_END_SECONDS}s of its timeout"
-                    ) from exc
-            finally:
-                await stop_descendant(session, _STOP_OUTPUT_WRITER_ARGV, "output-holder")
-    finally:
-        await session.destroy()
+                    if first_read_past_deadline:
+                        await asyncio.sleep(_TIMED_OUT_EXEC_TIMEOUT_SECONDS * 1.5)
+                    failure = f"an exec {what}, its output still held by a process it started, {how},"
+                    timeout, received = await _held_timeout_of(handle, deadline, pause_seconds, failure)
+                    if timeout.stdout_len < received:
+                        raise AssertionError(
+                            f"{failure} timed out counting {timeout.stdout_len} stdout bytes of the {received} it gave"
+                        ) from timeout
+                    if OUTPUT_HELD_NOTE not in getattr(timeout, "__notes__", ()):
+                        raise AssertionError(
+                            f"{failure} timed out without noting that a process still held its output"
+                        ) from timeout
+                    try:
+                        async with asyncio.timeout(_KILLED_EXEC_END_SECONDS):
+                            await handle.kill()
+                    except TimeoutError as exc:
+                        raise AssertionError(
+                            f"{failure} did not return from kill() within {_KILLED_EXEC_END_SECONDS}s of its timeout"
+                        ) from exc
+                finally:
+                    await stop_descendant(session, _STOP_OUTPUT_WRITER_ARGV, "output-holder")
+        finally:
+            await session.destroy()
 
 
 async def _held_timeout_of(

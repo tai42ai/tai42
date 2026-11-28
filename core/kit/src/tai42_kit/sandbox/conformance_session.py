@@ -1,18 +1,30 @@
 """The session-lifecycle checks of the sandbox conformance suite.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox` through one part of a
-session's life every consumer relies on: file transfer, workspace-path resolution, the
+session's life every consumer relies on: file transfer, ``list_dir`` and the directory form of a
+transfer (or their refusal where the config names them), workspace-path resolution, the
 consumer-label round-trip, ``touch``'s keep-alive, a persistent workspace surviving its session's
-reap and an ephemeral one dying with it, the TTL reap and an idempotent ``destroy_session``, and
-the loud rejection of a spec the provider cannot honor.
+reap and an ephemeral one dying with it, the TTL reap and an idempotent ``destroy_session``, the
+loud rejection of a spec the provider cannot honor, and two sessions executing at once, each in
+its own workspace.
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
+import tarfile
+from datetime import timedelta
+
 from tai42_contract.sandbox import SandboxError, SandboxSessionNotFoundError, SandboxSpecRejectedError
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec
+from tai42_kit.sandbox.conformance_harness import (
+    SandboxConformanceConfig,
+    conformance_spec,
+    expect_refused,
+    moved_clock,
+)
 
 
 async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -32,6 +44,33 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
             pass
         else:
             raise AssertionError("get_file on a miss did not raise a typed SandboxError")
+    finally:
+        await session.destroy()
+
+
+async def check_list_dir_and_directory_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """``list_dir`` lists a workspace directory and a directory moves as a tar stream, or each is refused."""
+    session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir"))
+    try:
+        await session.put_file("dir/a.txt", b"abc")
+        if "list_dir" in config.refused_verbs:
+            await expect_refused(sandbox, "list_dir", session.list_dir("dir"))
+        else:
+            entries = {entry.name: entry for entry in await session.list_dir("dir")}
+            if "a.txt" not in entries or entries["a.txt"].kind != "file" or entries["a.txt"].bytes != 3:
+                raise AssertionError("list_dir did not report the directory's file")
+        if "directory_transfer" in config.refused_verbs:
+            await expect_refused(sandbox, "directory_transfer", session.get_file("dir", directory=True))
+            await expect_refused(sandbox, "directory_transfer", session.put_file("copy", b"", directory=True))
+            return
+        stream = await session.get_file("dir", directory=True)
+        with tarfile.open(fileobj=io.BytesIO(stream)) as archive:
+            names = {member.name.removeprefix("./") for member in archive.getmembers() if member.isfile()}
+        if "a.txt" not in names:
+            raise AssertionError("a directory's tar stream did not carry its file")
+        await session.put_file("copy", stream, directory=True)
+        if await session.get_file("copy/a.txt") != b"abc":
+            raise AssertionError("a directory put as a tar stream did not land")
     finally:
         await session.destroy()
 
@@ -83,7 +122,7 @@ async def check_touch_extends(sandbox: ManagedSandbox, config: SandboxConformanc
         before = (await session.info()).expires_at
         await session.touch()
         after = (await session.info()).expires_at
-        if after < before:
+        if before is None or after is None or after < before:
             raise AssertionError("touch did not extend expires_at")
     finally:
         await session.destroy()
@@ -154,12 +193,31 @@ async def check_spec_rejection(sandbox: ManagedSandbox, config: SandboxConforman
         raise AssertionError(f"a spec the provider cannot honor was not rejected: {spec.workspace_key!r}")
 
 
-async def _expire_and_reap(sandbox: ManagedSandbox, session_id: str) -> list[str]:
-    """Force ``session_id`` past its deadline and reap.
+async def check_two_sessions_at_once(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """Two sessions execute at once, each in its own workspace."""
+    first, second = await asyncio.gather(
+        sandbox.create_session(conformance_spec(config, workspace_key="conf-two-a")),
+        sandbox.create_session(conformance_spec(config, workspace_key="conf-two-b")),
+    )
+    try:
+        await asyncio.gather(first.put_file("own.txt", b"a"), second.put_file("own.txt", b"b"))
+        results = await asyncio.gather(
+            first.exec(["sleep", "0.2"], timeout_seconds=30), second.exec(["sleep", "0.2"], timeout_seconds=30)
+        )
+        if any(result.exit_code != 0 for result in results):
+            raise AssertionError("two sessions executing at once did not both run")
+        if (await first.get_file("own.txt"), await second.get_file("own.txt")) != (b"a", b"b"):
+            raise AssertionError("two sessions at once shared a workspace")
+    finally:
+        await first.destroy()
+        await second.destroy()
 
-    Drives the kit's own ledger ``expires_at`` back (uniform across every ``ManagedSandbox``
-    provider) so the suite need not wait out a wall-clock ttl.
-    """
-    record = sandbox._ledger[session_id]
-    record.expires_at = record.created_at
-    return await sandbox.reap()
+
+async def _expire_and_reap(sandbox: ManagedSandbox, session_id: str) -> list[str]:
+    """Reap with the kit's clock moved past ``session_id``'s ``expires_at``, so the suite need not wait out a ttl."""
+    info = await sandbox.get_session(session_id)
+    expires_at = (await info.info()).expires_at
+    if expires_at is None:
+        raise AssertionError(f"session {session_id} has no TTL to expire")
+    with moved_clock(sandbox, expires_at + timedelta(seconds=1)):
+        return await sandbox.reap()

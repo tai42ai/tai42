@@ -3,8 +3,8 @@
 The probe acquires a session through the ONE acquisition chokepoint
 (``require_sandbox``) and drives create / exec / put / get / touch / info / list /
 reap / destroy against the process-based fake provider — the process-through-the-real-SUT
-counterpart to the in-process kit conformance suite. The fake keeps its sessions in a
-process-level registry, so this rides the single-worker ``sandbox_stack`` where every
+counterpart to the in-process kit conformance suite. A session's runtime acts run on the
+worker that created it, so this rides the single-worker ``sandbox_stack`` where every
 probe call lands in the same server process.
 
 Durability is the property the deep-agent durable suite leans on: a ``persistent``

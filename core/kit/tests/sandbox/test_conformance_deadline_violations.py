@@ -277,10 +277,13 @@ class _ProbeFailsSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_deadline._UNREAD_PROBE_ARGV:
             return ExecResult(exit_code=2, stdout="", stderr="sh: no shell here\n")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _ProbeFailsSandbox(FakeSandbox):
@@ -313,10 +316,13 @@ class _NoTimeoutSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         if argv[0] == "sleep":
             return ExecResult(exit_code=0, stdout="", stderr="")  # ignores the timeout
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _NoTimeoutSandbox(FakeSandbox):
@@ -395,10 +401,13 @@ class _StopsNoWriterSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_deadline._STOP_OUTPUT_WRITER_ARGV:
             return ExecResult(exit_code=1, stdout="", stderr="kill: no such process")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _StopsNoWriterSandbox(FakeSandbox):

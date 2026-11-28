@@ -34,9 +34,10 @@ from tai42_contract.sandbox import (
     SandboxStreamChunk,
 )
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding, resolve_workspace_path
+from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
-from tai42_kit.sandbox.sibling_kill_one_shot import OneShotOutput, run_one_shot
+from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
 from tai42_sandbox_docker.exec_control import kill_exec_group, wrap_command
 from tai42_sandbox_docker.exec_status import EngineErrorMapper, read_exit_code
@@ -222,17 +223,19 @@ class DockerSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
         A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`, its
         counts taken as the kit's :func:`~tai42_kit.sandbox.sibling_kill_one_shot.run_one_shot`
-        states; any other failure (an engine error, a stdin it cannot close, a cancelled call)
-        kills it and propagates. A kill that fails, or finds a process still holding the exec's
-        output, then is logged and noted on the raised error.
+        states; output past ``output_max_bytes`` kills it the same way and returns its result
+        kept to the bound, marked truncated; any other failure (an engine error, a stdin it
+        cannot close, a cancelled call) kills it and propagates. A kill that fails, or finds a
+        process still holding the exec's output, then is logged and noted on the raised error.
         """
         exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, env=env, stdin=stdin is not None)
-        output = OneShotOutput()
+        output = OneShotOutput(max_bytes=output_max_bytes)
         exit_code = await run_one_shot(
             self._drain(exec_obj, stdin, output),
             output,
@@ -246,11 +249,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                 timeout_seconds=timeout_seconds, stdout_len=output.stdout_len, stderr_len=output.stderr_len
             ),
         )
-        return ExecResult(
-            exit_code=exit_code,
-            stdout=bytes(output.stdout).decode("utf-8", "replace"),
-            stderr=bytes(output.stderr).decode("utf-8", "replace"),
-        )
+        return output.result(exit_code)
 
     async def exec_start(
         self,

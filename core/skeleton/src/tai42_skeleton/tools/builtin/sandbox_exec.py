@@ -19,6 +19,11 @@ session through the SAME kit session-create policy chokepoint, so the platform p
 ``isolation`` is LEFT UNSET so it inherits the platform floor; ``network`` defaults to a
 FIXED ``"egress"`` (the OPEN default posture, NOT a read of the egress knob) — the kit
 create ceiling still loudly rejects anything looser than the operator's egress.
+
+A call that names no ``workspace_key`` creates its ephemeral session on a fresh key of its own,
+so concurrent calls never share a session; a persistent call names its key. The teardown is
+the destroy that keeps the disks, so a persistent workspace outlives the call. Output past the
+exec output bound is the tool's error, never a quietly shorter output.
 """
 
 from __future__ import annotations
@@ -26,9 +31,10 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.presets import PresetInputSchemaSupport
-from tai42_contract.sandbox import ExecResult, SandboxSessionSpec
+from tai42_contract.sandbox import ExecResult, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
 
 # The base-tool argument a preset's validated structured input is delivered under.
 _PAYLOAD_ARG = "payload"
@@ -45,7 +51,7 @@ async def sandbox_exec(
     memory_mb: int | None = None,
     ttl_seconds: int = 300,
     timeout_seconds: float = 300,
-    workspace_key: str = "sandbox-exec",
+    workspace_key: str | None = None,
     durability: Literal["ephemeral", "persistent"] = "ephemeral",
 ) -> ExecResult:
     """Run ``argv`` in a disposable sandbox session and return its exit code + output.
@@ -61,35 +67,48 @@ async def sandbox_exec(
         memory_mb: Optional memory cap in MiB.
         ttl_seconds: The session's idle reap deadline in seconds.
         timeout_seconds: The per-``exec`` wall-clock timeout in seconds.
-        workspace_key: The session's workspace identity (a durable volume name for a
-            persistent session).
+        workspace_key: The session's workspace identity, which a persistent session's disks are
+            named from; a persistent call names it, and an ephemeral call that names none
+            runs on a fresh key of its own.
         durability: ``ephemeral`` (a scratch workspace) or ``persistent`` (a durable
             workspace, refused loudly by the kit when the operator disabled durable).
 
     Returns:
         The command's :class:`ExecResult` (exit code, stdout, stderr).
+
+    Raises:
+        SandboxSpecRejectedError: The spec is refused, a persistent call naming no
+            ``workspace_key`` among the refusals.
+        SandboxError: The command's output passed the exec output bound.
     """
     sandbox = tai42_app.sandboxes.require_sandbox()
-    spec = SandboxSessionSpec(
-        image=image,
-        workspace_key=workspace_key,
-        durability=durability,
-        network=network,
-        # Left UNSET so the session inherits the platform isolation floor at the kit
-        # create seam; the base tool reads no policy of its own.
-        isolation=None,
-        cpu=cpu,
-        memory_mb=memory_mb,
-        ttl_seconds=ttl_seconds,
-    )
+    try:
+        spec = SandboxSessionSpec(
+            image=image,
+            workspace_key=workspace_key,
+            durability=durability,
+            network=network,
+            # Left UNSET so the session inherits the platform isolation floor at the kit
+            # create seam; the base tool reads no policy of its own.
+            isolation=None,
+            cpu=cpu,
+            memory_mb=memory_mb,
+            ttl_seconds=ttl_seconds,
+        )
+    except ValidationError as exc:
+        raise SandboxSpecRejectedError(f"sandbox_exec spec refused: {exc}") from exc
     stdin = json.dumps(payload).encode() if payload is not None else None
     session = await sandbox.create_session(spec)
     try:
-        return await session.exec(argv, stdin=stdin, timeout_seconds=timeout_seconds)
+        result = await session.exec(argv, stdin=stdin, timeout_seconds=timeout_seconds)
     finally:
-        # A completed exec leaves nothing to keep: tear the session down promptly rather
-        # than wait for the reaper. A persistent workspace survives on its durable volume.
-        await session.destroy()
+        # The destroy that keeps the disks: a persistent workspace outlives the call.
+        await session.destroy(remove_workspace=False)
+    if result.output_truncated:
+        raise SandboxError(
+            f"the command's output passed the exec output bound: {result.output_bytes_dropped} bytes dropped"
+        )
+    return result
 
 
 # Declare the tool mechanisms at load, through the handle (the write-validator pattern):

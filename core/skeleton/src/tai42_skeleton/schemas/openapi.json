@@ -15541,8 +15541,12 @@
         "type": "object"
       },
       "SandboxInfo": {
-        "description": "Sandbox identity plus the always-present resolved ``policy``.\n\n``provider``/``module`` are ``null`` and ``sessions`` is 0 when no provider is\nregistered (``present`` false).",
+        "description": "Sandbox identity plus the always-present resolved ``policy``.\n\n``provider``/``module`` are ``null`` and ``sessions`` is 0 when no provider is\nregistered (``present`` false). ``network_tiers`` are the tiers the provider declares it\nenforces — empty for a provider that declares none, which offers no network tiers;\n``egress_allow_list`` is whether the deployment's egress allow-list is set;\n``prepared_environments`` are the environments the provider has cached.",
         "properties": {
+          "egress_allow_list": {
+            "title": "Egress Allow List",
+            "type": "boolean"
+          },
           "module": {
             "anyOf": [
               {
@@ -15555,8 +15559,27 @@
             "default": null,
             "title": "Module"
           },
+          "network_tiers": {
+            "items": {
+              "enum": [
+                "none",
+                "internal",
+                "egress"
+              ],
+              "type": "string"
+            },
+            "title": "Network Tiers",
+            "type": "array"
+          },
           "policy": {
             "$ref": "#/components/schemas/SandboxPolicy"
+          },
+          "prepared_environments": {
+            "items": {
+              "$ref": "#/components/schemas/SandboxPreparedEnvironment"
+            },
+            "title": "Prepared Environments",
+            "type": "array"
           },
           "present": {
             "title": "Present",
@@ -15582,7 +15605,10 @@
         "required": [
           "present",
           "sessions",
-          "policy"
+          "policy",
+          "network_tiers",
+          "egress_allow_list",
+          "prepared_environments"
         ],
         "title": "SandboxInfo",
         "type": "object"
@@ -15614,6 +15640,25 @@
           "durable"
         ],
         "title": "SandboxPolicy",
+        "type": "object"
+      },
+      "SandboxPreparedEnvironment": {
+        "description": "One prepared environment the provider has cached: its definition's digest and the provider's ref.",
+        "properties": {
+          "cache_key": {
+            "title": "Cache Key",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cache_key",
+          "ref"
+        ],
+        "title": "SandboxPreparedEnvironment",
         "type": "object"
       },
       "ScheduleCreate": {
@@ -37927,7 +37972,7 @@
     },
     "/api/sandbox": {
       "get": {
-        "description": "Whether a sandbox provider is registered, plus the resolved security policy and live session count.",
+        "description": "Whether a provider is registered, the resolved policy, the session count, tiers and prepared environments.\n\nThe tiers and the prepared environments are the provider's, read through the contract; the\nallow-list fact is the ``TAI_SANDBOX_`` settings group's.",
         "operationId": "get_api_sandbox",
         "responses": {
           "200": {

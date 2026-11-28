@@ -75,6 +75,7 @@ def test_every_feature_prefix_is_namespaced_by_the_stack() -> None:
         "HOOKS_PREFIX",
         "SUB_MCP_PREFIX",
         "CONNECTOR_STORE_KEY_PREFIX",
+        "TAI_SANDBOX_KEY_PREFIX",
     }
     for key in keys:
         assert env[key].startswith(f"{ns}:"), f"{key}={env[key]!r} is not namespaced by the stack"

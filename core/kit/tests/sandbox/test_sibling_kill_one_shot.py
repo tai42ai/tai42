@@ -11,8 +11,9 @@ import anyio
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, SandboxStreamChunk
 
+from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
-from tai42_kit.sandbox.sibling_kill_one_shot import OneShotOutput, run_one_shot
+from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
 _EXEC_ID = "exec-1"
 _EXIT_CODE = 3
@@ -34,8 +35,11 @@ class _Exec:
         kill_error: BaseException | None = None,
         kill_seconds: float = 0.0,
         read_error_after_kill: BaseException | None = None,
+        max_bytes: int = 1 << 40,
+        kill_exit_code: int | None = None,
     ) -> None:
-        self.output = OneShotOutput()
+        self.output = OneShotOutput(max_bytes=max_bytes)
+        self._kill_exit_code = kill_exit_code
         self.stream: asyncio.Queue[SandboxStreamChunk | None] = asyncio.Queue()
         self._tail = tail or []
         self._held = held
@@ -66,7 +70,7 @@ class _Exec:
             raise self._kill_error
         if not (self._held or self._stays_open):
             self.stream.put_nowait(None)
-        return KillResult(KillOutcome.SIGNALLED, output_held=self._held)
+        return KillResult(KillOutcome.SIGNALLED, exit_code=self._kill_exit_code, output_held=self._held)
 
     def call(self, *, timeout_seconds: float = 0.05, grace_seconds: float = 5.0) -> Coroutine[Any, Any, int]:
         return run_one_shot(
@@ -89,7 +93,7 @@ def _chunk(stream: str, size: int) -> SandboxStreamChunk:
 
 
 def test_the_output_keeps_what_is_added_and_counts_it_after_it_stops_keeping() -> None:
-    output = OneShotOutput()
+    output = OneShotOutput(max_bytes=1 << 40)
     output.add(SandboxStreamChunk(stream="stdout", data=b"out"))
     output.add(SandboxStreamChunk(stream="stderr", data=b"err"))
     assert (bytes(output.stdout), bytes(output.stderr)) == (b"out", b"err")
@@ -98,6 +102,45 @@ def test_the_output_keeps_what_is_added_and_counts_it_after_it_stops_keeping() -
     output.add(SandboxStreamChunk(stream="stdout", data=b"more"))
     assert (bytes(output.stdout), bytes(output.stderr)) == (b"", b"")
     assert (output.stdout_len, output.stderr_len) == (7, 3)
+
+
+def test_the_output_keeps_to_its_bound_in_arrival_order_and_counts_the_rest_dropped() -> None:
+    output = OneShotOutput(max_bytes=5)
+    output.add(SandboxStreamChunk(stream="stdout", data=b"abc"))
+    assert not output.bound_passed.is_set()
+    output.add(SandboxStreamChunk(stream="stderr", data=b"defg"))
+    output.add(SandboxStreamChunk(stream="stdout", data=b"hi"))
+    assert output.bound_passed.is_set()
+    result = output.result(0)
+    assert (result.stdout, result.stderr) == ("abc", "de")
+    assert (result.output_truncated, result.output_bytes_dropped) == (True, 4)
+
+
+async def test_a_run_past_its_bound_is_killed_and_returns_the_status_its_read_ended_with() -> None:
+    exec_ = _Exec(max_bytes=4)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    assert await asyncio.wait_for(exec_.call(timeout_seconds=30), 5) == _EXIT_CODE
+    assert exec_.kills == 1
+    result = exec_.output.result(_EXIT_CODE)
+    assert (len(result.stdout), result.output_truncated, result.output_bytes_dropped) == (4, True, 6)
+
+
+async def test_a_run_past_its_bound_whose_read_stays_open_returns_the_status_the_kill_read() -> None:
+    exec_ = _Exec(max_bytes=4, stays_open=True, kill_exit_code=137)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    assert await asyncio.wait_for(exec_.call(timeout_seconds=30, grace_seconds=0.1), 5) == 137
+    assert exec_.read_cut
+
+
+async def test_a_run_past_its_bound_with_no_status_known_raises_and_never_invents_one() -> None:
+    exec_ = _Exec(max_bytes=4, held=True)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    with pytest.raises(SandboxError, match="its exit status could not be read") as raised:
+        await asyncio.wait_for(exec_.call(timeout_seconds=30), 5)
+    assert raised.value.__notes__ == [OUTPUT_HELD_NOTE]
 
 
 async def test_a_run_that_ends_in_time_returns_its_result_without_a_kill() -> None:

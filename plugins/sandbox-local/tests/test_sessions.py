@@ -27,6 +27,7 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 from tai42_kit.sandbox import HostProcess
+from tai42_kit.sandbox.conformance_harness import held_runtime, output_bound_out_of_reach
 
 import tai42_sandbox_local
 from tai42_sandbox_local.sessions import LocalSandboxSession
@@ -218,7 +219,8 @@ async def test_interactive_exec_timeout_kills_flooding_process(sandbox: LocalSan
     stdout length recorded."""
     session = await sandbox.create_session(_spec())
     try:
-        handle = await session.exec_start(["yes"], timeout_seconds=0.3)
+        with output_bound_out_of_reach(sandbox):
+            handle = await session.exec_start(["yes"], timeout_seconds=0.3)
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
             async for _item in handle.output:
                 pass
@@ -295,7 +297,8 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
     sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A one-shot ``exec`` whose stdin write fails while the command still reads raises, and kills the process."""
-    session = await sandbox.create_session(_spec())
+    kit_session = await sandbox.create_session(_spec())
+    session = held_runtime(kit_session)
     assert isinstance(session, LocalSandboxSession)
     spawned: list[HostProcess] = []
     spawn = session._spawn
@@ -312,13 +315,13 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
     monkeypatch.setattr(HostProcess, "write", _failed_write)
     try:
         with pytest.raises(SandboxError, match=r"^sandbox exec stdin write failed: the host refused it$"):
-            await session.exec(["sleep", "30"], stdin=b"x", timeout_seconds=30)
+            await kit_session.exec(["sleep", "30"], stdin=b"x", timeout_seconds=30)
         [process] = spawned
         assert process.returncode == -signal.SIGKILL
     finally:
         for process in spawned:
             await process.kill()
-        await session.destroy()
+        await kit_session.destroy()
 
 
 # -- file transfer OSError (non-miss) --------------------------------------------
@@ -330,7 +333,7 @@ async def test_put_file_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox) -
     session = await sandbox.create_session(_spec())
     try:
         await session.put_file("occupied", b"i am a file")
-        with pytest.raises(SandboxError, match="put_file failed for 'occupied/child'"):
+        with pytest.raises(SandboxError, match=r"put_file failed for '/\S+/occupied/child'"):
             await session.put_file("occupied/child", b"nope")
     finally:
         await session.destroy()
@@ -342,7 +345,7 @@ async def test_get_file_directory_oserror_surfaces_typed(sandbox: LocalSandbox) 
     session = await sandbox.create_session(_spec())
     try:
         await session.put_file("adir/inner.txt", b"x")
-        with pytest.raises(SandboxError, match="get_file failed for 'adir'"):
+        with pytest.raises(SandboxError, match=r"get_file failed for '/\S+/adir'"):
             await session.get_file("adir")
     finally:
         await session.destroy()

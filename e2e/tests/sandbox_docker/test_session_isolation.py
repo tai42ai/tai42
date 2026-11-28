@@ -37,7 +37,7 @@ import pytest
 
 from ._support import (
     DockerSandbox,
-    ManagedSandboxSession,
+    SandboxSession,
     default_gateway,
     egress_spec,
     http_over_tcp,
@@ -78,12 +78,12 @@ async def sandbox() -> AsyncIterator[DockerSandbox]:
 
 
 @pytest.fixture
-async def egress_session(sandbox: DockerSandbox) -> ManagedSandboxSession:
+async def egress_session(sandbox: DockerSandbox) -> SandboxSession:
     # The session is torn down by the sandbox fixture's ledger sweep on exit.
     return await sandbox.create_session(egress_spec(workspace_key="iso-egress"))
 
 
-async def test_egress_open(egress_session: ManagedSandboxSession) -> None:
+async def test_egress_open(egress_session: SandboxSession) -> None:
     """The egress default is OPEN, proved with deterministic TCP connects so what this
     leg can fail on is the egress policy and nothing else:
 
@@ -109,7 +109,7 @@ async def test_egress_open(egress_session: ManagedSandboxSession) -> None:
     )
 
 
-async def test_metadata_endpoint_blocked(egress_session: ManagedSandboxSession) -> None:
+async def test_metadata_endpoint_blocked(egress_session: SandboxSession) -> None:
     """The cloud metadata endpoint is BLOCKED by the egress firewall — a session can
     never reach the instance credential service."""
     assert not await tcp_dials(egress_session, _METADATA_HOST, _METADATA_PORT), (
@@ -118,7 +118,7 @@ async def test_metadata_endpoint_blocked(egress_session: ManagedSandboxSession) 
     )
 
 
-async def test_control_api_requires_mtls(egress_session: ManagedSandboxSession) -> None:
+async def test_control_api_requires_mtls(egress_session: SandboxSession) -> None:
     """The dind control API is reachable from a session only at the inner-bridge
     gateway on :2376, across the daemon's INPUT chain (NOT the FORWARD/POSTROUTING
     chains the egress-firewall drops sit on). There the mTLS client identity is the
@@ -141,7 +141,7 @@ async def test_control_api_requires_mtls(egress_session: ManagedSandboxSession) 
         "without it this leg skips rather than asserting vacuously."
     ),
 )
-async def test_rfc1918_control_plane_blocked(egress_session: ManagedSandboxSession) -> None:
+async def test_rfc1918_control_plane_blocked(egress_session: SandboxSession) -> None:
     """A sandbox-ctrl / RFC1918 control-plane or compose-service address (serve,
     backend, datastores) is DROPPED by the egress firewall on the FORWARD/POSTROUTING
     path — a session is an inner dind container OFF the compose network and cannot
@@ -156,7 +156,7 @@ async def test_rfc1918_control_plane_blocked(egress_session: ManagedSandboxSessi
     )
 
 
-async def test_session_has_no_engine_credentials(egress_session: ManagedSandboxSession) -> None:
+async def test_session_has_no_engine_credentials(egress_session: SandboxSession) -> None:
     """The session mounts ONLY its own ``/workspace`` and holds NO engine credential:
     the mTLS client identity is absent, the engine socket is absent, and the workspace
     is the one writable mount — so even reaching the control API's TCP endpoint yields

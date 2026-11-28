@@ -12,8 +12,10 @@ conformance leg is gated behind the ``docker`` marker (see ``test_conformance``)
 from __future__ import annotations
 
 import asyncio
+import json
 import tarfile
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
@@ -23,6 +25,27 @@ from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttachment
+
+# -- The ledger's in-process Redis ---------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def ledger_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
+    import contextlib
+
+    import fakeredis
+    from tai42_kit.sandbox import ledger
+
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+
+    @contextlib.asynccontextmanager
+    async def _client(_settings: Any) -> AsyncIterator[Any]:
+        yield redis
+
+    monkeypatch.setattr(ledger, "default_ledger_client", _client)
+    return redis
+
 
 # -- The recording stub app ------------------------------------------------------
 
@@ -242,7 +265,14 @@ class FakeContainer:
         self.name = name
         self.config = config
         self.running = False
+        # A container the engine stopped: the list reads its state ``exited``.
+        self.stopped = False
+        # A container another worker is removing: the list reads its state ``removing``, and
+        # every delete is the engine's conflict for a removal already in progress.
+        self.removing = False
         self.deleted = False
+        # The engine's creation instant, epoch seconds, as a listing reports it.
+        self.created = time.time()
         self.delete_calls: list[dict[str, bool]] = []
         self.block_reads = False
         # When set, the attach stream of every exec the provider attaches to ends after its
@@ -316,13 +346,19 @@ class FakeContainer:
         return self._id
 
     def __contains__(self, key: str) -> bool:
-        return key in ("Labels", "Names")
+        return key in ("Labels", "Names", "Created")
 
     def __getitem__(self, key: str) -> Any:
         if key == "Labels":
             return self.config.get("Labels", {})
+        if key == "Created":
+            return int(self.created)
         if key == "Names":
             return [f"/{self.name}"] if self.name else []
+        if key == "State":
+            if self.removing:
+                return "removing"
+            return "exited" if self.stopped else "running" if self.running else "created"
         raise KeyError(key)
 
     async def show(self) -> dict[str, Any]:
@@ -340,6 +376,8 @@ class FakeContainer:
             raise OSError("connection reset by the engine")
         if self.delete_error is not None:
             raise DockerError(self.delete_error, f"delete {self._id}: engine error")
+        if self.removing:
+            raise DockerError(409, f"removal of container {self._id} is already in progress")
         self.delete_calls.append({"force": force, "v": v})
         self.deleted = True
 
@@ -510,7 +548,33 @@ class _Containers:
 
     # ``all`` mirrors the docker-py containers.list(all, filters) signature this fake stands in for.
     async def list(self, *, all: Any = None, filters: Any = None) -> list[FakeContainer]:  # noqa: A002
-        return [c for c in self._docker.store_containers if not c.deleted]
+        wanted = json.loads(filters)["label"] if filters else []
+
+        def carries(container: FakeContainer) -> bool:
+            labels = container.config.get("Labels", {})
+            for label in wanted:
+                key, sep, value = label.partition("=")
+                if key not in labels or (sep and labels[key] != value):
+                    return False
+            return True
+
+        return [c for c in self._docker.store_containers if not c.deleted and carries(c)]
+
+    def container(self, container_id: str) -> FakeContainer | _GoneContainer:
+        for container in self._docker.store_containers:
+            if container.id == container_id and not container.deleted:
+                return container
+        return _GoneContainer(container_id)
+
+
+class _GoneContainer:
+    """A handle on a container id the engine no longer holds: its delete is the engine's 404."""
+
+    def __init__(self, container_id: str) -> None:
+        self.id = container_id
+
+    async def delete(self, *, force: bool = False, v: bool = False) -> None:
+        raise _not_found("container", self.id)
 
 
 class _Volumes:

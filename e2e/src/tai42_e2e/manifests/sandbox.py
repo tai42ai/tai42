@@ -56,8 +56,8 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
     Bare core plus the fake ``sandbox_module`` and, in ``tools``, the ``e2e_sandbox_probe`` pack
     and the ``sandbox_exec`` base tool — the two consumer doors the sandbox-kind / sessions /
     ``sandbox_exec`` / policy suites drive. No agents entry: the sandbox surface is
-    backend-invariant, so this is the single-worker home the probe's process-level session
-    registry needs (every probe call lands in the same server process)."""
+    backend-invariant, so this is the single-worker home the probe needs: a session's runtime
+    acts run on the worker that created it, and every probe call lands in that server process."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,

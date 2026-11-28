@@ -54,11 +54,14 @@ class _OneShotSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         if list(argv) == conformance_group_stop._left_in_group_argv("one-shot"):
             self._files[self._resolve(conformance_group_stop._markers("one-shot")[0])] = b""
             return await self.left_in_group(timeout_seconds)
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _EndsAtCommandExitSession(_OneShotSession):

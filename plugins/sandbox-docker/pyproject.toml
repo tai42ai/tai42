@@ -33,7 +33,7 @@ dependencies = [
     # names the first kit minor carrying `tai42_kit.sandbox` (ManagedSandbox,
     # ManagedSandboxSession, SandboxDispatchSettings, the conformance suite), which
     # this provider builds on.
-    "tai42-kit>=23.0,<24",
+    "tai42-kit[redis]>=23.0,<24",
     # Pure-python async Docker Engine API client over aiohttp; the provider drives a
     # REMOTE engine through it and spawns no local process. Pinned to a line that
     # ships a py3-none-any wheel (the release lane is wheels-only).
@@ -53,6 +53,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/sandbox-docker/C
 # PEP 735 dev group — installed by default on `uv sync`, so the gate
 # `uv sync && uv run pytest && uv run ruff check . && uv run pyright` runs clean.
 dev = [
+    # The sandbox ledger's in-process Redis, with Lua, under every test that creates a session.
+    "fakeredis[lua]>=2.21",
     "pytest>=8",
     # 1.4 runs the exec-attachment suite on each loop factory its conftest names.
     "pytest-asyncio>=1.4",

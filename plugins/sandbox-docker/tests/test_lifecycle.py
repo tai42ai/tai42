@@ -3,13 +3,16 @@ network provisioning, teardown/reap volume behaviour, and orphan recovery."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
     SandboxError,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
+    SandboxVerbNotSupportedError,
 )
 from tai42_kit.sandbox import (
     LABEL_DURABILITY,
@@ -17,6 +20,7 @@ from tai42_kit.sandbox import (
     LABEL_WORKSPACE,
     permissive_policy,
 )
+from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
 
 from tai42_sandbox_docker.provider import (
     INTERNAL_NETWORK,
@@ -108,7 +112,7 @@ async def test_persistent_adopts_existing_container(fake_docker: FakeDocker) -> 
 
     # Adopted, not double-created, and ensured running.
     assert len(fake_docker.store_containers) == 1
-    assert session.id == existing.id
+    assert held_runtime(session).id == existing.id
     assert existing.running
 
 
@@ -125,9 +129,10 @@ async def test_reap_keeps_persistent_volume(fake_docker: FakeDocker) -> None:
     sandbox = _sandbox(fake_docker)
     session = await sandbox.create_session(_spec(workspace_key="wsR", durability="persistent"))
 
-    record = sandbox._ledger[session.id]
-    record.expires_at = record.created_at
-    reaped = await sandbox.reap()
+    expires_at = (await session.info()).expires_at
+    assert expires_at is not None
+    with moved_clock(sandbox, expires_at + timedelta(seconds=1)):
+        reaped = await sandbox.reap()
 
     assert session.id in reaped
     container = fake_docker.store_containers[0]
@@ -170,7 +175,20 @@ async def test_destroy_is_idempotent_on_missing_container(fake_docker: FakeDocke
     await sandbox.destroy_session(session.id)
 
 
-async def test_recover_orphans_destroys_ephemeral_keeps_persistent(fake_docker: FakeDocker) -> None:
+async def test_the_keep_disks_destroy_of_a_gone_container_is_a_no_op(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = _sandbox(fake_docker)
+    session = await sandbox.create_session(_spec())
+    fake_docker.store_containers[0].delete_error = 404
+
+    await session.destroy(remove_workspace=False)
+
+    assert await sandbox.session_ledger.read_row(session.id) is None
+
+
+async def test_recover_orphans_destroys_each_rowless_container_keeping_the_persistent_volume(
+    fake_docker: FakeDocker,
+) -> None:
     ephemeral = FakeContainer(
         container_id="orphan-eph",
         name="tai-sbx-old-eph",
@@ -188,7 +206,67 @@ async def test_recover_orphans_destroys_ephemeral_keeps_persistent(fake_docker: 
     handled = await sandbox.recover_orphans()
 
     assert ephemeral.deleted
-    assert not persistent.deleted
-    assert any("destroyed orphan ephemeral container" in line for line in handled)
-    assert any("retained orphan persistent container" in line for line in handled)
-    assert any("retained orphan persistent workspace volume" in line for line in handled)
+    assert persistent.deleted
+    assert not fake_docker.store_volumes[volume_name("old-per")].deleted
+    assert sorted(handled) == [
+        "destroyed the object orphan-eph with no row on workspace old-eph, disks kept",
+        "destroyed the object orphan-per with no row on workspace old-per, disks kept",
+    ]
+
+
+@pytest.mark.parametrize(
+    "verb",
+    ["sleep_session", "remove_workspace", "list_dir", "put_file(directory=True)", "prepare_environment"],
+)
+async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
+    fake_docker: FakeDocker, verb: str
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = _sandbox(fake_docker)
+    session = await sandbox.create_session(_spec(workspace_key="refusing", durability="persistent"))
+    try:
+        calls = {
+            "sleep_session": lambda: sandbox.sleep_session(session.id),
+            "remove_workspace": lambda: sandbox.remove_workspace("rowless-key"),
+            "list_dir": lambda: session.list_dir("."),
+            "put_file(directory=True)": lambda: session.put_file(".", b"", directory=True),
+            "prepare_environment": lambda: sandbox.prepare_environment(
+                PreparedEnvironment(image="img:1", home_path="/home/user")
+            ),
+        }
+        with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by DockerSandbox$") as refused:
+            await calls[verb]()
+        assert refused.value.verb == verb
+        info = await session.info()
+        assert info.state == "running"
+        row, hold = await sandbox.session_ledger.read_key("rowless-key")
+        assert (row, hold) == (None, None)
+        assert fake_docker.containers_by_name[container_name("refusing")].running
+        await session.exec(["true"], timeout_seconds=30)
+    finally:
+        await session.destroy()
+
+
+async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_session_is_refused_with_nothing_ended(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = _sandbox(fake_docker)
+    session = await sandbox.create_session(_spec(workspace_key="unheld-destroy", durability="persistent"))
+    container = fake_docker.containers_by_name[container_name("unheld-destroy")]
+    peer = _sandbox(fake_docker)
+
+    with pytest.raises(SandboxVerbNotSupportedError, match=r"^remove_workspace: not supported by DockerSandbox$"):
+        await peer.destroy_session(session.id)
+
+    assert not container.deleted
+    assert container in fake_docker.store_containers
+    row = await sandbox.session_ledger.read_row(session.id)
+    assert row is not None
+    assert row.state == "running"
+
+    await peer.destroy_session(session.id, remove_workspace=False)
+
+    assert container.deleted
+    assert await sandbox.session_ledger.read_row(session.id) is None
+    assert not fake_docker.store_volumes[volume_name("unheld-destroy")].deleted

@@ -5,11 +5,14 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_exec` against deli
 non-conformant fakes: one that swallows a write after exit, one whose kill after exit is not
 idempotent, one that cuts a one-shot exec's stdin short or raises for its unread stdin, one whose
 kill drops the output it received before the kill. A held exec that fails to start is reported as
-itself, never as the stop of the descendant it never started.
+itself, never as the stop of the descendant it never started. The credential-channels item fails
+where a secret is in the provider's object description or on a command line, and where a reader
+reads nothing.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from typing import ClassVar
 
@@ -19,17 +22,26 @@ from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
     SandboxExecHandle,
+    SandboxSession,
 )
 
 from tai42_kit.sandbox import conformance_exec
 from tai42_kit.sandbox.conformance_exec import (
+    check_credential_channels_are_invisible,
     check_interactive_exec,
     check_kill_keeps_received_output,
     check_one_shot_large_stdin,
     check_one_shot_unread_stdin,
 )
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import (
+    FAKE_CONFORMANCE_CONFIG,
+    FakeExecHandle,
+    FakeSandbox,
+    FakeSandboxSession,
+    fake_config,
+    with_permissive_policy,
+)
 
 
 class _LenientHandle(FakeExecHandle):
@@ -90,10 +102,13 @@ class _ShortStdinSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         # Only the part of the stdin a pipe holds reaches the command.
         short = stdin[:65536] if stdin is not None else None
-        return await super().exec(argv, cwd=cwd, env=env, stdin=short, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=short, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _ShortStdinSandbox(FakeSandbox):
@@ -109,11 +124,14 @@ class _UnreadStdinRaisesSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         # A provider that takes the command's unread stdin as a failed write.
         if stdin and argv[0] == "head":
             raise SandboxError("sandbox exec stdin write failed: the exec's stdin pipe is closed")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _UnreadStdinRaisesSandbox(FakeSandbox):
@@ -175,10 +193,13 @@ class _HeldStartFailsSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_exec._STOP_KILL_HOLDER_ARGV:
             return ExecResult(exit_code=1, stdout="", stderr="cat: no such file")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super().exec(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
 
 
 class _HeldStartFailsSandbox(FakeSandbox):
@@ -191,3 +212,59 @@ async def test_a_held_exec_that_fails_to_start_is_reported_as_its_own_failure(mo
         await check_kill_keeps_received_output(
             with_permissive_policy(_HeldStartFailsSandbox()), FAKE_CONFORMANCE_CONFIG
         )
+
+
+class _DescribedEnvSandbox(FakeSandbox):
+    """Writes the create-time env into its object, as a provider whose object description shows its env."""
+
+    async def describe_session_objects(self, session: SandboxSession) -> str:
+        described = await super().describe_session_objects(session)
+        spec = self.created_specs[-1]
+        return described + "\n" + " ".join(f"{k}={v.get_secret_value()}" for k, v in spec.env.items())
+
+
+class _EnvOnCommandLineSession(FakeSandboxSession):
+    """Delivers an exec's env overlay on its command line, ``env K=V argv``."""
+
+    async def exec_start(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, SecretStr] | None = None,
+        timeout_seconds: float,
+    ) -> SandboxExecHandle:
+        overlay = [f"{key}={value.get_secret_value()}" for key, value in (env or {}).items()]
+        return await super().exec_start(["env", *overlay, *argv], cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+
+
+class _EnvOnCommandLineSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _EnvOnCommandLineSession
+
+
+async def _describes_nothing(_session: SandboxSession) -> str:
+    return ""
+
+
+async def test_a_secret_in_the_object_description_is_caught() -> None:
+    sandbox = with_permissive_policy(_DescribedEnvSandbox())
+    with pytest.raises(AssertionError, match=r"\['spec'\] channel\(s\) is readable from the object description"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+async def test_a_secret_on_a_command_line_is_caught() -> None:
+    sandbox = with_permissive_policy(_EnvOnCommandLineSandbox())
+    with pytest.raises(AssertionError, match=r"\['exec'\] channel\(s\) is readable from the process list"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+async def test_a_reader_that_describes_nothing_is_caught() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    config = dataclasses.replace(fake_config(sandbox), describe_session_objects=_describes_nothing)
+    with pytest.raises(AssertionError, match="the object description read nothing, so it proves nothing"):
+        await check_credential_channels_are_invisible(sandbox, config)
+
+
+async def test_the_fake_passes_the_credential_channels_item() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))

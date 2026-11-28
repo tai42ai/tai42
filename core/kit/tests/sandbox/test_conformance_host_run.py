@@ -7,6 +7,7 @@ against execs that really run: each session here runs its execs in its own host 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import signal
 from collections.abc import Awaitable, Callable, Sequence
@@ -42,7 +43,9 @@ from tai42_kit.sandbox.conformance_group_stop import (
     check_kill_kills_what_the_command_left_in_its_group,
 )
 
-from .fakes import FakeSandbox, FakeSandboxSession
+from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
+
+_HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")
 
 _GONE_SECONDS = 5.0
 
@@ -64,6 +67,7 @@ class _HostRunSession(FakeSandboxSession):
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
+        output_max_bytes: int,
     ) -> ExecResult:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -128,7 +132,7 @@ async def test_the_kill_after_deadline_check_stops_the_pipe_holder_it_starts(tmp
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
     try:
-        await check_kill_after_deadline(sandbox, SandboxConformanceConfig(image="host:run"))
+        await check_kill_after_deadline(sandbox, _HOST_RUN_CONFIG)
         await asyncio.wait_for(_until_none_live_in(workdir), _GONE_SECONDS)
     finally:
         for pid in _live_pids_in(workdir):
@@ -141,7 +145,7 @@ async def test_a_host_exec_nothing_reads_passes_the_unread_exec_check(tmp_path, 
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_unread_exec_killed_at_deadline(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_unread_exec_killed_at_deadline(sandbox, _HOST_RUN_CONFIG)
 
 
 async def test_a_host_exec_timeout_passes_the_output_count_check(tmp_path, monkeypatch) -> None:
@@ -150,7 +154,7 @@ async def test_a_host_exec_timeout_passes_the_output_count_check(tmp_path, monke
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_interactive_timeout_counts_output(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_interactive_timeout_counts_output(sandbox, _HOST_RUN_CONFIG)
 
 
 async def test_a_host_exec_that_closed_its_output_passes_the_closed_output_check(tmp_path, monkeypatch) -> None:
@@ -159,7 +163,7 @@ async def test_a_host_exec_that_closed_its_output_passes_the_closed_output_check
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_output_closed_exec_killed_at_deadline(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_output_closed_exec_killed_at_deadline(sandbox, _HOST_RUN_CONFIG)
 
 
 async def test_a_host_exec_ended_behind_its_unread_output_passes_the_large_output_late_read_check(
@@ -170,7 +174,7 @@ async def test_a_host_exec_ended_behind_its_unread_output_passes_the_large_outpu
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_late_read_of_large_output(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_late_read_of_large_output(sandbox, _HOST_RUN_CONFIG)
 
 
 async def test_a_host_exec_ended_in_time_passes_the_large_output_slow_read_check(tmp_path, monkeypatch) -> None:
@@ -179,7 +183,7 @@ async def test_a_host_exec_ended_in_time_passes_the_large_output_slow_read_check
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_slow_read_of_large_output(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_slow_read_of_large_output(sandbox, _HOST_RUN_CONFIG)
 
 
 async def test_a_host_exec_timeout_passes_the_large_output_count_check(tmp_path, monkeypatch) -> None:
@@ -188,7 +192,7 @@ async def test_a_host_exec_timeout_passes_the_large_output_count_check(tmp_path,
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
-    await check_interactive_timeout_counts_large_output(sandbox, SandboxConformanceConfig(image="host:run"))
+    await check_interactive_timeout_counts_large_output(sandbox, _HOST_RUN_CONFIG)
 
 
 @pytest.mark.parametrize(
@@ -203,7 +207,7 @@ async def test_a_host_exec_whose_output_a_process_holds_passes_the_output_holder
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
     try:
-        await check(sandbox, SandboxConformanceConfig(image="host:run"))
+        await check(sandbox, _HOST_RUN_CONFIG)
         await asyncio.wait_for(_until_none_live_in(workdir), _GONE_SECONDS)
     finally:
         for pid in _live_pids_in(workdir):
@@ -226,7 +230,7 @@ async def test_a_host_exec_whose_command_left_a_process_in_its_group_passes_the_
     sandbox = _HostRunSandbox()
     sandbox.bind_policy(permissive_policy())
     try:
-        await check(sandbox, SandboxConformanceConfig(image="host:run"))
+        await check(sandbox, _HOST_RUN_CONFIG)
         await asyncio.wait_for(_until_none_live_in(workdir), _GONE_SECONDS)
     finally:
         for pid in _live_pids_in(workdir):

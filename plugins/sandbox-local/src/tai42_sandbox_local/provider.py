@@ -2,10 +2,21 @@
 
 Declarations only at import: the concrete :class:`~tai42_kit.sandbox.ManagedSandbox`
 subclass and its registration on the global ``tai42_app`` handle. Everything
-host-shaped around the runtime — the session ledger, TTL bookkeeping, generic
-``reap`` / ``destroy_session``, orphan recovery, and the session-create POLICY
-CHOKEPOINT — comes from the shared kit base; this provider implements only the
-three runtime primitives (create/destroy/list-orphan resources).
+host-shaped around the runtime — the durable session ledger, TTL bookkeeping, every verb,
+the recovery's decisions, and the session-create POLICY CHOKEPOINT — comes from the shared
+kit base; this provider implements only its runtime primitives: a session's create and
+destroy, the listing of its computes and the destroy of a listed one.
+
+Every session's compute, persistent or ephemeral, is a compute directory
+``.tai-sandbox/<key>.<suffix>`` under the root, the suffix minted per compute, holding the kit's
+host-process compute record with this worker's process as the holder: the one process that holds
+a local session's compute, its execs its children. An ephemeral session's workspace is a fresh
+scratch directory inside its compute directory and dies with it; a persistent session's workspace
+is ``<root>/<key>`` with its sidecar ``.tai-sandbox/<key>.json``, kept disks, never listed. The
+listing is the kit's reading of the compute directories' records, so a crashed worker's computes
+read dead and go with the listing. A destroy, a sleep or a reap from another worker ends the row's
+listed objects, not the holding worker's execs, which end when that worker next reads the row or
+at their own timeouts.
 
 PROVIDER-CAPABILITY HALF of the policy (the kit seam already enforced the operator
 policy floor/ceiling before the primitive runs): this direct-host provider gives
@@ -20,6 +31,8 @@ enforce and REJECTS the rest LOUDLY, never silently degrading —
   mode deliberately omits);
 - a resource cap (``cpu`` / ``memory_mb``) rejected (the direct mode has no
   cgroup/rlimit cap machinery);
+- a ``home_path`` rejected (the direct mode mounts no second disk), and a
+  ``prepared_environment`` (it prepares none);
 - ``spec.image`` is INERT — the host itself is the execution environment (the
   operator installs the runtime on the host); the requested reference is recorded
   in the sidecar metadata for traceability, never used to govern the runtime.
@@ -30,9 +43,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import tempfile
-import uuid
+import weakref
 from datetime import UTC, datetime
+from pathlib import Path
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
@@ -40,17 +53,30 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
-from tai42_contract.sandbox.models import WORKSPACE_KEY_RE
-from tai42_kit.sandbox import ManagedSandbox, ManagedSandboxSession
+from tai42_kit.sandbox import (
+    LabelledObject,
+    ManagedSandbox,
+    ManagedSandboxSession,
+    SandboxSettings,
+    StandingCompute,
+    destroy_compute_object,
+    list_compute_objects,
+    make_compute_directory,
+    remove_compute_directory,
+)
+from tai42_kit.sandbox.ledger import LedgerClientFactory
 
 from tai42_sandbox_local.sessions import LocalSandboxSession
 from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_settings
 
-# The dot-prefixed control subdirectories under the root. The workspace-key charset
-# forbids a leading dot, so neither can ever be a real workspace name; the orphan
-# scan skips them explicitly so they are never mistaken for an orphan workspace.
-_EPHEMERAL_SUBDIR = ".ephemeral"
-_SIDECAR_SUBDIR = ".tai-sandbox"
+# The control directory under the root: the compute directories and the disks' sidecars. The
+# workspace-key charset forbids a leading dot, so it can never be a real workspace name, and a
+# dot, so a compute directory's name never meets a sidecar's.
+_CONTROL_SUBDIR = ".tai-sandbox"
+
+
+def _compute_parent(root: str) -> Path:
+    return Path(root, _CONTROL_SUBDIR)
 
 
 class LocalSandbox(ManagedSandbox):
@@ -60,6 +86,14 @@ class LocalSandbox(ManagedSandbox):
     this provider instead of a container provider; there is no dual code path in the
     consumers.
     """
+
+    def __init__(
+        self, *, ledger_client: LedgerClientFactory | None = None, settings: SandboxSettings | None = None
+    ) -> None:
+        """Bind the kit base; this worker holds no compute yet."""
+        super().__init__(ledger_client=ledger_client, settings=settings)
+        # This worker's runtime session of each compute directory it holds, while the session lives.
+        self._held_computes: weakref.WeakValueDictionary[str, LocalSandboxSession] = weakref.WeakValueDictionary()
 
     def _settings(self) -> SandboxLocalSettings:
         """Read the provider settings LIVE.
@@ -79,30 +113,29 @@ class LocalSandbox(ManagedSandbox):
         self._reject_unenforceable(spec)
         settings = self._settings()
         root = settings.root
+        key = spec.workspace_key
+        if key is None:
+            raise SandboxError("a policy-resolved sandbox spec reached the provider with no workspace_key")
 
+        sidecar_path: str | None = None
+        disk = os.path.join(root, key)
         if spec.durability == "persistent":
-            teardown_dir = os.path.join(root, spec.workspace_key)
-            self._make_workspace(teardown_dir, root)
+            self._make_workspace(disk, root)
             sidecar_path = self._write_sidecar(root, spec)
-        else:
-            ephemeral_parent = os.path.join(root, _EPHEMERAL_SUBDIR)
-            self._make_workspace(ephemeral_parent, root)
-            try:
-                teardown_dir = tempfile.mkdtemp(dir=ephemeral_parent)
-            except OSError as exc:
-                raise SandboxError(f"sandbox workspace root {root!r} is not writable: {exc}") from exc
-            sidecar_path = None
+        made = await make_compute_directory(_compute_parent(root), spec, end_holder=self._end_held_compute)
+        workspace_dir = disk if made.scratch is None else str(made.scratch)
 
-        return LocalSandboxSession(
+        session = LocalSandboxSession(
             sandbox=self,
-            session_id=uuid.uuid4().hex,
-            workspace_path=os.path.realpath(teardown_dir),
+            session_id=str(made.directory),
+            workspace_path=os.path.realpath(workspace_dir),
             durability=spec.durability,
             base_path=settings.base_path,
             spec_env=dict(spec.env),
-            teardown_dir=teardown_dir,
             sidecar_path=sidecar_path,
         )
+        self._held_computes[session.id] = session
+        return session
 
     def _reject_unenforceable(self, spec: SandboxSessionSpec) -> None:
         """REJECT loudly every spec facet this direct-host provider cannot honor.
@@ -127,6 +160,15 @@ class LocalSandbox(ManagedSandbox):
                 "provider cannot enforce: a cpu/memory_mb cap — the direct/host provider has no "
                 "cgroup/rlimit cap machinery and never runs a capped request uncapped"
             )
+        if spec.prepared_environment is not None:
+            raise SandboxSpecRejectedError(
+                "provider cannot honor prepared_environment: the direct/host provider prepares no environment"
+            )
+        if spec.home_path is not None:
+            raise SandboxSpecRejectedError(
+                f"provider cannot honor home_path {spec.home_path!r}: the direct/host provider mounts "
+                "the one workspace disk and no home disk"
+            )
 
     def _make_workspace(self, path: str, root: str) -> None:
         """Create ``path`` idempotently (adopt-on-race), or raise a typed error naming the root.
@@ -145,7 +187,7 @@ class LocalSandbox(ManagedSandbox):
         rediscover the durable workspace. A pre-existing sidecar is left as-is
         (adopt-on-race).
         """
-        sidecar_dir = os.path.join(root, _SIDECAR_SUBDIR)
+        sidecar_dir = str(_compute_parent(root))
         self._make_workspace(sidecar_dir, root)
         sidecar_path = os.path.join(sidecar_dir, f"{spec.workspace_key}.json")
         if os.path.exists(sidecar_path):
@@ -171,14 +213,10 @@ class LocalSandbox(ManagedSandbox):
     async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
         local = self._as_local(session)
         await local.terminate_handles()
-        if local.durability == "ephemeral":
-            # Scratch dies on BOTH paths.
-            self._remove_tree(local.teardown_dir)
-            return
-        if remove_workspace:
-            # Explicit teardown removes the named persistent dir + its sidecar; a reap
-            # (remove_workspace=False) keeps them.
-            self._remove_tree(local.teardown_dir)
+        # The compute directory, an ephemeral session's scratch inside, goes on BOTH paths.
+        await remove_compute_directory(Path(local.id), end_holder=self._end_held_compute)
+        if remove_workspace and local.durability == "persistent":
+            self._remove_tree(local.workspace_path)
             if local.sidecar_path is not None:
                 self._remove_file(local.sidecar_path)
 
@@ -208,42 +246,19 @@ class LocalSandbox(ManagedSandbox):
         except OSError as exc:
             raise SandboxError(f"sandbox teardown failed to remove {path!r}: {exc}") from exc
 
-    # -- orphan recovery ----------------------------------------------------------
+    # -- the listing ---------------------------------------------------------------
 
-    async def _list_orphan_resources(self) -> list[str]:
-        """List unknown persistent workspaces and destroy leftover ephemeral scratch dirs.
+    async def _list_labelled_objects(self) -> list[LabelledObject]:
+        return await list_compute_objects(_compute_parent(self._settings().root), end_holder=self._end_held_compute)
 
-        Persistent workspaces the live ledger does not know are LEFT in place (durable
-        state); leftover ephemeral scratch dirs (a crashed process's residue) are
-        destroyed. The dot-prefixed control subdirs are skipped so they are never mistaken
-        for orphan workspaces.
-        """
-        root = self._settings().root
-        if not os.path.isdir(root):
-            return []
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
+        await destroy_compute_object(obj, end_holder=self._end_held_compute)
 
-        known = set(self._by_workspace)
-        descriptors: list[str] = []
-        for entry in sorted(os.listdir(root)):
-            full = os.path.join(root, entry)
-            if not os.path.isdir(full):
-                continue
-            if entry in (_EPHEMERAL_SUBDIR, _SIDECAR_SUBDIR):
-                continue
-            # The workspace-key charset forbids a leading dot, so any non-matching name
-            # is not a managed workspace and is never treated as an orphan.
-            if not WORKSPACE_KEY_RE.fullmatch(entry) or entry in known:
-                continue
-            descriptors.append(f"persistent workspace kept (no live session): {full}")
-
-        ephemeral_parent = os.path.join(root, _EPHEMERAL_SUBDIR)
-        if os.path.isdir(ephemeral_parent):
-            for entry in sorted(os.listdir(ephemeral_parent)):
-                full = os.path.join(ephemeral_parent, entry)
-                if os.path.isdir(full):
-                    self._remove_tree(full)
-                    descriptors.append(f"ephemeral scratch removed (crashed process): {full}")
-        return descriptors
+    async def _end_held_compute(self, compute: StandingCompute) -> None:
+        """End this worker's execs in a held compute, where this worker holds it."""
+        session = self._held_computes.pop(str(compute.directory), None)
+        if session is not None:
+            await session.terminate_handles()
 
 
 # Plain call (not a decorator) so ``LocalSandbox`` keeps its concrete class type.

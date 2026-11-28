@@ -31,13 +31,18 @@ from .children import (
     spawn,
 )
 
+# An exec output bound no case reaches.
+OUTPUT_UNBOUNDED = 1 << 40
+
 
 async def test_a_command_that_waits_for_every_child_exits_at_once() -> None:
     wait_for_every_child = (
         "import os\nwhile True:\n    try:\n        os.wait()\n    except ChildProcessError:\n        break"
     )
     process = await spawn(sys.executable, "-c", wait_for_every_child)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=0, stdout="", stderr="")
 
 
@@ -45,7 +50,9 @@ async def test_the_command_sees_its_own_argv_and_only_its_three_pipes() -> None:
     show = "import json, os, sys; print(json.dumps([sys.orig_argv, sorted(int(f) for f in os.listdir('/dev/fd'))]))"
     argv = [sys.executable, "-c", show, "one", "two words"]
     process = await spawn(*argv, stdin=True)
-    result = await run_host_process(process, stdin=b"", timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=b"", timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     seen_argv, fds = json.loads(result.stdout)
     assert seen_argv == argv
     # The listing's own directory fd is the one fd past the three pipes.
@@ -121,7 +128,9 @@ async def test_a_relative_path_entry_is_searched_from_the_exec_cwd(
     env = {"PATH": f"bin:{os.environ['PATH']}"}
     process = await HostProcess.spawn(["tool"], cwd=str(tmp_path), env=env, stdin=False)
     SPAWNED.append(process)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=0, stdout="tool-ran\n", stderr="")
 
 
@@ -191,7 +200,9 @@ async def test_the_command_starts_with_the_default_disposition_of_the_signals_a_
         process = await spawn("sh", "-c", f'kill -s {sig.name.removeprefix("SIG")} "$$"; echo survived')
     finally:
         signal.signal(sig, held)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=-sig, stdout="", stderr="")
 
 
@@ -204,7 +215,9 @@ async def test_the_command_gets_exactly_the_env_it_was_spawned_with(locale_env: 
     env = {"PATH": os.environ["PATH"], "ACME_VALUE": "a b=c", **locale_env}
     process = await HostProcess.spawn(["env", "-0"], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result.exit_code == 0
     seen = dict(entry.split("=", 1) for entry in result.stdout.split("\0") if entry)
     assert seen == env
@@ -243,7 +256,9 @@ async def test_the_command_starts_with_no_child_of_its_own() -> None:
         "    print('some')"
     )
     process = await spawn(sys.executable, "-c", show_children)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=0, stdout="none\n", stderr="")
 
 
@@ -252,7 +267,9 @@ async def test_a_large_env_reaches_the_command_whole() -> None:
     show = "import os; print(len(os.environb[b'ACME_LARGE']), len(os.environb[b'ACME_OTHER']))"
     process = await HostProcess.spawn([sys.executable, "-c", show], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=0, stdout="100000 100000\n", stderr="")
 
 
@@ -262,7 +279,9 @@ async def test_an_env_value_that_is_not_utf8_reaches_the_command_as_its_raw_byte
     show = "import os, sys; sys.stdout.write(os.environb[b'ACME_RAW'].hex())"
     process = await HostProcess.spawn([sys.executable, "-c", show], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=0, stdout="fffe", stderr="")
 
 
@@ -347,7 +366,9 @@ async def test_a_sigint_just_before_the_exec_acts_as_on_the_command_and_writes_n
     monkeypatch.setattr(anchored_exec, "ANCHORED_EXEC", _INTERRUPTED_BEFORE_THE_EXEC + anchored_exec.ANCHORED_EXEC)
     marker = tmp_path / "command-ran"
     process = await spawn("touch", str(marker))
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    result = await run_host_process(
+        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+    )
     assert result == ExecResult(exit_code=-signal.SIGINT, stdout="", stderr="")
     assert not marker.exists()
 

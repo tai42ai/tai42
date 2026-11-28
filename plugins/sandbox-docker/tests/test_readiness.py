@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
-from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, permissive_policy
+from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, permissive_policy
+from tai42_kit.sandbox.conformance_harness import held_runtime
 
 from tai42_sandbox_docker import readiness
 from tai42_sandbox_docker.engine_endpoint import TcpEndpoint, resolve_engine_endpoint
@@ -167,7 +168,7 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
     fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
     sandbox = _sandbox(fake_docker)
 
-    session = await sandbox.create_session(_spec(workspace_key="s1"))
+    session = held_runtime(await sandbox.create_session(_spec(workspace_key="s1")))
     assert isinstance(session, DockerSandboxSession)
     assert sandbox._engine_verified is True
     assert len(_probes(fake_docker)) == 1
@@ -175,7 +176,7 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
     # The daemon goes away: an exec surfaces aiodocker's connection-failure status.
     session._container.exec_error = readiness.ENGINE_UNREACHABLE_STATUS
     with pytest.raises(SandboxError):
-        await session.exec(["true"], timeout_seconds=5)
+        await session.exec(["true"], timeout_seconds=5, output_max_bytes=1 << 20)
     assert sandbox._engine_verified is False
 
     await sandbox.create_session(_spec(workspace_key="s2"))
@@ -311,6 +312,48 @@ async def test_probe_container_is_hardened_egress_tier_and_labelled(fake_docker:
     assert probe.delete_calls == [{"force": True, "v": True}]
 
 
+async def test_the_probe_sweeps_older_probe_residue_and_spares_a_live_probe_and_every_session(
+    fake_docker: FakeDocker,
+) -> None:
+    """Before it probes, the provider removes each probe container older than the probe's
+    bound; a younger probe (another worker's, in flight) and a session container stay."""
+    _seed(fake_docker)
+    fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
+    probe_labels = {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"}
+    residue = await fake_docker.containers.create({"Image": PROBE_IMAGE, "Labels": dict(probe_labels)})
+    live_probe = await fake_docker.containers.create({"Image": PROBE_IMAGE, "Labels": dict(probe_labels)})
+    old_session = await fake_docker.containers.create(
+        {"Image": SESSION_IMAGE, "Labels": {**probe_labels, LABEL_WORKSPACE: "old-key"}}
+    )
+    residue.created -= 3600
+    old_session.created -= 3600
+    sandbox = _sandbox(fake_docker, readiness_probe_timeout_seconds=60)
+
+    await sandbox.create_session(_spec())
+
+    assert residue.delete_calls == [{"force": True, "v": True}]
+    assert not live_probe.deleted
+    assert not old_session.deleted
+
+
+async def test_a_probe_residue_sweep_disconnect_refuses_the_create(fake_docker: FakeDocker) -> None:
+    """A connection failure removing probe residue refuses the create loudly and leaves the
+    engine unproven."""
+    _seed(fake_docker)
+    residue = await fake_docker.containers.create(
+        {"Image": PROBE_IMAGE, "Labels": {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"}}
+    )
+    residue.created -= 3600
+    residue.delete_conn_error = True
+    sandbox = _sandbox(fake_docker, readiness_probe_timeout_seconds=60)
+
+    with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
+        await sandbox.create_session(_spec())
+
+    assert sandbox._engine_verified is False
+    assert not _sessions(fake_docker)
+
+
 async def test_gate_refuses_when_probe_times_out(fake_docker: FakeDocker) -> None:
     """The whole probe is bounded: a probe container that never answers trips the
     timeout, refusing the create loudly and force-deleting the probe container."""
@@ -387,13 +430,14 @@ async def test_destroy_disconnect_surfaces_and_resets_readiness(fake_docker: Fak
     _seed(fake_docker)
     fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
     sandbox = _sandbox(fake_docker)
-    session = await sandbox.create_session(_spec())
+    kit_session = await sandbox.create_session(_spec())
+    session = held_runtime(kit_session)
     assert isinstance(session, DockerSandboxSession)
     assert sandbox._engine_verified is True
 
     session._container.delete_conn_error = True
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
-        await sandbox.destroy_session(session.id)
+        await sandbox.destroy_session(kit_session.id)
 
     assert sandbox._engine_verified is False
 

@@ -1,9 +1,7 @@
 """The conformance harness: what a provider tells the suite, the policy it binds, the specs and stops it drives.
 
-Two harness rules the model's neutral defaults would otherwise trip: every spec
-pins ``network="egress"`` EXPLICITLY (the model default ``"none"`` is the one a
-direct-host provider rejects, so a defaulted spec would red every create), and
-the suite binds a permissive :class:`SandboxPolicy` before driving
+Two harness rules: every spec pins ``network="egress"`` explicitly, the one tier a direct-host
+provider accepts, and the suite binds a permissive :class:`SandboxPolicy` before driving
 ``create_session`` (an unbound policy is a loud programming error). The
 spec-reject case is PARAMETERIZED per provider — what one provider cannot honor
 (an unenforceable cap, an unsupported durability tier) differs from the next.
@@ -13,33 +11,89 @@ with :func:`stop_descendant`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxPolicy, SandboxSession, SandboxSessionSpec, SandboxVerbNotSupportedError
 
-from tai42_kit.sandbox.session import ManagedSandboxSession
+from tai42_kit.sandbox.kit_session import KitSandboxSession
+
+if TYPE_CHECKING:
+    from tai42_kit.sandbox.base import ManagedSandbox
+    from tai42_kit.sandbox.session import ManagedSandboxSession
+    from tai42_kit.sandbox.settings import SandboxSettings
+
+
+# An exec output bound no case's output reaches.
+_BEYOND_ANY_OUTPUT = 1 << 62
 
 # The bound of the one-shot exec that stops a descendant a case started.
 _DESCENDANT_STOP_TIMEOUT_SECONDS = 10.0
+
+
+# The verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
+REFUSABLE_VERBS: frozenset[str] = frozenset(
+    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
+)
 
 
 @dataclass(frozen=True)
 class SandboxConformanceConfig:
     """What a provider tells the suite about its own runtime.
 
-    ``image`` is any reference the provider accepts. ``reject_specs`` are the
-    specs THIS provider must reject loudly (an unenforceable cap, an unsupported
-    durability tier) — parameterized because it differs per provider.
-    ``check_persistent_survives`` runs the persistent-workspace survival case; a
-    single-tier provider sets it False and lists a persistent spec in
-    ``reject_specs`` instead.
+    ``image`` is any reference the provider accepts. ``make_peer`` builds a second instance of
+    the provider on the same ledger — a second worker. ``describe_session_objects`` is the
+    hosting layer's own account, as text, of a session's compute object and of every exec in
+    flight in it: what an operator of the hosting layer reads of them without entering the
+    session — the object as the hosting API describes it, and each exec's record as the hosting
+    layer holds or received it; it raises where the hosting layer shows no object for the session.
+    ``reject_specs`` are the specs THIS provider must reject loudly (an unenforceable cap, an
+    unsupported durability tier) — parameterized because it differs per provider. ``check_persistent_survives`` runs the
+    persistent-workspace survival case; a single-tier provider sets it False and lists a
+    persistent spec in ``reject_specs`` instead, and the items that need a persistent session do
+    not run on it. ``refused_verbs`` names the verbs of
+    :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks: the suite
+    asserts that refusal in each such item's place. ``check_network_tiers`` turns the tier and
+    allow-list items on; ``tier_probe`` is how they probe a tier's reach.
     """
 
     image: str
+    make_peer: Callable[[], ManagedSandbox]
+    describe_session_objects: Callable[[SandboxSession], Awaitable[str]]
     reject_specs: Sequence[SandboxSessionSpec] = field(default_factory=tuple)
     check_persistent_survives: bool = True
+    refused_verbs: frozenset[str] = frozenset()
+    check_network_tiers: bool = False
+    tier_probe: TierProbe | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a refused verb the suite does not know."""
+        unknown = sorted(self.refused_verbs - REFUSABLE_VERBS)
+        if unknown:
+            raise ValueError(f"refused_verbs names verbs the suite does not know: {unknown}")
+
+
+@dataclass(frozen=True)
+class TierProbe:
+    """How the tier items probe reach from inside a session: an argv dialing an address, exit 0 on reach.
+
+    The addresses dialed, each ``host:port``: ``loopback``; ``resolver``, the deployment's name
+    resolver; ``engine_host``, one of the deployment's engine hosts; ``private``, a
+    deployment-private address no engine host holds; ``public``, a public address no engine host
+    holds.
+    """
+
+    argv: Callable[[str], Sequence[str]]
+    loopback: str
+    resolver: str
+    engine_host: str
+    private: str
+    public: str
 
 
 def permissive_policy() -> SandboxPolicy:
@@ -54,16 +108,14 @@ def permissive_policy() -> SandboxPolicy:
 def conformance_spec(
     config: SandboxConformanceConfig,
     *,
-    workspace_key: str = "conf-ws",
+    workspace_key: str | None = "conf-ws",
     durability: str = "ephemeral",
-    ttl_seconds: int = 300,
+    ttl_seconds: int | None = 300,
     env: dict[str, SecretStr] | None = None,
     labels: dict[str, str] | None = None,
+    home_path: str | None = None,
 ) -> SandboxSessionSpec:
-    """A conformance spec with ``network`` pinned to ``egress``.
-
-    Never the model default ``none`` a direct-host provider rejects.
-    """
+    """A conformance spec with ``network`` pinned to ``egress``, the tier a direct-host provider accepts."""
     return SandboxSessionSpec(
         image=config.image,
         workspace_key=workspace_key,
@@ -72,10 +124,11 @@ def conformance_spec(
         ttl_seconds=ttl_seconds,
         env=env or {},
         labels=labels or {},
+        home_path=home_path,
     )
 
 
-async def stop_descendant(session: ManagedSandboxSession, argv: Sequence[str], case: str) -> None:
+async def stop_descendant(session: SandboxSession, argv: Sequence[str], case: str) -> None:
     """Stop, through the one-shot exec ``argv``, the descendant the ``case`` case started; a failed stop fails it.
 
     A case whose command starts a process that leaves its process group stops that process
@@ -87,3 +140,100 @@ async def stop_descendant(session: ManagedSandboxSession, argv: Sequence[str], c
             f"the {case} case could not stop the descendant it started"
             f" (exit {result.exit_code}): {result.stderr.strip()}"
         )
+
+
+def held_runtime(session: SandboxSession) -> ManagedSandboxSession:
+    """The provider's runtime session behind ``session``, the handle of the worker that created it.
+
+    For a case that acts on the runtime past the kit session's bounds and containment.
+    """
+    if not isinstance(session, KitSandboxSession) or session._runtime is None:
+        raise AssertionError("the creating worker does not hold the session it created")
+    return session._runtime
+
+
+@contextlib.contextmanager
+def moved_clock(sandbox: ManagedSandbox, instant: datetime) -> Iterator[None]:
+    """Hold the kit's clock of ``sandbox`` at ``instant`` for the block (its ``_now`` seam)."""
+    sandbox._now = lambda: instant  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        del sandbox._now
+
+
+@contextlib.contextmanager
+def overridden_settings(sandbox: ManagedSandbox, **update: Any) -> Iterator[SandboxSettings]:
+    """Run the block with ``sandbox``'s ``TAI_SANDBOX_`` settings changed by ``update``."""
+    saved = sandbox._sandbox_settings_override
+    changed = sandbox.sandbox_settings().model_copy(update=update)
+    sandbox._sandbox_settings_override = changed
+    try:
+        yield changed
+    finally:
+        sandbox._sandbox_settings_override = saved
+
+
+def output_bound_out_of_reach(sandbox: ManagedSandbox) -> contextlib.AbstractContextManager[SandboxSettings]:
+    """Run the block with ``sandbox``'s exec output bound past any output a case produces.
+
+    For a case about an exec's deadline whose command writes without pause until its kill, so
+    the bound never ends the exec first.
+    """
+    return overridden_settings(sandbox, exec_output_max_bytes=_BEYOND_ANY_OUTPUT)
+
+
+@contextlib.contextmanager
+def wrapped_primitive(
+    sandbox: ManagedSandbox, name: str, wrap: Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]
+) -> Iterator[None]:
+    """Run the block with the provider primitive ``name`` of ``sandbox`` replaced by ``wrap`` of it."""
+    original = getattr(sandbox, name)
+    setattr(sandbox, name, wrap(original))
+    try:
+        yield
+    finally:
+        delattr(sandbox, name)
+
+
+def raising(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive raises ``error``."""
+
+    def _wrap(_original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+            raise error
+
+        return _raise
+
+    return _wrap
+
+
+def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive runs ``seconds`` late."""
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _late(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(seconds)
+            return await original(*args, **kwargs)
+
+        return _late
+
+    return _wrap
+
+
+async def expect_refused(sandbox: ManagedSandbox, verb: str, call: Awaitable[object]) -> None:
+    """Await ``call`` and assert it is the refusal of a verb the provider lacks, naming the provider."""
+    try:
+        await call
+    except SandboxVerbNotSupportedError as refused:
+        if f"not supported by {type(sandbox).__name__}" not in str(refused):
+            raise AssertionError(f"the refusal of {verb} does not name the provider: {refused}") from refused
+        return
+    raise AssertionError(f"{verb} is named refused for the provider but was not refused")
+
+
+def peer_of(config: SandboxConformanceConfig) -> ManagedSandbox:
+    """A second worker on the ledger — a new instance of the provider — with the suite's policy bound."""
+    peer = config.make_peer()
+    peer.bind_policy(permissive_policy())
+    return peer

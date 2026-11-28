@@ -6204,11 +6204,12 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
-    { name = "tai42-kit" },
+    { name = "tai42-kit", extra = ["redis"] },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis", extra = ["lua"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -6225,11 +6226,12 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "tai42-contract", editable = "core/contract" },
-    { name = "tai42-kit", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.4" },
@@ -6248,11 +6250,12 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
-    { name = "tai42-kit" },
+    { name = "tai42-kit", extra = ["redis"] },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis", extra = ["lua"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -6266,11 +6269,12 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "tai42-contract", editable = "core/contract" },
-    { name = "tai42-kit", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
