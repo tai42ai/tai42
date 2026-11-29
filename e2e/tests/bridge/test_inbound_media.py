@@ -95,7 +95,7 @@ async def _bridge_media(
     await bridge.create_tool_channel_route(
         route_name=uniq("media-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_RECORD_EXPR.format(probe=probe),

@@ -1,39 +1,47 @@
 """The ``ReferenceHolder`` kinds the platform's own referees and gates answer, each with its feature tag.
 
 A plugin declares its own kinds; these are the platform's. A kind's tag is the feature tag of
-the operations that list holders of that kind; a caller whose role may not read a kind's tag
-reads its holders as a count. Where a kind's ``name`` or ``locator`` carries more than the
-holder's own name, the constant says so.
+the operations that list holders of that kind; a kind whose holders are records of an owned kind
+names that kind's key. A caller whose role may not read a kind's tag, or who may not read a
+holder's record, reads those holders as a count. Where a kind's ``name`` or ``locator`` carries
+more than the holder's own name, the constant says so.
 """
 
 from __future__ import annotations
 
 from typing import Final, NamedTuple
 
+from tai42_contract.backend.scheduling import SCHEDULE_KIND
+from tai42_contract.conversations.routes import ROUTE_KIND
+from tai42_contract.hooks.models import HOOK_KIND
+from tai42_contract.presets import PRESET_KIND
 from tai42_contract.tools import ReferenceHolder
 
 
 class HolderKind(NamedTuple):
-    """A holder kind and the feature tag its holders live under."""
+    """A holder kind, the feature tag its holders live under, and the owned kind whose records they are."""
 
     kind: str
     tag: str
+    owned_kind: str | None = None
 
     def holder(self, *, name: str, summary: str, locator: dict[str, str | int] | None = None) -> ReferenceHolder:
         """One holder of this kind under this kind's tag."""
-        return ReferenceHolder(kind=self.kind, tag=self.tag, name=name, locator=locator or {}, summary=summary)
+        return ReferenceHolder(
+            kind=self.kind, tag=self.tag, name=name, locator=locator or {}, summary=summary, owned_kind=self.owned_kind
+        )
 
 
 #: A stored preset that holds the name (composes it). ``name`` is the preset.
-PRESET: Final = HolderKind("preset", "presets")
+PRESET: Final = HolderKind("preset", "presets", PRESET_KIND.key)
 #: One version of a stored preset. ``name`` is the preset; locator ``version``.
-PRESET_VERSION: Final = HolderKind("preset version", "presets")
+PRESET_VERSION: Final = HolderKind("preset version", "presets", PRESET_KIND.key)
 #: A hook. ``name`` is the hook.
-HOOK: Final = HolderKind("hook", "hooks")
+HOOK: Final = HolderKind("hook", "hooks", HOOK_KIND.key)
 #: A schedule. ``name`` is the schedule.
-SCHEDULE: Final = HolderKind("schedule", "schedules")
+SCHEDULE: Final = HolderKind("schedule", "schedules", SCHEDULE_KIND.key)
 #: A conversation route. ``name`` is the route.
-CONVERSATION_ROUTE: Final = HolderKind("conversation route", "conversations")
+CONVERSATION_ROUTE: Final = HolderKind("conversation route", "conversations", ROUTE_KIND.key)
 #: A conversation target config. ``name`` is the target name; locator ``target_kind``.
 CONVERSATION_CONFIG: Final = HolderKind("conversation config", "conversations")
 #: The manifest's tool-extensions map entry. ``name`` is the tool the entry is keyed on.

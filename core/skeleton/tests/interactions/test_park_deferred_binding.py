@@ -60,6 +60,9 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.interactions_redis import FakeRedis
+from .._fakes.ownership_check import set_ownership_gate
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 
 class _FakeStates:
@@ -167,13 +170,14 @@ def _wire(monkeypatch, fake: FakeRedis) -> SimpleNamespace:
     # The bound execution identity would otherwise drive run_tool through the real access-control
     # policy store; disable it so the dispatch reaches the tool without a live Redis.
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake)
 
 
 def _bind_driver():
     """Bind the resume continuation tool + the execution identity a parking run needs."""
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     return tool_token, id_token
 
 

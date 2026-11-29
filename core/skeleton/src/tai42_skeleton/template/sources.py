@@ -7,7 +7,7 @@ is read: a URL or a ``data:`` URI loads with no storage registered.
 
 import asyncio
 import mimetypes
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from tai42_contract.storage import Storage
@@ -27,12 +27,15 @@ def _names_storage_id(source: str) -> bool:
 class SourceLoader:
     """Load a source as ``(bytes, mime)``, as extracted text or media, or as an addressable image.
 
-    ``storage`` returns the active Storage provider, raising when none is registered.
+    ``storage`` returns the active Storage provider, raising when none is registered;
+    ``check_use`` is asked before every storage id is read, and raises ``FileNotFoundError`` for an
+    id the reader may not use as a source, as for one not stored.
     """
 
-    def __init__(self, storage: Callable[[], Storage]) -> None:
-        """Read storage ids through the provider ``storage`` returns."""
+    def __init__(self, storage: Callable[[], Storage], check_use: Callable[[str], Awaitable[None]]) -> None:
+        """Read storage ids through the provider ``storage`` returns, each once ``check_use`` passes it."""
         self._storage = storage
+        self._check_use = check_use
 
     async def load(self, source: str, *, with_mime: bool = True) -> tuple[bytes, str | None]:
         """Resolve ``source`` to ``(bytes, mime)`` — the unified content resolver.
@@ -78,9 +81,11 @@ class SourceLoader:
         A storage id is a caller-supplied logical key, so root containment is
         enforced before it reaches the provider (an ``UnsafeTemplatePathError``
         propagates); every storage read, including :meth:`load`'s storage branch,
-        is guarded at this one seam. ``with_mime`` is as in :meth:`load`.
+        is guarded at this one seam, and asked of ``check_use`` before it is read.
+        ``with_mime`` is as in :meth:`load`.
         """
         safe_template_path(path)
+        await self._check_use(path)
         if not with_mime:
             return await self._storage().load_bytes(path), None
         stored = await self._storage().load_object(path)
@@ -102,6 +107,7 @@ class SourceLoader:
 
         if _names_storage_id(source):
             safe_template_path(source)
+            await self._check_use(source)
             data = await read_within_cap(self._storage(), source)
         else:
             data, _mime = await self.load(source, with_mime=False)

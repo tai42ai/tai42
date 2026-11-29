@@ -25,7 +25,6 @@ from tai42_skeleton.access_control.startup import (
     check_route_actions,
     check_route_rows_canonical,
     check_spa_shell_public,
-    declare_gate_state_to_kit,
     probe_identity_provider,
     seed_roles,
 )
@@ -342,21 +341,56 @@ def _register_generation_checks(app: TaiMCP) -> None:
     app.lifecycle.on_reload(check_hosted_ui_settings)
 
 
+def _register_platform_registry_entries(app: TaiMCP) -> None:
+    """Re-arm the platform's in-house entries of the registries each ``start()`` resets, at boot and every reload.
+
+    The public seams of those registries are for plugins; the platform's own holders, listers
+    and owned kinds register here.
+    """
+    # Platform-internal rename referees (schedules/hooks/routes/extensions/parks/states) are
+    # re-armed every epoch: the referee collection is reset on each start(), and these
+    # in-house holders re-register here (the public register_rename_referee seam is for
+    # plugins). Consulted only by the rename gate and its preview, after boot, so ordering
+    # among the handlers is free.
+    from tai42_skeleton.app.template_detach_referees import register_platform_detach_referees
+    from tai42_skeleton.app.tool_rename_referees import register_platform_rename_referees
+
+    app.lifecycle.on_startup(register_platform_rename_referees)
+    app.lifecycle.on_reload(register_platform_rename_referees)
+    # The platform's own door-binding holders (presets/conversation configs/hooks/
+    # schedules) re-arm the template-detach referees the same way: the collection is
+    # reset each start(), so these in-house holders re-register here. Consulted only by the
+    # detach gate and its preview, after boot, so ordering among the handlers is free.
+    app.lifecycle.on_startup(register_platform_detach_referees)
+    app.lifecycle.on_reload(register_platform_detach_referees)
+    # The platform's own owned kinds re-register the same way: the ownership registry is reset
+    # each start(), so these in-house kinds register here (a plugin's kind registers on import).
+    from tai42_skeleton.app.platform_owned_kinds import register_platform_owned_kinds
+
+    app.lifecycle.on_startup(register_platform_owned_kinds)
+    app.lifecycle.on_reload(register_platform_owned_kinds)
+    # The platform's own state-consumer listers (hooks/schedules/agents) re-arm the
+    # same way: the consumer-lister registry is reset on each start(), so these
+    # platform-owned families re-register here (the public register_consumer_lister
+    # seam is for plugins, which register their own consumer kinds). A state bound only by a hook or a
+    # schedule is thus shown as a consumer and refused deletion.
+    from tai42_skeleton.states.consumers import register_platform_consumer_listers
+
+    app.lifecycle.on_startup(register_platform_consumer_listers)
+    app.lifecycle.on_reload(register_platform_consumer_listers)
+
+
 def _register_storage_lifecycles(app: TaiMCP) -> None:
     """Register the storage declarations every epoch's fresh registries need.
 
     The platform's template-delete referees re-arm at boot and on every reload, into the
     epoch's fresh referee registry; consulted only by the delete gates, after boot, so their
-    order among the handlers is free. The inbound-media storage marks (not backed up,
-    unlisted) are declared into each epoch's fresh mark registry: every startup handler also
-    runs at each reload build.
+    order among the handlers is free.
     """
     from tai42_skeleton.app.template_delete_referees import register_platform_template_delete_referees
-    from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
-    app.lifecycle.on_startup(declare_media_prefix_marks)
 
 
 def _install_connector_log_redaction() -> None:
@@ -400,9 +434,6 @@ def build_app() -> TaiMCP:
         # rebuilds the adapter + verifier chain rather than pinning the boot one.
         app = TaiMCP(name="Tai", lifespan=lifespan)
         _declare_platform_readiness_and_drain(app)
-        # The gate state is handed to the kit FIRST in every epoch build, whatever the
-        # gate's setting, so any later handler that enqueues a callback job finds it.
-        app.lifecycle.on_startup(declare_gate_state_to_kit)
         _register_states_lifecycles(app)
         _register_generation_checks(app)
         # The access-control handlers run only while the gate is enabled, read as each epoch
@@ -472,32 +503,8 @@ def build_app() -> TaiMCP:
         # is unconfigured, and an unreachable Postgres fails the boot/op loudly.
         app.lifecycle.on_startup(rehydrate_versioned_presets_if_store_in_use)
         app.lifecycle.on_reload(rehydrate_versioned_presets_if_store_in_use)
-        # Platform-internal rename referees (schedules/hooks/routes/extensions/parks/states) are
-        # re-armed every epoch: the referee collection is reset on each start(), and these
-        # in-house holders re-register here (the public register_rename_referee seam is for
-        # plugins). Consulted only by the rename gate and its preview, after boot, so ordering
-        # among the handlers is free.
-        from tai42_skeleton.app.template_detach_referees import register_platform_detach_referees
-        from tai42_skeleton.app.tool_rename_referees import register_platform_rename_referees
-
-        app.lifecycle.on_startup(register_platform_rename_referees)
-        app.lifecycle.on_reload(register_platform_rename_referees)
-        # The platform's own door-binding holders (presets/conversation configs/hooks/
-        # schedules) re-arm the template-detach referees the same way: the collection is
-        # reset each start(), so these in-house holders re-register here. Consulted only by the
-        # detach gate and its preview, after boot, so ordering among the handlers is free.
-        app.lifecycle.on_startup(register_platform_detach_referees)
-        app.lifecycle.on_reload(register_platform_detach_referees)
+        _register_platform_registry_entries(app)
         _register_storage_lifecycles(app)
-        # The platform's own state-consumer listers (hooks/schedules/agents) re-arm the
-        # same way: the consumer-lister registry is reset on each start(), so these
-        # platform-owned families re-register here (the public register_consumer_lister
-        # seam is for plugins, which register their own consumer kinds). A state bound only by a hook or a
-        # schedule is thus shown as a consumer and refused deletion.
-        from tai42_skeleton.states.consumers import register_platform_consumer_listers
-
-        app.lifecycle.on_startup(register_platform_consumer_listers)
-        app.lifecycle.on_reload(register_platform_consumer_listers)
         # Declared preset seeds are applied AFTER the preset-rehydrate handler (handler
         # dicts run in insertion order): a seed CREATES through the operations-layer
         # internal path, which registers the tool, so ordering it here makes a seeded

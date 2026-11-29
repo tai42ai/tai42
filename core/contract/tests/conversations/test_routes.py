@@ -32,7 +32,7 @@ def _route_kwargs(**overrides: Any) -> dict[str, Any]:
         "door": "channel:twilio",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "svc-bridge",
+        "runs_as": "svc-bridge",
         "our_identity": "+15550001111",
     }
     base.update(overrides)
@@ -45,7 +45,7 @@ def _api_kwargs(**overrides: Any) -> dict[str, Any]:
         "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "svc-bridge",
+        "runs_as": "svc-bridge",
     }
     base.update(overrides)
     return base
@@ -347,7 +347,7 @@ def test_route_locale_defaults_to_none_round_trips_and_canonicalizes():
     assert _create(_route_kwargs(locale="he-il")).locale == "he-IL"
     # It round-trips onto the stored row and survives a JSON persist cycle unchanged.
     stored = ConversationRouteBody.model_validate(
-        {**_route_kwargs(locale="fr"), "execution_key_fingerprint": "fp"}
+        {**_route_kwargs(locale="fr"), "owner": "alice", "runs_as_fingerprint": "fp"}
     ).root
     assert stored.locale == "fr"
     assert ConversationRouteBody.model_validate_json(stored.model_dump_json()).root.locale == "fr"
@@ -377,42 +377,63 @@ def test_route_name_rejects_non_slug(bad: str):
     assert _errors(caught) == [("string_pattern_mismatch", ("channel", "route_name"))]
 
 
-def test_stored_route_adds_the_two_server_derived_fields():
-    stored = ConversationRouteBody.model_validate({**_route_kwargs(), "execution_key_fingerprint": "fp-abc"}).root
+def test_stored_route_adds_the_ownership_fields_and_the_two_server_derived_fields():
+    stored = ConversationRouteBody.model_validate(
+        {**_route_kwargs(), "owner": "alice", "runs_as_fingerprint": "fp-abc"}
+    ).root
     assert isinstance(stored, ChannelConversationRoute)
-    assert stored.execution_key_fingerprint == "fp-abc"
+    assert stored.runs_as_fingerprint == "fp-abc"
     assert stored.callback_secret is None
-    # each stored variant is its create variant plus exactly the two derived fields
+    assert stored.owner == "alice"
+    assert stored.visibility == "private"
+    assert stored.enabled is True
+    # each stored variant is its create variant plus the ownership fields and the two derived fields
     for stored_cls, create_cls in (
         (ApiConversationRoute, ApiConversationRouteCreate),
         (ChannelConversationRoute, ChannelConversationRouteCreate),
     ):
         assert set(stored_cls.model_fields) - set(create_cls.model_fields) == {
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "transferred_by",
+            "transferred_at",
             "callback_secret",
-            "execution_key_fingerprint",
+            "runs_as_fingerprint",
         }
-    # the fingerprint is required on the stored row
-    with pytest.raises(ValidationError):
-        ConversationRouteBody.model_validate(_route_kwargs())
+    # a stored row names its owner
+    with pytest.raises(ValidationError, match="has no owner"):
+        ConversationRouteBody.model_validate({**_route_kwargs(), "runs_as_fingerprint": "fp"})
+    # the fingerprint is present exactly where the key is
+    owned = {**_route_kwargs(), "owner": "alice"}
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        ConversationRouteBody.model_validate(owned)
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        ConversationRouteBody.model_validate({**owned, "runs_as": None, "runs_as_fingerprint": "fp"})
+    keyless = ConversationRouteBody.model_validate({**owned, "runs_as": None}).root
+    assert keyless.runs_as is None
+    assert keyless.runs_as_fingerprint is None
     # a channel row never carries a callback secret
     with pytest.raises(ValidationError):
-        ConversationRouteBody.model_validate(
-            {**_route_kwargs(), "execution_key_fingerprint": "fp", "callback_secret": "s3cret"}
-        )
+        ConversationRouteBody.model_validate({**owned, "runs_as_fingerprint": "fp", "callback_secret": "s3cret"})
 
 
 # The stored JSON of one row per door, as the manager persists and backup exports it.
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
     '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
-    '"initial_mode":"agent","execution_key":"svc","our_identity":null,"callback_url":"https://host.example/hook",'
+    '"initial_mode":"agent","runs_as":"svc","our_identity":null,"callback_url":"https://host.example/hook",'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
-    '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret","execution_key_fingerprint":"fp-1"}'
+    '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret",'
+    '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
+    '"transferred_by":null,"transferred_at":null,'
+    '"runs_as_fingerprint":"fp-1"}'
 )
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
     '"route_name":"relay-sms","door":"channel:twilio","target_kind":"agent","target_name":"assistant",'
-    '"reply_expr":null,"initial_mode":"agent","execution_key":"svc",'
+    '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
     '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
     '"reply_texts":{"error":"sorry","slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
     '"pairing_not_linked":null,"pairing_code_invalid":null,"pairing_code":null,'
@@ -420,7 +441,10 @@ _STORED_CHANNEL_ROW = (
     '"rejected_unsupported_type":null,"rejected_too_large":null,"rejected_could_not_receive":null,'
     '"rejected_unreadable":null,"rejected_choice_unavailable":null},'
     '"locale":null,"overlap":{"running":"continue","deliver":"one",'
-    '"settle_seconds":0},"callback_secret":null,"execution_key_fingerprint":"fp-2"}'
+    '"settle_seconds":0},"callback_secret":null,'
+    '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
+    '"transferred_by":null,"transferred_at":null,'
+    '"runs_as_fingerprint":"fp-2"}'
 )
 
 

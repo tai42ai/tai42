@@ -39,7 +39,7 @@ RAW reads this store exposes; the store does no caching of its own.
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Any
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -61,6 +61,10 @@ from tai42_skeleton.access_control.policy_rows import (
 from tai42_skeleton.access_control.principals_mixin import PrincipalsStoreMixin
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.dedicated_pools import dedicated_pool
+
+#: The role of the skeleton database's dedicated pool the owner's standing share runs on.
+STANDING_ROLE: Final = "owner-standing"
 
 
 def _canonical_url(url: str) -> str:
@@ -83,6 +87,10 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
     def _pool(self) -> AbstractAsyncContextManager[AsyncConnectionPool[AsyncConnection[TupleRow]]]:
         """The app-pooled Postgres client for the skeleton component, through this module's ``client_ctx``."""
         return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
+
+    async def _standing_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
+        """The skeleton database's owner-standing pool, through this module's ``dedicated_pool``."""
+        return await dedicated_pool(STANDING_ROLE)
 
     # -- route / scope enumeration -------------------------------------------
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
 
 from tai42_backend_rq import schedule_store
 from tai42_backend_rq import schedules as schedules_module
@@ -13,14 +14,27 @@ from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.settings import RqSettings, rq_settings
 from tai42_backend_rq.tasks import tool_execution
 
-from .conftest import _make_stateful_scheduler, make_client_ctx, scheduler_factory
+from .conftest import (
+    SCHEDULE_OWNERSHIP,
+    SCHEDULE_OWNERSHIP_JSON,
+    _make_stateful_scheduler,
+    _StatefulScheduledJob,
+    make_client_ctx,
+    scheduler_factory,
+)
 
 _HOURLY = IntervalCadence(every=3600)
 
 
-def _record(*, enabled: bool = True) -> ScheduleRecord:
+def _record(*, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
-        name="nightly", tool="sample_tool", args=[1], kwargs={"x": 7}, cadence=_HOURLY, enabled=enabled
+        name="nightly",
+        tool="sample_tool",
+        args=[1],
+        kwargs={"x": 7},
+        cadence=_HOURLY,
+        paused=paused,
+        ownership=SCHEDULE_OWNERSHIP,
     )
 
 
@@ -28,8 +42,11 @@ def _record(*, enabled: bool = True) -> ScheduleRecord:
 def applied(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     calls: list[tuple[Any, ...]] = []
 
-    async def fake_apply(scheduler: Any, norm: Any, func: Any, args: Any, kwargs: Any, name: Any) -> None:
+    async def fake_apply(
+        scheduler: Any, norm: Any, func: Any, args: Any, kwargs: Any, name: Any, *, extra_meta: Any
+    ) -> None:
         calls.append((norm, func, args, kwargs, name))
+        assert extra_meta == {"ownership": SCHEDULE_OWNERSHIP_JSON}
 
     monkeypatch.setattr(schedule_store, "apply_normalized_schedule", fake_apply)
     monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(object()))
@@ -54,12 +71,12 @@ async def test_write_schedules_tool_execution_naming_the_tool(
     assert args == [1]
     assert name == "nightly"
     # The fired job dispatches back onto the record's tool by name.
-    assert kwargs == {"x": 7, rq_settings().tool_name_arg: "sample_tool"}
+    assert kwargs == {"x": 7, SCHEDULE_DOOR_ARG: "nightly", rq_settings().tool_name_arg: "sample_tool"}
 
 
-async def test_write_refuses_a_disabled_record(applied: list[tuple[Any, ...]]) -> None:
-    with pytest.raises(ValueError, match="'nightly' has enabled=False; the rq backend holds no disabled schedule"):
-        await schedule_store.RqScheduleStore().write(_record(enabled=False))
+async def test_write_refuses_a_paused_record(applied: list[tuple[Any, ...]]) -> None:
+    with pytest.raises(ValueError, match="'nightly' has paused=True; the rq backend holds no paused schedule"):
+        await schedule_store.RqScheduleStore().write(_record(paused=True))
     assert applied == []
 
 
@@ -90,3 +107,50 @@ async def test_an_update_of_a_schedule_gone_meanwhile_is_false(monkeypatch: pyte
     monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(object()))
 
     assert await schedule_store.RqScheduleStore().update("gone", cadence=_HOURLY, next_run_at_ts=None) is False
+
+
+_REFUSAL = ScheduleRowError(
+    message="the schedule door's identity cannot be bound: it names no key", at_iso="2026-02-01T00:00:00+00:00"
+)
+
+
+@pytest.fixture
+def stored_schedule(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """One stored ``nightly`` schedule: its job in the fake scheduler, its member and job hash in fakeredis."""
+    import fakeredis
+
+    redis = fakeredis.FakeRedis()
+    settings = rq_settings()
+    jobs = {
+        "nightly": _StatefulScheduledJob(
+            "nightly", "tool_execution", [], {"x": 7}, {"interval": 3600, "ownership": SCHEDULE_OWNERSHIP_JSON}
+        )
+    }
+    redis.zadd(settings.rq_scheduler_zset, {"nightly": 1000.0})
+    redis.hset(settings.rq_job_key("nightly"), "status", "scheduled")
+    monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(jobs)))
+    return redis
+
+
+async def test_a_refused_fire_is_the_row_error_until_a_fire_clears_it(stored_schedule: Any) -> None:
+    store = schedule_store.RqScheduleStore()
+
+    assert await store.set_fire_error("nightly", _REFUSAL) is True
+    stored = await store.read("nightly")
+    assert stored is not None
+    assert stored.error == _REFUSAL
+    (listed,) = await store.read_all()
+    assert listed.error == _REFUSAL
+
+    assert await store.set_fire_error("nightly", None) is True
+    cleared = await store.read("nightly")
+    assert cleared is not None
+    assert cleared.error is None
+
+
+async def test_a_fire_error_of_a_schedule_not_stored_writes_nothing(stored_schedule: Any) -> None:
+    store = schedule_store.RqScheduleStore()
+    assert await store.set_fire_error("gone", _REFUSAL) is False
+    assert await store.set_fire_error("gone", None) is False
+    assert not stored_schedule.exists(rq_settings().rq_job_key("gone"))

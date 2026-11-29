@@ -130,7 +130,7 @@ async def _form_record_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
     await bridge.create_tool_channel_route(
         route_name=uniq("l27-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=identity,
         start_expr=_FORM_PAYLOAD_EXPR,
@@ -309,7 +309,7 @@ async def test_web_form_reply_part_opens_the_card_prefilled(bridge: BridgeHarnes
     await bridge.create_tool_channel_route(
         route_name=uniq("l27-reply-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=f'{{key: "{uniq("l27-reply-probe")}", value: .message}}',
@@ -817,7 +817,7 @@ async def _refusing_reply_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=identity,
         start_expr=f'{{key: "{uniq("l27-part-probe")}", value: .message}}',

@@ -6,6 +6,7 @@ content; every delete first refuses an object a stored object still names.
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 
 from tai42_contract.errors import OperationError
 from tai42_contract.storage import Storage, assert_not_root
@@ -75,60 +76,67 @@ class StoreWrites:
         await self._storage().upload_bytes(path, data, content_type)
         self._evict_id(path)
 
-    async def delete_object(self, path: str) -> None:
+    async def _refuse_held_template(self, path: str) -> None:
+        await self._refuse_held(frozenset({path}), head=f"stored template '{path}' cannot be deleted")
+
+    async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored object at ``path`` unless a stored object still names it.
 
-        Every delete of a stored object goes through here or :meth:`delete_template_dir`.
         A held object raises :class:`StoredObjectHeldError` naming its holders and deletes
         nothing; a holder that cannot be read raises :class:`HolderUnreadableError`; a missing
-        object raises ``FileNotFoundError``.
+        object raises ``FileNotFoundError``. ``standing`` is entered after the held check,
+        around the provider's delete; the held check reads the deployment's holders and needs no
+        standing.
         """
-        await self._refuse_held(frozenset({path}), head=f"stored template '{path}' cannot be deleted")
-        await self._storage().delete(path)
+        await self._refuse_held_template(path)
+        async with standing:
+            await self._storage().delete(path)
 
-    async def delete_template(self, path: str) -> None:
+    async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
 
-        Idempotent: an already-absent template is a no-op. This is the one seam
-        every backend flows through, so the backends' ``FileNotFoundError`` for a
-        missing object is mapped to the documented no-op here rather than in each
-        backend. A held template is refused by :meth:`delete_object`.
+        The entry is evicted on every exit past the standing's entry — the delete, the absent
+        no-op, the provider's failure — before ``standing`` exits. Idempotent: an already-absent
+        template is a no-op that still completes ``standing``'s body. This is the one seam every
+        backend flows through, so the backends' ``FileNotFoundError`` for a missing object is
+        mapped to the documented no-op here rather than in each backend. A held template is
+        refused as :meth:`delete_object` refuses it.
         """
-        try:
-            await self.delete_object(path)
-        except FileNotFoundError:
-            logger.info("delete_template: %s already absent; delete is a no-op", path)
-        # The compiled cache retains an entry per path until TTL; evict only the
-        # deleted key so its stale compilation is dropped while other templates
-        # stay cached.
-        self._evict_id(path)
+        await self._refuse_held_template(path)
+        async with standing:
+            try:
+                await self._storage().delete(path)
+            except FileNotFoundError:
+                logger.info("delete_template: %s already absent; delete is a no-op", path)
+            finally:
+                # The compiled cache keeps an entry per path until its TTL; only the deleted
+                # key is evicted, other templates stay cached.
+                self._evict_id(path)
 
-    async def delete_template_dir(self, path: str) -> None:
-        """Delete every stored template under ``path/`` and evict their compiled entries.
+    async def delete_template_dir(
+        self, path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]
+    ) -> None:
+        """Delete the stored objects ``ids`` under ``path/`` and evict every compiled entry under it.
 
-        A ``path`` naming the store root raises ``ValueError`` before any read. Only the
-        directory's objects are listed (``Storage.list(path)``), never the whole store.
-        Refused with :class:`StoredObjectHeldError`, deleting and evicting nothing, when a stored
-        object names any object under ``path/``. Eviction runs even on a partial-delete failure.
-        A failure once the provider's deletion may have begun is raised as
-        :class:`PartialDirectoryDeleteError` with the provider's failure as its cause; the
-        provider's own pre-deletion ``FileNotFoundError``/``ValueError`` propagate as they are.
+        A ``path`` naming the store root raises ``ValueError`` before any read. Refused with
+        :class:`StoredObjectHeldError`, deleting and evicting nothing, when a stored object names
+        any of ``ids``. The set is deleted in one provider call (``Storage.delete_objects``), an
+        object already absent being deleted already. Eviction runs on every exit past
+        ``standing``'s entry, before it exits: a failure of that call is raised as
+        :class:`PartialDirectoryDeleteError` with the provider's failure as its cause, the render
+        state under the directory already evicted. ``standing`` is entered after the held check,
+        around the provider's delete; the held check reads the deployment's holders and needs no
+        standing.
         """
         assert_not_root(path)
-        storage = self._storage()
-        ids = frozenset(await storage.list(path))
-        await self._refuse_held(ids, head=f"directory '{path}' cannot be deleted")
-        try:
-            await storage.delete_dir(path)
-        except (FileNotFoundError, ValueError):
-            # The contract's pre-deletion checks (a missing directory, a rejected path):
-            # Storage.delete_dir raises them before any object is deleted.
-            raise
-        except Exception as exc:
-            raise PartialDirectoryDeleteError(path, exc) from exc
-        finally:
-            # Dir-delete is non-atomic: a failure can still leave some files
-            # deleted, so evict regardless of outcome — never serve content under
-            # this dir after a partial delete. Only keys under the prefix are
-            # dropped; templates outside it stay cached.
-            self._evict_dir(path)
+        await self._refuse_held(frozenset(ids), head=f"directory '{path}' cannot be deleted")
+        async with standing:
+            storage = self._storage()
+            try:
+                await storage.delete_objects(ids)
+            except Exception as exc:
+                raise PartialDirectoryDeleteError(path, exc) from exc
+            finally:
+                # A failed set delete may have deleted some of ``ids``: the whole prefix is
+                # evicted whatever the outcome, and only keys under it.
+                self._evict_dir(path)

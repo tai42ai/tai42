@@ -12,7 +12,6 @@ from rq.job import Job, JobStatus
 from tai42_contract.backend import TaskWaitTimeoutError
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_rq import task_door
 from tai42_backend_rq.queue import TaskBudgetQueue
@@ -131,7 +130,7 @@ async def test_expires_becomes_the_jobs_ttl(redis: Any) -> None:
 
 
 async def test_a_callback_is_a_callback_job_depending_on_the_job(redis: Any) -> None:
-    callback = CallbackSchema(tool="next", carried_kwargs={WORKER_SECRET_CAPABILITY_ARG: False})
+    callback = CallbackSchema(tool="next")
 
     job = await RqTaskDoor().submit((), {"backend_tool_name": "t"}, {}, callback)
 

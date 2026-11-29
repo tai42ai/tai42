@@ -1,0 +1,311 @@
+"""The stored file's acts, the one sequence each door of the kind calls: write, delete, list and use.
+
+A stored file is an object a principal added through the storage or the template door, named by
+its key, with one ownership record; the records alone say which objects are stored files. Each
+act takes the record's half here and the object's half from the door, which keeps its own
+eviction and broadcast.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+
+from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
+from tai42_contract.storage import directory_prefix
+
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError
+from tai42_skeleton.operations.ownership_acts import owners_write, write_ownership
+from tai42_skeleton.ownership import check_act, owned_write, owned_writes, records_in_reach
+from tai42_skeleton.storage.ownership import (
+    FILE_FEATURE,
+    FILE_KIND,
+    HeldStoredFileRecords,
+    StoredFileOwnership,
+    file_in_reach,
+    reached_file,
+    stored_file_ownership,
+)
+
+
+class StoredFileClaimedError(FileExistsError):
+    """A create found ``resource_id`` already a stored file: another write claimed its record first.
+
+    ``record`` is that record as the claim locked it.
+    """
+
+    def __init__(self, resource_id: str, record: StoredFileOwnership) -> None:
+        """Name ``resource_id`` and keep its ``record`` as the claim found it."""
+        self.record = record
+        super().__init__(resource_id)
+
+
+class StoredFileRecordKeptError(Exception):
+    """A delete removed its objects but the records' removal failed.
+
+    The records stay, each file a stored file to the doors until a delete of it lands.
+    """
+
+    def __init__(self, resource_ids: Sequence[str], fault: BaseException) -> None:
+        """Name the files ``resource_ids`` whose records were kept, and the removal's ``fault``."""
+        self.resource_ids = list(resource_ids)
+        super().__init__(
+            f"deleted {', '.join(resource_ids)}; the removal of the records failed, the records kept: {fault}"
+        )
+
+
+async def _holds_object(resource_id: str) -> bool:
+    # The provider's module reads the app instance, which imports this module.
+    from tai42_skeleton.operations.storage_provider import require_storage_provider
+
+    try:
+        await require_storage_provider().stat(resource_id)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
+    """The claimed key's object write; an object that is no stored file at the key is a ``409``, nothing written."""
+    if await _holds_object(resource_id):
+        raise ConflictError(f"cannot store {resource_id!r}: an object that is no stored file holds that key")
+    return await write_object()
+
+
+async def create_stored_file[T](
+    resource_id: str,
+    ownership: StoredFileOwnership,
+    write_object: Callable[[], Awaitable[T]],
+    *,
+    standing: AbstractAsyncContextManager[object],
+) -> T:
+    """Create the stored file ``resource_id``: claim its record, held through its key's check and write; land both.
+
+    Answers the object's write. A key that is a stored file raises :class:`StoredFileClaimedError`
+    with its record, writing nothing; a key holding an object that is no stored file is a ``409``,
+    writing nothing; a create whose object write fails leaves no record; a second create of the key
+    waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record.
+    ``standing`` is entered before the claim and held through it and the object's write.
+    """
+    async with standing, stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
+        existing = claim.records.get(resource_id)
+        if existing is not None:
+            raise StoredFileClaimedError(resource_id, existing)
+        return await _claimed_write(resource_id, write_object)
+
+
+async def put_stored_file(
+    resource_id: str, ownership: StoredFileOwnership, write_object: Callable[[], Awaitable[None]]
+) -> bool:
+    """Write ``resource_id`` as the stored file ``ownership`` says, whether or not it is one; answer whether one stood.
+
+    A key with no record is the create, its claim held through its key's check and its object's
+    write (an object that is no stored file at it is a ``409``, nothing written); a stored file
+    takes the object, then the record, while its record is held. Runs under no standing: the
+    administrator's act.
+    """
+    async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
+        if resource_id not in claim.records:
+            await _claimed_write(resource_id, write_object)
+            return False
+        await write_object()
+        await claim.put(resource_id, ownership)
+        return True
+
+
+async def _edit_stored_file[T](
+    resource_id: str, existing: StoredFileOwnership, write_object: Callable[[], Awaitable[T]]
+) -> T:
+    """The owner's edit of the stored file ``resource_id``: its object written while its record is held as read.
+
+    Its record is left as it is; a record not as read — gone, or changed since — is a ``409``,
+    nothing written.
+    """
+    async with (
+        owners_write(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE),
+        stored_file_ownership().held([resource_id]) as held,
+    ):
+        _as_read(held, [(resource_id, existing)], "store")
+        return await write_object()
+
+
+async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
+    """Write the stored file ``resource_id``: a create owned by the acting principal and private, or its owner's edit.
+
+    A key that holds an object that is no stored file is refused; a second first write of one key
+    waits for the first to land and is then its owner's edit. The write runs under the owner's
+    standing; answers the object's write.
+    """
+    existing = await stored_file_ownership().get(resource_id)
+    if existing is None:
+        ownership = StoredFileOwnership(
+            **await write_ownership(None, FILE_KIND, name=resource_id, feature=FILE_FEATURE)
+        )
+        try:
+            return await create_stored_file(
+                resource_id, ownership, write_object, standing=owned_write(FILE_KIND, ownership.owner)
+            )
+        except StoredFileClaimedError as exc:
+            existing = exc.record
+    return await _edit_stored_file(resource_id, existing, write_object)
+
+
+def _as_read(held: HeldStoredFileRecords, files: Sequence[tuple[str, StoredFileOwnership]], act: str) -> None:
+    """Refuse ``act`` with a ``409`` where a record of ``files`` is not as it was read: gone, or changed since."""
+    changed = [resource_id for resource_id, record in files if held.records.get(resource_id) != record]
+    if changed:
+        raise ConflictError(
+            f"cannot {act} {', '.join(repr(resource_id) for resource_id in changed)}: "
+            "the stored file changed since it was read"
+        )
+
+
+async def replace_stored_file_record(
+    resource_id: str, as_read: StoredFileOwnership, updated: StoredFileOwnership, *, act: str
+) -> None:
+    """Replace the record of the stored file ``resource_id`` with ``updated``, held as read (``as_read``).
+
+    A record not as read — gone, or changed since — refuses ``act`` with a ``409``, nothing written.
+    """
+    async with stored_file_ownership().held([resource_id]) as held:
+        _as_read(held, [(resource_id, as_read)], act)
+        await held.put(resource_id, updated)
+
+
+@asynccontextmanager
+async def _owned_removal(files: Sequence[tuple[str, StoredFileOwnership]]) -> AsyncIterator[None]:
+    """The owners' standing and the records' removal as read, held through the objects' delete and landed after it.
+
+    A record that is not as read when the records are locked — gone, or changed since — refuses
+    the delete before the body with a ``409`` naming it, nothing deleted; a body that raises leaves
+    the records; a removal that fails to land raises :class:`StoredFileRecordKeptError`, the records
+    left.
+    """
+    resource_ids = [resource_id for resource_id, _ in files]
+    async with owned_writes(FILE_KIND, {record.owner for _, record in files}):
+        objects_deleted = False
+        try:
+            async with stored_file_ownership().held(resource_ids) as held:
+                _as_read(held, files, "delete")
+                await held.remove(resource_ids)
+                yield
+                objects_deleted = True
+        except Exception as exc:
+            if not objects_deleted:
+                raise
+            raise StoredFileRecordKeptError(resource_ids, exc) from exc
+
+
+async def delete_stored_file[T](
+    resource_id: str, delete_object: Callable[[AbstractAsyncContextManager[None]], Awaitable[T]]
+) -> T:
+    """Delete the stored file ``resource_id``, its owner's act: its object, then its record; answer the object's delete.
+
+    ``delete_object`` is handed the owner's standing to enter, after the store's held check,
+    around the object's delete; the record goes with the object. ``delete_object`` answers an
+    object already absent as deleted: the record is the file's existence to the doors. A key
+    with no record is out of reach; a record that is not as read when the delete locks it —
+    gone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted.
+    """
+    ownership = await reached_file(resource_id, OwnershipAct.DELETE)
+    return await delete_object(_owned_removal([(resource_id, ownership)]))
+
+
+async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwnership]]:
+    """The acting principal's stored files under ``directory``, each its own to delete, with its record, in key order.
+
+    Each record is the one this listing read; the delete acts on it and reads none again. A
+    directory holding none of them is ``404 directory '<directory>' not found``; a file under it
+    the principal may not delete is left out.
+    """
+    prefix = directory_prefix(directory)
+    deletable: list[tuple[str, StoredFileOwnership]] = []
+    for resource_id, record in await stored_file_ownership().read_all():
+        if not resource_id.startswith(prefix):
+            continue
+        try:
+            await check_act(record, OwnershipAct.DELETE, name=resource_id, feature=FILE_FEATURE)
+        except RecordOutOfReachError:
+            continue
+        deletable.append((resource_id, record))
+    if not deletable:
+        raise NotFoundError(f"directory {directory!r} not found")
+    return deletable
+
+
+async def delete_stored_files[T](
+    files: Sequence[tuple[str, StoredFileOwnership]],
+    delete_objects: Callable[[AbstractAsyncContextManager[None]], Awaitable[T]],
+) -> T:
+    """Delete the stored files ``files``, each its owner's act on its listed record: their objects, then their records.
+
+    ``delete_objects`` is handed one standing of every owner to enter, after the store's held
+    check, around the objects' delete; the records go with them. Answers the objects' delete.
+    Reads no record again: each record is held as read when the delete locks it; one that is not
+    as read — gone, or changed since — refuses the whole delete with a ``409`` naming it, nothing
+    deleted.
+    """
+    return await delete_objects(_owned_removal(files))
+
+
+async def stored_files_in_reach() -> list[tuple[str, StoredFileOwnership]]:
+    """Every stored file the acting principal reads in a list, with its record, in key order."""
+    return await records_in_reach(await stored_file_ownership().read_all(), feature=FILE_FEATURE)
+
+
+class StoredFileUses:
+    """The acting principal's uses of stored files as sources, each checked on its record as one read fetched it.
+
+    :meth:`read` fetches the records of the keys it has not read yet in one round trip;
+    :meth:`check` checks a key on its record, reading a key not read yet alone first.
+    """
+
+    def __init__(self) -> None:
+        """Start with no record read."""
+        self._records: dict[str, StoredFileOwnership | None] = {}
+
+    async def read(self, resource_ids: Collection[str]) -> None:
+        """Fetch, in one round trip, the records of those of ``resource_ids`` not read yet; none left reads nothing."""
+        unread = sorted({resource_id for resource_id in resource_ids if resource_id not in self._records})
+        if not unread:
+            return
+        found = await stored_file_ownership().get_many(unread)
+        for resource_id in unread:
+            self._records[resource_id] = found.get(resource_id)
+
+    async def check(self, resource_id: str) -> None:
+        """Assert the acting principal may use the stored file ``resource_id`` as a source.
+
+        A key that is no stored file in the principal's reach raises ``FileNotFoundError``, the
+        answer a key the store does not hold gets; a disabled file raises its refusal.
+        """
+        if resource_id not in self._records:
+            await self.read((resource_id,))
+        try:
+            await file_in_reach(resource_id, self._records[resource_id], OwnershipAct.USE)
+        except RecordOutOfReachError as exc:
+            raise FileNotFoundError(resource_id) from exc
+
+
+async def check_stored_file_use(resource_id: str) -> None:
+    """Assert the acting principal may use the stored file ``resource_id`` as a source, on its record read now.
+
+    Refuses as :meth:`StoredFileUses.check` does.
+    """
+    await StoredFileUses().check(resource_id)
+
+
+__all__ = [
+    "StoredFileClaimedError",
+    "StoredFileRecordKeptError",
+    "StoredFileUses",
+    "check_stored_file_use",
+    "create_stored_file",
+    "delete_stored_file",
+    "delete_stored_files",
+    "put_stored_file",
+    "replace_stored_file_record",
+    "stored_files_in_reach",
+    "stored_files_under",
+    "write_stored_file",
+]

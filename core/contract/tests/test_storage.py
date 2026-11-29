@@ -1,5 +1,5 @@
 """Storage-contract behavior tests — the ``ObjectStat`` value type, the abstract
-``stat`` / ``load_range`` members, the text-bridging binary defaults on ``Storage``,
+``stat`` / ``load_range`` members, the set-delete and text-bridging binary defaults on ``Storage``,
 the ``storage_module`` field on ``Manifest``, and the ``resource_manager`` facet on
 ``AppStorage``.
 
@@ -46,12 +46,9 @@ class _MemoryTextStorage(Storage):
         self._store[path] = content
 
     async def delete(self, path: str) -> None:
-        self._store.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self._store if k.startswith(prefix)]:
-            del self._store[key]
+        if path not in self._store:
+            raise FileNotFoundError(path)
+        del self._store[path]
 
     async def stat(self, path: str) -> ObjectStat:
         if path not in self._store:
@@ -118,7 +115,7 @@ def test_storage_without_load_range_cannot_be_instantiated():
 
 
 def _methods_except(name: str) -> dict[str, object]:
-    members = ("load", "list", "upload", "delete", "delete_dir", "stat", "load_range")
+    members = ("load", "list", "upload", "delete", "stat", "load_range")
     return {m: _MemoryTextStorage.__dict__[m] for m in members if m != name}
 
 
@@ -135,6 +132,27 @@ def test_load_range_zero_length_answers_empty_without_a_read():
     asyncio.run(store.upload("a.txt", "abcdef"))
     assert asyncio.run(store.load_range("a.txt", 0, 0)) == b""
     assert store.range_reads == 0
+
+
+# -- Storage set-delete default -------------------------------------------------
+
+
+def test_delete_objects_deletes_the_set_through_delete_and_takes_an_absent_one_as_deleted():
+    store = _MemoryTextStorage()
+    asyncio.run(store.upload("d/a.txt", "a"))
+    asyncio.run(store.upload("d/b.txt", "b"))
+    asyncio.run(store.upload("keep.txt", "k"))
+    asyncio.run(store.delete_objects(["d/a.txt", "d/absent.txt", "d/b.txt"]))
+    assert asyncio.run(store.list()) == ["keep.txt"]
+
+
+def test_delete_objects_propagates_a_failure_other_than_absence():
+    class _RefusingStorage(_MemoryTextStorage):
+        async def delete(self, path: str) -> None:
+            raise PermissionError(path)
+
+    with pytest.raises(PermissionError):
+        asyncio.run(_RefusingStorage().delete_objects(["x.txt"]))
 
 
 # -- Storage binary text-bridge defaults ----------------------------------------

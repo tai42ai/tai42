@@ -19,6 +19,7 @@ from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.reads import template_reads
 from tai42_skeleton.template.settings import TemplateCacheSettings
+from tai42_skeleton.template.stored_uses import StoredUses
 
 from ._manager_fixtures import _InMemoryStorage, _manager
 
@@ -34,9 +35,11 @@ def _record_render_starts(manager: ResourceManager, store: _InMemoryStorage) -> 
     scope = manager._render_scope
 
     @contextmanager
-    def recording_scope(loop: asyncio.AbstractEventLoop, preload: DependencyPreload) -> Iterator[None]:
+    def recording_scope(
+        loop: asyncio.AbstractEventLoop, preload: DependencyPreload, uses: StoredUses
+    ) -> Iterator[None]:
         started.append(",".join(sorted(set(store.loads) - {"page.j2"})))
-        with scope(loop, preload):
+        with scope(loop, preload, uses):
             yield
 
     manager._render_scope = recording_scope  # type: ignore[method-assign]

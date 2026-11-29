@@ -1,8 +1,8 @@
 """Roles: the versioned store view, the seeded defaults, the LIVE apply helper, and the admin services impl.
 
 A role is an operator-authored, versioned permission set under two layers. Layer 1 is a
-KEPT base-tier jq security ceiling carried on ``condition`` (owner-scoping, the
-``/api/auth`` control-plane gate, the viewer read-only ceiling); Layer 2 is the editable
+KEPT base-tier jq security ceiling carried on ``condition`` (the ``/api/auth``
+control-plane gate with its self-service carve-ins, the viewer read-only ceiling); Layer 2 is the editable
 per-tag ACCESS LEVEL map ``grants`` (feature-group tag → ``none``/``read``/``write``).
 Enforcement INTERSECTS the two with the route action-class fence, fail-closed.
 
@@ -34,7 +34,8 @@ existing scoped key. The base-tier jq carries ``.request.method``/``.request.pat
 
 The base-tier jq is BUILT per deployment from the registered routes' ``self_service``
 declarations (core and plugin alike), so the platform names no route in it. Seeding is
-create-only: a store seeded earlier keeps its text, which grants the same reach.
+create-only: a store seeded earlier keeps its text, built from the self-service routes
+registered when it was seeded; a self-service route registered since is not carved in.
 
 No ``/api/login`` clause exists in either base-tier string: a public route resolves to the
 public resource id before any jq evaluates, so a login-namespace carve-out would be dead text.
@@ -50,7 +51,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -66,7 +67,7 @@ from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.everyone_shared import assert_shared_with_everyone
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.versioning.restore_checks import register_restore_check
 
@@ -120,7 +121,7 @@ def _self_service_clauses() -> list[str]:
     matching one anchored alternation of the routes' paths (a concrete path literally, a
     templated one by its template). A string literal is one token whatever its length, so the
     ceiling's size grows with the number of distinct method sets, not of routes, and stays
-    inside the token-free scan's allowance an execution-key bind runs over the role condition.
+    inside the token-free scan's allowance a runs_as bind runs over the role condition.
     """
     from tai42_skeleton.access_control.role_gate import route_template_regex
 
@@ -342,13 +343,16 @@ def role_store() -> RoleStoreView:
     return RoleStoreView(versioned_store())
 
 
-async def _role_restore_check(name: str, body: dict[str, Any]) -> None:
-    """The role kind's restore check: the stored template id the active body's ``condition`` names must exist."""
-    from tai42_skeleton.app import instance
+async def assert_role_condition_shared(
+    name: str, condition: Mapping[str, Any] | None, error: Callable[[str], Exception]
+) -> None:
+    """Raise ``error`` when role ``name``'s ``condition`` names no stored file, or one not shared with everyone."""
+    await assert_shared_with_everyone(f"role {name}", condition_template_refs(condition), error)
 
-    await assert_templates_stored(
-        instance.app.storage.provider, condition_template_refs(body.get("condition")), ValueError
-    )
+
+async def _role_restore_check(record: DocumentRecord, body: dict[str, Any]) -> None:
+    """The role kind's restore check: the stored file the active body's ``condition`` names is shared with everyone."""
+    await assert_role_condition_shared(record.name, body.get("condition"), ValueError)
 
 
 register_restore_check(_KIND, _role_restore_check)

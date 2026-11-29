@@ -485,7 +485,7 @@ def test_broken_installed_metadata_is_a_clean_failure(
         return Manifest.model_validate({"default_routers": "none"})
 
     monkeypatch.setattr(server, "_read_boot_manifest", _read_boot_manifest)
-    monkeypatch.setattr(instance, "app", server)
+    monkeypatch.setattr(instance, "_app", server)
 
     result = CliRunner().invoke(app_module.app, argv)
 

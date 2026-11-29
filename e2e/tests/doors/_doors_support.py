@@ -143,6 +143,11 @@ async def registered_channels(api: ApiClient) -> set[str]:
     return {row["name"] for row in listing["channels"]}
 
 
+def record_key_expr(key: str) -> str:
+    """The ``start_expr`` that hands a turn's probe the record key it records under."""
+    return f'{{record_key: "{key}"}}'
+
+
 async def create_tool_route(
     api: ApiClient,
     route_name: str,
@@ -152,22 +157,25 @@ async def create_tool_route(
     start_expr: str,
     reply_expr: str,
     our_identity: str | None,
+    runs_as: str | None = None,
 ) -> None:
     """Create a conversation route on ``door`` whose turn dispatches ``tool``.
 
     ``our_identity`` is a channel door's sending identity; an API door's route takes none and, with
-    no callback, is read back at its poll door.
+    no callback, is read back at its poll door. ``runs_as`` is the key the turn runs as, which a
+    stack with access control on requires and one with it off refuses.
     """
     body: dict[str, Any] = {
         "door": door,
         "target_kind": "tool",
         "target_name": tool,
-        "execution_key": f"{route_name}-exec",
         "start_expr": {"content": start_expr},
         "reply_expr": {"content": reply_expr},
     }
     if our_identity is not None:
         body["our_identity"] = our_identity
+    if runs_as is not None:
+        body["runs_as"] = runs_as
     created = await api.post(f"/api/conversations/{route_name}", json=body)
     assert created["created"] is True, created
 
@@ -176,9 +184,9 @@ async def send_stub_inbound(stack: TaiStack, uniq: Callable[[str], str], our_ide
     """Accept one inbound on the stub channel through the SUT-side probe; return its message id.
 
     The stub channel mounts no inbound route, so the probe drives the same accept seam a channel
-    plugin's inbound route calls.
+    plugin's inbound route calls, authenticated as the stack's own token.
     """
-    async with stack.mcp() as mcp:
+    async with stack.mcp(auth=stack.auth_token) as mcp:
         result = await mcp.call_tool(
             "e2e_channel_inbound",
             {

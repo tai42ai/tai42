@@ -1,4 +1,4 @@
-"""The five text methods: load / list / upload / delete / delete_dir."""
+"""The four text methods: load / list / upload / delete."""
 
 from __future__ import annotations
 

@@ -22,7 +22,10 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..versioning.conftest import FakeVersioningPg
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -45,7 +48,7 @@ async def _seed(name: str, base_tool: str) -> None:
     present in the store BEFORE the app boots (the create route's view guard is
     bypassed to also model a name that only became a foreign tool after persist)."""
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={"units": "v"}, extensions=[])
-    await app.versioning.store.create("preset", name, body.model_dump())
+    await app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 def test_startup_hook_reregisters_versioned_preset(pg: FakeVersioningPg, store_configured):
@@ -65,7 +68,7 @@ def test_startup_hook_quarantines_foreign_name_without_bricking_boot(pg: FakeVer
     async def run():
         # A persisted preset whose NAME is occupied by the live base tool "echo".
         body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
-        await app.versioning.store.create("preset", "echo", body.model_dump())
+        await app.versioning.store.create("preset", "echo", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
         # Boot succeeds (no raise) even though this preset can't register.
         async with app.app_context(_manifest()):
@@ -113,7 +116,7 @@ def test_startup_hook_preset_owned_base_quarantined_either_order(pg: FakeVersion
         # base_tool is a preset — quarantined regardless of load order.
         await _seed("legit", "weather")
         chained = PresetBody(base_tool="legit", description="d", fixed_kwargs={}, extensions=[])
-        await app.versioning.store.create("preset", "chained", chained.model_dump())
+        await app.versioning.store.create("preset", "chained", chained.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
         async with app.app_context(_manifest()):
             mgr = app.preset_manager

@@ -1,8 +1,9 @@
 """Engine-free seams the branch tools are registered over, and the app capturing their factories.
 
 :class:`FakeTaskDoor` records what each branch submits and answers a wait with a set result or
-error; :class:`FakeScheduleWriter` records each schedule written; :class:`BranchApp` is the app
-``tai42_app`` binds to, capturing each registered extension factory by name.
+error; :class:`BranchApp` is the app ``tai42_app`` binds to, capturing each registered extension
+factory by name. The schedule branch writes through the surface tests' store
+(:class:`~tests.backend.surface_fakes.FakeStore`).
 """
 
 from __future__ import annotations
@@ -13,10 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.backend import CallbackSchema, ScheduleRecord
+from tai42_contract.backend import CallbackSchema
 from tai42_contract.extensions import ExtensionKind
 
 from tai42_kit.backend import BackendDispatchSettings
+
+from .job_fakes import FakeJobInteractions
+from .surface_fakes import SurfaceOwnership
 
 
 class BranchSettings(BackendDispatchSettings):
@@ -60,17 +64,6 @@ class FakeTaskDoor:
         return self.result
 
 
-@dataclass
-class FakeScheduleWriter:
-    """A schedule writer recording each record it is handed."""
-
-    relative_intervals: bool = False
-    written: list[ScheduleRecord] = field(default_factory=list)
-
-    async def write(self, record: ScheduleRecord) -> None:
-        self.written.append(record)
-
-
 class FleetLifecycle:
     """The lifecycle member a sync branch reaches for: the fleet-work wait span."""
 
@@ -105,3 +98,5 @@ class BranchApp:
     def __init__(self) -> None:
         self.extensions = CapturingExtensions()
         self.lifecycle = FleetLifecycle()
+        self.interactions = FakeJobInteractions()
+        self.ownership = SurfaceOwnership()

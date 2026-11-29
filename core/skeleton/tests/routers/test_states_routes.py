@@ -39,6 +39,7 @@ from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
 
 tai42_app.bind(instance.build_app())
 
@@ -650,7 +651,7 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     stored = RecordingStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), (b".", None)))
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", stored)
+    install_held_stored_files(monkeypatch, stored)
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     monkeypatch.setattr(ops, "_states", lambda: svc)
     return _App()

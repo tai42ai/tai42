@@ -12,6 +12,7 @@ row's read order. Each holder carries its kind's feature tag (:mod:`~tai42_skele
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from typing import Any
 
@@ -48,11 +49,10 @@ def _skeleton_store_configured() -> bool:
 
 
 async def _preset_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    from tai42_contract.states import binding_template_refs
-
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations.reference_check import as_template_ref
     from tai42_skeleton.operations.reference_graph import schema_references, stored_body_references
+    from tai42_skeleton.template.stored_refs import binding_template_refs
 
     if not _skeleton_store_configured():
         return []
@@ -73,11 +73,9 @@ async def _preset_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
 
 
 async def _hook_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    from tai42_contract.states import binding_template_refs
-
     from tai42_skeleton.hooks.cache import get_hooks_manager
     from tai42_skeleton.operations.reference_graph import kwargs_template_refs
-    from tai42_skeleton.template.stored_refs import hook_template_refs
+    from tai42_skeleton.template.stored_refs import binding_template_refs, hook_template_refs
 
     holders: list[ReferenceHolder] = []
     for name, params in sorted((await get_hooks_manager().list_hooks()).items()):
@@ -104,13 +102,13 @@ def _schedule_tool_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 async def _schedule_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
     from tai42_contract.interactions import ParkableDoorMixin
-    from tai42_contract.states import StateBinding, binding_template_refs
+    from tai42_contract.states import StateBinding
     from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
 
     from tai42_skeleton.operations import NotSupportedError
     from tai42_skeleton.operations.reference_graph import kwargs_template_refs
     from tai42_skeleton.operations.schedules import export_schedules_raw
-    from tai42_skeleton.template.stored_refs import door_contract_template_refs
+    from tai42_skeleton.template.stored_refs import binding_template_refs, door_contract_template_refs
 
     try:
         records = await export_schedules_raw()
@@ -147,9 +145,8 @@ async def _conversation_route_referee(ids: frozenset[str]) -> list[ReferenceHold
 
 
 async def _conversation_config_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    from tai42_contract.states import binding_template_refs
-
     from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.template.stored_refs import binding_template_refs
 
     manager = get_conversations_manager()
     if not manager.durable:
@@ -218,27 +215,14 @@ async def _role_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
     return holders
 
 
-def settings_env_var(cls: type, field: str) -> str:
-    """The environment variable the kit's settings registry records for ``cls.field``; an unregistered field raises."""
-    from tai42_kit.settings import registered_settings
+async def _settings_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
+    from tai42_skeleton.template.stored_refs import settings_template_refs
 
-    qualname = f"{cls.__module__}.{cls.__qualname__}"
-    for info in registered_settings():
-        if info.qualname == qualname:
-            for entry in info.fields:
-                if entry.name == field:
-                    return entry.env_var
-    raise LookupError(f"settings field {qualname}.{field} is not registered")
-
-
-async def _summary_prompt_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    from tai42_kit.llm.settings import SummarizationMiddlewareSettings, summarization_middleware_settings
-
-    prompt = summarization_middleware_settings().summary_prompt
-    if prompt is None or prompt.id is None:
-        return []
-    name = settings_env_var(SummarizationMiddlewareSettings, "summary_prompt")
-    return _holders(holder_kinds.SETTING, name, [TemplateRef(id=prompt.id, site="summary_prompt")], ids)
+    # The process env holds the deployment env plus the applied stored env.
+    holders: list[ReferenceHolder] = []
+    for name, refs in settings_template_refs(os.environ):
+        holders += _holders(holder_kinds.SETTING, name, refs, ids)
+    return holders
 
 
 PLATFORM_TEMPLATE_DELETE_REFEREES: tuple[TemplateDeleteReferee, ...] = (
@@ -251,7 +235,7 @@ PLATFORM_TEMPLATE_DELETE_REFEREES: tuple[TemplateDeleteReferee, ...] = (
     _state_template_referee,
     _access_control_referee,
     _role_referee,
-    _summary_prompt_referee,
+    _settings_referee,
 )
 
 
@@ -261,4 +245,4 @@ def register_platform_template_delete_referees() -> None:
         tai42_app.storage.register_template_delete_referee(referee)
 
 
-__all__ = ["PLATFORM_TEMPLATE_DELETE_REFEREES", "register_platform_template_delete_referees", "settings_env_var"]
+__all__ = ["PLATFORM_TEMPLATE_DELETE_REFEREES", "register_platform_template_delete_referees"]

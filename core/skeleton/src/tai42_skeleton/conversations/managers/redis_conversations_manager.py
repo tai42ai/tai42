@@ -52,6 +52,18 @@ if existing then return 1 end
 return 0
 """
 
+# rewrite: KEYS[1]=the route's own key, KEYS[2]=the table's version key; ARGV = route_json, token.
+# Replaces a stored row only; returns 1 when it did, 0 — writing nothing — when none is stored.
+_REWRITE_LUA = """
+-- conversations:route:rewrite:atomic
+local route_key, version_key = KEYS[1], KEYS[2]
+local route_json, token = ARGV[1], ARGV[2]
+if not redis.call('GET', route_key) then return 0 end
+redis.call('SET', route_key, route_json)
+redis.call('SET', version_key, token)
+return 1
+"""
+
 # delete: KEYS[1]=names index, KEYS[2]=the route's own key, KEYS[3]=the table's version key,
 # KEYS[4]=the route's stored door kind; ARGV = route_name, token. Returns 1 when a row was removed,
 # 0 when none existed; the token is set either way.
@@ -123,6 +135,20 @@ class RedisConversationsManager(BaseConversationsManager):
             raise DoorFlipRefusedError(route.route_name, _as_str(stored_door), route.door, int(held))
         # ``existed`` truthy ⇒ a replace; falsy ⇒ a fresh create.
         return not bool(existed)
+
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        """Replace the stored row ``route`` names with ``route`` atomically; ``False`` when none is stored."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            written = await eval_script(
+                r,
+                _REWRITE_LUA,
+                2,
+                self.settings.keyspace.route_key(route.route_name),
+                self.settings.keyspace.route_version_key,
+                route.model_dump_json(),
+                new_write_token(),
+            )
+        return bool(written)
 
     async def get_route(self, route_name: str) -> ConversationRoute | None:
         """The route named ``route_name``, or ``None`` when none is stored.

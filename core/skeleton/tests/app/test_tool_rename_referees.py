@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_contract.tools import ReferenceHolder, ToolRenameReferee
 from tai42_kit.settings import reset_all_settings
@@ -88,25 +88,26 @@ def test_registry_reset_clears() -> None:
 _BACKEND_OWN_TOOL_KEY = "fake_backend_target"
 
 
-def _record(name: str, tool: str, *, enabled: bool = True) -> ScheduleRecord:
+def _record(name: str, tool: str, *, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
         name=name,
         tool=tool,
         kwargs={"to": "x"},
         cadence=IntervalCadence(every=30.0),
-        enabled=enabled,
+        paused=paused,
+        ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
     )
 
 
 async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -> None:
     """An operator-named schedule (name NOT following ``<tool>_<hex>``) firing ``echo``
-    blocks a rename of ``echo``; a disabled such schedule counts too (it is re-enable-able);
+    blocks a rename of ``echo``; a paused such schedule counts too (it is resumable);
     a schedule firing a different tool does not."""
 
     async def fake_export() -> list[ScheduleRecord]:
         return [
             _record("nightly-cleanup", "echo"),  # operator-named, fires echo -> blocks
-            _record("weekly-digest", "echo", enabled=False),  # disabled but re-enable-able -> blocks
+            _record("weekly-digest", "echo", paused=True),  # paused but resumable -> blocks
             _record("echo_0123456789ab", "alerts"),  # echo-shaped NAME but fires alerts -> no block
             _record("alerts-run", "alerts"),  # unrelated tool -> no block
         ]
@@ -116,8 +117,20 @@ async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     holders = await _ask(tool_rename_referees._schedule_referee, "echo")
     assert holders == [
-        ReferenceHolder(kind="schedule", tag="schedules", name="nightly-cleanup", summary="schedule 'nightly-cleanup'"),
-        ReferenceHolder(kind="schedule", tag="schedules", name="weekly-digest", summary="schedule 'weekly-digest'"),
+        ReferenceHolder(
+            kind="schedule",
+            tag="schedules",
+            name="nightly-cleanup",
+            summary="schedule 'nightly-cleanup'",
+            owned_kind="schedules",
+        ),
+        ReferenceHolder(
+            kind="schedule",
+            tag="schedules",
+            name="weekly-digest",
+            summary="schedule 'weekly-digest'",
+            owned_kind="schedules",
+        ),
     ]
 
 
@@ -133,8 +146,16 @@ async def test_schedule_referee_answers_every_asked_name_from_one_export(monkeyp
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     answer = await tool_rename_referees._schedule_referee(frozenset({"echo", "alerts", "unused"}))
     assert answer == {
-        "echo": [ReferenceHolder(kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'")],
-        "alerts": [ReferenceHolder(kind="schedule", tag="schedules", name="hourly", summary="schedule 'hourly'")],
+        "echo": [
+            ReferenceHolder(
+                kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
+            )
+        ],
+        "alerts": [
+            ReferenceHolder(
+                kind="schedule", tag="schedules", name="hourly", summary="schedule 'hourly'", owned_kind="schedules"
+            )
+        ],
     }
     assert len(exports) == 1
 
@@ -153,7 +174,9 @@ async def test_schedule_referee_reads_the_tool_field_whatever_the_backend_key(mo
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     assert await _ask(tool_rename_referees._schedule_referee, "echo") == [
-        ReferenceHolder(kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'")
+        ReferenceHolder(
+            kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
+        )
     ]
 
 
@@ -226,7 +249,9 @@ async def test_hook_referee_blocks_on_matching_tool(monkeypatch) -> None:
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
     holders = await _ask(tool_rename_referees._hook_referee, "echo")
-    assert holders == [ReferenceHolder(kind="hook", tag="hooks", name="alerts-hook", summary="hook 'alerts-hook'")]
+    assert holders == [
+        ReferenceHolder(kind="hook", tag="hooks", name="alerts-hook", summary="hook 'alerts-hook'", owned_kind="hooks")
+    ]
 
 
 # -- platform referee: conversation routes -----------------------------------
@@ -252,7 +277,11 @@ async def test_conversation_route_referee_blocks_on_tool_target(monkeypatch) -> 
     # same target_name does not.
     assert holders == [
         ReferenceHolder(
-            kind="conversation route", tag="conversations", name="acme-route", summary="conversation route 'acme-route'"
+            kind="conversation route",
+            tag="conversations",
+            name="acme-route",
+            summary="conversation route 'acme-route'",
+            owned_kind="routes",
         )
     ]
 
@@ -265,7 +294,7 @@ def _fake_app_with_extensions(tool_extensions: dict[str, object]):
 
 
 async def test_tool_extensions_referee_blocks_on_map_entry(monkeypatch) -> None:
-    monkeypatch.setattr(instance, "app", _fake_app_with_extensions({"echo": [["ext-a"]]}), raising=False)
+    monkeypatch.setattr(instance, "_app", _fake_app_with_extensions({"echo": [["ext-a"]]}))
     assert await _ask(tool_rename_referees._tool_extensions_referee, "echo") == [
         ReferenceHolder(
             kind="tool extensions", tag="extensions", name="echo", summary="tool-extensions map entry for 'echo'"
@@ -274,7 +303,7 @@ async def test_tool_extensions_referee_blocks_on_map_entry(monkeypatch) -> None:
 
 
 async def test_tool_extensions_referee_empty_when_absent(monkeypatch) -> None:
-    monkeypatch.setattr(instance, "app", _fake_app_with_extensions({"alerts": [["ext-a"]]}), raising=False)
+    monkeypatch.setattr(instance, "_app", _fake_app_with_extensions({"alerts": [["ext-a"]]}))
     assert await _ask(tool_rename_referees._tool_extensions_referee, "echo") == []
 
 
@@ -514,9 +543,7 @@ async def test_states_referee_names_each_outstanding_save_and_applies_none(monke
     async def _no_drain(*_args: object) -> None:
         raise AssertionError("a referee never drains a target")
 
-    monkeypatch.setattr(
-        instance, "app", SimpleNamespace(states=SimpleNamespace(drain_target_saves=_no_drain)), raising=False
-    )
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(states=SimpleNamespace(drain_target_saves=_no_drain)))
     holders = await _ask(tool_rename_referees._states_referee, "echo")
     assert [(holder.kind, holder.name, holder.locator) for holder in holders] == [
         ("pending save", "4", {"status": "failed"}),

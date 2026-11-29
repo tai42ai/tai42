@@ -83,13 +83,14 @@ def _agent_route(
     cancel_expr: str | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="chat",
         door="channel:twilio",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
         reply_expr=TemplatedText(content=reply_expr) if reply_expr is not None else None,
         resume_expr=TemplatedText(content=resume_expr) if resume_expr is not None else None,

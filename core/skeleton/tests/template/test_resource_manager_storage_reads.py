@@ -7,6 +7,7 @@ only that directory from the provider. The store is a recording in-memory double
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,9 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager, file_loading
 from tai42_skeleton.template.errors import ContentNotLoadableError
 
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 
 tai42_app.bind(app)
 
@@ -25,18 +28,14 @@ tai42_app.bind(app)
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
     """The app's provider: a recording store holding a directory, a sibling and a root object."""
-    recording = RecordingStorage(
-        {
-            "dir/a.j2": (b"A", "text/plain"),
-            "dir/sub/b.j2": (b"B", "text/plain"),
-            "dirx/c.j2": (b"C", "text/plain"),
-            "top.j2": (b"T", "text/plain"),
-        }
-    )
+    recording = StoredFilesStorage(install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()))
+    for path, data in {"dir/a.j2": b"A", "dir/sub/b.j2": b"B", "dirx/c.j2": b"C", "top.j2": b"T"}.items():
+        recording.put(path, data, "text/plain")
     registry = StorageRegistry()
     registry.register_storage(lambda: recording)  # type: ignore[arg-type]
     monkeypatch.setattr(app, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
+    set_ownership_gate(monkeypatch, enable=False)
     return recording
 
 
@@ -70,26 +69,15 @@ async def test_a_storage_id_file_load_over_the_cap_is_refused_without_a_whole_re
     assert store.calls == [("load_range", "notes/big.txt", 0, 65)]
 
 
-async def test_listing_a_directory_lists_only_that_directory(manager, store) -> None:
-    assert sorted(await manager.list_resources("dir")) == ["dir/a.j2", "dir/sub/b.j2"]
-    assert store.calls == [("list", "dir")]
-
-
-async def test_listing_with_no_directory_lists_the_whole_store(manager, store) -> None:
-    assert len(await manager.list_resources()) == 4
-    assert store.calls == [("list", None)]
-
-
-async def test_a_directory_delete_lists_only_that_directory(manager, store) -> None:
-    await manager.delete_template_dir("dir")
-    assert ("list", "dir") in store.calls
-    assert ("list", None) not in store.calls
+async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_nothing(manager, store) -> None:
+    await manager.delete_template_dir("dir", ["dir/a.j2", "dir/sub/b.j2"], standing=nullcontext())
+    assert not [call for call in store.calls if call[0] == "list"]
     assert sorted(store.objects) == ["dirx/c.j2", "top.j2"]
 
 
 @pytest.mark.parametrize("root", ["", "/", ".", "a/.."])
 async def test_a_directory_delete_of_the_root_is_refused_before_any_read(manager, store, root: str) -> None:
     with pytest.raises(ValueError, match="Refusing to delete the storage root"):
-        await manager.delete_template_dir(root)
+        await manager.delete_template_dir(root, [], standing=nullcontext())
     assert store.calls == []
     assert len(store.objects) == 4

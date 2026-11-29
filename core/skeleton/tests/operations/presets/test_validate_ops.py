@@ -6,9 +6,9 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import NotFoundError
 from tai42_skeleton.operations import presets as preset_ops
 
 from .conftest import _create, _manifest
@@ -146,7 +146,7 @@ def test_referees_store_less_404(monkeypatch) -> None:
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(NotFoundError, match="not found"):
+            with pytest.raises(RecordOutOfReachError, match=r"^preset nope is not yours or does not exist$"):
                 await preset_ops.preset_referees(name="nope", action="rename")
 
     asyncio.run(run())

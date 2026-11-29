@@ -74,7 +74,7 @@ async def test_a_route_to_an_unregistered_channel_is_refused_over_http(
             "door": f"channel:{ghost}",
             "target_kind": "tool",
             "target_name": _TARGET_TOOL,
-            "execution_key": exec_key,
+            "runs_as": exec_key,
             "our_identity": "acme-desk",
         },
     )
@@ -105,7 +105,7 @@ async def test_a_route_to_an_unregistered_channel_is_refused_by_the_cli(
         "tool",
         "--target-name",
         _TARGET_TOOL,
-        "--execution-key",
+        "--runs-as",
         exec_key,
         "--identity",
         "acme-desk",

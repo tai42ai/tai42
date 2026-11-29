@@ -32,6 +32,8 @@ from tai42_skeleton.states.templates.validate import (
     DECLARATIONS_CHECK_VARIABLES,
     RECONCILE_JQ_VARIABLES,
     validate_template,
+    validate_template_document,
+    validate_template_fragment,
 )
 
 __all__ = [
@@ -44,4 +46,6 @@ __all__ = [
     "regime_for",
     "substitute_parameters",
     "validate_template",
+    "validate_template_document",
+    "validate_template_fragment",
 ]

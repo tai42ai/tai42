@@ -22,7 +22,7 @@ Per kill, in order:
 * the completion of each revoked park's kill-due record: every key of it — the park id and each
   chained-call key of its lineage — fired once through the kit kill seam (``fire_park_killed``),
   where each driver ends the super-step that key belongs to and resumes and notifies nobody;
-  then the run's single terminal delivered through the platform ladder (``_deliver_terminal``),
+  then the run's single terminal delivered through the platform ladder (``deliver_terminal``),
   keyed by the run's ``completion_id`` so it lands once; then the record cleared. A completion
   that cannot finish (a driver not ready, a key nobody owns yet, any fault) is logged and keeps
   its record for the reaper's redelivery; the door is not failed.
@@ -35,7 +35,7 @@ delivering or asking again.
 from __future__ import annotations
 
 import logging
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -45,8 +45,10 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, fire_park_killed
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.channels.withdraw import withdraw_channel_delivery
-from tai42_skeleton.interactions.continuation import _deliver_terminal, continuation_frame
+from tai42_skeleton.interactions.continuation import continuation_frame
+from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult
 
@@ -183,7 +185,9 @@ async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired:
     terminal is keyed by the run's ``completion_id``, so it lands once across every record of the
     run. A run with an address has its terminal delivered as the park's run, in its continuation
     frame (:func:`continuation_frame`); the teardown before it and a receiver-less run's terminal
-    take no frame. A raise propagates and the record stands.
+    take no frame. A frame whose identity the builder refuses tells the address nothing
+    (:func:`_abandon_unbound_terminal`) and the record is cleared, never redelivered; any other
+    raise propagates and the record stands.
     """
     for key in (due.interaction_id, *reversed(due.chain_keys)):
         if key in fired:
@@ -194,17 +198,39 @@ async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired:
             continuation_tool=due.continuation_tool if key == due.interaction_id else None,
         )
         fired.add(key)
-    async with _kill_delivery_frame(due):
-        await _deliver_terminal(
-            store,
-            interaction_id=due.interaction_id,
-            outcome={_KILL_OUTCOME_KEY: due.reason},
-            status=due.terminal,
-            delivery=due.delivery,
-            run_delivery_id=due.run_delivery_id,
-            candidates=_candidates(due.subjects),
-        )
+    async with AsyncExitStack() as frame:
+        try:
+            await frame.enter_async_context(_kill_delivery_frame(due))
+        except IdentityBindError as refusal:
+            await _abandon_unbound_terminal(store, due, refusal)
+        else:
+            await deliver_terminal(
+                store,
+                interaction_id=due.interaction_id,
+                outcome={_KILL_OUTCOME_KEY: due.reason},
+                status=due.terminal,
+                delivery=due.delivery,
+                run_delivery_id=due.run_delivery_id,
+                candidates=_candidates(due.subjects),
+            )
     await store.clear_kill_due(r, due.interaction_id)
+
+
+async def _abandon_unbound_terminal(store: InteractionStore, due: KillDue, refusal: IdentityBindError) -> None:
+    """Close a killed run whose identity cannot be bound to tell its address its terminal.
+
+    The terminal is not re-told: the address is not fired and no outcome is written; the run's
+    ``running`` membership leaves the subject index. Logged once at error, the module's terminus.
+    """
+    await leave_running_membership(store, interaction_id=due.interaction_id, candidates=_candidates(due.subjects))
+    logger.error(
+        "whole-run kill of %s (run %s): its %s terminal is not delivered to its address %r: %s",
+        due.interaction_id,
+        due.run_delivery_id,
+        due.terminal,
+        due.delivery.tool if due.delivery is not None else None,
+        refusal,
+    )
 
 
 async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: set[str]) -> None:

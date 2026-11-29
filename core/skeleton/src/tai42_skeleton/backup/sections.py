@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, model_validator
@@ -32,6 +33,7 @@ from tai42_contract.app.responses import FanoutSummary, RecycleRoll
 from tai42_contract.backend import (
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
+    SCHEDULE_KIND,
     ScheduleImportError,
     ScheduleImportReport,
     ScheduleRecord,
@@ -40,14 +42,23 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
-from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_CONTRACT_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_STATE_BINDING_ARG,
+    platform_schedule_write,
+)
 
+from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
-from tai42_skeleton.operations.errors import translate_orphan_env_write
-from tai42_skeleton.schedules import check_schedule_definition
+from tai42_skeleton.operations.errors import ConflictError, translate_orphan_env_write
+from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
-from tai42_skeleton.storage.prefix_marks import covering_prefix
+from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
+from tai42_skeleton.storage.stored_files import StoredFileClaimedError, create_stored_file, put_stored_file
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 
 if TYPE_CHECKING:
@@ -255,13 +266,14 @@ async def _import_conversation_target_config(payload: dict[str, Any]) -> BackupS
 
 
 class _StoredObjectEntry(BaseModel):
-    """One stored object in the ``storage`` section: its bytes as UTF-8 text or as base64, and its content type."""
+    """One stored file in the ``storage`` section: its bytes as UTF-8 text or base64, its content type, its record."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     content_text: str | None = None
     content_base64: str | None = None
     content_type: str | None = None
+    ownership: StoredFileOwnership
 
     @model_validator(mode="before")
     @classmethod
@@ -286,24 +298,26 @@ def _entry_problem(exc: ValidationError) -> str:
     )
 
 
-def _stored_object_entry(data: bytes, content_type: str | None) -> dict[str, Any]:
+def _stored_object_entry(data: bytes, content_type: str | None, ownership: StoredFileOwnership) -> dict[str, Any]:
     # Strict UTF-8 is the store's own definition of text; the decode is lossless, so
     # ``content_text`` reproduces the bytes exactly.
+    owned = {"content_type": content_type, "ownership": ownership.model_dump(mode="json")}
     try:
-        return {"content_text": data.decode("utf-8"), "content_type": content_type}
+        return {"content_text": data.decode("utf-8"), **owned}
     except UnicodeDecodeError:
-        return {"content_base64": base64.b64encode(data).decode("ascii"), "content_type": content_type}
+        return {"content_base64": base64.b64encode(data).decode("ascii"), **owned}
 
 
 async def _export_storage() -> dict[str, dict[str, Any]]:
-    resource_manager = tai42_app.storage.resource_manager
-    not_backed_up = tai42_app.storage.not_backed_up_prefixes()
+    """Every stored file, by its record, with its object read from the provider: the platform's dump, no reach asked."""
+    provider = tai42_app.storage.resource_manager.provider
     payload: dict[str, dict[str, Any]] = {}
-    for path in await resource_manager.list_resources():
-        if covering_prefix(path, not_backed_up) is not None:
-            continue
-        data, content_type = await resource_manager.load_stored(path)
-        payload[path] = _stored_object_entry(data, content_type)
+    for path, ownership in await stored_file_ownership().read_all():
+        try:
+            stored = await provider.load_object(path)
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"stored file {path!r} has an ownership record but no object in the store") from exc
+        payload[path] = _stored_object_entry(stored.data, stored.content_type, ownership)
     return payload
 
 
@@ -315,9 +329,9 @@ def _reject_template(report: BackupSectionReport, path: str, reason: object) -> 
 
 
 def _accepted_storage_row(
-    report: BackupSectionReport, path: str, raw_entry: Any, not_backed_up: frozenset[str]
-) -> tuple[bytes, str | None] | None:
-    """The bytes and content type a backup row restores, or ``None`` after recording its refusal."""
+    report: BackupSectionReport, path: str, raw_entry: Any
+) -> tuple[bytes, _StoredObjectEntry] | None:
+    """The bytes and the entry a backup row restores, or ``None`` after recording its refusal."""
     from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
     try:
@@ -327,43 +341,58 @@ def _accepted_storage_row(
     except UnsafeTemplatePathError as exc:
         _reject_template(report, path, exc)
         return None
-    prefix = covering_prefix(path, not_backed_up)
-    if prefix is not None:
-        _reject_template(report, path, f"path is under {prefix!r}, which is marked not backed up")
-        return None
     try:
         entry = _StoredObjectEntry.model_validate(raw_entry)
     except ValidationError as exc:
         _reject_template(report, path, _entry_problem(exc))
         return None
     if entry.content_text is not None:
-        return entry.content_text.encode("utf-8"), entry.content_type
+        return entry.content_text.encode("utf-8"), entry
     try:
-        return base64.b64decode(entry.content_base64 or "", validate=True), entry.content_type
+        return base64.b64decode(entry.content_base64 or "", validate=True), entry
     except binascii.Error as exc:
         _reject_template(report, path, f"content_base64 is not valid base64 ({exc})")
         return None
 
 
 async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
+    """Restore each row as a stored file, its record claimed or held through its object's write.
+
+    A key with no record is the stored file's create, refused per row where an object that is no
+    stored file holds it; an existing stored file is left untouched in skip mode and, outside it,
+    takes the backup's object, then its record, while its record is held, so a row refused at its
+    object write changes nothing.
+    """
     from tai42_contract.storage import StoragePathConflictError
 
     resource_manager = tai42_app.storage.resource_manager
-    not_backed_up = tai42_app.storage.not_backed_up_prefixes()
-    existing = set(await resource_manager.list_resources())
     mode = current_import_mode()
     report = _empty_report()
     for path, raw_entry in payload.items():
-        accepted = _accepted_storage_row(report, path, raw_entry, not_backed_up)
+        accepted = _accepted_storage_row(report, path, raw_entry)
         if accepted is None:
             continue
-        data, content_type = accepted
-        if path in existing and mode == "skip":
-            # Existing object (keyed by path) left untouched.
+        data, entry = accepted
+
+        async def _write_object(
+            path: str = path, data: bytes = data, content_type: str | None = entry.content_type
+        ) -> None:
+            await resource_manager.upload_bytes(path, data, content_type)
+
+        replaced = False
+        try:
+            if mode == "skip":
+                await create_stored_file(path, entry.ownership, _write_object, standing=nullcontext())
+            else:
+                replaced = await put_stored_file(path, entry.ownership, _write_object)
+        except StoredFileClaimedError:
+            # Skip mode: an existing stored file is left untouched.
             report.details["skipped_existing"] += 1
             continue
-        try:
-            await resource_manager.upload_bytes(path, data, content_type)
+        except ConflictError as exc:
+            # A key held by an object that is no stored file.
+            _reject_template(report, path, exc)
+            continue
         except StoragePathConflictError as exc:
             # A key colliding with a directory that still holds objects.
             _reject_template(report, path, exc)
@@ -372,7 +401,7 @@ async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
             # A text-only store's bytes write strict-decodes UTF-8 and cannot hold this object.
             _reject_template(report, path, "the storage provider holds text only and cannot store this object")
             continue
-        if path in existing:
+        if replaced:
             report.updated += 1
         else:
             report.created += 1
@@ -393,16 +422,17 @@ async def _export_schedules() -> list[dict[str, Any]]:
     return [record.model_dump(mode="json") for record in records]
 
 
-async def _check_schedule_rows(payload: Any) -> tuple[Any, list[int], list[dict[str, Any]]]:
-    """Run the schedule definition check over every row carrying a door contract or a door binding.
+async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, list[int], list[dict[str, Any]]]:
+    """Run the ``runs_as`` write rule and key scan, then the schedule definition check, over every row.
 
     Returns the rows to forward to the backend, each forwarded row's index in ``payload``, and
     one ``{"index", "name", "error"}`` record per refused row. A ``ScheduleRecord`` row carries
-    its contract and its binding under the reserved keys of its ``kwargs``; a row of any other
-    shape carries neither in a form the platform can read and is forwarded untouched for the
-    backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a per-row error). A
-    refusal (a malformed contract or binding, a stored id the store lacks, a binding the states
-    store refuses) keeps the row from the backend; any other error fails the section.
+    its ``runs_as`` pair, its contract and its binding under the reserved keys of its ``kwargs``;
+    a row of any other shape carries none in a form the platform can read and is forwarded
+    untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a
+    per-row error). A refusal (a key the write rule refuses or no fire could run under, a malformed
+    contract or binding, a stored id the records lack, a binding the states store refuses) keeps
+    the row from the backend; any other error fails the section.
     """
     if not isinstance(payload, list):
         return payload, [], []
@@ -411,11 +441,21 @@ async def _check_schedule_rows(payload: Any) -> tuple[Any, list[int], list[dict[
     refused: list[dict[str, Any]] = []
     for index, row in enumerate(payload):
         kwargs = row.get("kwargs") if isinstance(row, dict) else None
+        if isinstance(kwargs, dict):
+            try:
+                await scan.assert_usable(
+                    SCHEDULE_KIND.noun.one,
+                    kwargs.get(SCHEDULE_RUNS_AS_ARG),
+                    bound_fingerprint=kwargs.get(SCHEDULE_RUNS_AS_FINGERPRINT_ARG),
+                )
+            except (RunsAsWriteError, KeyAuthorityError, TokenFreeConditionError) as exc:
+                refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
+                continue
         raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
         raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG) if isinstance(kwargs, dict) else None
         if raw is not None or raw_contract is not None:
             try:
-                await check_schedule_definition(
+                await check_restored_schedule_definition(
                     StateBinding.model_validate(raw) if raw is not None else None,
                     ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None,
                 )
@@ -435,8 +475,12 @@ async def _check_schedule_rows(payload: Any) -> tuple[Any, list[int], list[dict[
 async def _import_schedules(payload: Any) -> BackupSectionReport:
     # The mode is forwarded explicitly across the tool boundary (a backend cannot read this
     # process's import-mode context); the backend validates each row as a ``ScheduleRecord``.
-    forwarded, positions, refused = await _check_schedule_rows(payload)
-    raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()})
+    # One scan for the whole restore: each distinct key is read once.
+    forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan())
+    with platform_schedule_write():
+        raw = await tai42_app.tools.run_tool(
+            SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()}
+        )
     report = _schedules_report(raw, positions)
     report.errors = [_schedule_error_text(entry) for entry in refused] + report.errors
     report.skipped += len(refused)
@@ -563,11 +607,11 @@ def register_core_sections(registry: Any) -> None:
     deciding its records against live state another section restores is registered AFTER it.
     """
     registry.register_section("manifest", _export_manifest, _import_manifest)
-    registry.register_section("env", _export_env, _import_env, secret=True)
-    # Before every section whose records name a stored resource by id (access control,
-    # states, webhooks, conversations, schedules): they are checked against the objects
-    # this section restores.
+    # Before every section whose records name a stored resource by id (the env's settings,
+    # access control, states, webhooks, conversations, schedules): they are checked against
+    # the objects this section restores.
     registry.register_section("storage", _export_storage, _import_storage)
+    registry.register_section("env", _export_env, _import_env, secret=True)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
     # States before every section that restores a binding: a restored binding attaches templates

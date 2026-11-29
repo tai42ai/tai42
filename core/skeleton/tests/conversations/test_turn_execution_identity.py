@@ -1,4 +1,4 @@
-"""The turn runs AS the route's execution key: the shared tool seam enforces every tool
+"""The turn runs AS the route's runs_as key: the shared tool seam enforces every tool
 the agent calls mid-turn, and revocation follows the key's live grants.
 
 Driven over the LIVE authz stack (real bind, run authorization and ``tools/binding.py``
@@ -112,15 +112,16 @@ class _FakeDeliveryApp:
         self.channels = _FakeChannels(channel)
 
 
-def _route(execution_key: str) -> ConversationRoute:
+def _route(runs_as: str) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner=runs_as,
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name=_AGENT,
-        execution_key=execution_key,
+        runs_as=runs_as,
         our_identity="+15550001111",
-        execution_key_fingerprint=f"fp-{execution_key}",
+        runs_as_fingerprint=f"fp-{runs_as}",
     )
 
 
@@ -178,8 +179,8 @@ def _isolate_registries():
             operation_registry._generation.committed().update(ops_snapshot)
 
 
-def _wire_turn(monkeypatch, execution_key: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
-    route = _route(execution_key)
+def _wire_turn(monkeypatch, runs_as: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
+    route = _route(runs_as)
     manager = FakeManager(route)
     channel = FakeChannel()
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
@@ -329,7 +330,7 @@ async def test_a_fenced_operation_runs_under_an_admin_key(ac, store, monkeypatch
 # -- revocation is automatic: no cascade, just the key's live grants -----------
 
 
-async def test_a_deleted_execution_key_denies_the_turn(ac, store, monkeypatch):
+async def test_a_deleted_runs_as_key_denies_the_turn(ac, store, monkeypatch):
     # A key with no policy: the identity build itself refuses, so deleting the key
     # revokes the route with no cascade.
     _wire_turn(monkeypatch, "ghost", "shout", {"text": "hi"})

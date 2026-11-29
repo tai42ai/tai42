@@ -1,7 +1,6 @@
 """A dispatched job's run: detached (no live caller), bounded (the job budget) and admitted, only inside the scope.
 
-The job body runs the job's tool inside that scope, under the secret-read capability the job carried and the
-backend's job budget (``task_timeout``).
+The job body runs the job's tool inside that scope, under the backend's job budget (``task_timeout``).
 """
 
 from __future__ import annotations
@@ -12,14 +11,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.access_control.context import caller_may_read_secrets
 from tai42_contract.app import tai42_app
 
 from tai42_kit.backend.job_run import dispatched_job, run_dispatched_tool
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
+
+from .job_fakes import FakeJobInteractions
 
 
 class _AdmissionLog:
@@ -82,19 +81,19 @@ async def test_every_mark_is_reset_and_the_admission_ended_when_the_job_raises(a
 
 
 class _ToolRuns:
-    """The app's tool runner, noting each run and the marks, admission and capability it ran under."""
+    """The app's tool runner, noting each run and the marks and admission it ran under."""
 
     def __init__(self, admissions: _AdmissionLog) -> None:
         self.admissions = admissions
         self.runs: list[tuple[str, dict[str, Any]]] = []
-        self.seen: list[tuple[bool, float | None, list[str], bool]] = []
+        self.seen: list[tuple[bool, float | None, list[str]]] = []
 
     async def run_tool(self, name: str, kwargs: dict[str, Any], *, offload_sync: bool) -> str:
         assert offload_sync is True
         self.runs.append((name, dict(kwargs)))
         bound = run_bound()
         seconds = None if bound is None else round(bound.seconds_left())
-        self.seen.append((in_detached_run(), seconds, list(self.admissions.events), caller_may_read_secrets()))
+        self.seen.append((in_detached_run(), seconds, list(self.admissions.events)))
         return f"ran {name}"
 
 
@@ -102,7 +101,7 @@ class _ToolRuns:
 def tool_runs() -> Iterator[_ToolRuns]:
     log = _AdmissionLog()
     runs = _ToolRuns(log)
-    with tai42_app.bound(SimpleNamespace(lifecycle=log, tools=runs)):
+    with tai42_app.bound(SimpleNamespace(lifecycle=log, tools=runs, interactions=FakeJobInteractions())):
         yield runs
 
 
@@ -110,24 +109,19 @@ _TOOL_NAME_ARG = "job_tool"
 _SETTINGS = BackendDispatchSettings(tool_name_arg=_TOOL_NAME_ARG, task_timeout=90)
 
 
-@pytest.mark.parametrize("capability", [True, False])
-async def test_the_job_body_runs_the_named_tool_in_the_dispatched_scope(tool_runs: _ToolRuns, capability: bool) -> None:
-    kwargs = {_TOOL_NAME_ARG: "echo", WORKER_SECRET_CAPABILITY_ARG: capability, "text": "hi"}
+async def test_the_job_body_runs_the_named_tool_in_the_dispatched_scope(tool_runs: _ToolRuns) -> None:
+    kwargs = {_TOOL_NAME_ARG: "echo", "text": "hi"}
     assert await run_dispatched_tool(kwargs, settings=_SETTINGS) == "ran echo"
     assert tool_runs.runs == [("echo", {"text": "hi"})]
     # The tool ran under the settings' job budget.
-    assert tool_runs.seen == [(True, 90, ["enter"], capability)]
+    assert tool_runs.seen == [(True, 90, ["enter"])]
     assert tool_runs.admissions.events == ["enter", "exit"]
-    assert (in_detached_run(), run_bound(), caller_may_read_secrets()) == (False, None, False)
+    assert (in_detached_run(), run_bound()) == (False, None)
 
 
-@pytest.mark.parametrize("missing", [_TOOL_NAME_ARG, WORKER_SECRET_CAPABILITY_ARG])
-async def test_a_job_without_its_tool_name_or_capability_raises_before_any_run(
-    tool_runs: _ToolRuns, missing: str
-) -> None:
-    kwargs: dict[str, Any] = {_TOOL_NAME_ARG: "echo", WORKER_SECRET_CAPABILITY_ARG: False, "text": "hi"}
-    del kwargs[missing]
-    with pytest.raises(KeyError, match=missing):
+async def test_a_job_without_its_tool_name_raises_before_any_run(tool_runs: _ToolRuns) -> None:
+    kwargs: dict[str, Any] = {"text": "hi"}
+    with pytest.raises(KeyError, match=_TOOL_NAME_ARG):
         await run_dispatched_tool(kwargs, settings=_SETTINGS)
     assert tool_runs.runs == []
     assert tool_runs.admissions.events == []

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -63,7 +64,7 @@ def _hook(name: str, tool: str, uniq: Callable[[str], str], **fields: Any) -> di
         "name": name,
         "topic": uniq("events").replace("_", "-"),
         "tool": tool,
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         **fields,
     }
 
@@ -148,14 +149,14 @@ async def test_every_other_definition_door_reads_its_stored_ids(
         "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": "e2e_echo",
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         "callback_url": _UNREACHABLE_CALLBACK,
         "reply_expr": {"id": jq_id},
     }
     schedule = {
         "tool_name": "e2e_echo",
         "tool_kwargs": {"payload": "once"},
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         "start_expr": {"id": jq_id},
     }
     key_user = uniq("ref-key")
@@ -175,6 +176,8 @@ async def test_every_other_definition_door_reads_its_stored_ids(
     ]
 
     await _upload(api, jq_id, ".")
+    # The key's condition renders as the key's own principal at its requests: the file is in its reach.
+    await api.post(f"/api/storage/resources/{quote(jq_id)}/share", json={"with": "*"})
     await api.post("/api/hooks", json=hook)
     await api.post(f"/api/conversations/{route_name}", json=route)
     await api.post("/api/schedules", json=schedule)

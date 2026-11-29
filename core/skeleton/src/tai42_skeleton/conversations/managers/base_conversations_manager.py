@@ -39,7 +39,7 @@ class BaseConversationsManager(ABC):
     """The routing-row store — keyspace 4 of the conversation bridge.
 
     The durable, backed-up mapping from an inbound door to the agent a turn runs and
-    the execution key it runs AS. The in-memory backend refuses every operation with
+    the runs_as key it runs AS. The in-memory backend refuses every operation with
     a loud 501.
 
     Also the one place every conversations store is served from: each accessor builds its
@@ -112,6 +112,15 @@ class BaseConversationsManager(ABC):
         their threads differently, so a flip that landed while a first message was opening a
         thread would lock that thread's owner out of a transcript they own, and the revert
         would then be refused too.
+        """
+        ...
+
+    @abstractmethod
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        """Replace the stored row ``route`` names with ``route``, its door unchanged; ``False`` when none is stored.
+
+        The write of a route whose definition is unchanged — its ownership fields rewritten — so it
+        takes none of the route write service's rules and never stores a route a delete removed.
         """
         ...
 

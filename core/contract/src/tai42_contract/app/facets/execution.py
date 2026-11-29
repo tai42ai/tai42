@@ -161,33 +161,6 @@ class AppStorage(Protocol):
         """
         ...
 
-    def mark_not_backed_up(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of backups.
-
-        ``prefix`` is a canonical directory key followed by ``/``; any other value raises
-        ``ValueError``. Declaring the same prefix again is a no-op. Declarations last one
-        serving epoch: declare from a startup handler and a reload handler, like a rename
-        referee.
-        """
-        ...
-
-    def not_backed_up_prefixes(self) -> frozenset[str]:
-        """The prefixes declared through :meth:`mark_not_backed_up` in this epoch."""
-        ...
-
-    def mark_unlisted(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of the storage and template listings.
-
-        An unlisted object is still read, downloaded, stat-ed and deleted by its id.
-        ``prefix`` follows the same rule as ``mark_not_backed_up``, and declarations
-        last one serving epoch.
-        """
-        ...
-
-    def unlisted_prefixes(self) -> frozenset[str]:
-        """The prefixes declared through :meth:`mark_unlisted` in this epoch."""
-        ...
-
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a :data:`~tai42_contract.tools.TemplateDeleteReferee` consulted before a stored-template delete.
 

@@ -75,7 +75,7 @@ async def _worded_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr='{key: "mrej-unused", value: .message}',
@@ -303,7 +303,7 @@ async def test_telegram_transient_5xx_redelivers_then_dedupes(
     await media_bridge.create_tool_channel_route(
         route_name=uniq("tg5-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="telegram",
         our_identity=media_bridge.telegram_our_identity,
         start_expr=f'{{key: "{probe}", value: .message}}',

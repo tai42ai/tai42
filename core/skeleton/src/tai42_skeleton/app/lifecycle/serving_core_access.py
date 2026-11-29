@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.channels.registry import ChannelRegistry
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
     from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.ownership.registry import OwnershipRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -41,7 +42,6 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
-    from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -257,8 +257,8 @@ class ServingCoreAccessMixin(LifecycleState):
         return self._serving_core._channel_registry
 
     @property
-    def _prefix_mark_registry(self) -> "PrefixMarkRegistry":
-        return self._serving_core._prefix_mark_registry
+    def _ownership_registry(self) -> "OwnershipRegistry":
+        return self._serving_core._ownership_registry
 
     @property
     def _write_validator_registry(self) -> "PresetWriteValidatorRegistry":

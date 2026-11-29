@@ -17,6 +17,7 @@ from tai42_skeleton.template import sources as sources_mod
 from tai42_skeleton.template.media import MediaBlock
 
 from .._fakes.listing import keys_under
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 # A 1x1 transparent PNG — real bytes so Magika classifies it as an image.
@@ -46,11 +47,6 @@ class _BinStorage(Storage):
     async def delete(self, path: str) -> None:
         self.items.pop(path, None)
 
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
     async def load_bytes(self, path: str) -> bytes:
         try:
             return self.items[path]
@@ -71,7 +67,9 @@ def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
     registry = StorageRegistry()
     store = _BinStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
 
 
 # --- load: scheme disambiguation --------------------------------------------

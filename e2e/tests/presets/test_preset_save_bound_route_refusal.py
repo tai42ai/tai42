@@ -46,7 +46,7 @@ async def _route_body(api: ApiClient, uniq: Callable[[str], str], preset: str) -
         "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": preset,
-        "execution_key": exec_key,
+        "runs_as": exec_key,
         "callback_url": _UNREACHABLE_CALLBACK,
     }
 

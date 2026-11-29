@@ -23,6 +23,7 @@ from tai42_contract.backend import (
     ScheduleImportMode,
     ScheduleImportReport,
     ScheduleListRow,
+    ScheduleOwnership,
     ScheduleRecord,
 )
 
@@ -31,7 +32,7 @@ TOOL_NAME_KEY = "fake_target"
 
 
 demo_calls: list[dict] = []
-#: name -> {"args", "kwargs" (with TOOL_NAME_KEY), "cadence" (dumped), "enabled"}
+#: name -> {"args", "kwargs" (with TOOL_NAME_KEY), "cadence" (dumped), "paused", "ownership" (dumped)}
 store: dict[str, dict[str, Any]] = {}
 list_rows_override: list[Any] | None = None
 
@@ -49,6 +50,11 @@ def plain_task(payload: str = "hi") -> str:
     return payload
 
 
+def _ownership_row(entry: dict) -> dict:
+    """A stored entry's ownership fields as a listing row carries them."""
+    return ScheduleOwnership.model_validate(entry["ownership"]).model_dump()
+
+
 @tai42_app.tools.tool
 def backend_list_schedules() -> list:
     """The stored schedules as ``ScheduleListRow`` dumps (no args, no kwargs)."""
@@ -59,7 +65,8 @@ def backend_list_schedules() -> list:
             name=name,
             tool=entry["kwargs"][TOOL_NAME_KEY],
             cadence=SCHEDULE_CADENCE_ADAPTER.validate_python(entry["cadence"]),
-            enabled=entry["enabled"],
+            paused=entry["paused"],
+            **_ownership_row(entry),
         ).model_dump(mode="json")
         for name, entry in store.items()
     ]
@@ -86,7 +93,8 @@ def backend_export_schedules() -> list:
                 args=entry["args"],
                 kwargs=kwargs,
                 cadence=SCHEDULE_CADENCE_ADAPTER.validate_python(entry["cadence"]),
-                enabled=entry["enabled"],
+                paused=entry["paused"],
+                ownership=entry["ownership"],
             ).model_dump(mode="json")
         )
     return records
@@ -111,7 +119,8 @@ def backend_import_schedules(schedules: list[dict], mode: ScheduleImportMode = "
             "args": record.args,
             "kwargs": {**record.kwargs, TOOL_NAME_KEY: record.tool},
             "cadence": record.cadence.model_dump(mode="json"),
-            "enabled": record.enabled,
+            "paused": record.paused,
+            "ownership": record.ownership.model_dump(mode="json"),
         }
         if exists:
             updated += 1

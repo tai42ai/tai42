@@ -495,7 +495,7 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
             return ["protected-res"]
 
     class _Authenticate:
-        # Stand in for the upstream AuthenticationMiddleware: populate an
+        # Stand in for the upstream access decision middleware: populate an
         # authenticated user + wildcard scopes ONLY when a credential is present, so
         # the real ResourceGuardMiddleware below makes the genuine allow/deny call.
         def __init__(self, app):

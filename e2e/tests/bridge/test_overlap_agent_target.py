@@ -49,7 +49,7 @@ async def _agent_route(
     await bridge.create_channel_route(
         route_name=route_name,
         agent=_AGENT,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         overlap=overlap,

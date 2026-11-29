@@ -27,6 +27,7 @@ from starlette.requests import Request
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.storage import ObjectStat, StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -35,9 +36,12 @@ from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.write_span import ExclusiveWriteStore
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
@@ -157,11 +161,19 @@ class _FakeResourceManager:
         # broadcasts ``clear_template_cache`` and this local apply runs the self entry.
         self.cleared += 1
 
-    async def list_resources(self) -> list[str]:
-        return list(self.objects)
+    @property
+    def provider(self) -> _FakeResourceManager:
+        return self
 
-    async def load_stored(self, path: str) -> tuple[bytes, str | None]:
-        return self.objects[path]
+    async def load_object(self, path: str) -> StoredObject:
+        data, content_type = self.objects[path]
+        return StoredObject(data=data, content_type=content_type)
+
+    async def stat(self, path: str) -> ObjectStat:
+        if path not in self.objects:
+            raise FileNotFoundError(path)
+        data, content_type = self.objects[path]
+        return ObjectStat(content_type=content_type, size=len(data))
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         if self.text_only:
@@ -216,13 +228,30 @@ def _no_mount_change_listeners(monkeypatch):
 def execution_gate_off(monkeypatch):
     """Access control OFF for the token-free-evaluable assertion each imported hook
     record runs, so the webhooks round-trips below read the section's own envelope
-    behavior; the execution-key rules have their own coverage."""
+    behavior; the runs_as rules have their own coverage."""
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
 
 
-def _storage(manager, *, not_backed_up: frozenset[str] = frozenset()) -> SimpleNamespace:
-    """The storage facet the ``storage`` section reads: the resource manager and the not-backed-up marks."""
-    return SimpleNamespace(resource_manager=manager, not_backed_up_prefixes=lambda: not_backed_up)
+def _storage(manager) -> SimpleNamespace:
+    """The storage facet the ``storage`` section reads: the resource manager and its provider."""
+    return SimpleNamespace(resource_manager=manager, provider=manager.provider)
+
+
+@pytest.fixture
+def records(monkeypatch) -> MemoryStoredFileOwnership:
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+def _own_every_object(records: MemoryStoredFileOwnership, manager: _FakeResourceManager) -> None:
+    """Stage each object ``manager`` holds as a stored file of the deployment."""
+    for path in manager.objects:
+        records.own(path)
+
+
+def _row(**content: object) -> dict[str, object]:
+    """A ``storage`` section row: its content fields and the stored file's record."""
+    return {**content, "ownership": StoredFileOwnership(owner="deployment").model_dump(mode="json")}
 
 
 def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
@@ -236,6 +265,9 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
     facets.setdefault("admin", SimpleNamespace(reload_config=reload_config, served_mcp_names=no_mcp_listing))
     impl = SimpleNamespace(backup=registry or _registry(), **facets)
     monkeypatch.setattr(tai42_app, "_impl", impl)
+    if "storage" in facets:
+        # The stored file's create asks the app's provider whether a key holds an object.
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", facets["storage"].provider)
     if "sub_app" in facets:
         # The store-first service binds through the process app's own router.
         monkeypatch.setattr(instance.build_app(), "_mcp_sub_app_router", facets["sub_app"].mcp_sub_app_router)
@@ -253,11 +285,12 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     sections = _json(resp)["data"]
     by_name = {s["name"]: s["secret"] for s in sections}
     # Exactly the registered core sections, in their replay order: ``storage`` restores right
-    # after ``env``, and ``states`` before every section that restores a binding.
+    # after ``manifest``, before every section naming a stored file, and ``states`` before every
+    # section that restores a binding.
     assert [s["name"] for s in sections] == [
         "manifest",
-        "env",
         "storage",
+        "env",
         "access_control",
         "sub_mcp",
         "states",
@@ -637,7 +670,7 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
     source = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: source)
     await source.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
     )
 
     _install(monkeypatch)
@@ -660,7 +693,7 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
 async def test_import_restores_condition_templates_before_the_hooks_that_render_them(monkeypatch):
     """A hook bound to a key whose policy condition names a stored template by id
     restores from a document that also carries the template — the replay order is what
-    makes the execution-key scan able to render it."""
+    makes the runs_as scan able to render it."""
 
     from tai42_skeleton.access_control import policy as policy_module
     from tai42_skeleton.access_control import store as store_module
@@ -680,6 +713,7 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
     monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
     monkeypatch.setattr(policy_module, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_ownership_gate(monkeypatch, enable=True)
 
     target = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: target)
@@ -689,15 +723,16 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
     document = {
         "version": 1,
         "sections": {
-            "storage": {"policies/svc.j2": {"content_text": ".context.used < 10", "content_type": None}},
+            "storage": {"policies/svc.j2": _row(content_text=".context.used < 10", content_type=None)},
             "webhooks": {
                 "hooks": [
                     {
                         "name": "h1",
                         "topic": "t1",
+                        "owner": "svc",
                         "tool": "mytool",
-                        "execution_key": "svc",
-                        "execution_key_fingerprint": "fp-svc",
+                        "runs_as": "svc",
+                        "runs_as_fingerprint": "fp-svc",
                     }
                 ],
                 "topic_verifiers": {},
@@ -715,16 +750,18 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
 # -- storage round-trip ------------------------------------------------------
 
 
-async def test_storage_roundtrip(monkeypatch):
+async def test_storage_roundtrip(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "hello {{ name }}"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
 
     doc = _json(await export_backup(_post_req({"sections": ["storage"]})))
     assert doc["sections"]["storage"] == {
-        "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"}
+        "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8")
     }
 
     manager.objects = {}  # wipe
+    records.records.clear()
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
     assert data["ok"] is True
     # A restore that wrote keys drops the compiled cache fleet-wide; the section report
@@ -741,22 +778,24 @@ async def test_storage_roundtrip(monkeypatch):
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
 
-async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monkeypatch):
+async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monkeypatch, records):
     # One object that is not UTF-8 text never empties the section: it travels base64-encoded
     # beside the text template and both restore byte-equal with their content types.
     manager = _FakeResourceManager({"greeting.j2": "hello {{ name }}"})
     manager.objects["logo.png"] = (_PNG, "image/png")
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
 
     doc = _json(await export_backup(_post_req({"sections": ["storage"]})))
     assert doc["errors"] == {}
     assert doc["sections"]["storage"] == {
-        "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"},
-        "logo.png": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
+        "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8"),
+        "logo.png": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
     }
 
     stored = dict(manager.objects)
     manager.objects = {}  # wipe
+    records.records.clear()
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
     assert data["ok"] is True
     assert data["sections"]["storage"]["created"] == 2
@@ -769,9 +808,9 @@ async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypa
 
     entries = {
         "bare.j2": "a bare string",
-        "both.j2": {"content_text": "a", "content_base64": "YQ==", "content_type": None},
-        "badb64.bin": {"content_base64": "not base64!", "content_type": None},
-        "ok.j2": {"content_text": "fine", "content_type": "text/plain"},
+        "both.j2": _row(content_text="a", content_base64="YQ==", content_type=None),
+        "badb64.bin": _row(content_base64="not base64!", content_type=None),
+        "ok.j2": _row(content_text="fine", content_type="text/plain"),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
@@ -791,8 +830,8 @@ async def test_storage_import_binary_onto_a_text_only_store_is_a_per_path_reject
     _install(monkeypatch, storage=_storage(manager))
 
     entries = {
-        "logo.png": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
-        "greeting.j2": {"content_text": "hello", "content_type": "text/plain"},
+        "logo.png": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
+        "greeting.j2": _row(content_text="hello", content_type="text/plain"),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
@@ -813,8 +852,8 @@ async def test_storage_import_skips_traversal_key(monkeypatch):
     _install(monkeypatch, storage=_storage(manager))
 
     entries = {
-        "../../evil": {"content_text": "x", "content_type": None},
-        "ok/name.j2": {"content_text": "y", "content_type": None},
+        "../../evil": _row(content_text="x", content_type=None),
+        "ok/name.j2": _row(content_text="y", content_type=None),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
@@ -1285,7 +1324,7 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1296,11 +1335,12 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="h1",
                         topic="t2",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json")
                 ],
                 "topic_verifiers": {},
@@ -1324,7 +1364,7 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1335,11 +1375,12 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="h1",
                         topic="t2",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json")
                 ],
                 "topic_verifiers": {},
@@ -1355,9 +1396,11 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
     assert (await manager.list_hooks())["h1"].topic == "t1"
 
 
-async def test_import_webhooks_keyless_record_makes_the_import_report_failure(monkeypatch, execution_gate_off):
-    # A keyless hook is refused PER RECORD; any per-record error forces ok=false, and
-    # the record beside it still imports.
+async def test_import_webhooks_keyed_record_with_access_control_off_makes_the_import_report_failure(
+    monkeypatch, execution_gate_off
+):
+    # With access control off a hook naming a key is refused PER RECORD; any per-record error
+    # forces ok=false, and the keyless record beside it still imports.
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
     from tai42_skeleton.hooks.settings import HooksSettings
 
@@ -1370,14 +1413,15 @@ async def test_import_webhooks_keyless_record_makes_the_import_report_failure(mo
         "sections": {
             "webhooks": {
                 "hooks": [
-                    {"name": "keyless", "topic": "t1", "tool": "mytool"},
                     HookParams(
-                        name="bound",
+                        owner="k-fire",
+                        name="keyed",
                         topic="t1",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as="k-fire",
+                        runs_as_fingerprint="fp-fire",
                     ).model_dump(mode="json"),
+                    {"name": "keyless", "topic": "t1", "owner": "deployment", "tool": "mytool"},
                 ],
                 "topic_verifiers": {},
                 "trigger_links": [],
@@ -1390,8 +1434,8 @@ async def test_import_webhooks_keyless_record_makes_the_import_report_failure(mo
     section = data["sections"]["webhooks"]
     assert section["created"] == 1
     assert section["skipped"] == 1
-    assert any("keyless" in err and "execution_key" in err for err in section["errors"])
-    assert set(await manager.list_hooks()) == {"bound"}
+    assert section["errors"] == ["hook 'keyed': runs_as names a key the owner does not hold"]
+    assert set(await manager.list_hooks()) == {"keyless"}
 
 
 async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_import(monkeypatch, execution_gate_off):
@@ -1402,7 +1446,10 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
 
     manager = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
-    _install(monkeypatch)
+    # The hook write renders each inline expression before it compiles it, as the fire does.
+    from tai42_skeleton.app import instance
+
+    _install(monkeypatch, storage=instance.app.storage)
 
     document = {
         "version": 1,
@@ -1410,26 +1457,29 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="first",
                         topic="t1",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json"),
                     HookParams(
+                        owner="deployment",
                         name="broken",
                         topic="t1",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                         condition=TemplatedText(content=".foo | ("),
                     ).model_dump(mode="json"),
                     HookParams(
+                        owner="deployment",
                         name="last",
                         topic="t1",
                         tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json"),
                 ],
                 "topic_verifiers": {},
@@ -1447,10 +1497,11 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
     assert set(await manager.list_hooks()) == {"first", "last"}
 
 
-async def test_import_storage_existing_path_overwrites(monkeypatch):
+async def test_import_storage_existing_path_overwrites(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "old"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
-    document = {"version": 1, "sections": {"storage": {"greeting.j2": {"content_text": "new", "content_type": None}}}}
+    document = {"version": 1, "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}}}
     data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"], "mode": "overwrite"})))[
         "data"
     ]
@@ -1466,10 +1517,11 @@ async def test_import_storage_existing_path_overwrites(monkeypatch):
     assert manager.texts() == {"greeting.j2": "new"}
 
 
-async def test_import_storage_existing_path_skipped_by_default(monkeypatch):
+async def test_import_storage_existing_path_skipped_by_default(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "old"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
-    document = {"version": 1, "sections": {"storage": {"greeting.j2": {"content_text": "new", "content_type": None}}}}
+    document = {"version": 1, "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}}}
     data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"]})))["data"]
     assert data["ok"] is True
     # Under skip the existing template is left untouched, counted as a clean skip.

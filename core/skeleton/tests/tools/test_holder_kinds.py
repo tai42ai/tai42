@@ -19,7 +19,7 @@ def test_every_kind_tag_is_a_tag_a_registered_route_carries() -> None:
     assert {kind.kind: kind.tag for kind in _KINDS if kind.tag not in route_tags} == {}
 
 
-def test_a_kind_builds_a_holder_under_its_own_kind_and_tag() -> None:
+def test_a_kind_builds_a_holder_under_its_own_kind_tag_and_owned_kind() -> None:
     holder = holder_kinds.HOOK.holder(name="nightly", summary="hook 'nightly'", locator={"site": "condition"})
     assert holder.model_dump() == {
         "kind": "hook",
@@ -27,4 +27,9 @@ def test_a_kind_builds_a_holder_under_its_own_kind_and_tag() -> None:
         "name": "nightly",
         "locator": {"site": "condition"},
         "summary": "hook 'nightly'",
+        "owned_kind": "hooks",
     }
+
+
+def test_a_kind_whose_holders_are_no_owned_record_builds_holders_of_no_owned_kind() -> None:
+    assert holder_kinds.SETTING.holder(name="TAI_X", summary="setting 'TAI_X'").owned_kind is None

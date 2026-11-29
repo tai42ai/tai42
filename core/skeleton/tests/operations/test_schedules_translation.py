@@ -22,7 +22,13 @@ import importlib
 from typing import Any
 
 import pytest
-from tai42_contract.backend import SCHEDULE_CADENCE_KEY, CrontabCadence, IntervalCadence, ScheduleRecord
+from tai42_contract.backend import (
+    SCHEDULE_CADENCE_KEY,
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRecord,
+)
 
 from tai42_skeleton.app import tool_rename_referees
 from tai42_skeleton.app.instance import app
@@ -33,6 +39,8 @@ from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.access_control_gate import set_access_control
 
 _TOOLS_MODULE = "tests.app._fixtures.schedule_tools"
 _EXT_MODULE = "tests.app._fixtures.schedule_ext"
@@ -48,6 +56,12 @@ def _demo_calls() -> list[dict]:
 
 def _backend() -> Any:
     return importlib.import_module(_TOOLS_MODULE)
+
+
+@pytest.fixture(autouse=True)
+def _access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment runs every create and export here: the translation, not the write rule, is under test."""
+    set_access_control(monkeypatch, enable=False)
 
 
 @pytest.fixture(autouse=True)
@@ -166,7 +180,17 @@ async def test_no_cadence_dispatches_the_named_tool_once():
 async def test_list_refuses_rows_that_are_not_schedule_list_rows():
     async with app.app_context(_manifest()):
         _backend().list_rows_override = [
-            {"name": "n", "tool": "t", "cadence": {"kind": "interval", "every": 5}, "enabled": True, "kwargs": {}}
+            {
+                "name": "n",
+                "tool": "t",
+                "cadence": {"kind": "interval", "every": 5},
+                "paused": False,
+                "enabled": True,
+                "owner": "deployment",
+                "visibility": "private",
+                "shared_with": None,
+                "kwargs": {},
+            }
         ]
         try:
             with pytest.raises(OperationFailedError) as caught:
@@ -184,7 +208,14 @@ async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
         records = await schedules_ops.export_schedules_raw()
         holders = await tool_rename_referees._schedule_referee(frozenset({"demo_report", "plain_task"}))
     assert records == [
-        ScheduleRecord(name="m", tool="demo_report", kwargs={"payload": "x"}, cadence=_CRON, enabled=True)
+        ScheduleRecord(
+            name="m",
+            tool="demo_report",
+            kwargs={"payload": "x"},
+            cadence=_CRON,
+            paused=False,
+            ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+        )
     ]
     assert holders == {"demo_report": [holder_kinds.SCHEDULE.holder(name="m", summary="schedule 'm'")]}
 

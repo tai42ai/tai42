@@ -28,25 +28,27 @@ from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 #: The one route the fake routing table holds, so a read on any other name is a 404.
 _ROUTE = ChannelConversationRoute(
+    owner="svc",
     route_name="chat",
     door="channel:twilio",
     target_kind="agent",
     target_name="relay",
-    execution_key="svc",
+    runs_as="svc",
     our_identity="+15550001111",
-    execution_key_fingerprint="fp",
+    runs_as_fingerprint="fp",
 )
 
 
 #: The same route name as an ``api`` row, for reads exercised over an api-door thread.
 _API_ROUTE = ApiConversationRoute(
+    owner="svc",
     route_name="chat",
     door="api:conversations-messages",
     target_kind="agent",
     target_name="relay",
-    execution_key="svc",
+    runs_as="svc",
     callback_url="https://cb.example/x",
-    execution_key_fingerprint="fp",
+    runs_as_fingerprint="fp",
 )
 
 
@@ -60,6 +62,9 @@ class _DictManager(BaseConversationsManager):
     def __init__(self, route: ConversationRoute = _ROUTE) -> None:
         super().__init__(ConversationsSettings())
         self._route = route
+
+    async def rewrite_route(self, route):
+        raise NotImplementedError
 
     async def put_route(self, route):
         raise NotImplementedError
@@ -174,7 +179,7 @@ async def test_api_record_readable_by_admin(store, monkeypatch):
 
 # -- the caller reads a projection, the admin reads the record ----------------
 
-#: The internal detail of a turn that ran as the ROUTE's execution key — a principal the
+#: The internal detail of a turn that ran as the ROUTE's runs_as key — a principal the
 #: invoking caller has no authority over — plus the delivery machine's own bookkeeping.
 _INTERNAL_FIELDS = ("error", "attempts", "sends", "callback_url", "door", "our_identity")
 

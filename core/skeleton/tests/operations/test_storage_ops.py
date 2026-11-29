@@ -1,6 +1,6 @@
 """Op-level oracles for the storage operations.
 
-``list_resources`` reads the storage provider and returns ``{"resources": [...]}``
+``list_resources`` reads the storage provider and returns ``{"resources": [<stored file rows>]}``
 with the resource ids SORTED (a deterministic order). The mutating ops project with
 ``destructiveHint``; ``list_resources`` (a read) does not.
 """
@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.errors import OperationError
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplateEviction
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
-from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -39,9 +39,10 @@ from tai42_skeleton.operations.storage import (
     storage_info,
     upload_resource,
 )
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import HolderUnreadableError, PartialDirectoryDeleteError, ResourceManager
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, fork_child_bus
 from .._fakes.content_fixtures import (
     FILES_INSTALL_LINE,
     LOCKED_PDF_MESSAGE,
@@ -52,8 +53,11 @@ from .._fakes.content_fixtures import (
     png,
 )
 from .._fakes.listing import keys_under
-from .._fakes.prefix_marks import fresh_prefix_marks
+from .._fakes.owner_share import record_held_checks, record_share_and_publish
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import PartialDeleteStorage, RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership, records_of
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
@@ -89,9 +93,6 @@ class _FakeStorage(Storage):
             raise FileNotFoundError(path)
         del self.objects[path]
 
-    async def delete_dir(self, path: str) -> None:
-        raise FileNotFoundError(path)
-
     async def load_bytes(self, path: str) -> bytes:
         if path not in self.objects:
             raise FileNotFoundError(path)
@@ -111,16 +112,34 @@ class _FakeStorage(Storage):
 
 
 @pytest.fixture
-def install(monkeypatch: pytest.MonkeyPatch):
+def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+def _stage(provider: _FakeStorage, files: MemoryStoredFileOwnership, objects: dict) -> None:
+    """Stage each of ``objects`` as a stored file of the deployment: its object and its record."""
+    provider.objects = dict(objects)
+    for resource_id in objects:
+        files.own(resource_id)
+
+
+@pytest.fixture
+def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
     def _install(provider: Storage | None) -> Storage | None:
         monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
         # A write evicts the template render state of what it wrote, here and fleet-wide.
         monkeypatch.setattr(
             instance.app,
             "_resource_manager_cache",
-            ResourceManager(provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by),
+            ResourceManager(
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_by=app_held_by,
+                stored_uses=EveryStoredIdUsable,
+            ),
         )
         monkeypatch.setattr(instance.app, "_bus", FakeBus())
+        set_ownership_gate(monkeypatch, enable=False)
         return provider
 
     return _install
@@ -129,11 +148,15 @@ def install(monkeypatch: pytest.MonkeyPatch):
 # -- list_resources ------------------
 
 
-async def test_list_resources_returns_sorted_resources_object(install) -> None:
+async def test_list_resources_returns_sorted_resources_object(install, files) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"b.j2": (b"", None), "a.j2": (b"", None)}
-    # Returns ``{"resources": [...]}`` with the ids sorted.
-    assert await list_resources() == {"resources": ["a.j2", "b.j2"]}
+    _stage(provider, files, {"b.j2": (b"", None), "a.j2": (b"", None)})
+    # Returns ``{"resources": [...]}`` with the rows sorted by id, each carrying its ownership fields.
+    assert await list_resources() == {
+        "resources": [
+            {"id": key, **StoredFileOwnership(owner="deployment").model_dump(mode="json")} for key in ("a.j2", "b.j2")
+        ]
+    }
 
 
 async def test_list_resources_501_without_provider(install) -> None:
@@ -189,8 +212,9 @@ async def test_storage_info_before_start_raises(install, monkeypatch: pytest.Mon
         await storage_info()
 
 
-async def test_stat_resource_missing_is_not_found(install) -> None:
+async def test_stat_resource_of_a_stored_file_whose_object_is_missing_is_not_found(install, files) -> None:
     install(_FakeStorage())
+    files.own("x")
     with pytest.raises(NotFoundError) as caught:
         await stat_resource("x")
     assert caught.value.message == "resource 'x' not found"
@@ -214,9 +238,9 @@ def _non_canonical(key: str) -> str:
 
 
 @pytest.mark.parametrize("key", _NON_CANONICAL)
-async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(install, key: str) -> None:
+async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(install, files, key: str) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"x": (b"kept", None), "a/b": (b"kept", None)}
+    _stage(provider, files, {"x": (b"kept", None), "a/b": (b"kept", None)})
     before = dict(provider.objects)
     for call in (
         lambda: upload_resource(key, content_text="t"),
@@ -239,27 +263,15 @@ async def test_upload_resource_refuses_a_backslash_key_as_unsafe(install) -> Non
     assert provider.objects == {}
 
 
-async def test_list_resources_leaves_out_an_unlisted_prefix_but_its_objects_stay_reachable(
-    install, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fresh_prefix_marks(monkeypatch)
-    declare_media_prefix_marks()
+async def test_list_resources_lists_only_the_stored_files_and_reaches_no_other_object(install) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"inbound-media/x": (b"m", "image/png"), "notes/b.txt": (b"n", "text/plain")}
-    assert await list_resources() == {"resources": ["notes/b.txt"]}
-    assert (await stat_resource("inbound-media/x"))["id"] == "inbound-media/x"
+    await upload_resource("notes/b.txt", content_text="n")
     provider.objects["inbound-media/x"] = (png(), "image/png")
-    assert (await read_resource("inbound-media/x"))["kind"] == "binary"
-    provider.objects["inbound-media/x"] = (b"m", "image/png")
-    assert await delete_resource("inbound-media/x") == {"id": "inbound-media/x", "deleted": True}
-
-
-async def test_a_prefix_marked_only_not_backed_up_stays_listed(install, monkeypatch: pytest.MonkeyPatch) -> None:
-    marks = fresh_prefix_marks(monkeypatch)
-    marks.not_backed_up.declare("volatile/")
-    provider = install(_FakeStorage())
-    provider.objects = {"volatile/x": (b"v", None), "notes/b.txt": (b"n", None)}
-    assert await list_resources() == {"resources": ["notes/b.txt", "volatile/x"]}
+    assert [row["id"] for row in (await list_resources())["resources"]] == ["notes/b.txt"]
+    for act in (stat_resource, read_resource, delete_resource):
+        with pytest.raises(RecordOutOfReachError, match=r"^file inbound-media/x is not yours or does not exist$"):
+            await act("inbound-media/x")
+    assert "inbound-media/x" in provider.objects
 
 
 async def test_upload_resource_rejects_non_string_content(install) -> None:
@@ -274,11 +286,9 @@ async def test_upload_resource_rejects_non_string_content(install) -> None:
         await upload_resource("a", content_base64=123)  # type: ignore[arg-type]
 
 
-async def test_delete_resource_missing_is_not_found(install) -> None:
+async def test_delete_resource_of_no_stored_file_is_out_of_reach(install) -> None:
     install(_FakeStorage())
-    from tai42_skeleton.operations import NotFoundError
-
-    with pytest.raises(NotFoundError):
+    with pytest.raises(RecordOutOfReachError, match=r"^file nope.txt is not yours or does not exist$"):
         await delete_resource("nope.txt")
 
 
@@ -295,10 +305,12 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),
+        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
-    return SimpleNamespace(provider=provider, evicted=evicted, bus=bus)
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    set_ownership_gate(monkeypatch, enable=False)
+    return SimpleNamespace(provider=provider, records=records, evicted=evicted, bus=bus)
 
 
 _DELETES = [
@@ -334,6 +346,7 @@ async def test_an_unheld_directory_delete_succeeds(
 ) -> None:
     fresh_referees(monkeypatch).register(hook_referee)
     held_store.provider.objects.pop("jq/gate")
+    held_store.records.records.pop("jq/gate")
     assert await delete_dir("jq") == {"dir": "jq", "deleted": True}
     assert held_store.provider.objects == {}
 
@@ -387,11 +400,13 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
     evicted: list[object] = []
     bus = FakeBus(remotes=["serve-w1"])
+    install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    set_ownership_gate(monkeypatch, enable=False)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),
+        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
 
@@ -412,6 +427,123 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     assert local.outcome == OpOutcome.failed
     assert sorted(provider.objects) == ["prompts/archive/b"]
     assert evicted == [TemplateEviction(path="prompts/archive", prefix=True)]
+
+
+async def test_each_storage_door_broadcasts_its_eviction_after_the_owner_share_is_released(
+    monkeypatch: pytest.MonkeyPatch, held_store: SimpleNamespace
+) -> None:
+    # The share holds the owner's standing across the store write alone; the fleet eviction
+    # waits on every worker's reply, so it is published once the share is released.
+    fresh_referees(monkeypatch)
+    events = record_share_and_publish(monkeypatch, held_store.bus)
+    record_held_checks(monkeypatch, instance.app.storage.resource_manager, events)
+
+    await upload_resource("notes/a.txt", content_text="a")
+    await delete_resource("jq/free")
+    await delete_dir("jq")
+
+    assert events == [
+        *("share held", "share released", "publish"),
+        *("holders", "share held", "share released", "publish") * 2,
+    ]
+
+
+async def test_a_failed_store_write_holds_and_releases_the_share_and_broadcasts_nothing(
+    install, files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = install(_FakeStorage())
+
+    async def refuse(path: str, content: str) -> None:
+        raise ValueError("the provider refuses this content")
+
+    monkeypatch.setattr(provider, "upload", refuse)
+    bus = FakeBus(remotes=["serve-w1"])
+    monkeypatch.setattr(instance.app, "_bus", bus)
+    events = record_share_and_publish(monkeypatch, bus)
+
+    with pytest.raises(BadRequestError, match="the provider refuses this content"):
+        await upload_resource("notes/a.txt", content_text="a")
+
+    assert events == ["share held", "share released"]
+    assert bus.publish_calls == []
+    assert files.records == {}
+
+
+async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_released(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fresh_referees(monkeypatch)
+    provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
+    bus = FakeBus(remotes=["serve-w1"])
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    set_ownership_gate(monkeypatch, enable=False)
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    monkeypatch.setattr(
+        instance.app,
+        "_resource_manager_cache",
+        ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
+    )
+    monkeypatch.setattr(instance.app, "_bus", bus)
+    events = record_share_and_publish(monkeypatch, bus)
+    record_held_checks(monkeypatch, instance.app.storage.resource_manager, events)
+
+    with pytest.raises(FleetBroadcastError, match="disk vanished mid-delete"):
+        await delete_dir("prompts/archive")
+
+    assert events == ["holders", "share held", "share released", "publish"]
+    assert sorted(records.records) == ["prompts/archive/a", "prompts/archive/b"]
+
+
+# -- a forked job child: the store changes there as in any process -----------------------------
+
+
+@pytest.fixture
+def fork_child(install, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The storage doors run in a forked job child: a provider, its records, a non-member's bus."""
+    provider = install(_FakeStorage())
+    bus = fork_child_bus()
+    monkeypatch.setattr(instance.app, "_bus", bus)
+    return SimpleNamespace(provider=provider, bus=bus)
+
+
+async def test_a_forked_job_child_s_upload_creates_the_object_and_its_record(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership
+) -> None:
+    assert await upload_resource("notes/a", content_text="x") == {"id": "notes/a", "stored": True}
+
+    assert fork_child.provider.objects["notes/a"][0] == b"x"
+    assert list(files.records) == ["notes/a"]
+    assert fork_child.bus.publish_calls == [({"op": "evict_template", "path": "notes/a"}, None, None)]
+
+
+async def test_a_forked_job_child_s_upload_over_a_stored_file_writes_the_owner_s_edit(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership
+) -> None:
+    _stage(fork_child.provider, files, {"notes/a": (b"x", None)})
+
+    await upload_resource("notes/a", content_text="edited")
+
+    assert fork_child.provider.objects["notes/a"][0] == b"edited"
+
+
+@pytest.mark.parametrize(
+    "delete",
+    [
+        pytest.param(lambda: delete_resource("notes/a"), id="file"),
+        pytest.param(lambda: delete_dir("notes"), id="dir"),
+    ],
+)
+async def test_a_forked_job_child_s_delete_removes_the_object_and_its_record(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, delete
+) -> None:
+    fresh_referees(monkeypatch)
+    _stage(fork_child.provider, files, {"notes/a": (b"x", None)})
+
+    await delete()
+
+    assert fork_child.provider.objects == {}
+    assert files.records == {}
+    assert [local for _, _, local in fork_child.bus.publish_calls] == [None]
 
 
 # -- projection: the mutating ops carry destructiveHint ------------------------
@@ -461,9 +593,9 @@ async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
 # -- read_resource ----------------------------------------------------------------
 
 
-async def test_read_resource_answers_a_text_entry(install) -> None:
+async def test_read_resource_answers_a_text_entry(install, files) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"notes/todo.txt": (b"buy milk\n", "text/plain")}
+    _stage(provider, files, {"notes/todo.txt": (b"buy milk\n", "text/plain")})
     assert await read_resource("notes/todo.txt") == {
         "kind": "text",
         "id": "notes/todo.txt",
@@ -473,19 +605,19 @@ async def test_read_resource_answers_a_text_entry(install) -> None:
     }
 
 
-async def test_read_resource_answers_a_document_entry_with_the_extracted_text(install) -> None:
+async def test_read_resource_answers_a_document_entry_with_the_extracted_text(install, files) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"docs/notes.pdf": (NOTES_PDF, "application/pdf")}
+    _stage(provider, files, {"docs/notes.pdf": (NOTES_PDF, "application/pdf")})
     entry = await read_resource("docs/notes.pdf")
     assert entry["kind"] == "document"
     assert "Quarterly notes" in entry["content"]
     assert "schema" not in entry
 
 
-async def test_read_resource_answers_a_binary_entry_with_no_schema(install) -> None:
+async def test_read_resource_answers_a_binary_entry_with_no_schema(install, files) -> None:
     provider = install(_FakeStorage())
     image = png()
-    provider.objects = {"img/a.png": (image, "image/png")}
+    _stage(provider, files, {"img/a.png": (image, "image/png")})
     assert await read_resource("img/a.png") == {
         "kind": "binary",
         "id": "img/a.png",
@@ -494,8 +626,9 @@ async def test_read_resource_answers_a_binary_entry_with_no_schema(install) -> N
     }
 
 
-async def test_read_resource_missing_is_not_found(install) -> None:
+async def test_read_resource_of_a_stored_file_whose_object_is_missing_is_not_found(install, files) -> None:
     install(_FakeStorage())
+    files.own("nope.txt")
     with pytest.raises(NotFoundError, match=r"^resource 'nope\.txt' not found$"):
         await read_resource("nope.txt")
 
@@ -506,9 +639,9 @@ async def test_read_resource_without_a_provider_is_the_501(install) -> None:
         await read_resource("a.txt")
 
 
-async def test_read_resource_refuses_an_extractors_failure_with_its_text(install) -> None:
+async def test_read_resource_refuses_an_extractors_failure_with_its_text(install, files) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"docs/locked.pdf": (locked_pdf(), None), "data/scores.csv": (RAGGED_CSV, None)}
+    _stage(provider, files, {"docs/locked.pdf": (locked_pdf(), None), "data/scores.csv": (RAGGED_CSV, None)})
     with pytest.raises(BadRequestError) as locked:
         await read_resource("docs/locked.pdf")
     assert locked.value.message == f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"
@@ -518,9 +651,9 @@ async def test_read_resource_refuses_an_extractors_failure_with_its_text(install
 
 
 @pytest.mark.usefixtures("files_extra_missing")
-async def test_read_resource_without_the_files_extra_is_the_501(install) -> None:
+async def test_read_resource_without_the_files_extra_is_the_501(install, files) -> None:
     provider = install(_FakeStorage())
-    provider.objects = {"a.txt": (b"hello", None)}
+    _stage(provider, files, {"a.txt": (b"hello", None)})
     with pytest.raises(NotSupportedError) as caught:
         await read_resource("a.txt")
     assert caught.value.message == FILES_INSTALL_LINE
@@ -528,13 +661,13 @@ async def test_read_resource_without_the_files_extra_is_the_501(install) -> None
 
 
 @pytest.mark.usefixtures("files_extra_missing")
-async def test_the_projected_read_resource_tool_raises_the_install_line(install) -> None:
+async def test_the_projected_read_resource_tool_raises_the_install_line(install, files) -> None:
     from fastmcp.exceptions import ToolError
 
     from tai42_skeleton.operations.projection import _make_tool
 
     provider = install(_FakeStorage())
-    provider.objects = {"a.txt": (b"hello", None)}
+    _stage(provider, files, {"a.txt": (b"hello", None)})
     tool = _make_tool(operation_metadata_of(read_resource))
     with pytest.raises(ToolError) as caught:
         await tool(resource_id="a.txt")

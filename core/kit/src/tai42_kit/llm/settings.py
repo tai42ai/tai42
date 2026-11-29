@@ -164,8 +164,9 @@ class LLMSettings(TaiBaseSettings):
     n: int | None = None  # OpenAI, xAI, Mistral, Google, HuggingFace; refused by Anthropic, Ollama
     # The LangChain cross-provider reasoning-effort field (ChatAnthropic, ChatOpenAI,
     # ChatXAI, ChatGoogleGenerativeAI all declare it). Dumped into the constructor
-    # kwargs like max_tokens/temperature; per-node llm_kwargs still override. A level
-    # the model does not declare is refused loudly at get_llm against its profile.
+    # kwargs like max_tokens/temperature; the kwargs a caller passes to get_llm still
+    # override. A level the model does not declare is refused loudly at get_llm against
+    # its profile.
     reasoning_effort: str | None = None
 
 

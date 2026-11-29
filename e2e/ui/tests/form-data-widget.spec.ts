@@ -739,11 +739,10 @@ test.describe('the web widget draws the per-send wording catalogue', () => {
       const routeRes = await request.post(`/api/conversations/${routeName}`, {
         headers: apiHeaders(),
         data: {
-          door: 'channel',
+          door: 'channel:web',
           target_kind: 'tool',
           target_name: 'e2e_record',
-          execution_key: execId,
-          channel: 'web',
+          runs_as: execId,
           our_identity: identity,
           start_expr: { content: '{key: .message, value: .message}' },
           reply_expr: { content: 'null' },

@@ -92,15 +92,15 @@ def _transcript_path(route_name: str, thread_id: str) -> str:
 
 
 async def _twilio_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
-    """A fresh twilio-door route bound to its own execution key; returns ``(route, our_identity)``."""
+    """A fresh twilio-door route bound to its own runs_as key; returns ``(route, our_identity)``."""
     route_name = uniq("a2-route").replace("_", "-")
-    execution_key = uniq("a2-exec")
+    runs_as = uniq("a2-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )

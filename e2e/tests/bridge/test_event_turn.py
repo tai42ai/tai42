@@ -2,7 +2,7 @@
 
 ``POST /api/conversations/{route}/events`` runs a structured event AS A TURN on a thread a
 participant already composed: it reserves the same thread slot an inbound message takes, runs the
-route's TOOL target under the route's execution key, and delivers the reply back over the
+route's TOOL target under the route's runs_as key, and delivers the reply back over the
 target route's door. The event is idempotent on its ``event_id`` — a redelivery starts no
 second turn and adds no transcript entry.
 
@@ -81,7 +81,7 @@ async def _web_tool_route(bridge: BridgeHarness, uniq: Callable[[str], str], tag
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_ECHO_EXPR,
@@ -106,7 +106,7 @@ async def _web_failing_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_failed_terminal_reply",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=f"{{reason: {json.dumps(reason)}{reply}}}",
@@ -130,7 +130,7 @@ async def _record_turn_failed(bridge: BridgeHarness, uniq: Callable[[str], str],
                 "content": f'if .route_name == "{route_name}" '
                 f'then {{key: "{probe}", value: (.inbound_kind + " " + .message_id)}} else null end'
             },
-            "execution_key": exec_key,
+            "runs_as": exec_key,
         },
     )
     return probe
@@ -277,7 +277,7 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
     await bridge.create_channel_route(
         route_name=agent_route,
         agent=_AGENT,
-        execution_key=agent_exec,
+        runs_as=agent_exec,
         channel="web",
         our_identity=agent_identity,
     )

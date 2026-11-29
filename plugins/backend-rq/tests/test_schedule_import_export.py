@@ -1,5 +1,5 @@
 """RQ schedule import/export tools: ``ScheduleRecord`` round trips, upsert/skip modes, and the
-malformed/disabled/relative-interval error reporting.
+malformed/paused/relative-interval error reporting.
 
 The backend's tool-name key is set to a NON-default value here, so the round trip proves the
 backend splits the fired tool out of its own key on export and injects it back on import.
@@ -11,11 +11,14 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
 
 from tai42_backend_rq import schedule_store
 from tai42_backend_rq.settings import rq_settings
 
 from .conftest import (
+    SCHEDULE_OWNERSHIP,
+    SCHEDULE_OWNERSHIP_JSON,
     FakeSyncRedis,
     _make_stateful_scheduler,
     _patch_redis,
@@ -39,6 +42,13 @@ _CRON = {
 
 
 @pytest.fixture(autouse=True)
+def platform_write() -> Iterator[None]:
+    """Each import dispatched inside the platform's own schedule write, as the backup restore enters it."""
+    with platform_schedule_write():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _custom_tool_name_arg(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from tai42_kit.settings import reset_all_settings
 
@@ -56,7 +66,8 @@ def _record(name: str, *, tool: str = "do_thing", **overrides: Any) -> dict[str,
         "args": [],
         "kwargs": {"payload": "x"},
         "cadence": _INTERVAL_60,
-        "enabled": True,
+        "paused": False,
+        "ownership": SCHEDULE_OWNERSHIP.model_dump(mode="json"),
         **overrides,
     }
 
@@ -79,7 +90,11 @@ async def test_import_export_round_trip_interval(monkeypatch):
 
     assert await tools.backend_import_schedules([entry]) == _CLEAN
     # Job id is the schedule name; the job carries the tool under the backend's own key.
-    assert store["sched-interval"].kwargs == {"payload": "x", _TOOL_ARG: "do_thing"}
+    assert store["sched-interval"].kwargs == {
+        "payload": "x",
+        SCHEDULE_DOOR_ARG: "sched-interval",
+        _TOOL_ARG: "do_thing",
+    }
 
     assert await tools.backend_export_schedules() == [entry]
 
@@ -92,7 +107,7 @@ async def test_import_export_round_trip_cron(monkeypatch):
 
     assert await tools.backend_import_schedules([entry]) == _CLEAN
     # The cron string was mirrored into the job meta by the shared create logic.
-    assert store["sched-cron"].meta == {"cron_string": "0 9 * * 1"}
+    assert store["sched-cron"].meta == {"cron_string": "0 9 * * 1", "ownership": SCHEDULE_OWNERSHIP_JSON}
 
     assert await tools.backend_export_schedules() == [entry]
 
@@ -110,7 +125,7 @@ async def test_import_upsert_overwrites_existing(monkeypatch):
 
     # A single job remains, carrying the new interval.
     assert list(store.keys()) == ["sched-1"]
-    assert store["sched-1"].meta == {"interval": 300}
+    assert store["sched-1"].meta == {"interval": 300, "ownership": SCHEDULE_OWNERSHIP_JSON}
 
 
 async def test_import_skip_leaves_existing_schedule(monkeypatch):
@@ -125,7 +140,7 @@ async def test_import_skip_leaves_existing_schedule(monkeypatch):
 
     # The original schedule is untouched — the 300s re-import never applied.
     assert list(store.keys()) == ["sched-1"]
-    assert store["sched-1"].meta == {"interval": 60}
+    assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
 
 
 async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
@@ -138,7 +153,7 @@ async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
         "args": [],
         "kwargs": {_TOOL_ARG: "do_thing"},
         "schedule": {"__type__": "interval", "every": 60, "relative": False},
-        "enabled": True,
+        "paused": False,
     }
 
     result = await tools.backend_import_schedules([_record("sched-ok"), old])
@@ -166,7 +181,9 @@ async def test_export_raises_when_meta_lacks_schedule(monkeypatch):
 
 async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
     store = {
-        "sched-orphan": _StatefulScheduledJob("sched-orphan", "tool_execution", [], {}, meta={"interval": 60}),
+        "sched-orphan": _StatefulScheduledJob(
+            "sched-orphan", "tool_execution", [], {}, meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
+        ),
     }
     _bind(monkeypatch, store)
 
@@ -174,21 +191,21 @@ async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
         await tools.backend_export_schedules()
 
 
-async def test_import_disabled_schedule_is_skipped_and_reported(monkeypatch):
-    """An ``enabled=False`` record is skipped and surfaced, never enqueued as a live job."""
+async def test_import_paused_schedule_is_skipped_and_reported(monkeypatch):
+    """A ``paused=True`` record is skipped and surfaced, never enqueued as a live job."""
     store: dict[str, _StatefulScheduledJob] = {}
     _bind(monkeypatch, store)
 
-    result = await tools.backend_import_schedules([_record("sched-disabled", enabled=False)])
+    result = await tools.backend_import_schedules([_record("sched-paused", paused=True)])
     assert result["created"] == 0
     assert result["updated"] == 0
     assert result["skipped"] == 1
     assert len(result["errors"]) == 1
     assert result["errors"][0]["index"] == 0
-    assert result["errors"][0]["name"] == "sched-disabled"
-    assert "enabled=False" in result["errors"][0]["error"]
-    # No active job was created for the disabled schedule.
-    assert "sched-disabled" not in store
+    assert result["errors"][0]["name"] == "sched-paused"
+    assert "paused=True" in result["errors"][0]["error"]
+    # No active job was created for the paused schedule.
+    assert "sched-paused" not in store
 
 
 async def test_import_fractional_interval_is_reported_not_silent(monkeypatch):
@@ -228,7 +245,13 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     """A failure mid-apply on an existing name (under overwrite) records the error and
     leaves the prior schedule intact — no pre-cancel destroys it."""
     store = {
-        "sched-1": _StatefulScheduledJob("sched-1", "tool_execution", [], {_TOOL_ARG: "orig"}, {"interval": 60.0}),
+        "sched-1": _StatefulScheduledJob(
+            "sched-1",
+            "tool_execution",
+            [],
+            {_TOOL_ARG: "orig"},
+            {"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
+        ),
     }
 
     class FailingScheduler:
@@ -266,4 +289,4 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     # The prior schedule survived — it was never cancelled before the failing apply.
     assert "sched-1" in store
     assert store["sched-1"].kwargs == {_TOOL_ARG: "orig"}
-    assert store["sched-1"].meta == {"interval": 60.0}
+    assert store["sched-1"].meta == {"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON}

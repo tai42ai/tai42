@@ -217,13 +217,14 @@ def _wire_channel(monkeypatch, channel) -> None:
 
 def _channel_route(reply_texts: ReplyTexts | None = None) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 

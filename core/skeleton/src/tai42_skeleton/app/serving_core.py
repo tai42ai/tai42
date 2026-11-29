@@ -24,6 +24,7 @@ from tai42_skeleton.channels.registry import ChannelRegistry
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
+from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -36,7 +37,6 @@ from tai42_skeleton.states.service import (
     StatesConsumerListerRegistry,
     StatesService,
 )
-from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import (
     TemplateRefsRegistry,
@@ -192,19 +192,19 @@ class ServingCore:
         # Tool-edge authorization for projected operations, on the main server AND (in
         # ``_build_sub_app``) every sub-MCP mount.
         self._fast_mcp.add_middleware(AuthzMiddleware(app))
-        # Run-time tier fence for this MCP edge: an MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that fences the in-process
-        # doors, so this edge enforces the same admin fence for a ``fenced``/``secret``
-        # tool. Added before the dispatch scope so a fenced denial never opens a window.
-        from tai42_skeleton.tools.tier import ToolTierFenceMiddleware
+        # The dispatch gate for this MCP edge: an MCP ``tools/call`` reaches ``Tool.run``
+        # directly, never the ``ToolBinding.run_tool`` seam that gates the in-process doors,
+        # so this edge enforces the same gate (the preset's use, then the tier fence). Added
+        # before the dispatch scope so a refused call never opens a window.
+        from tai42_skeleton.tools.dispatch_gate import DispatchGateMiddleware
 
-        self._fast_mcp.add_middleware(ToolTierFenceMiddleware(app))
+        self._fast_mcp.add_middleware(DispatchGateMiddleware(app))
         # The shared dispatch scope for this MCP edge: an MCP ``tools/call`` dispatches to
         # ``Tool.run`` directly, never the ``ToolBinding.run_tool`` seam, so this edge arms
         # the whole run lifecycle itself (invoked-tool deposit, run-attribution stamp, turn
         # budget, and — for a registered preset — the preset stamp + runs-index row/trace
         # root), entering the SAME ``dispatch_scope`` the in-process seam does. Added
-        # INNERMOST (after authz/reload/tier-fence) so a denied or rejected call arms no scope.
+        # INNERMOST (after authz/reload/dispatch-gate) so a denied or rejected call arms no scope.
         from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
 
         self._fast_mcp.add_middleware(DispatchScopeMiddleware(app, door=MCP_DOOR.name))
@@ -288,9 +288,9 @@ class ServingCore:
         self._webhook_verifier_registry = WebhookVerifierRegistry()
         self._channel_registry = ChannelRegistry()
 
-        # Storage prefix marks ("not backed up", "unlisted"), reset each start() so a
-        # plugin dropped on reload stops marking its prefix.
-        self._prefix_mark_registry = PrefixMarkRegistry()
+        # Owned-kind registrations, reset each start() so a reload re-imports the modules
+        # that register and each registers again.
+        self._ownership_registry = OwnershipRegistry()
 
         # Per-base-tool preset write-validator registry, reset each start() so a
         # reload re-imports the tool modules and re-registers cleanly.

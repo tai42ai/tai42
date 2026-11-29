@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from tai42_contract.conversations import (
+    ROUTE_KIND,
     ROUTE_NAME_RE,
     ConversationRoute,
     ConversationRouteBody,
@@ -22,12 +23,25 @@ from tai42_contract.conversations import (
     door_channel,
 )
 from tai42_contract.interactions import DoorCancelExpr, DoorExtrasExpr, DoorResumeExpr
+from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
+from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import DoorFlipRefusedError
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
+from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.definition_door import definition_door
-from tai42_skeleton.operations.errors import ForbiddenError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations.errors import NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations.ownership_acts import (
+    OWNER_ACT_ERRORS,
+    USE_ERRORS,
+    SharedRecordView,
+    ShareRequest,
+    ShareWith,
+    owners_write,
+    share_record,
+    write_ownership,
+)
 from tai42_skeleton.operations.reference_check import RegistryReference, assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import (
     ConversationRecordView,
@@ -36,6 +50,7 @@ from tai42_skeleton.operations.response_models.conversations import (
     ConversationRouteViewBody,
     RouteRemoveResult,
 )
+from tai42_skeleton.ownership import check_act, owned_write, records_in_reach
 
 from .backend import _require_backend
 from .target_reference import conversation_target_reference
@@ -45,7 +60,7 @@ from .target_reference import conversation_target_reference
 # generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
 # then still reads (and a test still patches) the same generation it was built with. This is the
 # package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_execution_key_bindable``.
+# ``assert_runs_as_bindable``.
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
@@ -85,34 +100,87 @@ def _door_flip_refusal(refused: DoorFlipRefusedError) -> BadRequestError:
     response_model=ConversationRouteListEnvelope,
 )
 async def list_conversation_routes() -> dict[str, Any]:
-    """Every stored conversation route, each with its ``callback_secret`` withheld.
+    """Every stored conversation route in the caller's reach, each with its ``callback_secret`` withheld.
 
     Returns ``{"items", "total", "unreadable"}``, where ``unreadable`` counts the indexed routes
     whose row was gone or unparseable.
     """
     manager = _require_backend()
     routes, unreadable = await manager.list_routes()
-    items = [_public_route_view(route) for route in routes.values()]
+    reached = await records_in_reach(routes.items(), feature=ROUTE_FEATURE)
+    items = [_public_route_view(route) for _, route in reached]
     return {"items": items, "total": len(items), "unreadable": unreadable}
 
 
 @operation(
     summary="Get a conversation route",
     tags=["conversations"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotSupportedError, *USE_ERRORS],
     response_model=ConversationRouteViewBody,
 )
 async def get_conversation_route(route_name: str) -> dict[str, Any]:
-    """One conversation route by name, with its ``callback_secret`` withheld.
+    """One conversation route by name, with its ``callback_secret`` withheld, read through the one check.
 
-    An unknown name is a loud 404; a name that is not a valid slug is a 400.
+    A route not in the caller's reach is a loud 404, a disabled one a sharee reads a 409; a
+    name that is not a valid slug is a 400.
     """
     _validate_route_name(route_name)
-    manager = _require_backend()
-    route = await manager.get_route(route_name)
-    if route is None:
-        raise NotFoundError(f"conversation route not found: {route_name!r}")
+    route = await _route_named(route_name)
+    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
     return _public_route_view(route)
+
+
+@operation(
+    summary="Share a conversation route",
+    tags=["conversations"],
+    errors=[BadRequestError, NotSupportedError, *OWNER_ACT_ERRORS],
+    request_model=ShareRequest,
+    response_model=SharedRecordView,
+)
+async def share_conversation_route(route_name: str, share_with: ShareWith) -> SharedRecordView:
+    """Share the route ``route_name`` with the principals named, or with ``*``, its owner's act."""
+    _validate_route_name(route_name)
+    return await share_record(
+        await _route_named(route_name), share_with, name=route_name, feature=ROUTE_FEATURE, write=_rewrite_route
+    )
+
+
+@operation(
+    summary="Unshare a conversation route",
+    tags=["conversations"],
+    errors=[BadRequestError, NotSupportedError, *OWNER_ACT_ERRORS],
+    response_model=SharedRecordView,
+)
+async def unshare_conversation_route(route_name: str) -> SharedRecordView:
+    """Return the route ``route_name`` to private, its owner's act."""
+    _validate_route_name(route_name)
+    return await share_record(
+        await _route_named(route_name), None, name=route_name, feature=ROUTE_FEATURE, write=_rewrite_route
+    )
+
+
+async def _route_named(route_name: str) -> ConversationRoute:
+    route = await _require_backend().get_route(route_name)
+    if route is None:
+        raise RecordOutOfReachError(ROUTE_KIND, route_name)
+    return route
+
+
+async def _rewrite_route(route: ConversationRoute) -> None:
+    if not await _require_backend().rewrite_route(route):
+        raise RecordOutOfReachError(ROUTE_KIND, route.route_name)
+
+
+def route_registration() -> OwnedKindRegistration:
+    """The conversation route kind's ownership registration, over the conversations manager."""
+
+    async def read_all() -> list[tuple[str, ConversationRoute]]:
+        routes, _unreadable = await _pkg.get_conversations_manager().list_routes()
+        return list(routes.items())
+
+    return whole_store_registration(
+        ROUTE_KIND, read_all=read_all, rewrite=lambda _name, _as_read, route: _rewrite_route(route)
+    )
 
 
 @operation(
@@ -120,7 +188,7 @@ async def get_conversation_route(route_name: str) -> dict[str, Any]:
     tags=["conversations"],
     destructive=True,
     authority_changing=True,
-    errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, ValidationRejectedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError, *OWNER_ACT_ERRORS],
     request_model=ConversationRouteCreateBody,
     response_model=ConversationRouteCreateResult,
 )
@@ -129,7 +197,7 @@ async def create_conversation_route(
     door: str,
     target_kind: str,
     target_name: str,
-    execution_key: str,
+    runs_as: str | None = None,
     start_expr: RouteStartExpr = None,
     cancel_expr: DoorCancelExpr = None,
     resume_expr: DoorResumeExpr = None,
@@ -152,9 +220,10 @@ async def create_conversation_route(
     (``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.
     The key's live grants bound the turn at fire. ``door`` is
     ``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel
-    a plugin registered on this deployment (400 otherwise). ``execution_key`` is
-    the api-key identity the turn runs AS; the caller must be allowed to delegate it and it must
-    be usable by a tokenless fire. Both are decided at this door BEFORE the route write service
+    a plugin registered on this deployment (400 otherwise). ``runs_as`` is
+    the key the turn runs AS, under the write rule (required with access control on, refused
+    with it off); the caller must be allowed to delegate it and it must be usable by a tokenless
+    fire. Both are decided at this door BEFORE the route write service
     runs the route's own rules, so a refusal leaves any existing row untouched. The write service
     runs the target's bind check (a refusal is a 422 carrying its lines), then renders and
     compiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and
@@ -196,7 +265,7 @@ async def create_conversation_route(
                 "extras_expr": extras_expr,
                 "reply_expr": reply_expr,
                 "initial_mode": initial_mode,
-                "execution_key": execution_key,
+                "runs_as": runs_as,
                 "our_identity": our_identity,
                 "callback_url": callback_url,
                 "turns_per_hour_override": turns_per_hour_override,
@@ -217,17 +286,21 @@ async def create_conversation_route(
     if channel is not None:
         refs.append(RegistryReference("route channel", channel, "channel"))
     await assert_references_resolve(refs)
-    execution_key_fingerprint = await _pkg.assert_execution_key_bindable(
-        await _pkg.resolve_caller(), create.execution_key
+    caller = await _pkg.resolve_caller()
+    existing = await manager.get_route(create.route_name)
+    ownership = await write_ownership(existing, ROUTE_KIND, name=create.route_name, feature=ROUTE_FEATURE)
+    runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
+        caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
     )
     route = ConversationRouteBody.model_validate(
-        {**create.model_dump(), "execution_key_fingerprint": execution_key_fingerprint}
+        {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
     ).root
     # The write service runs the route's save rules (bind check, expressions, identity claim), mints
     # the callback secret and stores the row; each refusal keeps its own status here.
     with definition_door("conversation route"):
         try:
-            result = await write_route(route, manager=manager)
+            async with owned_write(ROUTE_KIND, route.owner):
+                result = await write_route(route, manager=manager)
         except RouteBindRefusedError as exc:
             raise ValidationRejectedError("\n".join(exc.lines)) from exc
         except DoorFlipRefusedError as refused:
@@ -267,11 +340,11 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
 @operation(
     summary="Delete a conversation route",
     tags=["conversations"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     response_model=RouteRemoveResult,
 )
 async def delete_conversation_route(route_name: str) -> dict[str, Any]:
-    """Delete a conversation route by name, along with the thread indexes it owned.
+    """Delete a conversation route by name, its owner's act, along with the thread indexes it owned.
 
     Those indexes carry no TTL and the prune pass only walks LIVE routes, so a delete that
     left them behind would strand them unreachable forever; the answer records they name
@@ -282,11 +355,21 @@ async def delete_conversation_route(route_name: str) -> dict[str, Any]:
     survives is one whose reclamation is still owed, so this door re-runs it and answers
     ``removed=false`` rather than the 404 that would leave those keys unnameable forever.
     Only a name that neither routes nor owes reclamation is the loud 404. A name that is not
-    a valid slug is a 400. Returns ``{"removed", "route_name"}``, where ``removed`` says
-    whether THIS call removed the routing row.
+    a valid slug is a 400. A standing route is its owner's to delete; a name whose row is gone
+    and whose reclamation is owed is retried by any caller. Returns ``{"removed",
+    "route_name"}``, where ``removed`` says whether THIS call removed the routing row.
     """
     _validate_route_name(route_name)
     manager = _require_backend()
+    route = await manager.get_route(route_name)
+    if route is not None:
+        async with owners_write(route, OwnershipAct.DELETE, name=route_name, feature=ROUTE_FEATURE):
+            return await _delete_route(route_name, manager)
+    return await _delete_route(route_name, manager)
+
+
+async def _delete_route(route_name: str, manager: Any) -> dict[str, Any]:
+    """Cancel the route's parks, remove its row and reclaim its thread indexes; a name owing nothing is a 404."""
     store = manager.records
     # Cancel every async ``ask`` parked on each of the route's threads FIRST, while the routing row
     # still stands. Each cancel kills the park's whole run and delivers the run's single door terminal,

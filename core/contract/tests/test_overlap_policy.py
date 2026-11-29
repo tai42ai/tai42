@@ -130,7 +130,7 @@ def _route_kwargs(**overrides: object) -> dict[str, object]:
         "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "u-acme",
+        "runs_as": "u-acme",
     }
     base.update(overrides)
     return base

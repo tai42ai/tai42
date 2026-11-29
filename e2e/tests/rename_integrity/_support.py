@@ -57,7 +57,6 @@ async def register_hook(stack: TaiStack, uniq: Callable[[str], str], preset: str
             "name": hook_name,
             "topic": uniq("topic").replace("_", "-"),
             "tool": preset,
-            "execution_key": uniq("exec"),
         },
     )
     return hook_name

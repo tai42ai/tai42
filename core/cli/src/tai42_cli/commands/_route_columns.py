@@ -104,6 +104,14 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/conversations"): RouteShape(
         items_key="items",
         columns=(
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
+            "transferred_by",
+            "transferred_at",
             "cancel_expr",
             "resume_expr",
             "start_expr",
@@ -113,7 +121,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "target_name",
             "reply_expr",
             "initial_mode",
-            "execution_key",
             "turns_per_hour_override",
             "reply_texts",
             "locale",
@@ -121,7 +128,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "door",
             "our_identity",
             "callback_url",
-            "execution_key_fingerprint",
         ),
     ),
     ("GET", "/api/conversations/messages/failed"): RouteShape(
@@ -292,6 +298,14 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/hooks"): RouteShape(
         items_key="items",
         columns=(
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
+            "transferred_by",
+            "transferred_at",
             "cancel_expr",
             "resume_expr",
             "start_expr",
@@ -300,23 +314,26 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "name",
             "topic",
             "tool",
-            "execution_key",
             "tool_kwargs",
             "subject",
             "state_binding",
-            "execution_key_fingerprint",
         ),
     ),
     ("GET", "/api/hooks/trigger-links"): RouteShape(
         items_key="items",
         columns=(
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
+            "transferred_by",
+            "transferred_at",
             "name",
             "topic",
-            "execution_key",
-            "execution_key_fingerprint",
             "require_api_key",
             "tool_kwargs",
-            "created_by",
             "created_at",
             "expires_at",
             "token_hash_prefix",
@@ -442,6 +459,14 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/presets"): RouteShape(
         items_key=None,
         columns=(
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
+            "transferred_by",
+            "transferred_at",
             "name",
             "base_tool",
             "description",
@@ -458,7 +483,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         ),
     ),
     ("GET", "/api/presets/{name}/referees"): RouteShape(
-        items_key="holders", columns=("kind", "tag", "name", "locator", "summary")
+        items_key="holders", columns=("kind", "tag", "name", "locator", "summary", "owned_kind")
     ),
     ("GET", "/api/presets/{name}/versions"): RouteShape(
         items_key=None, columns=("version", "body", "tags", "created_at", "is_current")
@@ -483,7 +508,22 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         ),
     ),
     ("GET", "/api/schedules"): RouteShape(
-        items_key=None, columns=("name", "tool", "cadence", "enabled", "next_run_at_ts", "next_run_at_iso", "error")
+        items_key=None,
+        columns=(
+            "name",
+            "tool",
+            "cadence",
+            "paused",
+            "enabled",
+            "owner",
+            "visibility",
+            "shared_with",
+            "transferred_by",
+            "transferred_at",
+            "next_run_at_ts",
+            "next_run_at_iso",
+            "error",
+        ),
     ),
     ("GET", "/api/state-pending-saves"): RouteShape(
         items_key="items",
@@ -540,7 +580,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         items_key=None, columns=("template", "path", "parameters", "declarations", "state")
     ),
     ("GET", "/api/states/{name}/attachments/{template}/referees"): RouteShape(
-        items_key="holders", columns=("kind", "tag", "name", "locator", "summary")
+        items_key="holders", columns=("kind", "tag", "name", "locator", "summary", "owned_kind")
     ),
     ("GET", "/api/states/{name}/consumers"): RouteShape(
         items_key=None, columns=("kind", "name", "detail", "link", "unavailable")
@@ -549,7 +589,20 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         items_key="items", columns=("seq", "at", "origin", "paths")
     ),
     ("GET", "/api/states/{name}/subjects"): RouteShape(items_key="subjects", columns=("subject", "updated_at")),
-    ("GET", "/api/storage/resources"): RouteShape(items_key="resources", columns=("value",)),
+    ("GET", "/api/storage/resources"): RouteShape(
+        items_key="resources",
+        columns=(
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
+            "transferred_by",
+            "transferred_at",
+            "id",
+        ),
+    ),
     ("GET", "/api/system/kinds"): RouteShape(items_key=None, columns=("kind", "state", "plugin", "detail")),
     ("GET", "/api/templates"): RouteShape(items_key=None, columns=("value",)),
     ("GET", "/api/tool-runs"): RouteShape(

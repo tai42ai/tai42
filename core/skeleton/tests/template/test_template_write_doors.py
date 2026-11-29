@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplateNotFoundError
 
@@ -36,6 +37,9 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.listing import keys_under
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 
@@ -68,14 +72,6 @@ class _Store(Storage):
             raise FileNotFoundError(path)
         del self.items[path]
 
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        doomed = [key for key in self.items if key.startswith(prefix)]
-        if not doomed:
-            raise FileNotFoundError(path)
-        for key in doomed:
-            del self.items[key]
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -87,11 +83,15 @@ class _Store(Storage):
 def _install(monkeypatch: pytest.MonkeyPatch, items: dict[str, str], bus: FakeBus) -> tuple[ResourceManager, _Store]:
     """Install ``items`` as the app's storage provider and a real manager over it on the app the doors read."""
     store = _Store(items)
-    manager = ResourceManager(store, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by)
+    manager = ResourceManager(
+        store, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
     monkeypatch.setattr(instance.app, "_bus", bus)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
+    install_stored_file_ownership(monkeypatch, records_of(items))
+    set_ownership_gate(monkeypatch, enable=False)
     return manager, store
 
 
@@ -112,7 +112,14 @@ async def _backup_restore(monkeypatch: pytest.MonkeyPatch) -> None:
     register_core_sections(registry)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, storage=instance.app.storage))
     result = await import_backup(
-        {"version": 1, "sections": {"storage": {"welcome@he": {"content_text": "shalom", "content_type": None}}}},
+        {
+            "version": 1,
+            "sections": {
+                "storage": {
+                    "welcome@he": {"content_text": "shalom", "content_type": None, "ownership": {"owner": "deployment"}}
+                }
+            },
+        },
         ["storage"],
     )
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
@@ -211,7 +218,7 @@ async def test_a_storage_door_write_that_fails_publishes_nothing(monkeypatch: py
     bus = FakeBus(remotes=["serve-w1"])
     _install(monkeypatch, {}, bus)
 
-    with pytest.raises(storage_ops.NotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await storage_ops.delete_resource("missing")
     with pytest.raises(storage_ops.NotFoundError):
         await storage_ops.delete_dir("missing")

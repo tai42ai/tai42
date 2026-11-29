@@ -31,7 +31,7 @@ from tai42_skeleton.authz.token_free.budget import _MAX_NESTING_DEPTH, _MAX_TOKE
 from tai42_skeleton.authz.token_free.lexer import _lex
 
 # Conditions a fire CAN evaluate: every context field but ``identity``, plus the exact
-# owner reference — the one identity claim readable from the execution key's policy.
+# owner reference — the one identity claim readable from the key's policy.
 _EVALUABLE = [
     # The seeded base-tier role conditions are the common case; they are built per
     # deployment (editor_jq()/viewer_jq()), so they bind freely in their own test below.

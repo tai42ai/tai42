@@ -57,7 +57,7 @@ async def test_owned_key_follows_owner_role_over_time(accounts_stack: TaiStack, 
     key_b = stack.api(port=stack.port_b).with_token(created_key["api_key"])
 
     # Editor allows a POST outside /api/auth: the owned key creates a hook, binding its
-    # own identity as the execution_key.
+    # own identity as the runs_as.
     created = await key_b.request_raw(
         "POST",
         "/api/hooks",
@@ -66,7 +66,7 @@ async def test_owned_key_follows_owner_role_over_time(accounts_stack: TaiStack, 
             "topic": uniq("t").replace("_", "-"),
             "tool": "e2e_echo",
             "tool_kwargs": {},
-            "execution_key": owned_id,
+            "runs_as": owned_id,
         },
     )
     assert created.status_code == 200, f"an editor-owned key must POST /api/hooks: {created.status_code} {created.text}"
@@ -85,7 +85,7 @@ async def test_owned_key_follows_owner_role_over_time(accounts_stack: TaiStack, 
                 "topic": uniq("t").replace("_", "-"),
                 "tool": "e2e_echo",
                 "tool_kwargs": {},
-                "execution_key": owned_id,
+                "runs_as": owned_id,
             },
         )
         return response.status_code == 403

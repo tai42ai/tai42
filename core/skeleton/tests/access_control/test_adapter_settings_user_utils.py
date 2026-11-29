@@ -11,7 +11,6 @@ from starlette.authentication import AuthenticationError
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import (
     get_current_user_id,
     reset_request_user_id,
@@ -30,22 +29,19 @@ from tai42_skeleton.access_control.backend import (
     IdentityProviderUnavailableError,
 )
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
 from tai42_skeleton.access_control.settings import (
     AccessControlSettings,
     access_control_settings,
 )
 from tai42_skeleton.access_control.user import (
     TaiUser,
+    acting_principal,
     is_admin_policy,
     request_identity,
     restricted_identity,
 )
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 
 # -- AuthAdapter -------------------------------------------------------------
 
@@ -410,77 +406,56 @@ def test_tai_user_exposes_identity():
 # -- restricted_identity / request_identity seam -----------------------------
 
 
-def test_restricted_identity_and_request_identity_for_owned_key():
-    # An owned key carries OWNER_USER_ID_CLAIM, so it is restricted — but confined to
-    # its OWN id, not its owner's (each key is its own island). The owner claim here is
-    # deliberately DIFFERENT from the key's own id, so the key-own model is exercised:
-    # restricted_identity returns the key's own id, and request_identity is (self, self).
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "owner-9"})
+def _identity(user_id: str | None, principal: str | None, *, is_admin: bool = False) -> CallerIdentity:
+    return CallerIdentity(user_id=user_id, principal=principal, is_admin=is_admin, key_fingerprint="fp")
+
+
+def test_acting_principal_is_the_bound_identitys_principal_never_its_key():
+    with execution_identity_scope(_identity("key-1", "owner-9")):
+        assert acting_principal() == "owner-9"
+
+
+def test_acting_principal_never_reads_the_request_scope_caller():
     uid_token = set_request_user_id("key-1")
     try:
-        assert restricted_identity() == "key-1"
-        assert request_identity() == ("key-1", "key-1")
+        assert acting_principal() is None
     finally:
         reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
+
+
+def test_restricted_identity_and_request_identity_for_owned_key():
+    # A non-administrator's owned key acts as its owner but is confined to its OWN key, not its
+    # owner's (each key is its own island): restricted_identity returns the key, and
+    # request_identity is (key, key).
+    with execution_identity_scope(_identity("key-1", "owner-9")):
+        assert restricted_identity() == "key-1"
+        assert request_identity() == ("key-1", "key-1")
 
 
 def test_restricted_identity_none_for_admin_owned_key():
-    # Identity-first stamps an owner claim on the owner's OWN admin key, but the guard binds
-    # the backend's admin verdict and an admin is never restricted: it keeps the full view
-    # even though its claims carry an owner reference.
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "root"})
-    uid_token = set_request_user_id("k-admin")
-    admin_token = set_request_is_admin(True)
-    try:
+    # An administrator is never restricted: its owned key keeps the full view.
+    with execution_identity_scope(_identity("k-admin", "root", is_admin=True)):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
-    finally:
-        reset_request_is_admin(admin_token)
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
 
 
-def test_restricted_identity_none_for_unrestricted_key():
-    # Claims are bound but carry no owner claim (an ownerless/unrestricted key):
-    # restricted_identity is None, and request_identity's isolation half is None while
-    # the caller id still resolves.
-    claims_token = set_request_identity_claims({"src": "stub"})
-    uid_token = set_request_user_id("key-2")
-    try:
+@pytest.mark.parametrize("own_id", ["key-2", "alice"], ids=["ownerless-key", "account"])
+def test_restricted_identity_none_for_an_identity_acting_as_itself(own_id: str):
+    # An ownerless key or an account acts as itself: nothing to confine it to but its own view.
+    with execution_identity_scope(_identity(own_id, own_id)):
         assert restricted_identity() is None
-        assert request_identity() == ("key-2", None)
-    finally:
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
+        assert request_identity() == (own_id, None)
 
 
-def test_restricted_identity_none_for_empty_claims():
-    # Empty claims (present but no owner reference) restrict nobody.
-    claims_token = set_request_identity_claims({})
-    try:
+def test_restricted_identity_none_for_the_internal_principal():
+    with execution_identity_scope(INTERNAL_PRINCIPAL):
         assert restricted_identity() is None
-    finally:
-        reset_request_identity_claims(claims_token)
+        assert request_identity() == (None, None)
 
 
-def test_restricted_identity_and_request_identity_when_no_claims_bound():
-    # No claims bound at all (gate off / unauthenticated): no identity to restrict,
-    # and request_identity is (None, None).
+def test_restricted_identity_and_request_identity_when_no_identity_bound():
     assert restricted_identity() is None
     assert request_identity() == (None, None)
-
-
-def test_restricted_identity_raises_when_owner_claim_but_no_own_id():
-    # A caller whose claims carry an owner is always authenticated, so its own id is
-    # always bound. An owner claim with no bound own id is a broken invariant, raised
-    # loudly rather than silently confined to None (which would open the full view).
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "owner-9"})
-    try:
-        with pytest.raises(RuntimeError):
-            restricted_identity()
-    finally:
-        reset_request_identity_claims(claims_token)
 
 
 # -- utils -------------------------------------------------------------------

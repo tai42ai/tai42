@@ -37,7 +37,7 @@ from typing import Any
 
 from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetStore
+from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetStore
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -87,6 +87,16 @@ def stored_preset_body(name: str, raw: Any) -> PresetBody:
     return body
 
 
+def stored_preset_ownership(record: DocumentRecord) -> PresetOwnership:
+    """The ownership record a stored preset document carries.
+
+    A document with none, or one that does not parse, raises ``ValueError``.
+    """
+    if record.ownership is None:
+        raise ValueError(f"stored preset {record.name!r} carries no ownership record")
+    return PresetOwnership.model_validate(record.ownership)
+
+
 class PresetStoreView(PresetStore):
     """Typed preset view delegating to a generic :class:`VersionedStore`."""
 
@@ -111,8 +121,12 @@ class PresetStoreView(PresetStore):
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
+        ownership: PresetOwnership,
     ) -> DocumentRecord:
-        """Create a preset from ``spec`` and its extension combos; raises on a name collision."""
+        """Create a preset from ``spec`` and its extension combos, owned as ``ownership`` says.
+
+        Raises on a name collision.
+        """
         _validate_extensions(extensions)
         _require_description(spec.description)
         if self._name_conflicts is not None and await self._name_conflicts(spec.name):
@@ -132,7 +146,9 @@ class PresetStoreView(PresetStore):
         # first version (the seed applier) leaves no untagged window; ``None`` is the
         # door's untagged create.
         try:
-            return await self._store.create(_KIND, spec.name, body.model_dump(), tags=tags)
+            return await self._store.create(
+                _KIND, spec.name, body.model_dump(), tags=tags, ownership=ownership.model_dump(mode="json")
+            )
         except DocumentExistsError as exc:
             raise PresetExistsError(spec.name) from exc
 
@@ -190,6 +206,21 @@ class PresetStoreView(PresetStore):
         """The record for preset ``name``; raises :class:`PresetNotFoundError` when unknown."""
         try:
             return await self._store.get(_KIND, name)
+        except DocumentNotFoundError as exc:
+            raise PresetNotFoundError(name) from exc
+
+    async def preset_ownership(self, name: str) -> PresetOwnership:
+        """The ownership record of preset ``name``; raises :class:`PresetNotFoundError` when unknown."""
+        return stored_preset_ownership(await self.get_preset(name))
+
+    async def list_preset_ownership(self) -> list[tuple[str, PresetOwnership]]:
+        """Every active preset's name and ownership record, in name order."""
+        return [(record.name, stored_preset_ownership(record)) for record in await self.list_presets()]
+
+    async def set_preset_ownership(self, name: str, ownership: PresetOwnership) -> None:
+        """Replace preset ``name``'s ownership record; raises :class:`PresetNotFoundError` when unknown."""
+        try:
+            await self._store.set_ownership(_KIND, name, ownership.model_dump(mode="json"))
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
 

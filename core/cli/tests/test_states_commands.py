@@ -134,6 +134,7 @@ def test_attachment_referees_prints_one_row_per_holder(monkeypatch: pytest.Monke
                         "name": "p",
                         "locator": {},
                         "summary": "preset 'p' binds template 'counters' on state 'status'",
+                        "owned_kind": "presets",
                     }
                 ],
             }
@@ -141,12 +142,14 @@ def test_attachment_referees_prints_one_row_per_holder(monkeypatch: pytest.Monke
 
     result = run_cli(monkeypatch, handler, ["states", "attachment-referees", "status", "counters"])
     assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[2].split(None, 3) == [
+    row, owned_kind = result.output.splitlines()[2].rsplit(None, 1)
+    assert row.split(None, 3) == [
         "preset",
         "p",
         "{}",
         "preset 'p' binds template 'counters' on state 'status'",
     ]
+    assert owned_kind == "presets"
 
 
 def test_attachment_referees_json_prints_the_raw_body(monkeypatch: pytest.MonkeyPatch) -> None:

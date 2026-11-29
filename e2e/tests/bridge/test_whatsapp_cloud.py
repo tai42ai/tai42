@@ -240,7 +240,7 @@ async def test_signed_inbound_runs_turn_and_bad_signature_is_denied(
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )
@@ -279,14 +279,14 @@ async def test_two_phone_number_ids_two_agents(bridge: BridgeHarness, uniq: Call
     await bridge.create_channel_route(
         route_name=uniq("l7-route-a").replace("_", "-"),
         agent="tools_agent",
-        execution_key=exec_a,
+        runs_as=exec_a,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
     await bridge.create_channel_route(
         route_name=uniq("l7-route-b").replace("_", "-"),
         agent="tools_agent",
-        execution_key=exec_b,
+        runs_as=exec_b,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID_B,
     )
@@ -500,7 +500,7 @@ async def test_button_reply_without_pending_bridges_the_title(
     await bridge.create_channel_route(
         route_name=uniq("l7-btn-route").replace("_", "-"),
         agent="tools_agent",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )
@@ -554,7 +554,7 @@ async def test_button_tap_carries_reply_id_onto_the_tool_payload_params(
     await bridge.create_tool_channel_route(
         route_name=uniq("l7-rid-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
         start_expr=f'{{key: "{probe}", value: (.params.reply_id // "none")}}',
@@ -605,7 +605,7 @@ async def test_completed_form_without_a_pending_ask_bridges_its_values_and_flow_
     await bridge.create_tool_channel_route(
         route_name=uniq("l7-stale-form-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
         start_expr=(
@@ -2809,7 +2809,7 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_tool_target_park",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=route_identity,
         start_expr=start,

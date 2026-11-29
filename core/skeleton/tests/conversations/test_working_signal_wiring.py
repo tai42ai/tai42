@@ -151,7 +151,7 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
     caps = TurnCaps(fixed_settings(ConversationsSettings()))
     monkeypatch.setattr(intake_module, "get_turn_caps", lambda: caps)
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
     _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
     agent = _AgentAwaitingTheIndicator(signal_channel)
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
@@ -206,7 +206,7 @@ class _ManualAgentSeeingTheLoops(ManualAgent):
 async def test_a_manual_mode_thread_shows_no_indicator(env, monkeypatch):
     # A thread in manual mode runs no target and produces no reply: no loop runs and no frame is sent.
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
     _wire(monkeypatch, FakeManager(_moded_channel_route("manual")), FakeChannel())
     agent = _ManualAgentSeeingTheLoops()
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
@@ -230,7 +230,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(env, monkey
     monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop_grace)
 
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
 
     send_channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), send_channel)

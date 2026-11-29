@@ -112,9 +112,11 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             # An ``!ENV`` marker in an ``mcp`` selection list resolves against the new env, so the
             # replace may stop picking a tool something still uses.
             document = self._read_preserved_manifest()
-            await self._refuse_held_unpicks(document, document, env=self._effective_replace_env(profile_env, ownership))
+            after = self._effective_replace_env(profile_env, ownership)
+            await self._refuse_held_unpicks(document, document, env=after)
+            await self._refuse_unshared_stored_files(after, ownership)
             # Validated again when the process env, the stored env or manifest, or the live serving
-            # generation or its tool surface changed while the held-unpick check awaited.
+            # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
             validated = await self._validate_again_if_moved(validated, validate)
 
             # STEP 2 — diff the proposed env vs the current stored env, the keys the deployment

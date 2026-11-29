@@ -11,7 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.models import StateSubject
@@ -35,11 +35,12 @@ def _hook(name: str, *, subject_kind: str | None) -> HookParams:
         else HookSubject(target_kind="agent", target_name="a", kind=subject_kind, key_expr=TemplatedText(content=".id"))
     )
     return HookParams(
+        owner="k-1",
         name=name,
         topic="alerts",
         tool="notify",
-        execution_key="k-1",
-        execution_key_fingerprint="fp-1",
+        runs_as="k-1",
+        runs_as_fingerprint="fp-1",
         subject=subject,
     )
 
@@ -67,7 +68,14 @@ def _schedule_record(name: str, subject: StateSubject | None) -> ScheduleRecord:
     kwargs: dict = {"to": "x"}
     if subject is not None:
         kwargs[SCHEDULE_SUBJECT_ARG] = subject.model_dump()
-    return ScheduleRecord(name=name, tool="send", kwargs=kwargs, cadence=IntervalCadence(every=60), enabled=True)
+    return ScheduleRecord(
+        name=name,
+        tool="send",
+        kwargs=kwargs,
+        cadence=IntervalCadence(every=60),
+        paused=False,
+        ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+    )
 
 
 def test_schedule_rows_match_a_declared_subject_kind() -> None:
@@ -176,7 +184,7 @@ def _fake_app(monkeypatch: pytest.MonkeyPatch, *, kinds: set[str] | None, **face
         return None if kinds is None else SimpleNamespace(subject_kinds=kinds)
 
     app = SimpleNamespace(states=SimpleNamespace(get_declaration=_get_declaration), **facets)
-    monkeypatch.setattr(consumers_mod.instance, "app", app)
+    monkeypatch.setattr(consumers_mod.instance, "_app", app)
     return app
 
 
@@ -268,7 +276,7 @@ def test_register_platform_consumer_listers_arms_all_four(monkeypatch: pytest.Mo
     app = SimpleNamespace(
         states=SimpleNamespace(register_consumer_lister=lambda kind, lister: registered.__setitem__(kind, lister))
     )
-    monkeypatch.setattr(consumers_mod.instance, "app", app)
+    monkeypatch.setattr(consumers_mod.instance, "_app", app)
     consumers_mod.register_platform_consumer_listers()
     assert set(registered) == {"hook", "schedule", "agent", "preset"}
     assert registered["hook"] is consumers_mod.hooks_lister

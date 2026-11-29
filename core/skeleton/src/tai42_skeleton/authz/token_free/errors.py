@@ -14,7 +14,7 @@ class TokenFreeConditionError(Exception):
 
     Raised by :func:`~tai42_skeleton.authz.token_free.assert_token_free_evaluable`
     naming the offending construct and where it sits, and by
-    :func:`~tai42_skeleton.authz.execution_evaluability.assert_execution_key_evaluable`
+    :func:`~tai42_skeleton.authz.execution_evaluability.assert_runs_as_evaluable`
     when a condition does not render at all.
     """
 

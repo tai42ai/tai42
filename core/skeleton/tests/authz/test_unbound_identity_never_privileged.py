@@ -1,11 +1,10 @@
 """No authority reader treats an UNBOUND execution identity as privileged.
 
-``rebuild_execution_identity`` can fail and the api-door context then degrades to UNBOUND
-(``get_execution_identity() is None``, ``states/api_context.py``). Every reader that keys a
-privileged decision on the execution identity fail-closes when it is unbound: it denies,
-raises, or resolves to a non-privileged principal — never a fabricated or default-privileged
-outcome. These tests pin that present-design invariant across each reader; a future change
-that reads an unbound identity as privileged reds one of them.
+Every door binds the identity a run acts as before it starts; a code path that reaches a reader
+with none bound (``get_execution_identity() is None``) fail-closes there: it denies, raises, or
+resolves to a non-privileged principal — never a fabricated or default-privileged outcome, and
+never the request-scope caller as a stand-in. These tests pin that present-design invariant
+across each reader.
 """
 
 from __future__ import annotations
@@ -26,6 +25,8 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.errors import OperationFailedError, PermissionDeniedError
 from tai42_skeleton.operations.registry import OperationMetadata
 
+from .._fakes.ownership_check import set_ownership_gate
+
 
 async def test_tool_edge_check_denies_unbound_external_caller() -> None:
     # The tool-edge authorization entry point: with the gate ON, no execution identity bound,
@@ -41,29 +42,23 @@ async def test_tool_edge_check_denies_unbound_external_caller() -> None:
         )
 
 
-async def test_resolve_caller_raises_when_no_principal_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The operations authority: gate ON, no execution identity bound, and no request-scope
-    # caller id — the acting-principal resolution RAISES the typed failure rather than
-    # escalating an unbound dispatch to an admin caller.
+async def test_resolve_caller_raises_when_no_identity_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The operations authority: gate ON and no execution identity bound — the acting-principal
+    # resolution RAISES the typed failure rather than escalating an unbound dispatch to an
+    # admin caller.
     monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    monkeypatch.setattr(authority, "get_current_user_id", lambda: None)
+    set_ownership_gate(monkeypatch, enable=True)
     assert get_execution_identity() is None
     with pytest.raises(OperationFailedError):
         await authority.resolve_caller()
 
 
-def test_acting_principal_is_not_admin_when_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The isolation seam's acting-principal read: with no execution identity bound it FALLS
-    # BACK to the request-scope facts, never fabricating one. With no request principal
-    # either, the acting principal is empty and NOT admin.
-    monkeypatch.setattr(user_module, "get_current_user_id", lambda: None)
-    monkeypatch.setattr(user_module, "get_request_identity_claims", lambda: None)
-    monkeypatch.setattr(user_module, "get_request_is_admin", lambda: False)
+def test_acting_principal_is_absent_and_unrestricted_when_unbound() -> None:
+    # The isolation seam's reads: with no execution identity bound there is no acting
+    # principal and nothing to confine to — never a fabricated one.
     assert get_execution_identity() is None
-    own, claims, is_admin = user_module.acting_principal()
-    assert own is None
-    assert claims is None
-    assert is_admin is False
+    assert user_module.acting_principal() is None
+    assert user_module.restricted_identity() is None
 
 
 async def test_resolve_connection_auth_refuses_with_no_identity() -> None:

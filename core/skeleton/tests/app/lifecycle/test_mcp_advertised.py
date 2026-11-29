@@ -31,7 +31,16 @@ from tai42_skeleton.operations.manifest import list_mcp_advertised_tools
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
+from ..._fakes.ownership_check import set_ownership_gate
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ...versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _OBJECT = {"type": "object", "properties": {}}
 
@@ -102,7 +111,7 @@ def _listing(monkeypatch, tools: list[mcp.types.Tool]) -> AsyncMock:
 
 async def _seed(name: str, base_tool: str) -> None:
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 async def _reload(title: str) -> dict[str, Any]:

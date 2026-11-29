@@ -29,9 +29,9 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import OperatorAppendError, operator_send
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 
+from .._fakes.ownership_check import admit_every_use
 from .conftest import FakeManager, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
@@ -104,19 +104,20 @@ class _FakeApp:
 
 def _channel_route(target_kind: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind=target_kind,  # pyright: ignore[reportArgumentType]
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
 @asynccontextmanager
-async def _fake_bind(execution_key, *, bound_fingerprint):
-    yield CallerIdentity(user_id=execution_key)
+async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    yield CallerIdentity(user_id=runs_as)
 
 
 @pytest.fixture
@@ -127,8 +128,8 @@ def env(monkeypatch):
     fake = FakeRecordRedis()
     for module in (records_module, ledger_module, mode_module, thread_lease_module):
         monkeypatch.setattr(module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _fake_bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
     fake.seed_route("line")
     return fake
 

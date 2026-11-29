@@ -217,8 +217,8 @@ async def _open_held_route_and_park(
     api = _api(stack, token)
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await _mint_key(api, execution_key)
+    runs_as = uniq(f"{tag}-exec")
+    await _mint_key(api, runs_as)
     if multichannel:
         # Multichannel resolves a PERSON for the turn, so its subject carries a person candidate the
         # person-erase door addresses.
@@ -233,7 +233,7 @@ async def _open_held_route_and_park(
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "held_route_park",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "reply_expr": {"content": ".answer"},
@@ -399,13 +399,13 @@ async def _open_agent_route(
     api = _api(stack, token)
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await _mint_key(api, execution_key)
+    runs_as = uniq(f"{tag}-exec")
+    await _mint_key(api, runs_as)
     body: dict[str, Any] = {
         "door": "channel:web",
         "target_kind": "agent",
         "target_name": agent,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "our_identity": identity,
     }
     if reply_expr is not None:
@@ -572,8 +572,8 @@ async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_faile
     api = _api(stack, token)
     identity = uniq("ua-site").replace("_", "-")
     route_name = uniq("ua-route").replace("_", "-")
-    execution_key = uniq("ua-exec")
-    await _mint_key(api, execution_key)
+    runs_as = uniq("ua-exec")
+    await _mint_key(api, runs_as)
     # A tool route onto the to="user" park target: the turn parks a user ask out of band under the
     # door's completion binding, then ends silently. No answer arrives — the expiry reaper (pinned
     # to 1s) kills it once its deadline is forced past, and the door's FAILED is what reaches back.
@@ -583,7 +583,7 @@ async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_faile
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "reply_expr": {"content": ".result.answer"},
@@ -627,8 +627,8 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
     api = _api(stack, token)
     identity = uniq("lp-site").replace("_", "-")
     route_name = uniq("lp-route").replace("_", "-")
-    execution_key = uniq("lp-exec")
-    await _mint_key(api, execution_key)
+    runs_as = uniq("lp-exec")
+    await _mint_key(api, runs_as)
     # A hook on the reaper's abandoned-expiry event records each event's interaction id and deadline.
     probe = uniq("lp-abandoned")
     await api.post(
@@ -638,7 +638,7 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
             "topic": "interactions_ask_expiry_abandoned",
             "tool": "e2e_record",
             "start_expr": {"content": f'{{key: "{probe}", value: (.interaction_id + "|" + .expiry_at)}}'},
-            "execution_key": execution_key,
+            "runs_as": runs_as,
         },
     )
     await api.post(
@@ -647,7 +647,7 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             "start_expr": {"content": f'{{marker: .message, on_expiry: "{on_expiry}"}}'},
             "reply_expr": {"content": ".result.answer"},

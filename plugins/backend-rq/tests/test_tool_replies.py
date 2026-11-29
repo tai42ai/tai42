@@ -8,11 +8,14 @@ from typing import Any
 import pytest
 from rq import Queue
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
+from tai42_kit.utils.schedule_subject import platform_schedule_write
 
 from tai42_backend_rq import schedule_store as store_module
 from tai42_backend_rq.settings import rq_settings
 
 from .conftest import (
+    SCHEDULE_OWNERSHIP,
+    SCHEDULE_OWNERSHIP_JSON,
     FakeSyncRedis,
     _make_stateful_scheduler,
     _StatefulScheduledJob,
@@ -27,7 +30,13 @@ def _tool(name: str) -> Any:
 
 
 def _job(name: str = "sched-1") -> _StatefulScheduledJob:
-    return _StatefulScheduledJob(name, "tool_execution", [], {rq_settings().tool_name_arg: "echo"}, {"interval": 60})
+    return _StatefulScheduledJob(
+        name,
+        "tool_execution",
+        [],
+        {rq_settings().tool_name_arg: "echo"},
+        {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON},
+    )
 
 
 @pytest.fixture
@@ -41,17 +50,17 @@ def store(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], dict[str, fl
     return jobs, zset
 
 
-async def test_enable_of_a_stored_schedule_replies_enabled_without_a_write(store):
+async def test_resume_of_a_stored_schedule_replies_resumed_without_a_write(store):
     jobs, zset = store
     before = (dict(jobs), dict(zset))
-    assert await _tool("backend_enable_schedule")("sched-1") == {"status": "enabled", "name": "sched-1"}
+    assert await _tool("backend_resume_schedule")("sched-1") == {"status": "resumed", "name": "sched-1"}
     assert (jobs, zset) == before
 
 
-async def test_disable_is_refused_and_keeps_the_schedule(store):
+async def test_pause_is_refused_and_keeps_the_schedule(store):
     jobs, _ = store
-    with pytest.raises(NotImplementedError, match="backend 'rq' does not support backend_disable_schedule"):
-        await _tool("backend_disable_schedule")("sched-1")
+    with pytest.raises(NotImplementedError, match="backend 'rq' does not support backend_pause_schedule"):
+        await _tool("backend_pause_schedule")("sched-1")
     assert "sched-1" in jobs
 
 
@@ -92,16 +101,23 @@ async def test_registered_tasks_takes_a_worker_name():
         await _tool("backend_registered_tasks")(worker_name="w1")
 
 
-async def test_import_of_a_disabled_record_names_the_one_text(store):
-    record = {"name": "off", "tool": "echo", "cadence": {"kind": "interval", "every": 60}, "enabled": False}
-    report = await _tool("backend_import_schedules")([record])
+async def test_import_of_a_paused_record_names_the_one_text(store):
+    record = {
+        "name": "off",
+        "tool": "echo",
+        "cadence": {"kind": "interval", "every": 60},
+        "paused": True,
+        "ownership": SCHEDULE_OWNERSHIP.model_dump(mode="json"),
+    }
+    with platform_schedule_write():
+        report = await _tool("backend_import_schedules")([record])
     assert report["skipped"] == 1
     assert report["errors"] == [
         {
             "index": 0,
             "name": "off",
             "error": (
-                "schedule 'off' has enabled=False; the rq backend has no disabled-schedule representation, "
+                "schedule 'off' has paused=True; the rq backend has no paused-schedule representation, "
                 "so it was not created as an active schedule"
             ),
         }

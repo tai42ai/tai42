@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import AsyncIterator, Collection, Mapping
     from contextlib import AbstractAsyncContextManager
 
     from tai42_contract.interactions import (
@@ -194,21 +195,27 @@ class InteractionsFacet(_Facet):
         return await list_parked_for(context)
 
     def current_fire_identity(self) -> tuple[str, str] | None:
-        """The ambient execution identity as the ``(user_id, fingerprint)`` pair a fire forwards, or ``None``."""
-        from tai42_skeleton.authz.execution_identity import get_execution_identity
+        """The bound execution identity as the ``(runs_as, fingerprint)`` pair a worker job carries, or ``None``."""
+        from tai42_skeleton.authz.execution_identity import capture_fire_identity
 
-        identity = get_execution_identity()
-        if identity is None or identity.user_id is None or identity.execution_key_fingerprint is None:
-            return None
-        return identity.user_id, identity.execution_key_fingerprint
+        runs_as, fingerprint = capture_fire_identity()
+        return None if runs_as is None else (runs_as, fingerprint)
 
     def bound_execution_identity_for_fire(
-        self, execution_key: str, fingerprint: str
+        self, runs_as: str | None, fingerprint: str | None, *, owner: str
     ) -> AbstractAsyncContextManager[Any]:
-        """Bind ``execution_key``'s live-grant identity for a receiver-less door fire (a scheduled fire)."""
+        """Bind a schedule fire's ``runs_as`` identity, a key of ``owner``, as the ``schedule`` door."""
+        from tai42_kit.backend.schedule_fire import SCHEDULE_DOOR
+
         from tai42_skeleton.authz.execution import bind_execution_identity
 
-        return bind_execution_identity(execution_key, bound_fingerprint=fingerprint)
+        return bind_execution_identity(runs_as, bound_fingerprint=fingerprint, door=SCHEDULE_DOOR.name, owner=owner)
+
+    def continuation_job_frame(
+        self, runs_as: str | None, fingerprint: str | None, context: StateContext | None
+    ) -> AbstractAsyncContextManager[Any]:
+        """Bind a worker job's carried identity as the ``continuation`` door and deposit its carried context."""
+        return _continuation_job_frame(runs_as, fingerprint, context)
 
     async def resume_parked(self, interaction_id: str, payload: Any = ...) -> VisitOutcome:
         """Resume caller ask ``interaction_id`` with ``payload``, or TAKE its waiting outcome when omitted."""
@@ -233,3 +240,20 @@ class InteractionsFacet(_Facet):
         from tai42_skeleton.interactions.helper import ask
 
         return ask
+
+
+@asynccontextmanager
+async def _continuation_job_frame(
+    runs_as: str | None, fingerprint: str | None, context: StateContext | None
+) -> AsyncIterator[None]:
+    """The ``continuation`` door's bind around a worker job, its carried context deposited when it carries one."""
+    from tai42_skeleton.authz.execution import bind_job_identity
+    from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR, continuation_state
+    from tai42_skeleton.states.context import state_context
+
+    async with bind_job_identity(runs_as, bound_fingerprint=fingerprint, door=CONTINUATION_DOOR.name):
+        if context is None:
+            yield
+            return
+        with state_context(continuation_state(context)):
+            yield

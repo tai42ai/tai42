@@ -2,8 +2,9 @@
 
 A gate refuses on exactly the holders its preview door reports, because both read the same
 gather. Every gather only reads: a referee answers holders and changes nothing. The refusal and
-the preview render the caller's view: a holder under a feature tag the caller may not read is
-shown as a count, never by name.
+the preview render the caller's view: a holder the caller may not read — under a feature tag the
+caller's role may not read, or a record of an owned kind outside the caller's reach — is shown as
+a count, never by name.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from tai42_skeleton.access_control.feature_reach import readable_feature_tags
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.reference_graph import StoredPresets, routes_bound_to
+from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
 from tai42_skeleton.tools import holder_kinds
 
@@ -118,28 +120,49 @@ async def detach_holders(state: str, template: str) -> list[ReferenceHolder]:
 class _CallerView:
     """The holders as the acting caller may read them.
 
-    ``holders``: each holder under a tag the caller may read as it is; the others of one
-    ``(kind, tag)`` collapsed, at the first one's place, into one count holder that names
-    nothing (``name`` the tag, locator ``count``). ``withheld_tags``: the collapsed tags,
-    sorted. ``named``: how many holders are shown as they are.
+    ``holders``: each holder the caller may read as it is; the others of one ``(kind, tag)``
+    collapsed, at the first one's place, into one count holder that names nothing (``name`` the
+    tag, locator ``count``). ``withheld_tags``: the tags collapsed because the caller's role may
+    not read them, sorted. ``withheld_records``: whether any holder was collapsed because its
+    record is outside the caller's reach. ``named``: how many holders are shown as they are.
     """
 
     holders: list[ReferenceHolder]
     withheld_tags: list[str]
+    withheld_records: bool
     named: int
 
 
-def _count_holder(kind: str, tag: str, count: int) -> ReferenceHolder:
-    return ReferenceHolder(
-        kind=kind, tag=tag, name=tag, locator={"count": count}, summary=f"{kind}: {count} not readable with your role"
-    )
+_BY_ROLE = "not readable with your role"
+_BY_REACH = "you may not read"
+
+
+def _count_holder(kind: str, tag: str, count: int, why: str) -> ReferenceHolder:
+    return ReferenceHolder(kind=kind, tag=tag, name=tag, locator={"count": count}, summary=f"{kind}: {count} {why}")
+
+
+async def _records_read(holders: Sequence[ReferenceHolder], readable: frozenset[str]) -> set[tuple[str, str, str]]:
+    """The ``(owned kind, tag, name)`` of each owned record among ``holders`` under a readable tag the caller reads."""
+    asked: dict[tuple[str, str], set[str]] = {}
+    for holder in holders:
+        if holder.owned_kind is not None and holder.tag in readable:
+            asked.setdefault((holder.owned_kind, holder.tag), set()).add(holder.name)
+    read: set[tuple[str, str, str]] = set()
+    for (owned_kind, tag), names in asked.items():
+        records = await instance.app.ownership.registration(owned_kind).records_named(names)
+        read.update((owned_kind, tag, name) for name, _record in await records_in_reach(records, feature=tag))
+    return read
 
 
 async def _caller_view(holders: Sequence[ReferenceHolder]) -> _CallerView:
     readable = await readable_feature_tags({holder.tag for holder in holders})
+    records_read = await _records_read(holders, readable)
     counts: dict[tuple[str, str], int] = {}
     for holder in holders:
-        if holder.tag not in readable:
+        withheld = holder.tag not in readable or (
+            holder.owned_kind is not None and (holder.owned_kind, holder.tag, holder.name) not in records_read
+        )
+        if withheld:
             key = (holder.kind, holder.tag)
             counts[key] = counts.get(key, 0) + 1
     view: list[ReferenceHolder] = []
@@ -150,10 +173,12 @@ async def _caller_view(holders: Sequence[ReferenceHolder]) -> _CallerView:
             view.append(holder)
         elif key not in placed:
             placed.add(key)
-            view.append(_count_holder(holder.kind, holder.tag, counts[key]))
+            why = _BY_ROLE if holder.tag not in readable else _BY_REACH
+            view.append(_count_holder(holder.kind, holder.tag, counts[key], why))
     return _CallerView(
         holders=view,
-        withheld_tags=sorted({tag for _kind, tag in counts}),
+        withheld_tags=sorted({tag for _kind, tag in counts if tag not in readable}),
+        withheld_records=any(tag in readable for _kind, tag in counts),
         named=len(holders) - sum(counts.values()),
     )
 
@@ -163,20 +188,28 @@ def _quoted(tags: Sequence[str]) -> str:
     return quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
 
 
+def _who_clears(view: _CallerView) -> str | None:
+    """Who can clear the holders withheld from the caller; ``None`` when none is."""
+    parts = []
+    if view.withheld_tags:
+        parts.append(f"someone with access to {_quoted(view.withheld_tags)}")
+    if view.withheld_records:
+        parts.append("their owners")
+    return " or ".join(parts) or None
+
+
 async def holders_refusal(head: str, holders: Sequence[ReferenceHolder], tail: str) -> ConflictError:
     """The 409 a gate raises over the caller's view of ``holders``: ``head``, one line per holder, then what to do.
 
     ``tail`` is what clears the refusal (``"remove those references first"``). When every
     holder is withheld from the caller, it reads who can do that; when some are, it reads that
-    the others need someone with access to their tags. The view's holders ride in ``extra``.
+    the others need someone with access to their tags, or their owners. The view's holders ride
+    in ``extra``.
     """
     view = await _caller_view(holders)
-    if view.withheld_tags:
-        others = _quoted(view.withheld_tags)
-        if view.named:
-            tail = f"{tail}; the others need someone with access to {others}"
-        else:
-            tail = f"ask someone with access to {others} to {tail}"
+    who = _who_clears(view)
+    if who is not None:
+        tail = f"{tail}; the others need {who}" if view.named else f"ask {who} to {tail}"
     lines = "\n".join(f"- {holder.summary}" for holder in view.holders)
     return ConflictError(
         f"{head} — held by:\n{lines}\n{tail}",

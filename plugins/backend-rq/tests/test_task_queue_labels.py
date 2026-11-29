@@ -17,7 +17,6 @@ import pytest
 from rq.job import Job
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_rq import task_door
 from tai42_backend_rq import worker as worker_module
@@ -87,7 +86,7 @@ async def test_enqueue_without_a_label_sends_the_job_to_the_settings_queue(redis
 
 
 async def test_a_labelled_jobs_callback_waits_on_the_same_queue(redis) -> None:
-    callback = CallbackSchema(tool="next", carried_kwargs={WORKER_SECRET_CAPABILITY_ARG: False})
+    callback = CallbackSchema(tool="next")
 
     job = await _submit(callback, queue="gpu")
 

@@ -12,7 +12,6 @@ from typing import Any, cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tai42_contract.app import tai42_app
@@ -21,6 +20,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
@@ -59,7 +59,7 @@ async def _http_status(settings: AccessControlSettings, raw_target: str, root_pa
         AccessControlVerifier(settings, providers=[]),
         settings.public_resource_id,
     )
-    app = AuthenticationMiddleware(
+    app = AccessDecisionMiddleware(
         guard,
         backend=AccessControlAuthBackend(cast("AccessControlVerifier", _TokenVerifier()), settings),
         on_error=handle_auth_error,

@@ -64,7 +64,7 @@ async def _manual_agent_route(bridge: BridgeHarness, uniq: Callable[[str], str])
     await bridge.create_channel_route(
         route_name=route_name,
         agent=_AGENT,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         initial_mode="manual",
@@ -134,7 +134,7 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
     await bridge.create_channel_route(
         route_name=route_name,
         agent=_AGENT,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         overlap={"running": "cancel", "deliver": "all", "settle_seconds": _SETTLE_SECONDS},

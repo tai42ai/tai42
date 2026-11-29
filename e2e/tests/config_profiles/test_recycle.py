@@ -1134,7 +1134,6 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
                     "topic": topic,
                     "tool": "e2e_hold_until_released",
                     "tool_kwargs": {"key": hook_hold},
-                    "execution_key": uniq("exec"),
                 },
             )
             fired = await api.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})

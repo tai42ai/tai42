@@ -112,6 +112,12 @@ class _MemStore(VersionedStore):
         doc["active"] = version
         return DocumentRecord(kind=kind, name=name, active_version=version, is_active=True, created_at="t")
 
+    async def set_ownership(self, kind, name, ownership) -> None:
+        doc = self.docs.get((kind, name))
+        if doc is None:
+            raise DocumentNotFoundError(kind, name)
+        doc["ownership"] = ownership
+
     async def soft_delete(self, kind, name) -> None:
         self._require(kind, name)
         del self.docs[(kind, name)]

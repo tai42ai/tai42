@@ -33,7 +33,6 @@ async def test_hook_fired_run_is_recorded_and_listable(replicas_stack: TaiStack,
             "topic": topic,
             "tool": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "fired"},
-            "execution_key": uniq("exec"),
         },
     )
     await api_b.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})
@@ -47,7 +46,7 @@ async def test_hook_fired_run_is_recorded_and_listable(replicas_stack: TaiStack,
 
     # That fire was recorded in the tool-runs store: it lists under the tool name and
     # is gettable by its run id with a terminal ``succeeded`` status — the same record
-    # lifecycle a submitted run writes, under the hook's own execution key.
+    # lifecycle a submitted run writes, under the hook's own runs_as key.
     async def recorded_terminal() -> dict | None:
         listed = await api_a.get("/api/tool-runs?tool_name=e2e_record")
         for entry in listed:
@@ -80,7 +79,6 @@ async def test_a_hook_fired_failed_terminal_records_the_plain_message_and_its_ou
             "topic": topic,
             "tool": "e2e_failed_terminal",
             "tool_kwargs": {"reason": reason},
-            "execution_key": uniq("exec"),
         },
     )
     await api_b.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})

@@ -13,7 +13,10 @@ from tai42_contract.presets.errors import PresetNameConflictError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 
 def test_name_conflict_raises_before_store_write(pg: FakeVersioningPg):
@@ -25,6 +28,7 @@ def test_name_conflict_raises_before_store_write(pg: FakeVersioningPg):
                 await app.presets.store.create_preset(
                     PresetSpec(name="weather", description="d", base_tool="echo", fixed_kwargs={}),
                     extensions=[],
+                    ownership=DEPLOYMENT_PRESET,
                 )
             # No preset row persisted (boot-seeded role documents are a different kind).
             assert [d for d in pg.documents if d["kind"] == "preset"] == []

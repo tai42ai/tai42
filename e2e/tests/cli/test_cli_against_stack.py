@@ -219,7 +219,7 @@ def test_the_listings_leave_out_inbound_media_and_list_an_object_beside_it(
     _cli_upload(cli_stack, tmp_path, media_key, data=png())
     _cli_upload(cli_stack, tmp_path, text_id, text="beside the media")
     try:
-        stored = cli_json(run_cli(cli_stack, tmp_path, "storage", "list"))["resources"]
+        stored = [row["id"] for row in cli_json(run_cli(cli_stack, tmp_path, "storage", "list"))["resources"]]
         templates = cli_json(run_cli(cli_stack, tmp_path, "templates", "list"))
         assert text_id in stored
         assert text_id in templates
@@ -296,7 +296,7 @@ def test_hooks_register_with_a_missing_condition_id_prints_the_refusal(
         "name": uniq("cli-hook"),
         "topic": uniq("events").replace("_", "-"),
         "tool": "generate_uuid",
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         "condition": {"id": missing},
     }
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params), json_flag=False)
@@ -315,7 +315,7 @@ def test_storage_delete_of_a_held_template_prints_the_refusal(
         "name": hook,
         "topic": uniq("events").replace("_", "-"),
         "tool": "generate_uuid",
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         "condition": {"id": held},
     }
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params))

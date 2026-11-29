@@ -840,16 +840,15 @@ def _one_reject_line(caplog) -> re.Match[str]:
 
 
 def _driven_auth_error(caplog, backend):
-    """Drive a request through the REAL ``AuthenticationMiddleware`` with
+    """Drive a request through the REAL ``AccessDecisionMiddleware`` with
     ``handle_auth_error`` as its ``on_error`` and the given failing ``backend``.
     Returns ``(refusal_line_match, response)`` — the single refusal audit line the
     site emitted plus the HTTP response the caller saw."""
-    from starlette.middleware.authentication import AuthenticationMiddleware
-
     from tai42_skeleton.access_control.adapter import handle_auth_error
+    from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 
     app = Starlette(routes=[Route("/whatever", _hello, methods=["GET"])])
-    app.add_middleware(AuthenticationMiddleware, backend=backend, on_error=handle_auth_error)
+    app.add_middleware(AccessDecisionMiddleware, backend=backend, on_error=handle_auth_error)
 
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         response = client.get("/whatever")

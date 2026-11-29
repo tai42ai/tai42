@@ -69,12 +69,12 @@ async def _create_web_route(bridge: BridgeHarness, uniq: Callable[[str], str], t
     """Create a web conversation route on its own identity; returns that identity."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
     )

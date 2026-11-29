@@ -19,11 +19,9 @@ from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.presets import PresetBody, PresetSeed
 from tai42_contract.presets.errors import PresetNotFoundError
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.authz import execution
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
@@ -34,7 +32,6 @@ from tai42_skeleton.operations import (
     OperationRegistry,
     operation_metadata_of,
 )
-from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
@@ -47,6 +44,8 @@ from tai42_skeleton.operations.reference_graph import (
     kwargs_references,
 )
 
+from ..._fakes.access_control_gate import set_access_control
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
 from .conftest import _create
 
 _AGENT = "authorable_agent"
@@ -86,8 +85,7 @@ def _manifest() -> Manifest:
 
 @pytest.fixture(autouse=True)
 def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    monkeypatch.setattr(execution, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
 
 @pytest.fixture
@@ -115,9 +113,7 @@ def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 async def _register_hook(tool: str, tool_kwargs: dict[str, Any]) -> dict[str, Any]:
-    return await hooks_ops.register_hook(
-        name="h", topic="events", tool=tool, execution_key="k-fire", tool_kwargs=tool_kwargs
-    )
+    return await hooks_ops.register_hook(name="h", topic="events", tool=tool, tool_kwargs=tool_kwargs)
 
 
 async def _hook_names(mgr: InMemoryHooksManager) -> list[str]:
@@ -126,7 +122,7 @@ async def _hook_names(mgr: InMemoryHooksManager) -> list[str]:
 
 async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> None:
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 async def _stored(name: str) -> bool:
@@ -700,6 +696,7 @@ def test_the_create_response_is_built_from_the_cross_references_handed_to_it(pg)
                 input_map=None,
                 output_map=None,
                 active_version=1,
+                ownership=DEPLOYMENT_PRESET,
                 report=FleetResult(op="presets", reachable=True, results=[]),
                 cross=CreateCrossReferences(uses=["a"], used_by=["b"]),
             )

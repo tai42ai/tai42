@@ -2,7 +2,7 @@
 
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
-incomplete admin pair), the
+incomplete admin pair, a setting naming a stored file not shared with everyone), the
 backend-needs-bus and backend-needs-hooks-store invariants in both directions, the
 workers-need-shared-stores invariants (a multi-worker server keeps its sub-MCP registration
 store and hooks registry shared), and the apply-window invariant (a bus-enabled config's fleet
@@ -41,7 +41,9 @@ from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
+from tai42_skeleton.storage.everyone_shared import assert_all_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
+from tai42_skeleton.template.stored_refs import setting_template_refs, templated_settings
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import tool_surface_generation
 
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
 
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.tools import TemplateRef
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
@@ -346,6 +349,28 @@ class _ValidationMixin(_ConfigServiceBase):
             _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
         _refuse_unrecyclable_merge(stored, changes, ownership)
+
+    async def _refuse_unshared_stored_files(self, after: Mapping[str, str], ownership: DeploymentOwnership) -> None:
+        """Refuse a write making a setting name a stored file that is not shared with everyone.
+
+        ``after`` is the env the write produces, read against the env as the process sees it now.
+        Change-aware per setting: one whose raw value the write leaves as it is is not read; one it
+        changes is read for the files ``after`` names that the current value does not, so carrying an
+        admitted setting after its file's maker unshared it is not refused. Raises ``ValueError``
+        before anything is written; a write naming no new file reads no record.
+        """
+        current = {setting.env_var: setting for setting in templated_settings(self.effective_env({}, ownership))}
+        named: list[tuple[str, list[TemplateRef]]] = []
+        for setting in templated_settings(after):
+            before = current.get(setting.env_var)
+            if before is not None and before.raw == setting.raw:
+                continue
+            named_before = {ref.id for ref in setting_template_refs(before)} if before is not None else set()
+            new_refs = [ref for ref in setting_template_refs(setting) if ref.id not in named_before]
+            if new_refs:
+                named.append((f"setting {setting.env_var}", new_refs))
+        if named:
+            await assert_all_shared_with_everyone(named, ValueError)
 
     async def validate_profile_env(self, profile_env: dict[str, str], ownership: DeploymentOwnership) -> None:
         """Validate a settings profile's env as a whole-env replace, against the inputs taken now.

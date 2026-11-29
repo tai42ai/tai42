@@ -9,7 +9,7 @@ from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.authz import execution as authz_execution
 from tai42_skeleton.authz.execution import (
-    ExecutionKeyAuthorityError,
+    KeyAuthorityError,
     assert_policy_matches_fingerprint,
     rebuild_execution_identity,
 )
@@ -30,13 +30,13 @@ def test_a_fingerprintless_principal_matches_the_empty_bound_fingerprint():
 
 def test_a_minted_key_never_matches_the_empty_bound_fingerprint():
     # A gate-off-era record ("" bound) can never bind a MINTED key once the gate is on.
-    with pytest.raises(ExecutionKeyAuthorityError):
+    with pytest.raises(KeyAuthorityError):
         assert_policy_matches_fingerprint(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="")
 
 
 def test_a_bound_fingerprint_never_matches_a_policy_without_one():
     # The key was reminted-away (or the record is foreign): stored None vs a real bound.
-    with pytest.raises(ExecutionKeyAuthorityError):
+    with pytest.raises(KeyAuthorityError):
         assert_policy_matches_fingerprint(_policy(), "svc-key", bound_fingerprint="fp-old")
 
 
@@ -79,7 +79,7 @@ async def test_rebuild_builds_an_account_principal_with_the_empty_fingerprint(ga
     identity = await rebuild_execution_identity("usr-human")
     assert identity is not None
     assert identity.user_id == "usr-human"
-    assert identity.execution_key_fingerprint == ""
+    assert identity.key_fingerprint == ""
 
 
 async def test_rebuild_refuses_a_deleted_principal(gate_on):
@@ -98,7 +98,7 @@ async def test_rebuild_still_anchors_a_minted_key_to_its_fingerprint(gate_on):
     gate_on(_policy(fingerprint="fp-live", scopes=["*"]))
     identity = await rebuild_execution_identity("svc-key")
     assert identity is not None
-    assert identity.execution_key_fingerprint == "fp-live"
+    assert identity.key_fingerprint == "fp-live"
 
 
 # -- the documented corruption posture ---------------------------------------
@@ -113,11 +113,11 @@ async def test_rebuild_posture_for_a_minted_key_with_a_stripped_fingerprint(gate
     gate_on(AccessPolicy(scopes=["*"], policy_data={}))
     identity = await rebuild_execution_identity("svc-key-stripped")
     assert identity is not None
-    assert identity.execution_key_fingerprint == ""
+    assert identity.key_fingerprint == ""
 
 
 async def test_a_durable_record_still_refuses_a_stripped_key(gate_on):
     # The durable side of the posture: a record that captured the real per-mint
     # fingerprint never matches a policy that has since lost it.
-    with pytest.raises(ExecutionKeyAuthorityError):
+    with pytest.raises(KeyAuthorityError):
         assert_policy_matches_fingerprint(_policy(), "svc-key-stripped", bound_fingerprint="fp-captured-at-write")

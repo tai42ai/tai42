@@ -47,12 +47,12 @@ _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
 
 async def _api_route(bridge: BridgeHarness, uniq: Callable[[str], str], *, callback_url: str) -> str:
     route_name = uniq("l3-route").replace("_", "-")
-    execution_key = uniq("l3-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l3-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_api_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         callback_url=callback_url,
     )
     return route_name

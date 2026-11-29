@@ -4,8 +4,8 @@ Boots the app through the real ``app.app_context`` harness with an ``api_tools``
 manifest that loads no management tool modules and enables projection, then
 asserts the projected surface end-to-end:
 
-1. the projected tool surface is exactly the expected op surface — the 188
-   default-projected ops (243 total - 51 tier-2 default-excluded - 4 tier-1
+1. the projected tool surface is exactly the expected op surface — the 200
+   default-projected ops (255 total - 51 tier-2 default-excluded - 4 tier-1
    hardcode-blocked);
 2. ``destructiveHint`` is present on destructive ops (a DELETE, a mutating POST)
    and absent on reads (a GET);
@@ -118,7 +118,7 @@ class _RecordingApp:
         self.tools = _RecordingTools()
 
 
-# -- the projected surface is exactly the 188 default ops ---------
+# -- the projected surface is exactly the 200 default ops ---------
 
 
 def test_projected_surface_is_the_expected_op_count():
@@ -131,8 +131,8 @@ def test_projected_surface_is_the_expected_op_count():
             tier2 = sorted(op.name for op in ops if is_tier2(op) and not is_tier1(op))
 
             # The registered surface decomposes by projection tier (each asserted below):
-            # 243 total = 4 tier-1 (hardcode-blocked from projection) + 51 tier-2
-            # (default-excluded, includable) + 188 tier-0 (default-projected). A destructive
+            # 255 total = 4 tier-1 (hardcode-blocked from projection) + 51 tier-2
+            # (default-excluded, includable) + 200 tier-0 (default-projected). A destructive
             # tier-0 op is still default-projected under ``expose_destructive`` — a data write
             # or purge (``delete_*``, ``erase_*``, ``prune_runs``, ``prune_state_retention``)
             # is destructive but not authority_changing, so it stays tier-0 like
@@ -144,7 +144,7 @@ def test_projected_surface_is_the_expected_op_count():
             # ``list``/``retry``/``discard`` doors, and the attachment holders read) are all
             # tier-0 CRUD over the states service, and the three hook-run doors (``list_hook_runs``,
             # ``retry_hook_run``, ``discard_hook_run``) are tier-0 like them.
-            assert total == 243, total
+            assert total == 255, total
             # Tier-1 (never projectable): the three meta-executors, each running a
             # caller-named tool, plus ``get_me`` (``caller_context=True``).
             assert tier1 == ["create_schedule", "get_me", "run_tool", "submit_run"], tier1
@@ -221,28 +221,28 @@ def test_projected_surface_is_the_expected_op_count():
                 "validate_condition",
             }, tier2
 
-            # The default-projected surface = 188 (every op that is neither tier-1 nor
+            # The default-projected surface = 200 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
             # measured two ways.
             recorder = _RecordingApp()
             projected = project_operations(recorder, ApiToolsConfig(), registry=reg)
-            assert len(projected) == 188, len(projected)
-            assert total - len(tier2) - len(tier1) == 188
+            assert len(projected) == 200, len(projected)
+            assert total - len(tier2) - len(tier1) == 200
 
-            # The LIVE booted tool surface is the 188 projected ops PLUS the two
+            # The LIVE booted tool surface is the 200 projected ops PLUS the two
             # force-registered hidden mechanism tools the conversations router installs at
             # startup: ``conversation_deliver`` (a parked AGENT turn's resumed answer) and
             # ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via reply_expr),
             # both fired through ``run_tool`` by the resumer. Neither is an api_tools projection
-            # (``projected`` stays 188) — they are mandatory bridges registered independently of
+            # (``projected`` stays 200) — they are mandatory bridges registered independently of
             # the api_tools toggle and carried on the live surface like any hidden tool, so the
-            # live count is 190.
+            # live count is 202.
             hidden_bridges = {"conversation_deliver", "deliver_tool_completion"}
             live = await app.tools.get_tools()
             assert set(live) == set(projected) | hidden_bridges
             for name in hidden_bridges:
                 assert (live[name].meta or {}).get("tai42/hidden") is True
-            assert len(live) == 190
+            assert len(live) == 202
 
             # Tier-1 and default tier-2 never appear on the live surface.
             assert "run_tool" not in live
@@ -290,7 +290,9 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
     """``read_resource`` projects at the tier of ``stat_resource``; ``get_template`` keeps its
     projection and its tool result is the ``TemplateEntry``: the content and the inferred
     schema side by side."""
+    from .._fakes.ownership_check import set_ownership_gate
     from .._fakes.recording_storage import RecordingStorage
+    from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
     read_op = operation_registry.get("read_resource")
     stat_op = operation_registry.get("stat_resource")
@@ -300,6 +302,8 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
     async def run():
         async with app.app_context(_manifest()):
             monkeypatch.setattr(app._storage_registry, "_provider", store)
+            install_stored_file_ownership(monkeypatch, records_of(store.objects))
+            set_ownership_gate(monkeypatch, enable=False)
             live = await app.tools.get_tools()
             for name in ("read_resource", "stat_resource", "get_template"):
                 ann = live[name].annotations
@@ -480,13 +484,13 @@ def test_user_tools_curation_coexists_with_api_tools():
             }
         )
         async with app.app_context(manifest):
-            # api_tools projected the surface: the 188 projected ops plus the two
+            # api_tools projected the surface: the 200 projected ops plus the two
             # force-registered hidden completion mechanisms the conversations router installs at
-            # startup (``conversation_deliver`` + ``deliver_tool_completion``), so 190 live.
+            # startup (``conversation_deliver`` + ``deliver_tool_completion``), so 202 live.
             live = await app.tools.get_tools()
             assert "remove_tool" in live
             assert "list_hooks" in live
-            assert len(live) == 190
+            assert len(live) == 202
 
             # user_tools curation is preserved and surfaced to the tool-picking surface (the
             # read-time view over the registered set). It lives on the LIVE in-process
@@ -553,7 +557,7 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
         raise AssertionError("the channel refusal comes before the bind check")
 
     monkeypatch.setattr(conversations_ops, "get_conversations_manager", lambda: _DurableManager())
-    monkeypatch.setattr(conversations_ops, "assert_execution_key_bindable", _no_bind)
+    monkeypatch.setattr(conversations_ops, "assert_runs_as_bindable", _no_bind)
 
     async def run():
         async with app.app_context(_manifest(include=["create_conversation_route"])):
@@ -567,7 +571,7 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
                         "door": "channel:ghost",
                         "target_kind": "tool",
                         "target_name": "list_channels",
-                        "execution_key": "svc",
+                        "runs_as": "svc",
                         "our_identity": "+15550001111",
                     },
                 )

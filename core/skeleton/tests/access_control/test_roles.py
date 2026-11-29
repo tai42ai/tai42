@@ -32,6 +32,7 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from ..versioning.test_backup import _FakeVersioningBackupPg
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
 from .test_policy_store import _MemStore
@@ -637,15 +638,21 @@ async def test_wildcard_scope_writes_cleanly_via_apply(mem, pg: FakeAccessContro
 # -- a stored template id a role's condition names ---------------------------
 
 _ACL_LINE = "stored id 'jq/acl' at condition is not a stored template"
+_NOT_EVERYONE = "role gated names file jq/acl, which is not shared with everyone"
 
 
 @pytest.fixture
-def acl_store(monkeypatch) -> MappedStorage:
-    from tai42_skeleton.app import instance
+def acl_files(monkeypatch) -> HeldStoredFiles:
+    """The stored files' records over an empty content store: ``jq/acl`` is no stored file until a test records it."""
+    return install_held_stored_files(monkeypatch, MappedStorage({}))
 
-    storage = MappedStorage({})
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
-    return storage
+
+def _share_acl(files: HeldStoredFiles, shared_with: list[str] | str | None) -> None:
+    """Record ``jq/acl`` as its maker ``x``'s file, private (``None``) or shared with ``shared_with``."""
+    if shared_with is None:
+        files.own("jq/acl", "x")
+    else:
+        files.own("jq/acl", "x", visibility="shared", shared_with=shared_with)
 
 
 @pytest.fixture
@@ -676,6 +683,7 @@ def _role_row(doc_id: int, name: str, condition: dict) -> tuple[dict, dict]:
         "active_version": 1,
         "is_active": True,
         "created_at": "2024-01-01T00:00:00+00:00",
+        "ownership": None,
     }
     version = {
         "id": doc_id,
@@ -689,7 +697,7 @@ def _role_row(doc_id: int, name: str, condition: dict) -> tuple[dict, dict]:
 
 
 async def test_a_restored_role_naming_an_id_the_store_lacks_is_skipped_and_reported(
-    backup_pg: _FakeVersioningBackupPg, acl_store: MappedStorage
+    backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles
 ) -> None:
     bad_doc, bad_version = _role_row(1, "gated", {"id": "jq/acl"})
     good_doc, good_version = _role_row(2, "inline", {"content": "true"})
@@ -700,7 +708,7 @@ async def test_a_restored_role_naming_an_id_the_store_lacks_is_skipped_and_repor
     assert report.skipped == 1
     assert [d["name"] for d in backup_pg.documents] == ["inline"]
 
-    acl_store.items["jq/acl"] = ".context.ok"
+    _share_acl(acl_files, "*")
     backup_pg.documents.clear()
     backup_pg.versions.clear()
     report = await import_versioned_documents({"documents": [bad_doc], "versions": [bad_version]})
@@ -708,12 +716,36 @@ async def test_a_restored_role_naming_an_id_the_store_lacks_is_skipped_and_repor
     assert [d["name"] for d in backup_pg.documents] == ["gated"]
 
 
-async def test_rollback_to_a_version_naming_an_id_the_store_lacks_is_refused(
-    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_store: MappedStorage
+@pytest.mark.parametrize("shared_with", [None, ["alice"]])
+async def test_a_restored_role_naming_a_file_not_shared_with_everyone_is_rejected_with_the_text(
+    backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles, shared_with: list[str] | None
 ) -> None:
+    _share_acl(acl_files, shared_with)
+    bad_doc, bad_version = _role_row(1, "gated", {"id": "jq/acl"})
+    good_doc, good_version = _role_row(2, "inline", {"content": "true"})
+    report = await import_versioned_documents(
+        {"documents": [bad_doc, good_doc], "versions": [bad_version, good_version]}
+    )
+    assert report.errors == [f"role 'gated': {_NOT_EVERYONE}"]
+    assert report.skipped == 1
+    assert [d["name"] for d in backup_pg.documents] == ["inline"]
+
+
+async def test_a_restored_role_naming_a_file_shared_with_everyone_restores(
+    backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles
+) -> None:
+    _share_acl(acl_files, "*")
+    doc, version = _role_row(1, "gated", {"id": "jq/acl"})
+    report = await import_versioned_documents({"documents": [doc], "versions": [version]})
+    assert report.errors == []
+    assert [d["name"] for d in backup_pg.documents] == ["gated"]
+    assert acl_files.records["jq/acl"].owner == "x"
+
+
+async def _role_with_a_stored_condition_version(mem: _MemStore, monkeypatch, name: str):
+    """Role ``name`` at v3 whose v2 names ``jq/acl``, an administrator resolved; the roles operations module."""
     import tai42_skeleton.operations.roles as roles_ops
     from tai42_skeleton.operations._authority import Caller
-    from tai42_skeleton.operations.errors import BadRequestError
 
     caller = Caller(caller_id="root", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
 
@@ -723,16 +755,48 @@ async def test_rollback_to_a_version_naming_an_id_the_store_lacks_is_refused(
     monkeypatch.setattr(roles_ops, "resolve_caller", _resolve)
     await seed_default_roles()
     tag = sorted(grantable_feature_tags())[0]
-    await roles_ops.create_role("ops", "x", "editor", {tag: "read"})  # v1
-    v1 = await role_store().get_active_body("ops")
-    await mem.save_version("role", "ops", {**v1, "condition": {"id": "jq/acl"}})  # v2
-    await roles_ops.update_role("ops", {tag: "write"}, None)  # v3
+    await roles_ops.create_role(name, "x", "editor", {tag: "read"})  # v1
+    v1 = await role_store().get_active_body(name)
+    await mem.save_version("role", name, {**v1, "condition": {"id": "jq/acl"}})  # v2
+    await roles_ops.update_role(name, {tag: "write"}, None)  # v3
+    return roles_ops
 
+
+async def test_rollback_to_a_version_naming_an_id_the_store_lacks_is_refused(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    from tai42_skeleton.operations.errors import BadRequestError
+
+    roles_ops = await _role_with_a_stored_condition_version(mem, monkeypatch, "ops")
     with pytest.raises(BadRequestError) as excinfo:
         await roles_ops.rollback_role("ops", 2)
     assert str(excinfo.value) == _ACL_LINE
     assert mem.docs[("role", "ops")]["active"] == 3
 
-    acl_store.items["jq/acl"] = ".context.ok"
+    _share_acl(acl_files, "*")
     rolled = await roles_ops.rollback_role("ops", 2)
     assert rolled["condition"] == {"id": "jq/acl"}
+
+
+@pytest.mark.parametrize("shared_with", [None, ["alice"]])
+async def test_rollback_to_a_version_naming_a_file_not_shared_with_everyone_is_refused_until_shared(
+    mem: _MemStore,
+    pg: FakeAccessControlPg,
+    redis_mgmt,
+    monkeypatch,
+    acl_files: HeldStoredFiles,
+    shared_with: list[str] | None,
+) -> None:
+    from tai42_skeleton.operations.errors import BadRequestError
+
+    roles_ops = await _role_with_a_stored_condition_version(mem, monkeypatch, "gated")
+    _share_acl(acl_files, shared_with)
+    with pytest.raises(BadRequestError) as excinfo:
+        await roles_ops.rollback_role("gated", 2)
+    assert str(excinfo.value) == _NOT_EVERYONE
+    assert mem.docs[("role", "gated")]["active"] == 3
+
+    _share_acl(acl_files, "*")
+    rolled = await roles_ops.rollback_role("gated", 2)
+    assert rolled["condition"] == {"id": "jq/acl"}
+    assert acl_files.records["jq/acl"].owner == "x"

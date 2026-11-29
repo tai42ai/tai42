@@ -75,13 +75,13 @@ async def _open_agent_door_route(bridge: BridgeHarness, uniq: Callable[[str], st
     and open its chat page as a first-time visitor."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     body: dict[str, object] = {
         "door": "channel:web",
         "target_kind": "agent",
         "target_name": _DOOR_AGENT,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "our_identity": identity,
         "resume_expr": {"content": _RESUME_EXPR},
         "reply_expr": {"content": _REPLY_EXPR},
@@ -142,16 +142,16 @@ async def test_tool_route_null_start_starts_nothing(bridge: BridgeHarness, uniq:
     # negative, not a bare absence.
     identity = uniq("dcnull-site").replace("_", "-")
     route_name = uniq("dcnull-route").replace("_", "-")
-    execution_key = uniq("dcnull-exec")
+    runs_as = uniq("dcnull-exec")
     marker = uniq("dcnull-marker")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_echo",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             "start_expr": {"content": "null"},
             "reply_expr": {"content": "."},
@@ -183,15 +183,15 @@ async def test_tool_route_start_and_extras_expr_reach_the_run(
     # extras tag back — so the reply proves the extras_expr result reached the run.
     identity = uniq("dcextra-site").replace("_", "-")
     route_name = uniq("dcextra-route").replace("_", "-")
-    execution_key = uniq("dcextra-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("dcextra-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_extras_probe",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             "start_expr": {"content": "{marker: .message}"},
             "extras_expr": {"content": f'{{tag: "{_EXTRAS_TAG}"}}'},
@@ -222,15 +222,15 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
 
     identity = uniq("dccancel-site").replace("_", "-")
     route_name = uniq("dccancel-route").replace("_", "-")
-    execution_key = uniq("dccancel-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("dccancel-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
             "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_tool_target_park",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": identity,
             # Park a run only when nothing is parked; the cancel inbound then targets $parked.
             "start_expr": {"content": "if ($parked | length) > 0 then null else {marker: .message} end"},

@@ -513,7 +513,7 @@ async def test_store_error_raises_never_a_partial_projection(env: _Env):
 
 def test_synthetic_full_projection_is_total_with_derived_mintable(env: _Env):
     result = projection.synthetic_full_projection()
-    assert result.user_id == projection.NO_AUTH_USER_ID
+    assert result.user_id == "deployment"
     assert result.admin is True
     assert result.scopes == ["*"]
     assert result.routes == []

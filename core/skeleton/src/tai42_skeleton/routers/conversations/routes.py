@@ -32,6 +32,8 @@ from tai42_skeleton.operations.conversations import (
 from tai42_skeleton.operations.conversations import set_conversation_config as _set_conversation_config_op
 from tai42_skeleton.operations.conversations import set_conversation_person_locale as _set_conversation_person_locale_op
 from tai42_skeleton.operations.conversations import set_conversation_thread_mode as _set_conversation_thread_mode_op
+from tai42_skeleton.operations.conversations import share_conversation_route as _share_conversation_route_op
+from tai42_skeleton.operations.conversations import unshare_conversation_route as _unshare_conversation_route_op
 
 from .extractors import (
     _extract_message_search_query,
@@ -91,6 +93,24 @@ delete_conversation_route = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}",
     method="DELETE",
+    action="write",
+)
+
+share_conversation_route = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversations/{route_name}/share",
+    method="POST",
+    action="write",
+)
+
+unshare_conversation_route = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversations/{route_name}/unshare",
+    method="POST",
     action="write",
 )
 

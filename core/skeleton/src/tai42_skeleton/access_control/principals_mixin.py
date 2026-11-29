@@ -1,7 +1,6 @@
-"""The principals CRUD half of the access-control store.
+"""The access-control store's principals: their rows' create, read, update and delete, and the last-admin guard.
 
-Split out of :mod:`tai42_skeleton.access_control.store` so each module stays within the
-source-size budget. :class:`PrincipalsStoreMixin` is mixed into
+:class:`PrincipalsStoreMixin` is mixed into
 :class:`~tai42_skeleton.access_control.store.PostgresAccessControlStore`, so
 ``access_control_store()`` exposes the policy and principal surfaces as ONE store over the
 same component pool — the ``disabled`` writer touches both tables in one transaction
@@ -10,7 +9,8 @@ through the policy half's cursor-level writers.
 The mixin reaches Postgres only through the host store's :meth:`PrincipalsStoreMixin._pool`,
 which the store resolves through its own module's ``client_ctx`` at call time, so a test that
 patches the policy store's transport covers the principal surface too — there is one patch
-point for the whole store. Policy rows are read and written through
+point for the whole store — and the owner's standing share alone through its
+:meth:`PrincipalsStoreMixin._standing_pool`. Policy rows are read and written through
 :mod:`tai42_skeleton.access_control.policy_rows`, which the store uses too, so this module
 never imports the store it is mixed into.
 """
@@ -18,7 +18,7 @@ never imports the store it is mixed into.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
@@ -38,7 +38,7 @@ from tai42_skeleton.access_control.policy_rows import (
     resolve_policy_update,
     write_policy_body,
 )
-from tai42_skeleton.access_control.user import is_admin_policy
+from tai42_skeleton.access_control.user import is_admin_policy, refuse_reserved_principal_id
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 
 # The refusal every guarded door raises when a change would leave no enabled admin principal.
@@ -285,6 +285,10 @@ class PrincipalsStoreMixin(ABC):
     def _pool(self) -> AbstractAsyncContextManager[AsyncConnectionPool[AsyncConnection[TupleRow]]]:
         """The host store's app-pooled Postgres client, as an async context manager yielding its pool."""
 
+    @abstractmethod
+    async def _standing_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
+        """The host store's owner-standing pool, which no share's body leases."""
+
     async def create_principal(
         self, user_id: str, kind: str, display_name: str, created_by: str | None
     ) -> dict[str, Any]:
@@ -292,8 +296,9 @@ class PrincipalsStoreMixin(ABC):
 
         The ``PRIMARY KEY (user_id)`` rejects a racing duplicate as the authority; a
         :class:`~psycopg.errors.UniqueViolation` surfaces as a loud ``ValueError`` rather
-        than a silent second row.
+        than a silent second row. The deployment's own id is refused before any write.
         """
+        refuse_reserved_principal_id(user_id)
         async with (
             self._pool() as pool,
             pool.connection() as conn,
@@ -317,8 +322,10 @@ class PrincipalsStoreMixin(ABC):
         One transaction: take ``pg_advisory_xact_lock`` on :data:`FIRST_PRINCIPAL_LOCK_KEY`,
         count principals, and insert only when the count is zero. Returns the inserted row,
         or ``None`` when any principal already exists — the setup door's 409 signal. The
-        owner has no creator, so ``created_by`` is ``NULL``.
+        owner has no creator, so ``created_by`` is ``NULL``. The deployment's own id is refused
+        before any write.
         """
+        refuse_reserved_principal_id(user_id)
         async with (
             self._pool() as pool,
             pool.connection() as conn,
@@ -359,6 +366,28 @@ class PrincipalsStoreMixin(ABC):
         ):
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
             yield _PrincipalGuard(cur, self)
+
+    @asynccontextmanager
+    async def principals_under_shared_guard(
+        self, user_ids: Collection[str]
+    ) -> AsyncIterator[dict[str, dict[str, Any]]]:
+        """One owner-standing pool transaction under a SHARE of :data:`FIRST_PRINCIPAL_LOCK_KEY`: the rows by id.
+
+        An id with no row is absent. Shares never wait for each other; every guarded mutation
+        takes the key exclusively on the skeleton pool (:meth:`principal_guard_txn`) — one lock
+        space, two pools — so it waits for a share held through the block, and a share taken
+        after it waits for its commit and reads the rows it left. Released at the transaction's
+        end, the block's exit; the body's leases of the skeleton pool never wait on a share.
+        """
+        pool = await self._standing_pool()
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
+            await cur.execute(
+                f"SELECT {_PRINCIPAL_COLUMNS} FROM access_control_principals WHERE user_id = ANY(%s)",  # noqa: S608 constant column list, not user input
+                (sorted(set(user_ids)),),
+            )
+            rows = await cur.fetchall()
+            yield {row[0]: _principal_row(row) for row in rows}
 
     async def principal_policies(self, user_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Each existing principal's own policy body, by principal id, in one query.

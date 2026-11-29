@@ -71,7 +71,7 @@ async def test_the_bridge_arm_schedules_an_overlap_turn_under_a_cancel_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_overlap_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         start_expr=probe_start_expr(marker, hold_seconds=_HOLD_SECONDS),

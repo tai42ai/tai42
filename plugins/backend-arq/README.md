@@ -191,15 +191,17 @@ Recurring runs live in per-schedule Redis hashes (`arq:schedule:{name}`)
 driven by a self-rescheduling `task_scheduler` job; a startup watchdog
 restarts schedules whose pending job was lost. The schedule tools
 (`backend_list_schedules` — the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `enabled` / `next_run_at_ts` / `next_run_at_iso` / `error`, never the
+`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, never the
 stored arguments —, `backend_get_schedule` — the contract's `ScheduleDetail`: the
 row plus `args` and `kwargs` —, `backend_delete_schedule`,
-`backend_enable_schedule`, `backend_disable_schedule`,
+`backend_pause_schedule`, `backend_resume_schedule`,
 `backend_run_schedule_now`, `backend_schedule_exists`,
 `backend_update_schedule`) operate on those hashes, and
 `backend_export_schedules` / `backend_import_schedules` round-trip the
 contract's `ScheduleRecord` rows for backup (per-row import errors surfaced as
-`{"index", "name", "error"}`, never swallowed). A status reply is
+`{"index", "name", "error"}`, never swallowed). The import is entered by the
+platform's backup restore, which decides each row first; a direct call is
+refused. A status reply is
 `{"status", "name"}`; an update given no change replies `skipped` with `No
 changes provided; nothing updated.` A schedule's cadence is the
 contract's typed `ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash

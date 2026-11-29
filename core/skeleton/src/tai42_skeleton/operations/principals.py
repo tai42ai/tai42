@@ -129,8 +129,8 @@ async def list_principals() -> PrincipalListing:
 async def create_principal(user_id: str | None, kind: str, display_name: str, role: str) -> Principal:
     """Create a ``human`` or ``service`` principal and apply its role (admin only).
 
-    The door mints a ``user_id`` when absent. A duplicate id is a 409; an unknown role is a
-    400. ``created_by`` records the admin who created it.
+    The door mints a ``user_id`` when absent. A duplicate id, and the deployment's own id, is a
+    409; an unknown role is a 400. ``created_by`` records the admin who created it.
     """
     caller = await resolve_caller()
     require_admin(caller)

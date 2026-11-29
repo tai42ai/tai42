@@ -14,11 +14,11 @@ fails, a subject that cannot be resolved — each raises and the run's outcome c
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from tai42_contract.states import (
     AttachBody,
@@ -29,7 +29,6 @@ from tai42_contract.states import (
     StateSubject,
     TemplateJqReference,
     WriteOrigin,
-    binding_template_refs,
 )
 from tai42_contract.states.errors import (
     AttachConflictError,
@@ -47,11 +46,21 @@ from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
+from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_refs import binding_template_refs
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
+
+#: A write's check of a carried binding: the door's (:func:`validate_and_attach_binding`) or the
+#: restore's (:func:`validate_restored_binding`).
+type BindingCheck = Callable[[TaiMCP, StateBinding], Awaitable[None]]
+
+#: How a binding check meets the templates a binding names: attach them, assert they exist, or
+#: assert they are attached.
+type _TemplatesMode = Literal["attach", "exist", "attached"]
 
 # The store errors that refuse a binding's own content. Matched by exact type: a subclass or any other
 # StatesError (a store fault, an unbound store) is not a refusal and propagates.
@@ -126,6 +135,19 @@ async def _render_slot(app: TaiMCP, slot: str, text: TemplatedText) -> str:
         return await app.storage.resource_manager.render_templated_text(text)
     except TemplateRenderError as exc:
         raise ValueValidationError(f"state binding {slot} {exc}") from exc
+
+
+async def _compile_slot(
+    app: TaiMCP, slot: str, text: TemplatedText, *, restore: bool, variables: Sequence[str] = ()
+) -> None:
+    """Render one binding slot and compile its program; on a restore a slot naming a stored file is not rendered.
+
+    A restore is no principal's use of a stored file (its records answer for it); such a slot is
+    rendered and compiled at each run of the binding, as that run's principal.
+    """
+    if restore and stored_ids_named(text):
+        return
+    await compile_check(await _render_slot(app, slot, text), variables=list(variables))
 
 
 def merge_bindings(door: StateBinding | None, preset: StateBinding | None) -> StateBinding | None:
@@ -389,7 +411,20 @@ async def validate_and_attach_binding(app: TaiMCP, binding: StateBinding) -> Non
     unknown/ambiguous name, or a named update that names params but carries no adapter to fill
     them, is a loud refusal at save.
     """
-    await _validate_binding(app, binding, do_attach=True)
+    await _validate_binding(app, binding, templates="attach")
+
+
+async def validate_restored_binding(app: TaiMCP, binding: StateBinding) -> None:
+    """The backup restore's binding check: it attaches nothing and renders no stored file.
+
+    Each template the binding names must already be attached on its state (the states section
+    restores attachments before every section that restores a binding); one that is not is the
+    refusal ``template '<t>' is not attached on state '<s>'``. Each stored id a slot names must be
+    a stored file the records hold, and a slot naming one is not rendered (a restore is no
+    principal's use of it); the inline slots render and compile; the named ``template_jq``
+    references select over the stored template documents.
+    """
+    await _validate_binding(app, binding, templates="attached", restore=True)
 
 
 async def validate_binding(app: TaiMCP, binding: StateBinding) -> None:
@@ -401,21 +436,24 @@ async def validate_binding(app: TaiMCP, binding: StateBinding) -> None:
     binding's own declared templates. A bad shape/state/template/jq/adapter is the same loud
     refusal, so the validate verdict matches what a create/save would accept.
     """
-    await _validate_binding(app, binding, do_attach=False)
+    await _validate_binding(app, binding, templates="exist")
 
 
-async def _validate_templates(app: TaiMCP, attach: StateAttach, *, do_attach: bool) -> None:
-    """Per declared template of ``attach``: attach it idempotently (SAVE) or assert it exists (dry-run).
+async def _validate_templates(app: TaiMCP, attach: StateAttach, *, templates: _TemplatesMode) -> None:
+    """Meet each template ``attach`` declares as ``templates`` says.
 
-    Attach-on-use, idempotent: skip an already-attached template (``attach`` would 409).
-    A dry run performs no attach — it only asserts the template exists (is attachable).
+    ``attach`` (the save) attaches it, ``exist`` (the dry run) asserts it exists, ``attached`` (the
+    restore) asserts it is attached. Attach-on-use, idempotent: an already-attached template is
+    skipped (``attach`` would 409).
     """
     for template in attach.templates:
         already = await app.states.list_attachments(attach.state, template=template)
         if already:
             continue
-        if do_attach:
+        if templates == "attach":
             await app.states.attach(attach.state, template, AttachBody(path=[template]))
+        elif templates == "attached":
+            raise StateNotFoundError(f"template {template!r} is not attached on state {attach.state!r}")
         elif await app.states.get_template(template) is None:
             raise StateNotFoundError(f"template {template!r} to attach on state {attach.state!r} does not exist")
 
@@ -449,13 +487,14 @@ def _next_resolution(resolutions: Iterator[_Resolution]) -> ResolvedTemplateJq:
     raise result
 
 
-async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+async def _validate_injections(
+    app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution], *, restore: bool
+) -> None:
     """Compile each injection's custom jq, or take each named ``template_jq``'s ``"input"`` resolution."""
     for injection in attach.input_injections:
         if injection.jq is not None:
-            await compile_check(
-                await _render_slot(app, f"injection jq for state {attach.state!r}", injection.jq),
-                variables=["input"],
+            await _compile_slot(
+                app, f"injection jq for state {attach.state!r}", injection.jq, restore=restore, variables=["input"]
             )
         else:
             if injection.template_jq is None:
@@ -463,26 +502,29 @@ async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: It
             _next_resolution(resolutions)
 
 
-async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+async def _validate_updates(
+    app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution], *, restore: bool
+) -> None:
     """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule."""
     for update in attach.updates:
         if update.op_id is not None:
-            await compile_check(
-                await _render_slot(app, f"op_id expression for state {attach.state!r}", update.op_id),
-                variables=["input"],
+            await _compile_slot(
+                app, f"op_id expression for state {attach.state!r}", update.op_id, restore=restore, variables=["input"]
             )
         if update.jq is not None:
-            await compile_check(
-                await _render_slot(app, f"update jq for state {attach.state!r}", update.jq),
-                variables=["input", "record"],
+            await _compile_slot(
+                app, f"update jq for state {attach.state!r}", update.jq, restore=restore, variables=["input", "record"]
             )
         else:
             if update.template_jq is None:
                 raise AssertionError
             program = _next_resolution(resolutions)
             if update.adapter is not None:
-                await compile_check(
-                    await _render_slot(app, f"update adapter for state {attach.state!r}", update.adapter),
+                await _compile_slot(
+                    app,
+                    f"update adapter for state {attach.state!r}",
+                    update.adapter,
+                    restore=restore,
                     variables=["input"],
                 )
             elif program.params:
@@ -492,21 +534,25 @@ async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Itera
                 )
 
 
-async def _validate_binding(app: TaiMCP, binding: StateBinding, *, do_attach: bool) -> None:
-    """Run the shared binding validation for both the save and dry-run seams.
+async def _validate_binding(
+    app: TaiMCP, binding: StateBinding, *, templates: _TemplatesMode, restore: bool = False
+) -> None:
+    """Run the shared binding validation for the save, the dry run and the restore.
 
-    With ``do_attach`` the named templates are attached idempotently (the SAVE seam); without
-    it they are only verified to exist (the dry-run seam) — the one difference between the two
-    doors, so neither drifts from the other's verdict. Each attach's named ``template_jq``
-    references resolve in one batch call once its templates are attached (or verified). Every
-    stored id a slot names is checked first, before any attach or render.
+    ``templates`` is how the named templates are met (:func:`_validate_templates`); ``restore``
+    asks the records for each stored id instead of the writer's use, and renders no slot naming
+    one. Each attach's named ``template_jq`` references resolve in one batch call once its
+    templates are met. Every stored id a slot names is checked first, before any attach or render.
     """
-    await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
+    if restore:
+        await assert_templates_recorded(binding_template_refs(binding), ValueValidationError)
+    else:
+        await assert_templates_usable(binding_template_refs(binding), ValueValidationError)
     for attach in binding.states:
-        await _validate_templates(app, attach, do_attach=do_attach)
-        await compile_check(await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr))
+        await _validate_templates(app, attach, templates=templates)
+        await _compile_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr, restore=restore)
         if attach.scope_expr is not None:
-            await compile_check(await _render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr))
+            await _compile_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr, restore=restore)
         resolutions = await _resolve_named_references(app, attach)
-        await _validate_injections(app, attach, resolutions)
-        await _validate_updates(app, attach, resolutions)
+        await _validate_injections(app, attach, resolutions, restore=restore)
+        await _validate_updates(app, attach, resolutions, restore=restore)

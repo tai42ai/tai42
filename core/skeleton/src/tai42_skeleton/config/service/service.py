@@ -486,9 +486,11 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validated = await self._env_validation_inputs()
         validate(validated.process)
         document = self._read_preserved_manifest()
-        await self._refuse_held_unpicks(document, document, env=self.effective_env(changes, ownership))
+        after = self.effective_env(changes, ownership)
+        await self._refuse_held_unpicks(document, document, env=after)
+        await self._refuse_unshared_stored_files(after, ownership)
         # Validated again when the process env, the stored env or manifest, or the live serving
-        # generation or its tool surface changed while the held-unpick check awaited.
+        # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
         await self._validate_again_if_moved(validated, validate)
         self._config_manager.write_env(changes)
 
@@ -587,10 +589,12 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
 
         validated = await self._env_validation_inputs()
         validate(validated.process)
-        await self._refuse_held_unpicks(preserved, candidate, env=self.effective_env(changes, ownership))
+        after = self.effective_env(changes, ownership)
+        await self._refuse_held_unpicks(preserved, candidate, env=after)
+        await self._refuse_unshared_stored_files(after, ownership)
         # The candidate is validated again before the env write when the process env, the stored
         # env, or the live serving generation or its tool surface changed while the held-unpick
-        # check awaited. A moved stored manifest is checked inside the transaction, which
+        # and stored-file checks awaited. A moved stored manifest is checked inside the transaction, which
         # re-applies the mutator to the live document and validates the result. The inputs
         # returned are current at the last await before the transaction, whose validation
         # binds over their served tools.

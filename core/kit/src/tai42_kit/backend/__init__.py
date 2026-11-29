@@ -68,9 +68,14 @@ from tai42_kit.backend.inspection_tools import BackendInspection, register_inspe
 from tai42_kit.backend.private_loop import PrivateLoop
 from tai42_kit.backend.queue_labels import QUEUE_LABEL_PATTERN, check_queue_label, derived_queue, queue_label_option
 from tai42_kit.backend.reshaped_threads import bind_future_chaining, future_chaining_bound
-from tai42_kit.backend.schedule_fire import backend_fire, fire_schedule_door
+from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door
 from tai42_kit.backend.schedule_tools import NO_CHANGES, register_schedule_tools
-from tai42_kit.backend.schedule_writes import check_cadence_supported, fired_kwargs
+from tai42_kit.backend.schedule_writes import (
+    check_cadence_supported,
+    fired_kwargs,
+    owned_schedule,
+    read_stored_ownership,
+)
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.shared_loop import SharedLoop
 from tai42_kit.backend.task_options import (
@@ -88,6 +93,7 @@ from tai42_kit.backend.tool_surface import (
     SCHEDULE_TOOLS,
     UnsupportedBackendTool,
 )
+from tai42_kit.backend.worker_fire import backend_fire
 
 __all__ = [
     "ASYNC_TASK_EXTENSION",
@@ -108,6 +114,7 @@ __all__ = [
     "SCHEDULE_DELETE_TOOL",
     "SCHEDULE_EXPORT_TOOL",
     "SCHEDULE_EXTENSION",
+    "SCHEDULE_FEATURE",
     "SCHEDULE_IMPORT_TOOL",
     "SCHEDULE_LIST_TOOL",
     "SCHEDULE_MARKER_TOOLS",
@@ -146,8 +153,10 @@ __all__ = [
     "fire_schedule_door",
     "fired_kwargs",
     "future_chaining_bound",
+    "owned_schedule",
     "prepare_backend_kwargs",
     "queue_label_option",
+    "read_stored_ownership",
     "register_inspection_tools",
     "register_schedule_tools",
     "register_task_branches",

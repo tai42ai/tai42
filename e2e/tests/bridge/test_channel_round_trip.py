@@ -53,12 +53,12 @@ async def test_twilio_bridge_round_trip_and_checkpoint_continuity(
     identity = default_twilio_identity()
     client = BRIDGE_TWILIO_CLIENT
     route_name = uniq("l1-route").replace("_", "-")
-    execution_key = uniq("l1-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l1-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )

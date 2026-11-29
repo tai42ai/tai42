@@ -10,11 +10,16 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.template.stored_refs import (
+    TemplatedSetting,
     condition_template_refs,
     door_contract_template_refs,
     hook_template_refs,
     route_template_refs,
+    settings_template_refs,
+    templated_settings,
 )
+
+from .._fakes.templated_setting import OTHER_PROMPT_ENV, PARENT_ENV, PROMPT_ENV, register_prompted_settings
 
 _DOOR_SITES = ["start_expr", "cancel_expr", "resume_expr", "extras_expr"]
 
@@ -33,11 +38,12 @@ def _refs(sites: list[str]) -> list[TemplateRef]:
 
 def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
     return HookParams(
+        owner="k-fire",
         name="h",
         topic="events",
         tool="forward",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         subject=HookSubject(target_kind="tool", target_name="forward", kind="person", key_expr=subject_key),
         **fields,  # type: ignore[arg-type]
     )
@@ -45,13 +51,14 @@ def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
 
 def _route(**fields: TemplatedText) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="k-fire",
         route_name="r",
         door="api:conversations-messages",
         target_kind="tool",
         target_name="forward",
-        execution_key="k-fire",
+        runs_as="k-fire",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-fire",
+        runs_as_fingerprint="fp-fire",
         **fields,  # type: ignore[arg-type]
     )
 
@@ -93,3 +100,59 @@ def test_the_condition_reader_answers_the_same_ref_for_the_model_and_the_stored_
 def test_the_condition_reader_raises_over_a_malformed_mapping() -> None:
     with pytest.raises(ValueError, match="takes 'content' or 'id', not both"):
         condition_template_refs({"id": "jq/acl", "content": ".a"})
+
+
+@pytest.fixture
+def _prompted(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_prompted_settings(monkeypatch)
+
+
+def _prompt_refs(env: dict[str, str]) -> list[tuple[str, list[TemplateRef]]]:
+    return [(name, refs) for name, refs in settings_template_refs(env) if name in (PROMPT_ENV, OTHER_PROMPT_ENV)]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_reader_answers_each_templated_text_setting_by_its_env_var() -> None:
+    env = {PROMPT_ENV: '{"id": "x/a"}', OTHER_PROMPT_ENV: '{"content": "{% include \'x/b\' %}"}'}
+    assert _prompt_refs(env) == [
+        (PROMPT_ENV, [TemplateRef(id="x/a", site="prompt")]),
+        (OTHER_PROMPT_ENV, [TemplateRef(id="x/b", site="other_prompt")]),
+    ]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_reader_reads_a_field_under_its_nesting_group_s_json_name() -> None:
+    env = {PARENT_ENV: '{"prompt": {"id": "x/a"}}'}
+    assert _prompt_refs(env) == [(PROMPT_ENV, [TemplateRef(id="x/a", site="prompt")])]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_reader_answers_nothing_for_an_unset_or_inline_setting() -> None:
+    assert _prompt_refs({}) == []
+    assert _prompt_refs({PROMPT_ENV: '{"content": "Summarize."}'}) == []
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_reader_raises_over_a_malformed_value_naming_the_setting() -> None:
+    with pytest.raises(ValueError, match=f"(?s)^setting {PROMPT_ENV} is not a templated text: .*'content' or 'id'"):
+        settings_template_refs({PROMPT_ENV: '{"id": "x/a", "content": ".a"}'})
+
+
+def _prompt_settings(env: dict[str, str]) -> list[TemplatedSetting]:
+    return [setting for setting in templated_settings(env) if setting.env_var in (PROMPT_ENV, OTHER_PROMPT_ENV)]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_templated_settings_are_each_set_field_s_env_var_site_and_raw_value_unparsed() -> None:
+    env = {PROMPT_ENV: "hello", OTHER_PROMPT_ENV: '{"id": "x/b"}'}
+    assert _prompt_settings(env) == [
+        TemplatedSetting(env_var=PROMPT_ENV, site="prompt", raw="hello"),
+        TemplatedSetting(env_var=OTHER_PROMPT_ENV, site="other_prompt", raw='{"id": "x/b"}'),
+    ]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_templated_settings_read_a_field_under_its_nesting_group() -> None:
+    (setting,) = _prompt_settings({PARENT_ENV: '{"prompt": {"id": "x/a"}}'})
+    assert (setting.env_var, setting.site) == (PROMPT_ENV, "prompt")
+    assert TemplatedText.model_validate_json(setting.raw) == TemplatedText(id="x/a")

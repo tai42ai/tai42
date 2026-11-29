@@ -31,8 +31,9 @@ from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks.runs.models import AcceptResult
-from tai42_skeleton.hooks.trigger_links import ResolvedTrigger
+from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 
+from .._fakes.ownership_check import set_ownership_gate
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
 from ._auth_boundary import wire_store_from_route_strings
 
@@ -70,6 +71,9 @@ class _Manager:
     async def unregister(self, name: str) -> bool:
         return False
 
+    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
+        return None
+
     async def on_event(self, topic: str, payload: dict, **kwargs) -> AcceptResult:
         return AcceptResult(status="accepted", run_ids=())
 
@@ -102,16 +106,20 @@ def _wire_router(monkeypatch) -> None:
     monkeypatch.setattr(router, "parse_any_payload", _parse)
 
     async def _resolve(token):
-        return ResolvedTrigger(
+        return TriggerLinkRecord(
+            owner="k-fire",
+            name="l1",
+            created_at="2026-01-01T00:00:00+00:00",
             topic="events",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=token == "api-key-token",
             tool_kwargs=None,
         )
 
     monkeypatch.setattr(router, "resolve_trigger_token", _resolve)
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 def _routes() -> list[Route]:

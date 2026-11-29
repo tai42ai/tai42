@@ -124,7 +124,7 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
 
     Only the ``web`` channel is carried: its public chat page + SSE stream ARE the medium the
     delivered reply is read back on, and twilio/whatsapp add nothing to this leg. Access control
-    stays ON, as on the bridge profile, so the turn runs AS the route's bound execution key.
+    stays ON, as on the bridge profile, so the turn runs AS the route's runs_as key.
 
     NO backend worker and NO metrics process, unlike the bridge profile this is otherwise shaped
     after. Every moving part of this leg is in-process: the conversations package holds no backend

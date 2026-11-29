@@ -9,6 +9,7 @@ from tai42_contract.agent.base import PresetSpec
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ..versioning.conftest import FakeVersioningPg
 
 __all__ = ["FakeVersioningPg", "_create_versioned", "_live_tool_names", "_manifest"]
@@ -38,6 +39,7 @@ async def _create_versioned(name: str, base_tool: str, fixed_kwargs, extensions,
     await app.presets.store.create_preset(
         PresetSpec(name=name, description=description, base_tool=base_tool, fixed_kwargs=fixed_kwargs),
         extensions=extensions,
+        ownership=DEPLOYMENT_PRESET,
     )
     body = await app.presets.store.get_active_body(name)
     await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)

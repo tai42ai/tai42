@@ -132,9 +132,11 @@ retains it.
 Every backend offers the same `backend_*` tools (`tai42_kit.backend.BACKEND_TOOLS`),
 each with one argument list on every backend. The schedule tools also give one reply
 shape on every backend; the task and worker views reply with what the backend reports.
-`tai42_kit.backend.register_schedule_tools` registers the ten schedule tools
-(`SCHEDULE_TOOLS`: list, get, update, enable, disable, run now, exists, delete,
-export, import) over the backend's `ScheduleStore`, and
+`tai42_kit.backend.register_schedule_tools` registers the twelve schedule tools
+(`SCHEDULE_TOOLS`: list, get, update, pause, resume, run now, exists, delete,
+share, unshare, export, import) over the backend's `ScheduleStore`, each asking the
+one ownership check of the schedule it names, and registers the schedule's owned kind
+with `tai42_app.ownership` over the same store; and
 `register_inspection_tools` registers the twelve task and worker tools
 (`INSPECTION_TOOLS`) over its worker inspection, a subclass of
 `tai42_kit.backend.BackendInspection`. A backend passes its package name
@@ -149,10 +151,15 @@ backend and the tool: each view `BackendInspection` keeps refuses, a
 `backend_cancel_task(terminate=True)` for a task whose worker cannot stop it (the
 backend raises it from the worker's own answer), a `backend_cancel_task` without `terminate` for a running task on one that cannot
 cancel a running task without stopping it, and a
-`backend_disable_schedule` on a store that holds no disabled schedule
-(`holds_disabled`), whose `backend_enable_schedule` writes nothing. A schedule
+`backend_pause_schedule` on a store that holds no paused schedule
+(`holds_paused`), whose `backend_resume_schedule` writes nothing. A schedule
 status reply is `{"status", "name"}`. `tai42_kit.backend.check_tool_surface`
 certifies a backend's registered tools against the surface.
+
+A schedule's job carries the schedule's name. When its fire is refused because
+the schedule's identity cannot be bound, the refusal is recorded on the same
+store (`ScheduleStore.set_fire_error`) and read back as the schedule's row
+`error`; the next fire that binds clears it.
 
 ## Backend liveness
 

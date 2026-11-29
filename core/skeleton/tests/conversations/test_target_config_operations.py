@@ -58,7 +58,7 @@ def wired(monkeypatch) -> FakeConfigRedis:
     monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp({"assistant"}, {"lookup"}), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp({"assistant"}, {"lookup"}))
     return fake
 
 
@@ -196,7 +196,7 @@ async def test_set_gated_off_is_501(gated_off, monkeypatch):
     # The model validates fine; the 501 is the backend gate, raised before the store.
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp({"assistant"}, set()), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp({"assistant"}, set()))
     with pytest.raises(NotSupportedError):
         await ops.set_conversation_config("agent", "assistant")
 

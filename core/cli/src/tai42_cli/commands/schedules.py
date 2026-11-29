@@ -21,6 +21,7 @@ from tai42_cli.commands._common import (
     parse_json_object,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="schedules",
@@ -38,7 +39,10 @@ _TOOL_KWARGS_FILE_HELP = (
 @app.command("list")
 @covers(("GET", "/api/schedules"))
 def list_schedules(ctx: typer.Context) -> None:
-    """List the configured schedules (name, tool, cadence, enabled, next run).
+    """List the configured schedules.
+
+    Each row shows the schedule's name, tool and cadence, its ``paused`` and ``enabled`` flags,
+    its owner, visibility, sharing and last transfer, its next run and its last scheduling error.
 
     Example: ``tai schedules list``
     """
@@ -87,14 +91,15 @@ def create_schedule(
     schedule_name: Annotated[
         str | None, typer.Option("--schedule-name", help="The schedule's name (needs a cadence).", metavar="NAME")
     ] = None,
-    execution_key: Annotated[
+    runs_as: Annotated[
         str | None,
         typer.Option(
-            "--execution-key",
+            "--runs-as",
             help=(
-                "The api key a contract-bearing recurring fire runs as (required with any contract jq); "
-                "an account is refused."
+                "The api key every recurring fire runs as: required with access control on, refused with it "
+                "off; an account is refused."
             ),
+            metavar="KEY",
         ),
     ] = None,
     start_expr: Annotated[
@@ -124,8 +129,9 @@ def create_schedule(
 
     The cadence is one of ``--every`` / ``--cron`` / ``--cadence`` (at most one); with none
     the tool runs once now. The four door-contract jqs (``--start-expr`` / ``--cancel-expr`` /
-    ``--resume-expr`` / ``--extras-expr``) make the schedule a parkable-driving door; any of
-    them requires ``--execution-key``.
+    ``--resume-expr`` / ``--extras-expr``) make the schedule a parkable-driving door.
+    ``--runs-as`` names the key a recurring schedule runs as, required with access control
+    on and refused with it off.
 
     Example: ``tai schedules add report --cron '0 9 * * *'``
     """
@@ -142,7 +148,7 @@ def create_schedule(
         ),
         "cadence": _cadence(every, cron, cadence),
         "schedule_name": schedule_name,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
     }
     for field, value in (
         ("start_expr", start_expr),
@@ -194,3 +200,8 @@ def delete_schedule(ctx: typer.Context, name: Annotated[str, typer.Argument(help
     with ctx_obj.client() as client:
         data = client.delete(f"/api/schedules/{seg(name)}")
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(
+    app, group="schedules", noun="schedule", path="/api/schedules/{schedule_name}", argument_help="Schedule name."
+)

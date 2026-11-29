@@ -22,6 +22,7 @@ from tai42_cli.commands._common import (
     fetch_download,
     subpath,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="storage",
@@ -46,7 +47,7 @@ def storage_info(ctx: typer.Context) -> None:
 @app.command("list")
 @covers(("GET", "/api/storage/resources"))
 def list_resources(ctx: typer.Context) -> None:
-    """List the storage resource ids.
+    """List the stored files in your reach, each with its owner, visibility and enabled flag.
 
     Example: ``tai storage list``
     """
@@ -109,7 +110,7 @@ def upload_resource(
         ),
     ] = None,
 ) -> None:
-    """Upload a resource, overwriting any existing id.
+    """Upload a resource: a create, or the owner's edit of an id already stored.
 
     Provide exactly one of ``--text``, ``--base64``, or ``--file`` (a path, or ``-`` to read the raw bytes from stdin).
 
@@ -153,7 +154,7 @@ def delete_resource(ctx: typer.Context, resource_id: Annotated[str, typer.Argume
 @app.command("delete-dir")
 @covers(("DELETE", "/api/storage/dirs/{dir_path:path}"))
 def delete_dir(ctx: typer.Context, dir_path: Annotated[str, typer.Argument(help="Directory path.")]) -> None:
-    """Delete a storage directory subtree.
+    """Delete the caller's stored files under a storage directory.
 
     Example: ``tai storage delete-dir notes``
     """
@@ -161,3 +162,13 @@ def delete_dir(ctx: typer.Context, dir_path: Annotated[str, typer.Argument(help=
     with ctx_obj.client() as client:
         data = client.delete(f"/api/storage/dirs/{subpath(dir_path)}")
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(
+    app,
+    group="storage",
+    noun="stored file",
+    path="/api/storage/resources/{resource_id:path}",
+    argument_help="Resource id.",
+    encode=subpath,
+)

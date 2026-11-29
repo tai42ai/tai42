@@ -40,6 +40,7 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.listing import keys_under
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 
@@ -131,7 +132,9 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
     registry = StorageRegistry()
     registry.register_storage(_InMemoryStorage)
-    real_manager = ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    real_manager = ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(
         resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager))
     )
@@ -184,9 +187,6 @@ class _BytesStorage(Storage):
     async def delete(self, path: str) -> None:
         raise NotImplementedError
 
-    async def delete_dir(self, path: str) -> None:
-        raise NotImplementedError
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -201,7 +201,9 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
 
     registry = StorageRegistry()
     registry.register_storage(_BytesStorage)
-    manager = ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    manager = ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
 
@@ -231,7 +233,9 @@ def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) 
     from tai42_skeleton.template import ResourceManager
 
     provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
-    manager = ResourceManager(provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    manager = ResourceManager(
+        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider
 

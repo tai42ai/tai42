@@ -73,8 +73,10 @@ it mounts.
 `LocalStorage` implements the full ten-method `Storage` contract:
 
 - **Text:** `load` (raises `FileNotFoundError` when missing), `list`, `upload`,
-  `delete`, `delete_dir`. `list(directory)` walks only that directory's subtree; a
+  `delete`. `list(directory)` walks only that directory's subtree; a
   directory that does not exist answers `[]`.
+- **Set delete:** `delete_objects` is the contract's default, `delete` per path
+  with an already-absent file taken as deleted.
 - **Binary/media:** `load_bytes` / `upload_bytes` read and write raw bytes
   directly (no encoding); `load_object` answers the bytes with the content type
   inferred from the path suffix, in one file read.
@@ -84,8 +86,7 @@ it mounts.
   `length` bytes. Both raise `FileNotFoundError` for a missing path or a directory.
 
 Every path is resolved under the configured root and rejected if it escapes it (a
-path-boundary check, not a string prefix), and `delete_dir` refuses the storage
-root via the shared `assert_not_root` guard.
+path-boundary check, not a string prefix), and removing the storage root is refused.
 
 ## Development
 

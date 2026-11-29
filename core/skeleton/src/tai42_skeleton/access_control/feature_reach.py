@@ -18,12 +18,12 @@ from tai42_skeleton.access_control.role_gate import level_satisfies
 from tai42_skeleton.access_control.role_grants import governing_grants
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import STANDING_REFUSALS, StandingDenied, resolve_standing
-from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 
 async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
-    """The tags among ``tags`` the acting caller may READ.
+    """The tags among ``tags`` the bound identity's key (or account) may READ.
 
     - Access control off: every tag (the HTTP edge runs no gate either).
     - An admin caller: every tag.
@@ -39,11 +39,12 @@ async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
     settings = access_control_settings()
     if not asked or not settings.enable:
         return asked
-    user_id, claims, is_admin = acting_principal()
-    if is_admin:
+    identity = bound_identity()
+    if identity is not None and identity.is_admin:
         return asked
-    if user_id is None:
+    if identity is None or identity.user_id is None:
         return frozenset()
+    user_id, claims = identity.user_id, identity.claims
 
     from tai42_skeleton.access_control.roles import grantable_feature_tags
 

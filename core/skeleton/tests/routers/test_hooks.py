@@ -13,20 +13,23 @@ from typing import cast
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from tai42_contract.hooks import HookParams, TopicVerifierBinding
+from tai42_contract.hooks import HOOK_KIND, HookParams, TopicVerifierBinding
+from tai42_contract.ownership import RecordDisabledError
 from tests.hooks.test_payload_parser import MULTIPART_WITH_FILE
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
-from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.hooks.managers.base_hooks_manager import TopicFiresNoHookError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.runs.models import AcceptResult, DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.hooks.trigger_links import ResolvedTrigger
-from tai42_skeleton.operations import _authority as authority
+from tai42_skeleton.hooks.trigger_links import ListedTriggerLink, TriggerLinkRecord
 from tai42_skeleton.operations import hooks as hooks_ops
+from tai42_skeleton.operations import trigger_links as trigger_link_ops
 from tai42_skeleton.routers import hooks
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.recording_storage import MappedStorage
 
 
@@ -35,8 +38,7 @@ def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Access control OFF for every route oracle here: the bind gate short-circuits and
     a fire builds its identity from the bound key alone, so each test reads the route's
     own envelope, validation and dispatch behavior."""
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
 
 class _FakeRequest:
@@ -86,6 +88,14 @@ class _FakeManager:
         # do: the first accept of a (topic, key) keeps its runs, a repeat is already seen.
         self._seen: set[tuple[str, str]] = set()
         self.claims: list[tuple[str, str, int]] = []
+        # The refusal ``assert_topic_fires_a_hook`` raises, or ``None`` for a topic that fires a hook.
+        self.fire_refusal: Exception | None = None
+        self.fire_checks: list[tuple[str, str]] = []
+
+    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
+        self.fire_checks.append((topic, door))
+        if self.fire_refusal is not None:
+            raise self.fire_refusal
 
     async def on_event(
         self,
@@ -215,10 +225,10 @@ class _DelReq:
 def _hooks_fixture() -> dict[str, HookParams]:
     return {
         "a": HookParams(
-            name="a", topic="events", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire", name="a", topic="events", tool="notify", runs_as="k-fire", runs_as_fingerprint="fp-fire"
         ),
         "b": HookParams(
-            name="b", topic="alerts", tool="page", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire", name="b", topic="alerts", tool="page", runs_as="k-fire", runs_as_fingerprint="fp-fire"
         ),
     }
 
@@ -249,7 +259,7 @@ async def test_register_hook_validates_and_registers(
     serve_tools("notify")
     manager = _MgmtManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
-    payload = {"name": "c", "topic": "events", "tool": "notify", "execution_key": "k-fire"}
+    payload = {"name": "c", "topic": "events", "tool": "notify", "runs_as": None}
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 200
     assert _body(response)["data"] == {"registered": True, "name": "c"}
@@ -281,7 +291,7 @@ async def test_register_hook_rejects_bad_charset_naming_the_rule(field: str, mon
     # charset guard rejects it at the registration door with a 400 that names the rule.
     manager = _MgmtManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
-    payload = {"name": "c", "topic": "events", "tool": "notify", "execution_key": "k-fire"}
+    payload = {"name": "c", "topic": "events", "tool": "notify", "runs_as": None}
     payload[field] = "bad/segment"
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
@@ -315,7 +325,7 @@ async def test_register_hook_maps_manager_jq_error_to_400(
         "name": "c",
         "topic": "events",
         "tool": "notify",
-        "execution_key": "k-fire",
+        "runs_as": None,
         "condition": {"content": "{{bad"},
     }
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
@@ -334,7 +344,7 @@ async def test_register_hook_refuses_a_condition_id_the_store_lacks(
         "name": "c",
         "topic": "events",
         "tool": "notify",
-        "execution_key": "k-fire",
+        "runs_as": None,
         "condition": {"id": "jq/gate"},
     }
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
@@ -357,7 +367,7 @@ async def test_unregister_hook_missing_is_404(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     response = await hooks.unregister_hook(cast(Request, _DelReq("nope")))
     assert response.status_code == 404
-    assert "not found" in _body(response)["error"]
+    assert "is not yours or does not exist" in _body(response)["error"]
 
 
 # -- Per-topic verifier bindings + ingress hardening -------------------------
@@ -742,7 +752,7 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
     registry.register("prov", _FakeVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="h", topic="events", tool="t", execution_key="k", execution_key_fingerprint="fp")
+        HookParams(owner="deployment", name="h", topic="events", tool="t", runs_as=None, runs_as_fingerprint=None)
     )
     await manager.set_topic_verifier("events", {"verifier": "prov", "config": {}})
     monkeypatch.setattr(runtime, "on_serving_loop", lambda: False)
@@ -911,6 +921,13 @@ class _ResolverManager:
         self.events: list[tuple[str, dict, dict | None]] = []
         self.dispatch_keys: list[DispatchKey | None] = []
         self.doors: list[str] = []
+        self.fire_refusal: Exception | None = None
+        self.fire_checks: list[tuple[str, str]] = []
+
+    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
+        self.fire_checks.append((topic, door))
+        if self.fire_refusal is not None:
+            raise self.fire_refusal
 
     async def on_event(
         self,
@@ -945,10 +962,13 @@ def _wire_resolver(monkeypatch, manager, *, topic="events", tool_kwargs=None, re
     async def _resolve(token):
         if resolve_exc is not None:
             raise resolve_exc
-        return ResolvedTrigger(
+        return TriggerLinkRecord(
+            owner="k-fire",
+            name="l1",
+            created_at="2026-01-01T00:00:00+00:00",
             topic=topic,
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=require_api_key,
             tool_kwargs=tool_kwargs,
         )
@@ -1193,7 +1213,7 @@ async def test_the_link_key_is_kept_on_the_runs(monkeypatch: pytest.MonkeyPatch)
 
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
     assert resp.status_code == 200
-    assert manager.dispatch_keys == [DispatchKey("k-fire", "fp-fire")]
+    assert manager.dispatch_keys == [DispatchKey("k-fire", "fp-fire", owner="k-fire")]
 
 
 async def test_trigger_store_error_fails_loud_500_without_topic(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -1235,9 +1255,9 @@ async def test_create_trigger_link_route_envelope(monkeypatch: pytest.MonkeyPatc
     async def _create(**kwargs):
         return {"name": "n", "trigger_path": "/trigger/tok", "token": "tok", "topic": "t", "expires_at": None}
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "create_trigger_link", _create)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "create_trigger_link", _create)
     resp = await hooks.create_trigger_link(
-        cast(Request, _JsonReq({"topic": "t", "execution_key": "k-fire", "ttl_seconds": None}))
+        cast(Request, _JsonReq({"topic": "t", "runs_as": None, "ttl_seconds": None}))
     )
     assert resp.status_code == 200
     assert _body(resp)["data"]["trigger_path"] == "/trigger/tok"
@@ -1246,14 +1266,14 @@ async def test_create_trigger_link_route_envelope(monkeypatch: pytest.MonkeyPatc
 async def test_create_trigger_link_route_ttl_absent_400(monkeypatch: pytest.MonkeyPatch) -> None:
     # The ttl_seconds KEY absent from the body → 400 (the request model requires it).
     # Every other required field is supplied, so the ttl field alone produces the 400.
-    resp = await hooks.create_trigger_link(cast(Request, _JsonReq({"topic": "t", "execution_key": "k-fire"})))
+    resp = await hooks.create_trigger_link(cast(Request, _JsonReq({"topic": "t", "runs_as": None})))
     assert resp.status_code == 400
 
 
 @pytest.mark.parametrize("bad_ttl", ["3600", 3600.0, 3600.5, True])
 async def test_create_trigger_link_route_wrong_type_ttl_400(monkeypatch: pytest.MonkeyPatch, bad_ttl) -> None:
     resp = await hooks.create_trigger_link(
-        cast(Request, _JsonReq({"topic": "t", "execution_key": "k-fire", "ttl_seconds": bad_ttl}))
+        cast(Request, _JsonReq({"topic": "t", "runs_as": None, "ttl_seconds": bad_ttl}))
     )
     assert resp.status_code == 400
 
@@ -1264,9 +1284,9 @@ async def test_create_trigger_link_route_status_mapping(monkeypatch: pytest.Monk
     async def _raise(**kwargs):
         raise TriggerLinkError(409, "trigger link name already exists")
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "create_trigger_link", _raise)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "create_trigger_link", _raise)
     resp = await hooks.create_trigger_link(
-        cast(Request, _JsonReq({"topic": "t", "execution_key": "k-fire", "name": "dup", "ttl_seconds": None}))
+        cast(Request, _JsonReq({"topic": "t", "runs_as": None, "name": "dup", "ttl_seconds": None}))
     )
     assert resp.status_code == 409
 
@@ -1277,7 +1297,7 @@ async def test_trigger_link_route_roundtrip_and_token_not_listed(monkeypatch: py
     store: dict[str, dict] = {}
 
     async def _create(
-        *, topic, name, ttl_seconds, tool_kwargs, execution_key, execution_key_fingerprint, require_api_key, created_by
+        *, topic, name, ttl_seconds, tool_kwargs, runs_as, runs_as_fingerprint, require_api_key, ownership
     ):
         link_name = name or "trg-link-deadbeef"
         store[link_name] = {"name": link_name, "topic": topic, "token_hash_prefix": "abc123abc123", "expires_at": None}
@@ -1290,18 +1310,38 @@ async def test_trigger_link_route_roundtrip_and_token_not_listed(monkeypatch: py
         }
 
     async def _list():
-        return {"items": list(store.values()), "total": len(store)}
+        return [
+            ListedTriggerLink(
+                record=TriggerLinkRecord(
+                    owner="deployment",
+                    name=row["name"],
+                    topic=row["topic"],
+                    runs_as=None,
+                    runs_as_fingerprint=None,
+                    require_api_key=False,
+                    created_at="2026-01-01T00:00:00+00:00",
+                ),
+                token_hash_prefix=row["token_hash_prefix"],
+                trigger_auth="token",
+            )
+            for row in store.values()
+        ]
+
+    async def _get(name):
+        rows = {row.record.name: row.record for row in await _list()}
+        return rows.get(name)
 
     async def _revoke(name):
         store.pop(name)
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "create_trigger_link", _create)
-    monkeypatch.setattr(hooks_ops.trigger_links, "list_trigger_links", _list)
-    monkeypatch.setattr(hooks_ops.trigger_links, "revoke_trigger_link", _revoke)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "create_trigger_link", _create)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "list_trigger_links", _list)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "revoke_trigger_link", _revoke)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "get_trigger_link", _get)
 
     created = _body(
         await hooks.create_trigger_link(
-            cast(Request, _JsonReq({"topic": "t", "execution_key": "k-fire", "name": "n", "ttl_seconds": None}))
+            cast(Request, _JsonReq({"topic": "t", "runs_as": None, "name": "n", "ttl_seconds": None}))
         )
     )["data"]
     listed = _body(await hooks.list_trigger_links(cast(Request, _GetReq())))["data"]
@@ -1365,3 +1405,84 @@ async def test_a_trigger_file_part_is_rejected_400_and_nothing_is_kept(monkeypat
     assert resp.status_code == 400
     assert _body(resp) == {"status": "rejected", "error": "file parts are not supported: doc"}
     assert manager.events == []
+
+
+# -- A topic that fires no hook, refused at the ingress -----------------------
+
+
+@pytest.mark.parametrize(
+    "refusals",
+    [
+        {"h1": IdentityBindError(door="hook", cause="it names no key")},
+        {"h1": RecordDisabledError(HOOK_KIND, "h1")},
+        {"a": RecordDisabledError(HOOK_KIND, "a"), "b": IdentityBindError(door="hook", cause="it names no key")},
+    ],
+    ids=["unbound", "disabled", "every-hook-refused"],
+)
+async def test_a_webhook_whose_topic_fires_no_hook_is_rejected_503_and_keeps_nothing(
+    monkeypatch: pytest.MonkeyPatch, refusals: dict[str, IdentityBindError | RecordDisabledError]
+) -> None:
+    manager = _FakeManager()
+    manager.fire_refusal = TopicFiresNoHookError(refusals)
+    monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+
+    resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events")))
+
+    assert resp.status_code == 503
+    assert _body(resp) == {
+        "status": "rejected",
+        "topic": "events",
+        "error": "; ".join(str(refusals[name]) for name in sorted(refusals)),
+    }
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert manager.fire_checks == [("events", hooks.HOOK_DOOR.name)]
+    assert manager.events == []
+
+
+async def test_a_webhook_whose_topic_fires_a_hook_is_accepted_over_the_topic(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _FakeManager()
+    monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+
+    resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events")))
+
+    assert resp.status_code == 200
+    assert _body(resp) == {"status": "accepted", "topic": "events"}
+    assert manager.fire_checks == [("events", hooks.HOOK_DOOR.name)]
+    assert [topic for topic, _payload in manager.events] == ["events"]
+
+
+async def test_a_trigger_link_whose_topic_fires_no_hook_is_rejected_503_without_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _ResolverManager()
+    refusal = IdentityBindError(door="trigger-link", cause="it names no key")
+    manager.fire_refusal = TopicFiresNoHookError({"h1": refusal})
+    _wire_resolver(monkeypatch, manager, topic="secret-topic")
+    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+
+    resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
+
+    assert resp.status_code == 503
+    assert _body(resp) == {
+        "status": "rejected",
+        "error": "the trigger-link door's identity cannot be bound: it names no key",
+    }
+    assert manager.fire_checks == [("secret-topic", hooks.TRIGGER_LINK_DOOR.name)]
+    assert manager.events == []
+
+
+async def test_a_trigger_link_whose_topic_fires_a_hook_is_accepted_over_the_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _ResolverManager()
+    _wire_resolver(monkeypatch, manager, topic="secret-topic")
+    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+
+    resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
+
+    assert resp.status_code == 200
+    assert _body(resp) == {"status": "accepted"}
+    assert manager.fire_checks == [("secret-topic", hooks.TRIGGER_LINK_DOOR.name)]
+    assert [event[0] for event in manager.events] == ["secret-topic"]

@@ -29,10 +29,20 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_reach import bound_caller, level_route
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -112,7 +122,7 @@ async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
 
 async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> None:
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 _SCHEDULE_HOLDER = ReferenceHolder(kind="schedule", tag="schedules", name="echo", summary="schedule 'echo' fires it")
@@ -257,7 +267,7 @@ def test_preview_door_returns_union_of_presets_and_referees(pg) -> None:
             # The full union: the referencing preset (preset-body leg) PLUS the registered
             # referee's holder.
             assert holders == [
-                {"kind": "preset", "tag": "presets", "name": "composer", "locator": {}, "summary": "preset 'composer'"},
+                holder_kinds.PRESET.holder(name="composer", summary="preset 'composer'").model_dump(),
                 _SCHEDULE_HOLDER.model_dump(),
             ]
 

@@ -20,10 +20,10 @@ from tai42_skeleton.hooks.settings import HooksSettings
 async def test_unregister_one_of_two_keeps_topic_bucket():
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="a", topic="t", tool="x", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="k-fire", name="a", topic="t", tool="x", runs_as="k-fire", runs_as_fingerprint="fp-fire")
     )
     await manager.register(
-        HookParams(name="b", topic="t", tool="y", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="k-fire", name="b", topic="t", tool="y", runs_as="k-fire", runs_as_fingerprint="fp-fire")
     )
 
     assert await manager.unregister("a") is True
@@ -43,12 +43,22 @@ async def test_reregister_under_new_topic_moves_hook(hook_runs, make_app):
     hook_runs.use(manager)
     await manager.register(
         HookParams(
-            name="mv", topic="topic-a", tool="mv_tool", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire",
+            name="mv",
+            topic="topic-a",
+            tool="mv_tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
     await manager.register(
         HookParams(
-            name="mv", topic="topic-b", tool="mv_tool", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire",
+            name="mv",
+            topic="topic-b",
+            tool="mv_tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
 
@@ -82,7 +92,7 @@ async def test_replay_claim_accepts_first_and_answers_a_replay_already_seen():
 async def test_an_already_seen_delivery_keeps_no_runs():
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="a", topic="events", tool="x", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(owner="k-fire", name="a", topic="events", tool="x", runs_as="k-fire", runs_as_fingerprint="fp-fire")
     )
     first = await manager.on_event("events", {}, replay_claim=ReplayClaim("d-1", 300))
     replay = await manager.on_event("events", {}, replay_claim=ReplayClaim("d-1", 300))

@@ -25,6 +25,7 @@ import tai42_skeleton.operations._authority as authority_module
 import tai42_skeleton.runs.chokepoint as chokepoint
 import tai42_skeleton.tools.tier as tier_module
 import tai42_skeleton.versioning.store as store_module
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import NoOpMonitoring, NoOpReader, init_monitoring, reset_monitoring
@@ -33,7 +34,17 @@ from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.deferred import ToolCallKind
 
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _ATTRIBUTION = RunAttribution(tags=["alpha", "beta"], user_id="alice", session_id="thread-1")
 _TRACE = "a" * 32
@@ -101,6 +112,12 @@ def exporter(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     reset_monitoring()
 
 
+@pytest.fixture
+def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's deferred call: its apply binds the deployment, as a capture with access control off does."""
+    set_access_control(monkeypatch, enable=False)
+
+
 @pytest.fixture(autouse=True)
 def _clean_server() -> Iterator[None]:
     async def _clear() -> None:
@@ -128,7 +145,9 @@ def _assert_attributed(span: ReadableSpan) -> None:
 
 async def _register_preset(name: str, base_tool: str, fixed_kwargs: dict) -> None:
     await app.presets.store.create_preset(
-        PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs), extensions=[]
+        PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs),
+        extensions=[],
+        ownership=DEPLOYMENT_PRESET,
     )
     body = await app.presets.store.get_active_body(name)
     await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)
@@ -140,7 +159,7 @@ def _payload(tool: str, arguments: dict) -> dict:
         "arguments": arguments,
         "attribution": _ATTRIBUTION.model_dump(mode="json"),
         "state_context": None,
-        "identity": None,
+        "identity": [DEPLOYMENT_PRINCIPAL, ""],
         "trace_id": _TRACE,
         "parent_span_id": _PARENT,
     }
@@ -161,7 +180,9 @@ def test_the_run_span_of_a_preset_run_carries_the_run_attribution(
     assert "preset:attributed-run" in orjson.loads(str((run_span.attributes or {})[attr.TRACE_TAGS]))
 
 
-def test_a_deferred_call_span_carries_the_run_attribution(exporter: InMemorySpanExporter) -> None:
+def test_a_deferred_call_span_carries_the_run_attribution(
+    exporter: InMemorySpanExporter, access_control_off: None
+) -> None:
     async def run() -> None:
         async with app.app_context(_MANIFEST):
             await ToolCallKind().apply(_payload("attributed_leaf", {"city": "paris"}), idempotency_key="k-1")
@@ -171,7 +192,7 @@ def test_a_deferred_call_span_carries_the_run_attribution(exporter: InMemorySpan
 
 
 def test_a_deferred_call_whose_tool_raises_still_carries_the_run_attribution(
-    exporter: InMemorySpanExporter,
+    exporter: InMemorySpanExporter, access_control_off: None
 ) -> None:
     async def run() -> None:
         async with app.app_context(_MANIFEST):
@@ -183,7 +204,7 @@ def test_a_deferred_call_whose_tool_raises_still_carries_the_run_attribution(
 
 
 def test_a_deferred_call_refused_before_its_dispatch_still_carries_the_run_attribution(
-    exporter: InMemorySpanExporter,
+    exporter: InMemorySpanExporter, access_control_off: None
 ) -> None:
     async def run() -> None:
         async with app.app_context(_MANIFEST):
@@ -195,7 +216,7 @@ def test_a_deferred_call_refused_before_its_dispatch_still_carries_the_run_attri
 
 
 def test_a_deferred_call_refused_by_the_run_tier_fence_still_carries_the_run_attribution(
-    exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+    exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch, access_control_off: None
 ) -> None:
     async def _non_admin() -> SimpleNamespace:
         return SimpleNamespace(is_admin=False)

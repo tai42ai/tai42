@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_kit.utils.data import run_jq_first
 
@@ -193,9 +194,14 @@ async def _asgi_ok(_scope: Scope, _receive: Receive, send: Send) -> None:
 
 
 async def _guard_status(monkeypatch, path: str) -> int:
-    """The status the resource guard answers ``path`` with, over the real verifier and no route rows."""
+    """The status the resource guard answers ``path`` with, over the real verifier and no route rows.
+
+    The scoped key's own policy is stored, so the guard's per-request identity rebuild finds it.
+    """
     settings = AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    pg = FakeAccessControlPg()
+    pg.add_policy("scoped-key", scopes=["reports"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-scoped-key"})
+    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     guard = ResourceGuardMiddleware(
         _asgi_ok, AccessControlVerifier(settings, providers=[]), settings.public_resource_id

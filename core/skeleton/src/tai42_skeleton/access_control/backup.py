@@ -73,8 +73,9 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
     Each principal's own policy row (the fingerprint-less role policy) travels with it. An
     existing principal is identity and is never overwritten; a missing/empty id or a store
     failure is a loud per-principal error. A policy the store refuses (a scope with no live
-    route, a condition naming a stored template id the store lacks) deletes the principal row
-    just created, so a refused principal leaves nothing behind.
+    route, a condition naming a stored template id the store lacks or a stored file not shared
+    with everyone, read against the files as the storage section leaves them) deletes the
+    principal row just created, so a refused principal leaves nothing behind.
 
     A principal whose policy row already exists in Postgres (but whose principal row does
     not — a Redis-only loss recovered from a surviving Postgres) keeps the live policy: the

@@ -1,8 +1,10 @@
 """The conversation-route write service: the save rules every route write runs, the door's and the restore's.
 
 The route's caller rules (the target's existence on the live registries, the caller's authority to
-delegate the execution key) stay at the door that has a caller; this service judges the route
-itself. Its refusals are typed so each caller classifies them by exact type:
+delegate the runs_as key) stay at the door that has a caller; this service judges the route
+itself. The door proves each stored file an expression names as the writer's use and renders and
+compiles those expressions; the restore asks only the records; both compile the inline expressions.
+Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
 (an expression that does not compile, an ``our_identity`` that is not an address or is already
 routed), and :class:`DoorFlipRefusedError` from the store's own write. Anything else is not a
@@ -17,14 +19,15 @@ from dataclasses import dataclass
 
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationRoute, conversation_door_kind, door_channel
-from tai42_contract.template import TemplateRenderError
+from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
+from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.template.stored_refs import route_template_refs
 
 # The named jq variables each expression may read, declared at compilation so an author
@@ -71,12 +74,8 @@ async def _assert_bindable(route: ConversationRoute) -> None:
         raise RouteBindRefusedError(route.route_name, lines)
 
 
-async def _assert_exprs_compile(route: ConversationRoute) -> None:
-    """Render each templated jq program and compile it, declaring the variables it may read.
-
-    A text that cannot be rendered is refused, naming the field (and the id of a by-id text).
-    Both target kinds may carry the door jqs.
-    """
+def _route_exprs(route: ConversationRoute) -> list[tuple[str, TemplatedText, tuple[str, ...]]]:
+    """The route's expressions that are set, each with its field and the jq variables it may read."""
     exprs = (
         ("start_expr", route.start_expr, _DOOR_EXPR_VARIABLES),
         ("cancel_expr", route.cancel_expr, _DOOR_EXPR_VARIABLES),
@@ -84,17 +83,33 @@ async def _assert_exprs_compile(route: ConversationRoute) -> None:
         ("extras_expr", route.extras_expr, _DOOR_EXPR_VARIABLES),
         ("reply_expr", route.reply_expr, _REPLY_EXPR_VARIABLES),
     )
-    for field, text, variables in exprs:
-        if text is None:
-            continue
-        try:
-            program = await tai42_app.storage.resource_manager.render_templated_text(text)
-        except TemplateRenderError as exc:
-            raise RouteWriteRefusedError(f"{field} {exc}") from exc
-        try:
-            await compile_check(program, variables=variables)
-        except JqProgramError as exc:
-            raise RouteWriteRefusedError(f"invalid {field}: {exc}") from exc
+    return [(field, text, variables) for field, text, variables in exprs if text is not None]
+
+
+async def _assert_expr_compiles(field: str, text: TemplatedText, variables: tuple[str, ...]) -> None:
+    """Render ``text`` and compile it, declaring ``variables``; a render or compile fault refuses, naming the field."""
+    try:
+        program = await tai42_app.storage.resource_manager.render_templated_text(text)
+    except TemplateRenderError as exc:
+        raise RouteWriteRefusedError(f"{field} {exc}") from exc
+    try:
+        await compile_check(program, variables=variables)
+    except JqProgramError as exc:
+        raise RouteWriteRefusedError(f"invalid {field}: {exc}") from exc
+
+
+async def _assert_stored_exprs_compile(route: ConversationRoute) -> None:
+    """Render and compile each expression that names a stored file (by id, or by an inline body that loads one)."""
+    for field, text, variables in _route_exprs(route):
+        if stored_ids_named(text):
+            await _assert_expr_compiles(field, text, variables)
+
+
+async def _assert_inline_exprs_compile(route: ConversationRoute) -> None:
+    """Render and compile each expression the row carries whole, naming no stored file."""
+    for field, text, variables in _route_exprs(route):
+        if not stored_ids_named(text):
+            await _assert_expr_compiles(field, text, variables)
 
 
 async def _unclaimed_channel_identity(
@@ -125,19 +140,38 @@ async def _unclaimed_channel_identity(
 
 
 async def write_route(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
-    """Write ``route`` (an upsert) after its save rules, minting its callback secret.
+    """Write ``route`` (an upsert) from the route door: each stored file it names is the writer's use of it.
 
-    In order: the bind check, the stored template ids the expressions name, the expressions, the
-    canonical ``our_identity`` and its claim, then the store write. An ``api`` row that declares a
-    ``callback_url`` gets a fresh ``callback_secret`` (returned once); every other row carries none.
-    The store write refuses a door flip on a route that holds threads with
-    :class:`DoorFlipRefusedError`, writing nothing.
+    The door proves each stored id the writer may use and renders and compiles the expressions
+    that name one, in the writer's reach; the rest is :func:`_write_route_checked`.
     """
-    from tai42_skeleton.app import instance
-
     await _assert_bindable(route)
-    await assert_templates_stored(instance.app.storage.provider, route_template_refs(route), RouteWriteRefusedError)
-    await _assert_exprs_compile(route)
+    await assert_templates_usable(route_template_refs(route), RouteWriteRefusedError)
+    await _assert_stored_exprs_compile(route)
+    return await _write_route_checked(route, manager=manager)
+
+
+async def restore_route(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
+    """Write the restored ``route`` for its owner: each stored template id must be a stored file the records hold.
+
+    A restore is no principal's use of those files and renders none of them: an expression naming
+    one is rendered and compiled at each turn as the route's key, where a failure is the turn's.
+    The rest is :func:`_write_route_checked`.
+    """
+    await _assert_bindable(route)
+    await assert_templates_recorded(route_template_refs(route), RouteWriteRefusedError)
+    return await _write_route_checked(route, manager=manager)
+
+
+async def _write_route_checked(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
+    """The route write once its bind and references are checked, minting its callback secret.
+
+    In order: the inline expressions' compile, the canonical ``our_identity`` and its claim, then the store write.
+    An ``api`` row that declares a ``callback_url`` gets a fresh ``callback_secret`` (returned
+    once); every other row carries none. The store write refuses a door flip on a route that holds
+    threads with :class:`DoorFlipRefusedError`, writing nothing.
+    """
+    await _assert_inline_exprs_compile(route)
     update: dict[str, object] = {}
     # Only a ``channel`` row carries both; its identity is stored canonicalized.
     channel = door_channel(route.door)
@@ -158,4 +192,4 @@ async def write_route(route: ConversationRoute, *, manager: BaseConversationsMan
     return RouteWriteResult(created=created, route=stored, callback_secret=callback_secret)
 
 
-__all__ = ["RouteBindRefusedError", "RouteWriteRefusedError", "RouteWriteResult", "write_route"]
+__all__ = ["RouteBindRefusedError", "RouteWriteRefusedError", "RouteWriteResult", "restore_route", "write_route"]

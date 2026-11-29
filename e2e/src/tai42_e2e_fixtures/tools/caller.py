@@ -25,11 +25,6 @@ from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
-# The synthetic execution identity a caller-ask driver binds when the stack has bound none
-# (the auth-off profiles), stored as the park's ``continuation_identity`` so a resume that
-# rebound it is provable — a value nothing else on the stack produces.
-_CALLER_PARK_IDENTITY = "e2e-caller-driver"
-
 # The resume answer that makes a resumed ``held_run`` drive reach a FAILED terminal: the drive
 # RAISES the typed run failure (a terminal failure to deliver FAILED, distinct from a plain raise,
 # which would mean "transient, redeliver"), so a receiverless resume leaves a ``failed`` waiting
@@ -109,8 +104,8 @@ async def held_ask(
 ) -> object:
     """Async-ask the CALLER from the innermost frame and park, returning the suspended receipt.
 
-    Binds ``held_run_resume`` as the resume continuation (plus a synthetic identity when the
-    stack has bound none) and asks with ``to="caller"``. This tool is the ask-performing frame,
+    Binds ``held_run_resume`` as the resume continuation and asks with ``to="caller"`` under the
+    execution identity the caller's door bound. This tool is the ask-performing frame,
     so it is dropped from the ask's ``asked_by`` and the callers above it (``held_run``, and a
     deep re-park's ``held_deeper``) are what the chain records. ``reask``/``deeper`` ride the
     ask's ``payload`` so the resumed continuation reads them off the stored request; ``on_expiry``
@@ -119,16 +114,9 @@ async def held_ask(
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity = (
-        None
-        if get_execution_identity() is not None
-        else CallerIdentity(user_id=_CALLER_PARK_IDENTITY, execution_key_fingerprint="e2e-caller-fp")
-    )
-    with driving_as(continuation="held_run_resume", identity=identity):
+    with driving_as(continuation="held_run_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         return await ask(
             marker,

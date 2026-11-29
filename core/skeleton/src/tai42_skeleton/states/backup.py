@@ -9,13 +9,14 @@ excluded — it is the audit of a running system, re-derived as writes land, nev
 ``secret=False``: the payload is operator configuration plus the subject documents the
 store holds; it carries no credentials.
 
-EXPORT reads the store directly; IMPORT writes through the facet doors
-(``put_template`` / ``put_declaration`` / ``attach``) plus this section's own
-``restore_aliases`` / ``restore_records`` paths so every validation applies unchanged and
-each imported write is stamped with the
-completed origin. A refused entity is REPORTED and skipped — one bad row never aborts the
-rest. Order is load-bearing: templates → declarations → attachments → aliases → records (an
-attachment needs its template and declaration; a record needs its declared state).
+EXPORT reads the store directly, each declaration with its composed ``effective_schema``. IMPORT
+writes the configuration rows as the backup holds them through this section's own
+``restore_configuration`` path, which renders no stored file and composes nothing (the
+composition is the live doors'), and lands a state only as its backup composition; then the
+section's ``restore_aliases`` / ``restore_records`` paths, each imported write stamped with the
+completed origin. A refused row is REPORTED and skipped, with every row whose composition it
+enters; every row it does not reach lands. Order is load-bearing: the configuration rows →
+aliases → records (a record needs its declared state).
 
 FEATURE GATE: with the ``states`` component's database unbound the exporter answers an
 EMPTY payload and the importer refuses loudly (restoring into a feature that cannot serve
@@ -26,16 +27,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
-from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
+from tai42_contract.states.models import WriteOrigin
 
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
 
 _SECTION = "states"
-_VERSION = 1
+_VERSION = 2
 
 # What a malformed or service-refused entity raises: the state store's own error family,
 # plus the shape errors a hand-edited payload produces. Never a bare ``Exception``.
@@ -79,6 +79,7 @@ async def export_states() -> dict[str, Any]:
                 "subject_kinds": list(decl["subject_kinds"]),
                 "default_subject_kind": decl["default_subject_kind"],
                 "retention_days": decl.get("retention_days"),
+                "effective_schema": decl["effective_schema"],
             }
         )
         attachments.extend(
@@ -113,64 +114,6 @@ def _new_import_report() -> dict[str, Any]:
         "records": {"restored": 0, "failed": 0},
         "errors": [],
     }
-
-
-async def _import_templates(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    for entry in payload.get("templates") or []:
-        try:
-            existed = await tai42_app.states.get_template(entry.get("name")) is not None
-            await tai42_app.states.put_template(StateTemplateDocument.model_validate(entry), replace=True)
-        except _ENTITY_ERRORS as exc:
-            report["templates"]["failed"] += 1
-            report["errors"].append(f"template {entry.get('name')!r}: {exc}")
-            continue
-        report["templates"]["updated" if existed else "created"] += 1
-
-
-async def _import_declarations(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    for entry in payload.get("declarations") or []:
-        try:
-            existed = await tai42_app.states.get_declaration(entry["name"]) is not None
-            if existed:
-                # A restore must not interleave with a held save it would overwrite.
-                await _concrete_states().drain_pending_saves(entry["name"], held="raise", scan="restore")
-            await tai42_app.states.put_declaration(StateDeclaration.model_validate(entry))
-        except _ENTITY_ERRORS as exc:
-            report["declarations"]["failed"] += 1
-            report["errors"].append(f"declaration {entry.get('name')!r}: {exc}")
-            continue
-        report["declarations"]["updated" if existed else "created"] += 1
-
-
-async def _import_attachments(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    # A restored attachment is a snapshot, not a re-attach: it re-runs the validators (schema
-    # integrity) but NOT the reconcilers (there is no live re-attach to reconcile against,
-    # and attachments restore before records) — reached through the concrete skeleton facet.
-    from tai42_skeleton.app import instance
-
-    for entry in payload.get("attachments") or []:
-        try:
-            attachments = await tai42_app.states.list_attachments(entry["state"], template=entry["template"])
-            if attachments:
-                await instance.app.states.update_attachment_declarations(
-                    entry["state"], entry["template"], entry.get("declarations") or {}, skip_reconcilers=True
-                )
-            else:
-                await instance.app.states.attach(
-                    entry["state"],
-                    entry["template"],
-                    AttachBody(
-                        path=entry.get("path") or [],
-                        parameters=entry.get("parameters") or {},
-                        declarations=entry.get("declarations") or {},
-                    ),
-                    skip_reconcilers=True,
-                )
-        except _ENTITY_ERRORS as exc:
-            report["attachments"]["failed"] += 1
-            report["errors"].append(f"attachment {entry.get('state')!r} ← {entry.get('template')!r}: {exc}")
-            continue
-        report["attachments"]["updated" if attachments else "created"] += 1
 
 
 async def _import_aliases(payload: dict[str, Any], report: dict[str, Any]) -> None:
@@ -210,7 +153,7 @@ async def _import_records(payload: dict[str, Any], report: dict[str, Any]) -> No
 
 
 async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
-    """The section importer: upsert templates, declarations, attachments, aliases, then records through the facet doors.
+    """The section importer: the configuration rows as the backup holds them, then aliases, then records.
 
     Rolls the per-entity outcomes into the typed section report: ``created`` sums each
     entity kind's newly-made rows (and the bulk-restored aliases/records), ``updated`` the
@@ -227,9 +170,7 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
             "cannot import the states section: bind the 'states' component's database to enable the feature"
         )
     tally = _new_import_report()
-    await _import_templates(payload, tally)
-    await _import_declarations(payload, tally)
-    await _import_attachments(payload, tally)
+    await _concrete_states().restore_configuration(payload, tally)
     await _import_aliases(payload, tally)
     await _import_records(payload, tally)
 

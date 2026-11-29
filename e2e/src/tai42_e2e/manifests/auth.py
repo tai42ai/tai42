@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.core import build_async_park_stack
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -128,6 +129,23 @@ def build_owned_keys_stack(res: StackResources, variants: Variants) -> StackConf
         run_metrics=True,
         auth=True,
     )
+
+
+def build_async_park_authz_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The async-park stack with access control ON — the home of the park rebind under a real
+    second principal.
+
+    Same two-replica, backendless park wiring as ``build_async_park_stack`` (park on A, resolve
+    on B) with the identity provider + Postgres policy store wired ON, so a key acts as its own
+    principal: a restricted key parks, a different identity answers, and the resume runs under the
+    key the park stored. Booted with ``seed_auth=True`` (the fixture passes it to ``boot_stack``) so
+    the stack token is the seeded root key."""
+    from dataclasses import replace
+
+    base = build_async_park_stack(res, variants)
+    manifest = {**base.manifest, "lifecycle_modules": [variants.identity.lifecycle_module]}
+    env = {**base.env, "ACCESS_CONTROL_ENABLE": "true", **variants.identity.auth_provider_env()}
+    return replace(base, name="async-park-authz", manifest=manifest, env=env, auth=True)
 
 
 # The setup door's known token. Pinning a known value drives the gated ``POST /api/setup``

@@ -1,7 +1,7 @@
 """The conversations router's auth boundary, pinned with access control ENABLED.
 
 Every ``/api/conversations/*`` and ``/api/conversation-configs/*`` door reads or
-mutates operator routing/config state (route rows carry execution keys and callback
+mutates operator routing/config state (route rows carry runs_as keys and callback
 secrets; the config doors are the durable per-target opt-in map), so all are AUTHED.
 Each asserts an unauthenticated request is denied before the handler runs, and the
 registered-stance test enumerates the doors from the router itself, so the four
@@ -199,6 +199,8 @@ _REGISTERED_AUTHED = {
     ("/api/conversations/{route_name}", ("GET",)): True,
     ("/api/conversations/{route_name}", ("POST",)): True,
     ("/api/conversations/{route_name}", ("DELETE",)): True,
+    ("/api/conversations/{route_name}/share", ("POST",)): True,
+    ("/api/conversations/{route_name}/unshare", ("POST",)): True,
     ("/api/conversations/{route_name}/messages", ("POST",)): True,
     ("/api/conversations/{route_name}/events", ("POST",)): True,
     ("/api/conversations/{route_name}/messages/{message_id}", ("GET",)): True,

@@ -1,16 +1,13 @@
 """Behavior of ``AccessControlAuthBackend``: credential extraction order, the
-unauthenticated / invalid / valid token outcomes, and the full authenticate flow
-that fetches policy + context, renders the condition, and enforces it.
+unauthenticated / invalid / valid token outcomes, the authenticate step that fetches the
+standing + context, and the policy decision that renders the condition and enforces it.
 """
 
 from __future__ import annotations
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.authentication import (
-    AuthenticationError,
-    UnauthenticatedUser,
-)
+from starlette.authentication import AuthCredentials, AuthenticationError, BaseUser
 from starlette.requests import Request
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 
@@ -102,17 +99,26 @@ def _backend(verifier, settings=None) -> AccessControlAuthBackend:
     return AccessControlAuthBackend(verifier, settings or AccessControlSettings())
 
 
+async def _decide(backend: AccessControlAuthBackend, conn: Request) -> tuple[AuthCredentials, BaseUser]:
+    """The backend's two steps, the credential then the policy, as the decision middleware runs them.
+
+    The identity bind between them is the middleware's (its own tests); the renderer here is a fake.
+    """
+    caller = await backend.authenticate(conn)
+    assert caller is not None
+    await backend.decide_policy(conn, caller)
+    return caller.credentials, caller.user
+
+
 async def test_no_credentials_is_unauthenticated():
     backend = _backend(_FakeVerifier({}))
-    creds, user = await backend.authenticate(_conn())
-    assert isinstance(user, UnauthenticatedUser)
-    assert "unauthenticated" in creds.scopes
+    assert await backend.authenticate(_conn()) is None
 
 
 async def test_invalid_credentials_raise():
     backend = _backend(_FakeVerifier({}))
     with pytest.raises(AuthenticationError, match="Invalid API key"):
-        await backend.authenticate(_conn({"Authorization": "Bearer nope"}))
+        await _decide(backend, _conn({"Authorization": "Bearer nope"}))
 
 
 async def test_bearer_token_is_split_from_scheme(monkeypatch, bound_app, store_pg):
@@ -120,7 +126,7 @@ async def test_bearer_token_is_split_from_scheme(monkeypatch, bound_app, store_p
     store_pg.add_policy("u1", scopes=["res-a"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    _creds, user = await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u1"
 
@@ -130,7 +136,7 @@ async def test_authorization_without_space_is_used_whole(monkeypatch, bound_app,
     store_pg.add_policy("u2", scopes=["res-a"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"rawtoken": "u2"}), settings)
-    _creds, user = await backend.authenticate(_conn({"Authorization": "rawtoken"}))
+    _creds, user = await _decide(backend, _conn({"Authorization": "rawtoken"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u2"
 
@@ -140,9 +146,7 @@ async def test_basic_scheme_is_never_a_bearer_candidate():
     # tried as a bearer token, so no candidate exists and the caller stays
     # unauthenticated.
     backend = _backend(_FakeVerifier({"zzz": "u9"}))
-    creds, user = await backend.authenticate(_conn({"Authorization": "Basic zzz"}))
-    assert isinstance(user, UnauthenticatedUser)
-    assert "unauthenticated" in creds.scopes
+    assert await backend.authenticate(_conn({"Authorization": "Basic zzz"})) is None
 
 
 async def test_bearer_token_with_extra_space_is_stripped(monkeypatch, bound_app, store_pg):
@@ -152,7 +156,7 @@ async def test_bearer_token_with_extra_space_is_stripped(monkeypatch, bound_app,
     backend = _backend(_FakeVerifier({"tok": "u5"}), settings)
     # A double space after the scheme leaves a leading space on the token; the
     # stripped value is what gets verified.
-    _creds, user = await backend.authenticate(_conn({"Authorization": "Bearer  tok"}))
+    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer  tok"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u5"
 
@@ -162,7 +166,7 @@ async def test_x_api_key_header_is_used(monkeypatch, bound_app, store_pg):
     store_pg.add_policy("u3", scopes=["res-a"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"key123": "u3"}), settings)
-    _creds, user = await backend.authenticate(_conn({"X-Api-Key": "key123"}))
+    _creds, user = await _decide(backend, _conn({"X-Api-Key": "key123"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u3"
 
@@ -174,7 +178,7 @@ async def test_authorization_header_wins_over_x_api_key(monkeypatch, bound_app, 
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     # Both credentials are independently valid but map to different users.
     backend = _backend(_FakeVerifier({"auth-tok": "auth-user", "api-tok": "api-user"}), settings)
-    _creds, user = await backend.authenticate(_conn({"Authorization": "Bearer auth-tok", "X-Api-Key": "api-tok"}))
+    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer auth-tok", "X-Api-Key": "api-tok"}))
     assert isinstance(user, TaiUser)
     # Authorization is candidate #1, so its identity wins over the also-valid
     # X-Api-Key — the priority order, not just presence, is what's asserted.
@@ -188,7 +192,7 @@ async def test_verifier_error_falls_through_to_next_candidate(monkeypatch, bound
     verifier = _FakeVerifier({"good-key": "u4"}, raise_for={"boom-bearer"})
     backend = _backend(verifier, settings)
     # Authorization raises in the verifier; X-Api-Key is the valid fallback.
-    _creds, user = await backend.authenticate(_conn({"Authorization": "Bearer boom-bearer", "X-Api-Key": "good-key"}))
+    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer boom-bearer", "X-Api-Key": "good-key"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u4"
 
@@ -198,7 +202,7 @@ async def test_authenticate_attaches_policy_scopes_when_condition_passes(monkeyp
     store_pg.add_policy("u1", scopes=["res-a", "res-b"], condition={"content": '.sub == "u1"'})
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    creds, user = await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+    creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["res-a", "res-b"]
     assert user.token.scopes == ["res-a", "res-b"]
@@ -213,7 +217,7 @@ async def test_credential_for_a_principal_with_no_policy_is_denied(monkeypatch, 
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"ghost": "revoked-user"}), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"Authorization": "Bearer ghost"}))
+        await _decide(backend, _conn({"Authorization": "Bearer ghost"}))
 
 
 async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypatch, caplog, store_pg):
@@ -231,7 +235,7 @@ async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypat
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+        await _decide(backend, _conn({"Authorization": "Bearer good"}))
     # Client-facing message is generic and discloses no internal detail.
     assert str(excinfo.value) == "Access Denied"
     assert "redis down" not in str(excinfo.value)
@@ -246,7 +250,7 @@ async def test_authenticate_allows_when_no_condition_configured(monkeypatch, bou
     store_pg.add_policy("u1", scopes=["res-a", "res-b"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    creds, user = await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+    creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["res-a", "res-b"]
 
@@ -260,7 +264,7 @@ async def test_authenticate_denies_when_configured_condition_renders_empty(monke
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+        await _decide(backend, _conn({"Authorization": "Bearer good"}))
     # The caller only ever sees the generic message.
     assert str(excinfo.value) == "Access Denied"
     # The enforcement failure is logged server-side.
@@ -273,7 +277,7 @@ async def test_authenticate_denies_when_condition_fails(monkeypatch, bound_app, 
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+        await _decide(backend, _conn({"Authorization": "Bearer good"}))
     # A policy denial surfaces only the generic message to the caller.
     assert str(excinfo.value) == "Access Denied"
     # The enforcement failure is logged server-side.
@@ -308,7 +312,7 @@ async def test_owned_key_scopes_intersect_owner(monkeypatch, bound_app, store_pg
     store_pg.add_policy("owner1", scopes=["b", "c"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await backend.authenticate(_conn({"X-Api-Key": "k"}))
+    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["b"]  # ["a","b"] ∩ ["b","c"]
 
@@ -319,7 +323,7 @@ async def test_owned_key_star_collapses_to_owner_scopes(monkeypatch, bound_app, 
     store_pg.add_policy("owner1", scopes=["read"])
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, _user = await backend.authenticate(_conn({"X-Api-Key": "k"}))
+    creds, _user = await _decide(backend, _conn({"X-Api-Key": "k"}))
     assert creds.scopes == ["read"]
 
 
@@ -330,7 +334,7 @@ async def test_owned_key_denied_when_owner_disabled(monkeypatch, bound_app, stor
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"X-Api-Key": "k"}))
+        await _decide(backend, _conn({"X-Api-Key": "k"}))
 
 
 async def test_owned_key_denied_when_owner_policy_empty(monkeypatch, bound_app, store_pg):
@@ -340,7 +344,7 @@ async def test_owned_key_denied_when_owner_policy_empty(monkeypatch, bound_app, 
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"X-Api-Key": "k"}))
+        await _decide(backend, _conn({"X-Api-Key": "k"}))
 
 
 async def test_direct_disabled_principal_denied(monkeypatch, bound_app, store_pg):
@@ -349,7 +353,7 @@ async def test_direct_disabled_principal_denied(monkeypatch, bound_app, store_pg
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"good": "u1"}), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"Authorization": "Bearer good"}))
+        await _decide(backend, _conn({"Authorization": "Bearer good"}))
 
 
 async def test_owned_key_owner_condition_denies_while_key_passes(monkeypatch, bound_app, store_pg):
@@ -359,7 +363,7 @@ async def test_owned_key_owner_condition_denies_while_key_passes(monkeypatch, bo
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"X-Api-Key": "k"}, path="/x"))
+        await _decide(backend, _conn({"X-Api-Key": "k"}, path="/x"))
 
 
 async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, store_pg):
@@ -373,7 +377,7 @@ async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, sto
     store_pg.add_policy("owner1", scopes=["a"], condition={"content": '.request.path == "/x"'})
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await backend.authenticate(_conn({"X-Api-Key": "k"}, path="/x"))
+    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}, path="/x"))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["a"]
 
@@ -387,7 +391,7 @@ async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, st
     store_pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    _creds, user = await backend.authenticate(_conn({"X-Api-Key": "k"}, path="/api/auth/me"))
+    _creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}, path="/api/auth/me"))
     assert isinstance(user, TaiUser)
 
 
@@ -400,7 +404,7 @@ async def test_owned_key_owner_editor_role_denied_on_admin_area(monkeypatch, bou
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"X-Api-Key": "k"}, path="/api/auth/public-routes"))
+        await _decide(backend, _conn({"X-Api-Key": "k"}, path="/api/auth/public-routes"))
 
 
 async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_app, store_pg):
@@ -411,9 +415,7 @@ async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_ap
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(
-            _conn({"Authorization": "Bearer tok"}, path="/api/auth/public-routes", method="POST")
-        )
+        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/auth/public-routes", method="POST"))
 
 
 async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, bound_app, store_pg):
@@ -427,13 +429,14 @@ async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, b
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_FakeVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(
+        await _decide(
+            backend,
             _conn(
                 {"Authorization": "Bearer tok"},
                 path="/mnt/api/auth/public-routes",
                 method="POST",
                 root_path="/mnt",
-            )
+            ),
         )
 
 
@@ -450,13 +453,14 @@ async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, sto
     for role in ("ed", "vw"):
         backend = _backend(_FakeVerifier({"tok": role}), settings)
         with pytest.raises(AuthorizationError):
-            await backend.authenticate(
+            await _decide(
+                backend,
                 _conn(
                     {"Authorization": "Bearer tok"},
                     path="/mnt/api/auth/public-routes",
                     method="GET",
                     root_path="/mnt",
-                )
+                ),
             )
 
 
@@ -469,7 +473,7 @@ async def test_owner_condition_sees_owner_scopes_not_attenuated(monkeypatch, bou
     store_pg.add_policy("owner1", scopes=["a", "b", "c", "d", "e"], condition={"content": "(.scopes | length) == 5"})
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await backend.authenticate(_conn({"X-Api-Key": "k"}))
+    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}))
     assert isinstance(user, TaiUser)
     # The finalized scopes stay the attenuated key∩owner set.
     assert creds.scopes == ["a", "b", "c"]
@@ -485,7 +489,7 @@ async def test_owner_condition_denies_when_gated_on_attenuated_length(monkeypatc
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await backend.authenticate(_conn({"X-Api-Key": "k"}))
+        await _decide(backend, _conn({"X-Api-Key": "k"}))
 
 
 async def test_pre_auth_route_short_circuits_without_verifying(monkeypatch):
@@ -494,9 +498,7 @@ async def test_pre_auth_route_short_circuits_without_verifying(monkeypatch):
     backend = _backend(spy, settings)
     # A garbage credential on a route declaring ``pre_auth=True`` (the login methods door)
     # yields the unauthenticated result with the verifier NEVER called.
-    creds, user = await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/api/login/methods"))
-    assert isinstance(user, UnauthenticatedUser)
-    assert "unauthenticated" in creds.scopes
+    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/api/login/methods")) is None
     assert spy.called == 0
 
 
@@ -505,9 +507,7 @@ async def test_operator_prefix_short_circuits_without_verifying(monkeypatch):
     settings = AccessControlSettings(always_public_path_prefixes=("/portal",))
     spy = _SpyVerifier()
     backend = _backend(spy, settings)
-    creds, user = await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/portal/form"))
-    assert isinstance(user, UnauthenticatedUser)
-    assert "unauthenticated" in creds.scopes
+    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/portal/form")) is None
     assert spy.called == 0
 
 
@@ -529,9 +529,7 @@ async def test_step0_decides_the_pre_auth_surface_on_the_canonical_form(path):
     spy = _SpyVerifier()
     backend = _backend(spy, settings)
 
-    creds, user = await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path=path))
-    assert isinstance(user, UnauthenticatedUser)
-    assert "unauthenticated" in creds.scopes
+    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path=path)) is None
     assert spy.called == 0
 
 
@@ -577,7 +575,7 @@ async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bou
     spy.verify_token = _verify  # type: ignore[method-assign]
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     backend = _backend(spy, settings)
-    await backend.authenticate(_conn({"Authorization": "Bearer good"}, path="/x"))
+    await _decide(backend, _conn({"Authorization": "Bearer good"}, path="/x"))
     assert spy.called == 1
 
 
@@ -630,12 +628,12 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bou
 
     # A grantable read route the narrow role holds no tag for → LEVEL_MISS.
     with pytest.raises(AuthorizationError) as level:
-        await backend.authenticate(_conn({"Authorization": "Bearer tok"}, path="/api/tools"))
+        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/tools"))
     assert str(level.value) == "Access Denied"
     assert level.value.cause is DenialCause.LEVEL_MISS
 
     # An admin-only fenced route → HARD_FENCE regardless of any level. The editor base jq
     # admits this non-/api/auth path, so enforcement reaches step 5b and the fence denies.
     with pytest.raises(AuthorizationError) as fence:
-        await backend.authenticate(_conn({"Authorization": "Bearer tok"}, path="/api/run-tool", method="POST"))
+        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/run-tool", method="POST"))
     assert fence.value.cause is DenialCause.HARD_FENCE

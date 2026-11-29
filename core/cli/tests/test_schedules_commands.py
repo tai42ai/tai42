@@ -23,7 +23,7 @@ _ROW = {
     "name": "nightly",
     "tool": "report",
     "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-    "enabled": True,
+    "paused": False,
     "next_run_at_ts": 1783501200.0,
     "next_run_at_iso": "2026-07-08T09:00:00+00:00",
     "error": None,
@@ -38,7 +38,7 @@ def test_schedules_list_renders_the_typed_rows(monkeypatch: pytest.MonkeyPatch) 
     result = run_cli(monkeypatch, handler, ["schedules", "list"])
     assert result.exit_code == 0, result.output
     header = result.output.splitlines()[0].split()
-    assert header[:4] == ["name", "tool", "cadence", "enabled"]
+    assert header[:4] == ["name", "tool", "cadence", "paused"]
     assert "nightly" in result.output
     assert "report" in result.output
     assert "2026-07-08T09:00:00+00:00" in result.output
@@ -163,7 +163,7 @@ _BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".x"}, "t
 def test_schedules_add_sends_the_door_contract_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert body["execution_key"] == "svc"
+        assert body["runs_as"] == "svc"
         assert body["start_expr"] == {"content": ".payload"}
         assert body["cancel_expr"] == {"content": "$parked[].id"}
         assert body["resume_expr"] == {"content": "$parked[0].id"}
@@ -179,7 +179,9 @@ def test_schedules_add_sends_the_door_contract_flags(monkeypatch: pytest.MonkeyP
             "schedules",
             "add",
             "report",
-            "--execution-key",
+            "--every",
+            "60",
+            "--runs-as",
             "svc",
             "--start-expr",
             ".payload",
@@ -194,6 +196,14 @@ def test_schedules_add_sends_the_door_contract_flags(monkeypatch: pytest.MonkeyP
         ],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_schedules_add_refuses_runs_as_without_a_cadence(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+    result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report", "--runs-as", "svc"])
+    assert result.exit_code != 0
+    assert "runs_as needs a cadence; a run-once schedule runs as its caller" in result.output
+    assert bodies == []
 
 
 def test_schedules_add_sends_the_subject_door_field(monkeypatch: pytest.MonkeyPatch) -> None:

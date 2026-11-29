@@ -304,7 +304,6 @@ async def _produce(
     *,
     target_name: str,
     subject: StateSubject | None,
-    caller_key: str | None,
 ) -> None:
     """Drive the agent run through the shared :func:`visit` into ``queue`` as ``(kind, payload)`` items.
 
@@ -313,7 +312,7 @@ async def _produce(
     normalise; ``_produce`` then emits EXACTLY ONE terminal frame mapped from the outcome kind before
     ``("end", None)``. A PUSH ``tool_call_frame`` of the target agent's name wraps the whole visit —
     the outermost run start, so it mints the run-delivery id an async park captures — under the
-    caller's opportunistically bound identity and the subject context under the door it entered through. The live-caller
+    identity the HTTP guard bound and the subject context under the door it entered through. The live-caller
     budget/attribution seam stays inside the drive. A cancellation (client disconnect) propagates into
     ``astream`` and re-raises so the abandoned run stops.
     """
@@ -325,19 +324,18 @@ async def _produce(
         return await _drive_capturing_terminal(agent, run_kwargs, queue, captured)
 
     try:
-        async with live_door_scope(entered_door(), subject, caller_key, attribute=False):
-            with tool_call_frame(name=target_name):
-                outcome = await tai42_app.interactions.visit(
-                    target_name=target_name,
-                    cancel=[],
-                    resume=[],
-                    start=start,
-                    extras={},
-                    receives_outcome=True,
-                )
-                terminal = _terminal_stream_item(outcome, captured.get("terminal"))
-                if terminal is not None:
-                    await queue.put(terminal)
+        with live_door_scope(entered_door(), subject, attribute=False), tool_call_frame(name=target_name):
+            outcome = await tai42_app.interactions.visit(
+                target_name=target_name,
+                cancel=[],
+                resume=[],
+                start=start,
+                extras={},
+                receives_outcome=True,
+            )
+            terminal = _terminal_stream_item(outcome, captured.get("terminal"))
+            if terminal is not None:
+                await queue.put(terminal)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -387,7 +385,6 @@ async def _agent_event_stream(
     *,
     target_name: str,
     subject: StateSubject | None,
-    caller_key: str | None,
 ) -> AsyncIterator[str]:
     """Yield SSE frames for one agent run.
 
@@ -410,9 +407,7 @@ async def _agent_event_stream(
     producer: asyncio.Future[None] | None = None
     monitor: asyncio.Future[None] | None = None
     try:
-        producer = asyncio.ensure_future(
-            _produce(agent, run_kwargs, queue, target_name=target_name, subject=subject, caller_key=caller_key)
-        )
+        producer = asyncio.ensure_future(_produce(agent, run_kwargs, queue, target_name=target_name, subject=subject))
         monitor = asyncio.ensure_future(_wait_until_disconnected(request))
         # Flush a no-op comment at connect, before the first (possibly-slow) agent event, so a
         # fetch-reader client resolves the stream immediately rather than up to a keepalive
@@ -486,11 +481,8 @@ async def run_agent(request: Request) -> Response:
         subject = _subject_from_query(request)
     except ValueError as exc:
         return _error(str(exc), 400)
-    from tai42_skeleton.access_control.user import request_identity
-
-    caller_key, _restricted = request_identity()
     return StreamingResponse(
-        _agent_event_stream(request, agent, run_kwargs, target_name=name, subject=subject, caller_key=caller_key),
+        _agent_event_stream(request, agent, run_kwargs, target_name=name, subject=subject),
         media_type="text/event-stream",
         headers=_STREAM_HEADERS,
     )
@@ -552,13 +544,8 @@ async def run_authored_agent(request: Request) -> Response:
         subject = _subject_from_query(request)
     except ValueError as exc:
         return _error(str(exc), 400)
-    from tai42_skeleton.access_control.user import request_identity
-
-    caller_key, _restricted = request_identity()
     return StreamingResponse(
-        _agent_event_stream(
-            request, agent, run_kwargs, target_name=spec.base_tool, subject=subject, caller_key=caller_key
-        ),
+        _agent_event_stream(request, agent, run_kwargs, target_name=spec.base_tool, subject=subject),
         media_type="text/event-stream",
         headers=_STREAM_HEADERS,
     )

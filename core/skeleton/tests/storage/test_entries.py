@@ -7,10 +7,9 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.conversations.media_meta import INBOUND_MEDIA_BLOB_PREFIX, declare_media_prefix_marks
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.storage import entries
 from tai42_skeleton.storage.entries import read_stored_entry
@@ -30,14 +29,16 @@ from .._fakes.content_fixtures import (
     png,
     zip_archive,
 )
-from .._fakes.prefix_marks import fresh_prefix_marks
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
-    provider = RecordingStorage()
+def store(monkeypatch: pytest.MonkeyPatch) -> StoredFilesStorage:
+    provider = StoredFilesStorage(install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()))
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    set_ownership_gate(monkeypatch, enable=False)
     return provider
 
 
@@ -52,7 +53,7 @@ def _not_loadable(resource_id: str, reason: str) -> str:
 # -- the kinds -------------------------------------------------------------------
 
 
-async def test_utf8_text_is_a_text_entry_with_its_content_and_size(store: RecordingStorage) -> None:
+async def test_utf8_text_is_a_text_entry_with_its_content_and_size(store: StoredFilesStorage) -> None:
     store.put("notes/todo.txt", b"buy milk\n", "text/plain")
     assert await read_stored_entry("notes/todo.txt") == {
         "kind": "text",
@@ -63,7 +64,7 @@ async def test_utf8_text_is_a_text_entry_with_its_content_and_size(store: Record
     }
 
 
-async def test_short_utf8_text_the_detector_cannot_name_is_a_text_entry(store: RecordingStorage) -> None:
+async def test_short_utf8_text_the_detector_cannot_name_is_a_text_entry(store: StoredFilesStorage) -> None:
     store.put("parts/greeting", "situação\n".encode())
     assert await read_stored_entry("parts/greeting") == {
         "kind": "text",
@@ -74,7 +75,7 @@ async def test_short_utf8_text_the_detector_cannot_name_is_a_text_entry(store: R
     }
 
 
-async def test_png_bytes_are_a_binary_entry_with_no_content(store: RecordingStorage) -> None:
+async def test_png_bytes_are_a_binary_entry_with_no_content(store: StoredFilesStorage) -> None:
     image = png()
     store.put("img/a.png", image, "image/png")
     assert await read_stored_entry("img/a.png") == {
@@ -86,14 +87,14 @@ async def test_png_bytes_are_a_binary_entry_with_no_content(store: RecordingStor
     assert ("load_bytes", "img/a.png") not in store.calls
 
 
-async def test_html_is_a_text_entry_with_the_classifiers_text(store: RecordingStorage) -> None:
+async def test_html_is_a_text_entry_with_the_classifiers_text(store: StoredFilesStorage) -> None:
     store.put("pages/a.html", HTML, "text/html")
     entry = await read_stored_entry("pages/a.html")
     assert entry["kind"] == "text"
     assert entry["content"] == file_loading.load_content(HTML, "pages/a.html")
 
 
-async def test_a_zip_is_a_binary_entry(store: RecordingStorage) -> None:
+async def test_a_zip_is_a_binary_entry(store: StoredFilesStorage) -> None:
     archive = zip_archive()
     store.put("dl/a.zip", archive, "application/zip")
     assert (await read_stored_entry("dl/a.zip"))["kind"] == "binary"
@@ -101,7 +102,7 @@ async def test_a_zip_is_a_binary_entry(store: RecordingStorage) -> None:
 
 @pytest.mark.parametrize(("resource_id", "data"), [("queries/lookup.sql", SQL), ("app/greet.js", JAVASCRIPT)])
 async def test_a_text_type_with_no_handler_is_a_text_entry_with_its_exact_content(
-    store: RecordingStorage, resource_id: str, data: bytes
+    store: StoredFilesStorage, resource_id: str, data: bytes
 ) -> None:
     store.put(resource_id, data)
     entry = await read_stored_entry(resource_id)
@@ -109,7 +110,7 @@ async def test_a_text_type_with_no_handler_is_a_text_entry_with_its_exact_conten
     assert entry["content"] == data.decode()
 
 
-async def test_the_empty_object_is_empty_text_read_by_its_stat_alone(store: RecordingStorage) -> None:
+async def test_the_empty_object_is_empty_text_read_by_its_stat_alone(store: StoredFilesStorage) -> None:
     store.put("empty.txt", b"", "text/plain")
     assert await read_stored_entry("empty.txt") == {
         "kind": "text",
@@ -121,7 +122,7 @@ async def test_the_empty_object_is_empty_text_read_by_its_stat_alone(store: Reco
     assert _reads(store) == [("stat", "empty.txt")]
 
 
-async def test_a_pdf_is_a_document_entry_carrying_its_extracted_text(store: RecordingStorage) -> None:
+async def test_a_pdf_is_a_document_entry_carrying_its_extracted_text(store: StoredFilesStorage) -> None:
     store.put("docs/notes.pdf", NOTES_PDF, "application/pdf")
     entry = await read_stored_entry("docs/notes.pdf")
     assert entry["kind"] == "document"
@@ -133,7 +134,7 @@ async def test_a_pdf_is_a_document_entry_carrying_its_extracted_text(store: Reco
 # -- the refusals ----------------------------------------------------------------
 
 
-async def test_latin1_text_is_refused_with_the_strict_decode_error(store: RecordingStorage) -> None:
+async def test_latin1_text_is_refused_with_the_strict_decode_error(store: StoredFilesStorage) -> None:
     store.put("queries/latin.sql", SQL_LATIN1)
     with pytest.raises(BadRequestError) as caught:
         await read_stored_entry("queries/latin.sql")
@@ -142,7 +143,7 @@ async def test_latin1_text_is_refused_with_the_strict_decode_error(store: Record
 
 
 async def test_text_over_the_cap_is_refused_without_reading_it_whole(
-    store: RecordingStorage, monkeypatch: pytest.MonkeyPatch
+    store: StoredFilesStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(file_loading, "file_loading_settings", lambda: SimpleNamespace(max_bytes=8))
     store.put("notes/long.txt", b"more than eight bytes\n")
@@ -154,7 +155,7 @@ async def test_text_over_the_cap_is_refused_without_reading_it_whole(
     assert ("load_bytes", "notes/long.txt") not in store.calls
 
 
-async def test_an_extractors_failure_is_refused_with_its_exact_text(store: RecordingStorage) -> None:
+async def test_an_extractors_failure_is_refused_with_its_exact_text(store: StoredFilesStorage) -> None:
     store.put("docs/locked.pdf", locked_pdf())
     store.put("data/scores.csv", RAGGED_CSV)
     with pytest.raises(BadRequestError) as locked:
@@ -165,13 +166,21 @@ async def test_an_extractors_failure_is_refused_with_its_exact_text(store: Recor
     assert ragged.value.message == _not_loadable("data/scores.csv", RAGGED_CSV_MESSAGE)
 
 
-async def test_a_missing_object_is_not_found(store: RecordingStorage) -> None:
+async def test_a_stored_file_whose_object_is_missing_is_not_found(store: StoredFilesStorage) -> None:
+    store.records.own("nope.txt")
     with pytest.raises(NotFoundError, match=r"^resource 'nope\.txt' not found$"):
         await read_stored_entry("nope.txt")
 
 
+async def test_an_object_with_no_record_is_out_of_reach_before_any_read(store: StoredFilesStorage) -> None:
+    store.objects["loose.txt"] = (b"x", "text/plain")
+    with pytest.raises(RecordOutOfReachError, match=r"^file loose\.txt is not yours or does not exist$"):
+        await read_stored_entry("loose.txt")
+    assert store.calls == []
+
+
 @pytest.mark.parametrize("key", ["a//b", "../x", "./x", "x/"])
-async def test_a_non_canonical_key_is_refused_before_any_read(store: RecordingStorage, key: str) -> None:
+async def test_a_non_canonical_key_is_refused_before_any_read(store: StoredFilesStorage, key: str) -> None:
     with pytest.raises(BadRequestError, match="non-canonical store key"):
         await read_stored_entry(key)
     assert store.calls == []
@@ -183,17 +192,18 @@ async def test_no_provider_is_the_501(monkeypatch: pytest.MonkeyPatch) -> None:
         await read_stored_entry("a.txt")
 
 
-async def test_a_provider_boundary_value_error_is_a_400(store: RecordingStorage, monkeypatch) -> None:
+async def test_a_provider_boundary_value_error_is_a_400(store: StoredFilesStorage, monkeypatch) -> None:
     async def _refuse(path: str):
         raise ValueError(f"path escapes the root: {path}")
 
     monkeypatch.setattr(store, "stat", _refuse)
+    store.records.own("a.txt")
     with pytest.raises(BadRequestError, match=r"^path escapes the root: a\.txt$"):
         await read_stored_entry("a.txt")
 
 
 @pytest.mark.parametrize("data", [b"hello", b"hello\n" * 2000], ids=["sample-read", "whole-read"])
-async def test_a_genuine_provider_failure_propagates(store: RecordingStorage, monkeypatch, data: bytes) -> None:
+async def test_a_genuine_provider_failure_propagates(store: StoredFilesStorage, monkeypatch, data: bytes) -> None:
     store.put("a.txt", data)
     reads = 0
     real_load_range = store.load_range
@@ -216,7 +226,7 @@ async def test_a_genuine_provider_failure_propagates(store: RecordingStorage, mo
 
 
 async def test_a_large_binary_object_is_classified_from_two_windows_and_never_read_whole(
-    store: RecordingStorage,
+    store: StoredFilesStorage,
 ) -> None:
     size = 26214400
     store.put("media/big.png", png()[:64] + b"\x00" * (size - 64), "image/png")
@@ -233,7 +243,7 @@ async def test_a_large_binary_object_is_classified_from_two_windows_and_never_re
     ]
 
 
-async def test_an_object_within_two_windows_is_sampled_with_one_ranged_read(store: RecordingStorage) -> None:
+async def test_an_object_within_two_windows_is_sampled_with_one_ranged_read(store: StoredFilesStorage) -> None:
     image = png()[:64] + b"\x00" * (6000 - 64)
     store.put("media/small.png", image, "image/png")
     await read_stored_entry("media/small.png")
@@ -255,7 +265,7 @@ def detections(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
 
 
 async def test_a_text_object_within_two_windows_is_read_once_and_classified_once(
-    store: RecordingStorage, detections: list[bytes]
+    store: StoredFilesStorage, detections: list[bytes]
 ) -> None:
     store.put("notes/todo.txt", b"buy milk\n", "text/plain")
     assert (await read_stored_entry("notes/todo.txt"))["content"] == "buy milk\n"
@@ -264,7 +274,7 @@ async def test_a_text_object_within_two_windows_is_read_once_and_classified_once
 
 
 async def test_a_text_object_past_two_windows_is_sampled_read_whole_once_and_classified_once(
-    store: RecordingStorage, detections: list[bytes]
+    store: StoredFilesStorage, detections: list[bytes]
 ) -> None:
     data = b"line of plain text for the reader\n" * 400
     size = len(data)
@@ -280,7 +290,7 @@ async def test_a_text_object_past_two_windows_is_sampled_read_whole_once_and_cla
 
 
 async def test_an_object_grown_past_the_cap_after_its_stat_is_refused_on_the_bytes_read(
-    store: RecordingStorage, monkeypatch: pytest.MonkeyPatch
+    store: StoredFilesStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(file_loading, "file_loading_settings", lambda: SimpleNamespace(max_bytes=10_000))
     stated = b"line of plain text for the reader\n" * 270
@@ -314,28 +324,17 @@ def test_the_reader_decides_through_the_shared_classifier_alone() -> None:
     assert ".decode(" not in source
 
 
-# -- unlisted keys stay readable -------------------------------------------------------
-
-
-async def test_an_unlisted_key_is_still_read_by_id(store: RecordingStorage, monkeypatch) -> None:
-    fresh_prefix_marks(monkeypatch)
-    with tai42_app.bound(instance.app):
-        declare_media_prefix_marks()
-    assert instance.app.storage.unlisted_prefixes() == {INBOUND_MEDIA_BLOB_PREFIX}
-    store.put(f"{INBOUND_MEDIA_BLOB_PREFIX}x", png(), "image/png")
-    assert (await read_stored_entry(f"{INBOUND_MEDIA_BLOB_PREFIX}x"))["kind"] == "binary"
-
-
 # -- a deployment without the files extra -----------------------------------------------
 
 
 @pytest.mark.usefixtures("files_extra_missing")
 @pytest.mark.parametrize(("resource_id", "data"), [("a.txt", b"hello"), ("img/a.png", png()), ("missing.txt", None)])
 async def test_without_the_files_extra_the_reader_is_the_501_before_any_storage_call(
-    store: RecordingStorage, resource_id: str, data: bytes | None
+    store: StoredFilesStorage, resource_id: str, data: bytes | None
 ) -> None:
     if data is not None:
         store.put(resource_id, data)
+    store.records.own(resource_id)
     with pytest.raises(NotSupportedError) as caught:
         await read_stored_entry(resource_id)
     assert caught.value.message == FILES_INSTALL_LINE
@@ -344,6 +343,6 @@ async def test_without_the_files_extra_the_reader_is_the_501_before_any_storage_
 
 
 @pytest.mark.usefixtures("files_extra_missing")
-async def test_without_the_files_extra_an_unsafe_key_is_still_its_400(store: RecordingStorage) -> None:
+async def test_without_the_files_extra_an_unsafe_key_is_still_its_400(store: StoredFilesStorage) -> None:
     with pytest.raises(BadRequestError, match="non-canonical store key"):
         await read_stored_entry("a//b")

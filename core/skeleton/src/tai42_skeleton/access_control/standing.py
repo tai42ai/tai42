@@ -38,7 +38,7 @@ class StandingDenyReason(StrEnum):
 
 
 # The refusal each standing defect answers to the caller it was resolved for. A fingerprint
-# mismatch has none here: the tool edge answers it with the execution-key refusal.
+# mismatch has none here: the tool edge answers it with the key authority refusal.
 STANDING_REFUSALS = {
     StandingDenyReason.NO_POLICY: "access denied: principal has no policy",
     StandingDenyReason.DISABLED: "access denied: principal is disabled",

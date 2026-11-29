@@ -30,7 +30,7 @@ from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 from tai42_skeleton.states.template_refs import declaration_template_refs
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.references import assert_templates_usable
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +66,8 @@ class _DeclarationMixin(_StatesServiceBase):
         given by an id the store lacks raises :class:`ValueValidationError` before any render.
         """
         self._ensure_available()
-        from tai42_skeleton.app import instance
 
-        await assert_templates_stored(
-            instance.app.storage.provider, declaration_template_refs(decl), ValueValidationError
-        )
+        await assert_templates_usable(declaration_template_refs(decl), ValueValidationError)
         if decl.effective_schema is not None:
             raise ValueError("effective_schema is computed by the platform")
         if decl.regimes is not None:

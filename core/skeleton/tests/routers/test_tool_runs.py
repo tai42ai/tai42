@@ -22,16 +22,10 @@ from unittest.mock import MagicMock
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.states import StateContext
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.operations import tool_runs as ops
@@ -45,6 +39,7 @@ from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.tool_runs_redis import FakeRedis
 
 
@@ -107,18 +102,11 @@ def _json(resp) -> dict:
 def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterator[None]:
     """Bind a caller identity for the duration of a door call: ``owner`` set makes it
     a RESTRICTED owned key (isolated to its OWN id ``user_id``, NOT its owner —
-    each key is its own island), ``owner=None`` an unrestricted caller. Binds the same
-    request-scoped seam the access-control guard binds. Tests pass an ``owner``
+    each key is its own island), ``owner=None`` an unrestricted caller. Binds the execution
+    identity the access-control guard binds. Tests pass an ``owner``
     DIFFERENT from ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+    with bound_caller_identity(user_id, owner=owner):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
 
 
 # -- tools facet stand-in ----------------------------------------------------

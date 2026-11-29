@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
+from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.versioning.backup as versioning_backup
@@ -44,11 +45,11 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> _FakeVersioningBackupPg:
 
 @pytest.fixture
 def seen(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
-    """Register a probe check for ``probe-doc``: it records each call and refuses a body naming ``refuse``."""
+    """Register a probe check for ``probe-doc``: it records each row name and body; a body naming ``refuse`` fails."""
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def _check(name: str, body: dict[str, Any]) -> None:
-        calls.append((name, body))
+    async def _check(record: DocumentRecord, body: dict[str, Any]) -> None:
+        calls.append((record.name, body))
         refusal = body.get("refuse")
         if refusal == "value":
             raise ValueError("the body is refused")
@@ -73,6 +74,7 @@ def _document(doc_id: int, name: str, *, active: int = 1, is_active: bool = True
         "active_version": active,
         "is_active": is_active,
         "created_at": _T0,
+        "ownership": None,
     }
 
 
@@ -90,7 +92,7 @@ def _version(version_id: int, doc_id: int, version: int, body: dict) -> dict:
 def test_a_registered_check_is_served_by_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(restore_checks, "_checks", {})
 
-    async def _check(name: str, body: dict[str, Any]) -> None:
+    async def _check(record: DocumentRecord, body: dict[str, Any]) -> None:
         return None
 
     register_restore_check(_KIND, _check)
@@ -101,7 +103,7 @@ def test_a_registered_check_is_served_by_its_kind(monkeypatch: pytest.MonkeyPatc
 def test_a_second_check_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(restore_checks, "_checks", {})
 
-    async def _check(name: str, body: dict[str, Any]) -> None:
+    async def _check(record: DocumentRecord, body: dict[str, Any]) -> None:
         return None
 
     register_restore_check(_KIND, _check)
@@ -135,6 +137,20 @@ async def test_a_refused_document_is_skipped_with_its_versions_and_reported(pg, 
     assert report.skipped == 1
     assert report.created == 1
     assert [d["name"] for d in pg.documents] == ["doc-b"]
+    assert [v["document_id"] for v in pg.versions] == [2]
+
+
+async def test_a_row_that_is_no_document_record_is_refused_unchecked(pg, seen) -> None:
+    payload = {
+        "documents": [_document(1, "doc-a") | {"ownership": "not-an-object"}, _document(2, "doc-b")],
+        "versions": [_version(1, 1, 1, {"n": 1}), _version(2, 2, 1, {"n": 1})],
+    }
+    report = await import_versioned_documents(payload)
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith("probe-doc 'doc-a': ")
+    assert "ownership" in report.errors[0]
+    assert (report.created, report.skipped) == (1, 1)
+    assert seen == [("doc-b", {"n": 1})]
     assert [v["document_id"] for v in pg.versions] == [2]
 
 

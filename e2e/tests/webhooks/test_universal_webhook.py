@@ -32,7 +32,6 @@ async def test_hook_bound_on_a_fires_tool_from_webhook_on_b(
             "topic": topic,
             "tool": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "fired"},
-            "execution_key": uniq("exec"),
         },
     )
     await api_b.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})
@@ -59,7 +58,6 @@ async def test_github_verifier_locks_topic(replicas_stack: TaiStack, uniq: Calla
             "topic": topic,
             "tool": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "ok"},
-            "execution_key": uniq("exec"),
         },
     )
     await api_a.put(
@@ -114,7 +112,6 @@ async def test_shared_secret_verifier_locks_topic(replicas_stack: TaiStack, uniq
             "topic": topic,
             "tool": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "ok"},
-            "execution_key": uniq("exec"),
         },
     )
     await api_a.put(

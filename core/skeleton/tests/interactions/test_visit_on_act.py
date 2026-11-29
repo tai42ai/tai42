@@ -30,6 +30,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -81,10 +82,12 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(parked_runs_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(parked_runs_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
     @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
+    async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)

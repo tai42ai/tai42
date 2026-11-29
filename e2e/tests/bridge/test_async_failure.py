@@ -59,7 +59,7 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("l9-tw-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 
@@ -92,7 +92,7 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )

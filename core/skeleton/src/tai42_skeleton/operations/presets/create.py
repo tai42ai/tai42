@@ -36,6 +36,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
@@ -45,6 +46,12 @@ from tai42_skeleton.operations.presets.authoring import (
     _write_validator_error,
 )
 from tai42_skeleton.operations.presets.models import PresetCreate
+from tai42_skeleton.operations.presets.ownership import (
+    PresetOwnershipScope,
+    requested_preset_ownership,
+    seeded_preset_ownership,
+)
+from tai42_skeleton.operations.presets.reach import presets_read_in_reach
 from tai42_skeleton.operations.presets.views import _create_response
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
@@ -55,6 +62,7 @@ from tai42_skeleton.operations.reference_graph import (
 )
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
 from tai42_skeleton.presets.manager import is_valid_preset_name
+from tai42_skeleton.presets.store import stored_preset_ownership
 
 logger = logging.getLogger(__name__)
 
@@ -127,28 +135,31 @@ async def _check_create_base(base_tool: str, mgr: Any, output_schema: Any, input
 
 
 async def _cross_references(name: str, own: set[str]) -> CreateCrossReferences:
-    """``uses`` / ``used_by`` of a preset about to be created, over the active population read now.
+    """``uses`` / ``used_by`` of a preset about to be created, over the presets in the creator's reach read now.
 
-    ``own`` is the tools the new body composes. A stored body the walk cannot read raises
-    here, before anything is written.
+    ``own`` is the tools the new body composes. A body in the creator's reach the walk cannot
+    read raises here, before anything is written.
     """
-    bodies = await instance.app.presets.list_active_bodies()
+    reached = await presets_read_in_reach()
     origins = {instance.app.tools.base_of(composed) for composed in own}
     used_by: list[str] = []
-    for other, body in bodies.items():
-        if other != name and name in await _composed_origins(other, body):
+    for other, preset in reached.items():
+        if other != name and name in await _composed_origins(other, preset.body):
             used_by.append(other)
-    return CreateCrossReferences(uses=sorted((origins & set(bodies)) - {name}), used_by=sorted(used_by))
+    return CreateCrossReferences(uses=sorted((origins & set(reached)) - {name}), used_by=sorted(used_by))
 
 
-async def _claim_preset_name(name: str, body: PresetBody, tags: list[str] | None) -> tuple[Any, dict[str, int] | None]:
+async def _claim_preset_name(
+    name: str, body: PresetBody, tags: list[str] | None, ownership_scope: PresetOwnershipScope
+) -> tuple[Any, dict[str, int] | None]:
     """Claim ``name`` for a new preset under the fleet-wide per-name advisory lock.
 
     The store-side existence check, the overlay clean slate, the store write and
     the local register (rolled fully back on a register failure) are ONE step no
     other process can interleave with. Returns the store record plus the fan-out
     census pinned before the first write, which the caller publishes with the lock
-    already released.
+    already released. The store write is made inside ``ownership_scope``, which decides the
+    new preset's ownership record.
 
     The create path acquires that lock here and nowhere else, and nothing under it creates
     a preset, so a create takes it exactly once: the lock runs on a connection of its own,
@@ -186,16 +197,18 @@ async def _claim_preset_name(name: str, body: PresetBody, tags: list[str] | None
             name=name, description=body.description, base_tool=body.base_tool, fixed_kwargs=body.fixed_kwargs
         )
         try:
-            record = await instance.app.presets.store.create_preset(
-                spec,
-                extensions=body.extensions,
-                output_schema=body.output_schema,
-                input_schema=body.input_schema,
-                input_map=body.input_map,
-                output_map=body.output_map,
-                state_binding=body.state_binding,
-                tags=tags,
-            )
+            async with ownership_scope() as ownership:
+                record = await instance.app.presets.store.create_preset(
+                    spec,
+                    extensions=body.extensions,
+                    output_schema=body.output_schema,
+                    input_schema=body.input_schema,
+                    input_map=body.input_map,
+                    output_map=body.output_map,
+                    state_binding=body.state_binding,
+                    tags=tags,
+                    ownership=ownership,
+                )
         except PresetNameConflictError as exc:
             raise ConflictError(f"preset name {name!r} collides with an existing tool") from exc
         except PresetExistsError as exc:
@@ -247,6 +260,7 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: Literal[True] = True,
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, CreateCrossReferences]: ...
 
 
@@ -266,6 +280,7 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: Literal[False],
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, None]: ...
 
 
@@ -284,13 +299,14 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: bool = True,
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, CreateCrossReferences | None]:
     """The reusable create path shared by the create door and the seed applier.
 
     Ordered name pre-checks → base rule → agent-authoring → combo/schema/bind +
     input-schema + write-validator validation → reference check → (optional)
-    registration-tier fence → store check → (optional) the read of every other active
-    body for the record view → the document save rules, which attach the binding's
+    registration-tier fence → store check → (optional) the read of every active body in
+    the creator's reach for the record view → the document save rules, which attach the binding's
     templates → the locked name claim (:func:`_claim_preset_name`: store write THEN
     register) → one ``list_changed`` → the bus rebind fan-out. Returns the store record,
     the per-worker fleet report and, when ``cross_references``, the record view's
@@ -309,6 +325,9 @@ async def _create_preset_core(
     seed applier passes ``False`` — a platform seed has no caller to fence and runs the
     identical content path otherwise (no logic duplicated between the two). ``tags`` labels
     version 1 in the SAME store commit (``None`` is the door's untagged create).
+    ``ownership_scope`` decides the new preset's ownership record: a request's create is owned
+    by the acting principal (:func:`requested_preset_ownership`), the seed applier passes
+    :func:`seeded_preset_ownership`.
     """
     # The description is the bound tool's LLM-facing docstring — required non-empty on
     # every create path, so no path produces an empty-docstring preset tool.
@@ -379,7 +398,7 @@ async def _create_preset_core(
     # so a bad body fails the create before any row.
     await _check_body_at_door(body, name=name)
 
-    record, census = await _claim_preset_name(name, body, tags)
+    record, census = await _claim_preset_name(name, body, tags, ownership_scope)
     await instance.app.emit_list_changed("tool")
     # The fan-out waits on every sibling worker's confirmation (a fleet-sized round trip)
     # and publishes state already committed above, so it runs with the name lock
@@ -394,7 +413,7 @@ async def _create_preset_core(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetCreate,
     response_model=PresetCreateResult,
 )
@@ -442,6 +461,7 @@ async def create_preset(
         input_map=input_map,
         output_map=output_map,
         active_version=record.active_version,
+        ownership=stored_preset_ownership(record),
         report=report,
         cross=cross,
     )
@@ -498,6 +518,7 @@ async def _seed_create(seed: PresetSeed) -> None:
             state_binding=seed.state_binding,
             enforce_tier=False,
             cross_references=False,
+            ownership_scope=seeded_preset_ownership,
         )
     except BadRequestError as exc:
         raise PresetSeedRefusedError(

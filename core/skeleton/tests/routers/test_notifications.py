@@ -9,16 +9,12 @@ from contextlib import asynccontextmanager, contextmanager
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.operations import notifications as notifications_ops
 from tai42_skeleton.routers import notifications as router
+
+from .._fakes.caller_identity import bound_caller_identity
 
 
 @pytest.fixture(autouse=True)
@@ -35,15 +31,8 @@ def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterat
     own per-identity feed, keyed on its OWN id ``user_id`` — NOT its owner), ``owner=None``
     an unrestricted caller (shared feed). Tests pass an ``owner`` DIFFERENT from
     ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+    with bound_caller_identity(user_id, owner=owner):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
 
 
 @pytest.fixture

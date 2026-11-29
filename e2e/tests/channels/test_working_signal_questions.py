@@ -78,16 +78,16 @@ async def _create_route(
     start_expr: str,
     resume_expr: str | None = None,
 ) -> None:
-    execution_key = uniq("wsq-exec")
+    runs_as = uniq("wsq-exec")
     await stack.api(stack.port_b).post(
         "/api/auth/api-keys",
-        json={"user_id": execution_key, "description": "e2e working-signal questions key", "scopes": ["e2e-all"]},
+        json={"user_id": runs_as, "description": "e2e working-signal questions key", "scopes": ["e2e-all"]},
     )
     body: dict[str, object] = {
         "door": f"channel:{channel}",
         "target_kind": "tool",
         "target_name": "e2e_sibling_asks_park",
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "our_identity": our_identity,
         "start_expr": {"content": start_expr},
         "reply_expr": {"content": ".result.answer"},

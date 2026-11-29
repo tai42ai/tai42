@@ -36,6 +36,7 @@ from tai42_skeleton.access_control.setup_gate import (
     verify_setup_token,
 )
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import ReservedPrincipalIdError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -107,7 +108,8 @@ async def setup_deployment(
     BEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away
     without ever comparing; a wrong/absent token is a generic 403 (no oracle for the
     initialized state). Under one mint mutex: 409 "Already initialized" when ANY principal
-    exists; else the owner principal (``kind=human``) is created, granted the admin role,
+    exists, and 409 for an owner id that is the deployment's own; else the owner principal
+    (``kind=human``) is created, granted the admin role,
     its first key (owned by the owner) is minted and returned ONCE, and — when a configured
     accounts provider can attach a login and the request carries one — the owner's login is
     attached (a password set now, or an invite whose one-time link is returned). A failure
@@ -160,6 +162,8 @@ async def setup_deployment(
                 raise
     except SetupContendedError as exc:
         raise ConflictError("Already initialized") from exc
+    except ReservedPrincipalIdError as exc:
+        raise ConflictError(str(exc)) from exc
 
     await clear_setup_failures(client_ip)
     return {

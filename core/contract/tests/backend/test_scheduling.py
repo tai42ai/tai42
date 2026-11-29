@@ -12,9 +12,11 @@ from tai42_contract.backend import (
     SCHEDULE_CADENCE_ADAPTER,
     CrontabCadence,
     IntervalCadence,
+    OwnedSchedule,
     ScheduleCreate,
     ScheduleImportReport,
     ScheduleListRow,
+    ScheduleOwnership,
     ScheduleRecord,
 )
 from tai42_contract.schema_export import build_document_schemas
@@ -103,6 +105,9 @@ def test_a_crontab_dumps_its_fields_only() -> None:
     assert "expression" not in dumped
 
 
+_OWNERSHIP: dict[str, Any] = {"owner": "alice", "visibility": "private", "enabled": True, "shared_with": None}
+
+
 def _record(**overrides: Any) -> dict[str, Any]:
     return {
         "name": "nightly",
@@ -110,9 +115,22 @@ def _record(**overrides: Any) -> dict[str, Any]:
         "args": [],
         "kwargs": {"text": "hi"},
         "cadence": {"kind": "interval", "every": 60},
-        "enabled": True,
+        "paused": False,
+        "ownership": _OWNERSHIP,
         **overrides,
     }
+
+
+def test_a_record_without_its_ownership_is_refused() -> None:
+    row = _record()
+    del row["ownership"]
+    with pytest.raises(ValidationError):
+        ScheduleRecord.model_validate(row)
+
+
+def test_an_owned_schedule_stores_its_ownership_without_the_key_pair() -> None:
+    record = OwnedSchedule(**_OWNERSHIP, runs_as="k1", runs_as_fingerprint="fp-1")
+    assert record.stored_ownership() == ScheduleOwnership(**_OWNERSHIP)
 
 
 def test_a_record_round_trips() -> None:
@@ -132,8 +150,25 @@ def test_a_record_without_a_tool_is_refused() -> None:
         ScheduleRecord.model_validate(row)
 
 
+def test_a_record_carries_its_pause_and_refuses_none() -> None:
+    assert ScheduleRecord.model_validate(_record(paused=True)).paused is True
+    row = _record()
+    del row["paused"]
+    with pytest.raises(ValidationError):
+        ScheduleRecord.model_validate(row)
+
+
 def test_a_list_row_carries_no_kwargs() -> None:
-    row = {"name": "n", "tool": "echo", "cadence": {"kind": "interval", "every": 5}, "enabled": True}
+    row = {
+        "name": "n",
+        "tool": "echo",
+        "cadence": {"kind": "interval", "every": 5},
+        "paused": False,
+        "enabled": True,
+        "owner": "alice",
+        "visibility": "private",
+        "shared_with": None,
+    }
     assert ScheduleListRow.model_validate(row).error is None
     with pytest.raises(ValidationError):
         ScheduleListRow.model_validate({**row, "kwargs": {}})
@@ -142,7 +177,16 @@ def test_a_list_row_carries_no_kwargs() -> None:
     assert with_error.error.message == "lost"
 
 
-_ROW: dict[str, Any] = {"name": "n", "tool": "echo", "cadence": {"kind": "interval", "every": 5}, "enabled": True}
+_ROW: dict[str, Any] = {
+    "name": "n",
+    "tool": "echo",
+    "cadence": {"kind": "interval", "every": 5},
+    "paused": False,
+    "enabled": True,
+    "owner": "alice",
+    "visibility": "private",
+    "shared_with": None,
+}
 
 
 def test_a_list_row_without_a_next_run_has_no_iso() -> None:
@@ -199,6 +243,11 @@ def test_create_refuses_a_name_without_a_cadence() -> None:
         ScheduleCreate.model_validate({"tool_name": "echo", "schedule_name": "daily"})
 
 
+def test_create_refuses_runs_as_without_a_cadence() -> None:
+    with pytest.raises(ValidationError, match="runs_as needs a cadence; a run-once schedule runs as its caller"):
+        ScheduleCreate.model_validate({"tool_name": "echo", "runs_as": "k-fire"})
+
+
 def test_create_refuses_a_vehicle_tool_name() -> None:
     with pytest.raises(ValidationError, match="tool_name names a schedule vehicle; pass the base tool and a cadence"):
         ScheduleCreate.model_validate(
@@ -209,11 +258,6 @@ def test_create_refuses_a_vehicle_tool_name() -> None:
 def test_create_refuses_schedule_kwargs() -> None:
     with pytest.raises(ValidationError):
         ScheduleCreate.model_validate({"tool_name": "echo", "schedule_kwargs": {"cron": "* * * * *"}})
-
-
-def test_create_refuses_a_contract_jq_without_an_execution_key() -> None:
-    with pytest.raises(ValidationError, match="requires an execution_key"):
-        ScheduleCreate.model_validate({"tool_name": "echo", "start_expr": {"content": "."}})
 
 
 def _cadence_schema(document: dict[str, Any]) -> dict[str, Any]:

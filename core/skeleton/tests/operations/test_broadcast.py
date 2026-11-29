@@ -18,13 +18,13 @@ from typing import cast
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerBus, WorkerResult
+from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerBus, WorkerResult
 from tai42_skeleton.app.bus.ops import ReloadTool
 from tai42_skeleton.config.recycle_roll import RollOutcome
 from tai42_skeleton.operations import _broadcast
-from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
+from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, fork_child_bus
 
 _RELOAD_TOOL = ReloadTool(op="reload_tool", kind="example_tool", name="probe")
 
@@ -161,6 +161,97 @@ async def test_fanout_body_carries_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     local_body = fleet_fanout(local)
     assert local_body["mode"] == "local-only"
     assert "ok" not in local_body
+
+
+# -- a shared store's change, then the fleet op ------------------------------------------------
+
+
+async def _failed_change() -> None:
+    raise LookupError("change failed")
+
+
+async def test_a_change_s_broadcast_censuses_the_fleet_before_the_change_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+    sibling = next(row for row in bus.rows if row.name == "serve-b")
+
+    async def change() -> str:
+        sibling.pttl_ms = 0
+        return "changed"
+
+    await broadcast_after_change(_RELOAD_TOOL, change)
+
+    assert bus.expected_at_start_calls == [{"serve-b": 1}]
+
+
+async def test_a_member_s_change_runs_then_publishes_its_applied_self_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+    publishes_before_the_change: list[int] = []
+
+    async def change() -> str:
+        publishes_before_the_change.append(len(bus.publish_calls))
+        return "changed"
+
+    answer, report = await broadcast_after_change(_RELOAD_TOOL, change)
+
+    assert publishes_before_the_change == [0]
+    assert answer == "changed"
+    assert [local for _, _, local in bus.publish_calls] == [LocalApplyResult(outcome=OpOutcome.applied)]
+    assert {row["name"]: row["outcome"] for row in report["results"]} == {"serve-a": "applied", "serve-b": "applied"}
+
+
+async def test_a_non_member_s_change_runs_and_publishes_no_self_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A forked job child changes the shared store as any process does; it is never a fleet
+    # target, so its member parent converges as a sibling.
+    bus = _install(monkeypatch, fork_child_bus())
+    changed: list[str] = []
+
+    async def change() -> None:
+        changed.append("store")
+
+    _, report = await broadcast_after_change(_RELOAD_TOOL, change)
+
+    assert changed == ["store"]
+    assert [local for _, _, local in bus.publish_calls] == [None]
+    assert [row["name"] for row in report["results"]] == ["backend-1"]
+
+
+async def test_a_change_s_unnamed_failure_raises_and_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    with pytest.raises(LookupError, match="change failed"):
+        await broadcast_after_change(_RELOAD_TOOL, _failed_change, publish_on_failure=(KeyError,))
+
+    assert bus.publish_calls == []
+
+
+async def test_a_member_s_named_failure_publishes_its_failed_self_entry_then_raises_with_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    with pytest.raises(_broadcast.FleetBroadcastError, match="change failed") as excinfo:
+        await broadcast_after_change(_RELOAD_TOOL, _failed_change, publish_on_failure=(LookupError,))
+
+    assert isinstance(excinfo.value.__cause__, LookupError)
+    [(_, _, local)] = bus.publish_calls
+    assert local is not None
+    assert local.outcome == OpOutcome.failed
+    assert excinfo.value.local == local
+    assert {row.name for row in excinfo.value.report.results} == {"serve-a", "serve-b"}
+
+
+async def test_a_non_member_s_named_failure_publishes_no_self_entry_then_raises_with_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _install(monkeypatch, fork_child_bus())
+
+    with pytest.raises(_broadcast.FleetBroadcastError, match="change failed") as excinfo:
+        await broadcast_after_change(_RELOAD_TOOL, _failed_change, publish_on_failure=(LookupError,))
+
+    assert isinstance(excinfo.value.__cause__, LookupError)
+    assert [local for _, _, local in bus.publish_calls] == [None]
+    assert excinfo.value.local is None
+    assert [row.name for row in excinfo.value.report.results] == ["backend-1"]
 
 
 # -- the operation's verdict: workers still awaiting a respawn ------------------
@@ -374,23 +465,13 @@ def test_a_withheld_worker_is_told_to_fix_the_stored_config_before_any_restart(
     ]
 
 
-def _fork_child_bus(monkeypatch: pytest.MonkeyPatch) -> FakeBus:
-    """A forked job child's bus: a non-member acting for its member parent ``backend-1``."""
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
-
-    bus = FakeBus(origin="backend-1/fork-7", remotes=["backend-1"])
-    bus._identity = WorkerIdentity(name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False)
-    bus._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
-    return _install(monkeypatch, bus)
-
-
 async def test_a_non_member_publisher_applies_nothing_locally_and_its_member_converges_as_a_sibling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A fork child is never a fleet target: it has no serving surface of its own, so the
     # whole-fleet op runs no local apply there and publishes with no self entry; the member
     # parent applies it as a sibling.
-    bus = _fork_child_bus(monkeypatch)
+    bus = _install(monkeypatch, fork_child_bus())
     applied: list[str] = []
 
     async def apply() -> str:
@@ -427,7 +508,7 @@ async def test_a_preset_fan_out_from_a_non_member_carries_no_self_entry(monkeypa
     # a sibling.
     from tai42_skeleton.operations.presets import fanout
 
-    bus = _fork_child_bus(monkeypatch)
+    bus = _install(monkeypatch, fork_child_bus())
 
     reloaded = await fanout._fanout_reload("p1", None)
     removed = await fanout._fanout_remove("p1", None)

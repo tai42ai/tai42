@@ -218,8 +218,8 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
         reset_execution_identity(token)
 
 
-async def _rebuild_crash_resume_identity(execution_key: str) -> CallerIdentity | None:
-    """Rebuild the synthetic execution identity for a crash-resume re-drive from ``execution_key``'s live grants.
+async def _rebuild_crash_resume_identity(key: str) -> CallerIdentity | None:
+    """Rebuild the synthetic execution identity for a crash-resume re-drive from ``key``'s live grants.
 
     Returns ``None`` when they no longer carry authority. The record persists
     only the ``user_id`` string (never the mint fingerprint), so the
@@ -233,7 +233,7 @@ async def _rebuild_crash_resume_identity(execution_key: str) -> CallerIdentity |
     """
     from tai42_skeleton.authz.execution import rebuild_execution_identity
 
-    return await rebuild_execution_identity(execution_key)
+    return await rebuild_execution_identity(key)
 
 
 async def _reconcile_lost(r: Any, store: ToolRunStore, run_id: str, record: dict[str, str], ttl: int) -> dict[str, str]:

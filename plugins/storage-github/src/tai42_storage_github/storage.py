@@ -25,7 +25,6 @@ from tai42_contract.storage import (
     Storage,
     StoragePathConflictError,
     StoredObject,
-    assert_not_root,
     directory_prefix,
 )
 
@@ -377,29 +376,6 @@ class GithubStorage(Storage):
                 raise RuntimeError(f"GitHub Contents API returned no blob sha for {path}; cannot delete it.")
 
             await self._delete_blob(client, settings, path, sha)
-
-    async def delete_dir(self, path: str) -> None:
-        """Delete every file under ``path`` sequentially (GitHub has no bulk delete).
-
-        The one tree listing supplies each file's blob sha, so each file costs one
-        DELETE. A file already gone is skipped; a file changed since the listing
-        answers 409, which raises like every other failure mid-loop, so a partial
-        deletion surfaces loudly.
-        """
-        assert_not_root(path)
-        blobs = await self._blobs(directory_prefix(path))
-        if not blobs:
-            raise FileNotFoundError(f"Directory not found or empty: {path}")
-
-        settings = _configured_settings()
-        async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            for blob in blobs:
-                try:
-                    await self._delete_blob(client, settings, blob.path, blob.sha)
-                except FileNotFoundError:
-                    # Already gone (concurrent delete); the delete is idempotent. A
-                    # real DELETE failure raises HTTPStatusError and is not caught here.
-                    logger.info("Object %s already gone during dir delete of %s; skipping", blob.path, path)
 
     @staticmethod
     async def _delete_blob(client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, sha: str) -> None:

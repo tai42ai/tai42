@@ -15,18 +15,18 @@ from starlette.types import ASGIApp
 from tai42_contract.access_control.context import caller_may_read_secrets, get_current_user_id
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 
+from tai42_skeleton.access_control import middleware as middleware_module
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
-from tai42_skeleton.access_control.middleware import (
-    DisabledAccessControlSecretCapabilityMiddleware,
-    ResourceGuardMiddleware,
-)
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.roles import editor_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
@@ -144,6 +144,7 @@ def _make_app(captured):
         captured["called"] = True
         captured["user_id_in_ctx"] = get_current_user_id()
         captured["secret_capable_in_ctx"] = caller_may_read_secrets()
+        captured["identity_in_ctx"] = get_execution_identity()
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
@@ -303,53 +304,31 @@ async def test_slashed_key_record_door_is_gated_like_a_plain_key_never_public(mo
         assert _status(sent) == 403, f"scopeless non-admin not denied on {key}: {_status(sent)}"
 
 
-async def test_admin_caller_is_secret_capable_mid_request_and_reset_after():
-    """The guard binds the caller's secret-read capability from the admin discriminator
-    the auth backend stamped: an admin reads secret-capable mid-request, and the flag is
-    reset to fail-closed once the request unwinds."""
+async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_and_resets_after():
+    """With access control disabled no ResourceGuard runs, so the gate-off entry binds the
+    deployment principal — its caller id and its execution identity, which opens the
+    secret-read capability — for the request, and restores the defaults once it unwinds."""
     captured: dict = {}
-    mw = ResourceGuardMiddleware(_make_app(captured), _FakeVerifier(["res-a"]), PUBLIC_ID)
-    admin = TaiUser(AccessToken(token="t", client_id="root", scopes=["*"], claims={}), is_admin=True)
-    sent = await _drive(mw, _http_scope(user=admin, auth=AuthCredentials(["res-a"])))
-    assert _status(sent) == 200
-    assert captured["secret_capable_in_ctx"] is True
-    # Fail-closed default is restored after the downstream call returns.
-    assert caller_may_read_secrets() is False
-
-
-async def test_non_admin_caller_is_not_secret_capable():
-    """A non-admin caller (a condition-bearing role-holder or an owned key) is bound
-    NOT secret-capable, so the plugin secret fence refuses the host-env primitive for
-    exactly the callers the ``action=secret`` route fence denies."""
-    captured: dict = {}
-    mw = ResourceGuardMiddleware(_make_app(captured), _FakeVerifier(["res-a"]), PUBLIC_ID)
-    editor = TaiUser(AccessToken(token="t", client_id="editor", scopes=["*"], claims={}), is_admin=False)
-    sent = await _drive(mw, _http_scope(user=editor, auth=AuthCredentials(["res-a"])))
-    assert _status(sent) == 200
-    assert captured["secret_capable_in_ctx"] is False
-
-
-async def test_gate_off_middleware_binds_secret_capable_mid_request_and_resets_after():
-    """With access control disabled no ResourceGuard runs, so the gate-off middleware
-    binds the secret-read capability TRUE for the request — matching gate-off's synthetic
-    admin — and restores the fail-closed default once the request unwinds."""
-    captured: dict = {}
-    mw = DisabledAccessControlSecretCapabilityMiddleware(_make_app(captured))
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
     sent = await _drive(mw, _http_scope())
     assert _status(sent) == 200
+    assert captured["user_id_in_ctx"] == "deployment"
+    assert captured["identity_in_ctx"] is DEPLOYMENT_IDENTITY
     assert captured["secret_capable_in_ctx"] is True
-    # Fail-closed default is restored after the downstream call returns.
+    assert get_current_user_id() is None
+    assert get_execution_identity() is None
     assert caller_may_read_secrets() is False
 
 
-async def test_gate_off_middleware_resets_secret_capable_when_downstream_raises():
+async def test_gate_off_middleware_resets_its_binds_when_downstream_raises():
     async def raising_app(scope, receive, send):
         raise RuntimeError("downstream boom")
 
-    mw = DisabledAccessControlSecretCapabilityMiddleware(raising_app)
+    mw = DeploymentPrincipalMiddleware(raising_app)
     with pytest.raises(RuntimeError, match="downstream boom"):
         await _drive(mw, _http_scope())
-    # The finally-reset ran on the exception path.
+    assert get_current_user_id() is None
+    assert get_execution_identity() is None
     assert caller_may_read_secrets() is False
 
 
@@ -359,8 +338,9 @@ async def test_gate_off_middleware_passes_non_http_scope_without_binding():
     async def probe(scope, receive, send):
         seen["called"] = True
         seen["secret_capable_in_ctx"] = caller_may_read_secrets()
+        seen["identity_in_ctx"] = get_execution_identity()
 
-    mw = DisabledAccessControlSecretCapabilityMiddleware(probe)
+    mw = DeploymentPrincipalMiddleware(probe)
 
     async def receive():
         return {}
@@ -370,8 +350,9 @@ async def test_gate_off_middleware_passes_non_http_scope_without_binding():
 
     await mw({"type": "lifespan"}, receive, send)
     assert seen["called"] is True
-    # A non-http scope is untouched — no capability is bound for it.
+    # A non-http scope is untouched — nothing is bound for it.
     assert seen["secret_capable_in_ctx"] is False
+    assert seen["identity_in_ctx"] is None
 
 
 async def test_plugin_visible_read_sees_caller_mid_request_and_none_after():
@@ -810,7 +791,6 @@ async def test_websocket_deny_writes_no_audit_line(caplog):
 
 async def test_disabled_switch_writes_no_refusal_line(caplog, monkeypatch):
     # Off means no refusal line at all — the deny still happens, but nothing is audited.
-    from tai42_skeleton.access_control import middleware as middleware_module
     from tai42_skeleton.settings.audit_log import AuditLogSettings
 
     monkeypatch.setattr(middleware_module, "audit_log_settings", lambda: AuditLogSettings(enable=False))
@@ -847,3 +827,44 @@ async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog
     match = _one_reject(caplog)  # exactly one line, and it is the refusal
     assert match.group("reason") == "scope-miss"
     assert match.group("status") == "403"
+
+
+@pytest.mark.parametrize("path", ["/api/probe", "/mcp"], ids=["rest-route", "mcp-transport"])
+def test_the_gate_off_served_stack_binds_the_deployment_principal_and_audits_it(monkeypatch, caplog, path: str):
+    """The stack the server builds with access control off: a REST route and the MCP transport
+    both run with the ``deployment`` caller id and execution identity bound, and the audit line,
+    read after the app returns, names it."""
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from tai42_kit.settings import reset_all_settings
+
+    from tai42_skeleton.app import instance
+
+    seen: dict[str, object] = {}
+
+    class _Probe:
+        async def __call__(self, scope, receive, send) -> None:
+            seen["user_id"] = get_current_user_id()
+            seen["identity"] = get_execution_identity()
+            seen["secret_capable"] = caller_may_read_secrets()
+            await PlainTextResponse("ok")(scope, receive, send)
+
+    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
+    monkeypatch.setenv("TAI_AUDIT_LOG_ENABLE", "true")
+    reset_all_settings()
+    try:
+        app = Starlette(
+            routes=[Route(path, endpoint=_Probe(), methods=["POST"])],
+            middleware=instance.app._base_middleware(None, stream_path="/mcp", carries_replies=False),
+        )
+        with caplog.at_level(logging.INFO), TestClient(app) as client:
+            assert client.post(path).status_code == 200
+    finally:
+        reset_all_settings()
+
+    assert seen == {"user_id": "deployment", "identity": DEPLOYMENT_IDENTITY, "secret_capable": True}
+    lines = _audit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith(f"audit: principal=deployment method=POST route={path} status=200 ")

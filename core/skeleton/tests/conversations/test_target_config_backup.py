@@ -145,6 +145,7 @@ def _patch_binding_validation(monkeypatch, error_for=None) -> list:
             raise error
 
     monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
+    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _validate_and_attach)
     return calls
 
 

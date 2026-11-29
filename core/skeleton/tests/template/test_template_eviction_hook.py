@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import mimetypes
 from collections.abc import Iterator
+from contextlib import nullcontext
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -23,6 +24,8 @@ from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.listing import keys_under
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
 tai42_app.bind(app)
 
@@ -45,11 +48,6 @@ class _Store(Storage):
 
     async def delete(self, path: str) -> None:
         self.items.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
 
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
@@ -99,6 +97,8 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
 
     monkeypatch.setattr(app, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
+    install_stored_file_ownership(monkeypatch, records_of(_Provider().items))
+    set_ownership_gate(monkeypatch, enable=False)
     return app.storage.resource_manager
 
 
@@ -108,12 +108,12 @@ async def test_an_upload_fires_one_eviction_for_its_id(manager, evictions):
 
 
 async def test_a_delete_fires_one_eviction_for_its_id(manager, evictions):
-    await manager.delete_template("a.j2")
+    await manager.delete_template("a.j2", standing=nullcontext())
     assert evictions == [TemplateEviction(path="a.j2")]
 
 
 async def test_a_directory_delete_fires_one_prefix_eviction(manager, evictions):
-    await manager.delete_template_dir("dir/")
+    await manager.delete_template_dir("dir/", ["dir/b.j2"], standing=nullcontext())
     assert evictions == [TemplateEviction(path="dir", prefix=True)]
 
 

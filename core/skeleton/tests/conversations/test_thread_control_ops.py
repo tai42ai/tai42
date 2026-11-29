@@ -38,14 +38,15 @@ _PERSON_THREAD = "bridge:@person:p1"
 
 def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 

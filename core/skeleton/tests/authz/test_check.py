@@ -11,7 +11,6 @@ from typing import cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplateBodyError
@@ -22,6 +21,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
@@ -570,7 +570,7 @@ async def _http_allows(headers: dict[str, str], path: str, settings: AccessContr
     backend = AccessControlAuthBackend(
         cast("AccessControlVerifier", _TokenVerifier({"tok-alice": "alice", "tok-bob": "bob"})), settings
     )
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
+    app = AccessDecisionMiddleware(guard, backend=backend, on_error=handle_auth_error)
 
     scope = {
         "type": "http",
@@ -660,7 +660,7 @@ async def _run_owned_key_request(
 
     guard = ResourceGuardMiddleware(sentinel, AccessControlVerifier(settings), settings.public_resource_id)
     backend = AccessControlAuthBackend(cast("AccessControlVerifier", verifier), settings)
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
+    app = AccessDecisionMiddleware(guard, backend=backend, on_error=handle_auth_error)
 
     scope = {
         "type": "http",
@@ -922,7 +922,7 @@ async def _http_reaches(
 
     guard = ResourceGuardMiddleware(sentinel, AccessControlVerifier(settings), settings.public_resource_id)
     backend = AccessControlAuthBackend(cast("AccessControlVerifier", verifier), settings)
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
+    app = AccessDecisionMiddleware(guard, backend=backend, on_error=handle_auth_error)
 
     scope = {
         "type": "http",

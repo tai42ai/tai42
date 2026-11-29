@@ -23,11 +23,14 @@ def valid_record(name: str = "rn", topic: str = "t") -> dict[str, Any]:
     return {
         "name": name,
         "topic": topic,
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp-fire",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "require_api_key": False,
         "tool_kwargs": None,
-        "created_by": None,
+        "owner": "deployment",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
         "created_at": "2026-07-21T00:00:00+00:00",
         "expires_at": None,
     }

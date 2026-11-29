@@ -20,17 +20,21 @@ kit's.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Final, Literal, cast
+from typing import Annotated, Any, ClassVar, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel, PrincipalId
 from tai42_contract.states import StateBinding, StateSubject
 
 SCHEDULE_LIST_TOOL: Final = "backend_list_schedules"
 SCHEDULE_DELETE_TOOL: Final = "backend_delete_schedule"
 SCHEDULE_EXPORT_TOOL: Final = "backend_export_schedules"
 SCHEDULE_IMPORT_TOOL: Final = "backend_import_schedules"
+#: The share and unshare tools, the owner's two acts on a schedule's sharing.
+SCHEDULE_SHARE_TOOL: Final = "backend_share_schedule"
+SCHEDULE_UNSHARE_TOOL: Final = "backend_unshare_schedule"
 #: The tools whose presence marks an installed scheduling backend.
 SCHEDULE_MARKER_TOOLS: Final = (SCHEDULE_LIST_TOOL, SCHEDULE_DELETE_TOOL)
 SCHEDULE_EXTENSION: Final = "schedule_task"
@@ -101,8 +105,43 @@ ScheduleCadence = Annotated[IntervalCadence | CrontabCadence, Field(discriminato
 SCHEDULE_CADENCE_ADAPTER: Final[TypeAdapter[IntervalCadence | CrontabCadence]] = TypeAdapter(ScheduleCadence)
 
 
+#: The schedule's owned kind: a team thing.
+SCHEDULE_KIND: Final = OwnedKind(
+    level=OwnershipLevel.TEAM, key="schedules", noun=KindNoun(one="schedule", many="schedules")
+)
+
+
+class ScheduleOwnership(BaseModel):
+    """The ownership fields a schedule's store holds beside its definition.
+
+    The record's ``runs_as`` key and its fingerprint ride its job kwargs, where its fire reads
+    them; :class:`OwnedSchedule` is the two together.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    owner: PrincipalId
+    visibility: Literal["private", "shared"]
+    enabled: bool
+    shared_with: Annotated[list[PrincipalId], Field(min_length=1)] | Literal["*"] | None
+    transferred_by: PrincipalId | None = None
+    transferred_at: datetime | None = None
+
+
+class OwnedSchedule(OwnedRecord):
+    """A schedule as the one ownership check reads it: its ownership fields and its ``runs_as`` pair."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ownership_kind: ClassVar[OwnedKind] = SCHEDULE_KIND
+
+    def stored_ownership(self) -> ScheduleOwnership:
+        """The fields of this record its store holds: all but the ``runs_as`` pair."""
+        return ScheduleOwnership.model_validate(self.model_dump(exclude={"runs_as", "runs_as_fingerprint"}))
+
+
 class ScheduleRecord(BaseModel):
-    """One exported or imported schedule: the durable definition, never runtime state."""
+    """One exported or imported schedule: the durable definition and its ownership, never runtime state."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -114,7 +153,8 @@ class ScheduleRecord(BaseModel):
         description="The tool arguments plus the reserved door stamps the fire needs.",
     )
     cadence: ScheduleCadence
-    enabled: bool
+    paused: bool
+    ownership: ScheduleOwnership
 
 
 class ScheduleRowError(BaseModel):
@@ -129,6 +169,8 @@ class ScheduleRowError(BaseModel):
 class ScheduleListRow(BaseModel):
     """One row of the schedule listing: no arguments, no kwargs.
 
+    ``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,
+    ``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.
     ``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next
     run (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC
     ISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with
@@ -140,7 +182,13 @@ class ScheduleListRow(BaseModel):
     name: str
     tool: str
     cadence: ScheduleCadence
+    paused: bool
     enabled: bool
+    owner: PrincipalId
+    visibility: Literal["private", "shared"]
+    shared_with: list[PrincipalId] | Literal["*"] | None
+    transferred_by: PrincipalId | None = None
+    transferred_at: datetime | None = None
     next_run_at_ts: float | None = None
     next_run_at_iso: str | None = None
     error: ScheduleRowError | None = None
@@ -207,9 +255,7 @@ class ScheduleCreate(ParkableDoorMixin):
     A schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs
     (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's
     parked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the
-    fired tool's arguments with the run's parked interactions bound as ``$parked``. Any contract jq
-    needs an ``execution_key`` (the api-key ``user_id`` the recurring fire runs as, so a park it
-    raises can be rebound and resumed under that authority).
+    fired tool's arguments with the run's parked interactions bound as ``$parked``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -218,22 +264,24 @@ class ScheduleCreate(ParkableDoorMixin):
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
     cadence: ScheduleCadence | None = Field(default=None, description="The cadence; none runs the tool once now.")
     schedule_name: str | None = Field(default=None, min_length=1)
-    execution_key: str | None = Field(
+    runs_as: str | None = Field(
         default=None,
         min_length=1,
-        description="The api-key user_id a contract-bearing recurring fire runs as (required with any contract jq).",
+        description=(
+            "The api key every fire of a recurring schedule runs as: required with access control on, "
+            "refused with it off, where the schedule runs as the deployment. A run-once schedule carries "
+            "none and runs as its caller."
+        ),
     )
     subject: StateSubject | None = None
     state_binding: StateBinding | None = None
 
     @model_validator(mode="after")
     def _door_rules(self) -> ScheduleCreate:
-        if self.execution_key is None and any(
-            getattr(self, field) is not None for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr")
-        ):
-            raise ValueError("a schedule contract jq (start/cancel/resume/extras) requires an execution_key")
         if self.schedule_name is not None and self.cadence is None:
             raise ValueError("schedule_name needs a cadence; a run-once schedule has no name")
+        if self.runs_as is not None and self.cadence is None:
+            raise ValueError("runs_as needs a cadence; a run-once schedule runs as its caller")
         if self.tool_name.endswith(SCHEDULE_BRANCH_SUFFIX):
             raise ValueError("tool_name names a schedule vehicle; pass the base tool and a cadence")
         return self

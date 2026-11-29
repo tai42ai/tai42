@@ -63,7 +63,7 @@ async def test_a_busy_thread_passes_to_the_waiting_worker_when_the_turn_ends(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_overlap_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         start_expr=probe_start_expr(marker, hold_seconds=_HOLD_SECONDS),

@@ -74,7 +74,7 @@ async def _assert_ledgered_door(api: ApiClient, state: str, subject: dict[str, s
     assert door in await served_doors(api)
 
 
-async def _register_merge_hook(api: ApiClient, *, topic: str, state: str, mark: str, execution_key: str) -> None:
+async def _register_merge_hook(api: ApiClient, *, topic: str, state: str, mark: str) -> None:
     await api.post(
         "/api/hooks",
         json={
@@ -82,7 +82,6 @@ async def _register_merge_hook(api: ApiClient, *, topic: str, state: str, mark: 
             "topic": topic,
             "tool": _MERGE,
             "tool_kwargs": {"state": state, "patch": {"last": mark}},
-            "execution_key": execution_key,
             "subject": {
                 "target_kind": "agent",
                 "target_name": "a-42",
@@ -137,7 +136,7 @@ async def test_a_hook_fire_records_the_hook_door(doors_stack: TaiStack, uniq: Ca
     await _declare_state(api, state, "job")
     key = uniq("job")
     topic = slug(uniq, "door-rec-topic")
-    await _register_merge_hook(api, topic=topic, state=state, mark="hook", execution_key=uniq("door-rec-exec"))
+    await _register_merge_hook(api, topic=topic, state=state, mark="hook")
     fired = await api.request_raw("POST", f"/universal_webhook/{topic}", json={"key": key})
     assert fired.status_code == 200, fired.text
     subject = _job_subject(key)
@@ -154,11 +153,8 @@ async def test_a_trigger_link_fire_records_the_trigger_link_door(
     await _declare_state(api, state, "job")
     key = uniq("job")
     topic = slug(uniq, "door-rec-link-topic")
-    execution_key = uniq("door-rec-link-exec")
-    await _register_merge_hook(api, topic=topic, state=state, mark="link", execution_key=execution_key)
-    link = await api.post(
-        "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": None, "execution_key": execution_key}
-    )
+    await _register_merge_hook(api, topic=topic, state=state, mark="link")
+    link = await api.post("/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": None})
     fired = await ApiClient(doors_stack.origin()).request_raw("POST", f"/trigger/{link['token']}", json={"key": key})
     assert fired.status_code == 200, fired.text
     subject = _job_subject(key)

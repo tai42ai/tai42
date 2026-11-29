@@ -44,6 +44,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.tools.stage_frames import (
     drive_output_stages,
@@ -85,8 +86,8 @@ def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
     w = make_wired(monkeypatch, fake_redis, fake_client_ctx)
 
     @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = ""):
-        token = set_execution_identity(CallerIdentity(user_id=identity, execution_key_fingerprint=bound_fingerprint))
+    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
+        token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=bound_fingerprint))
         try:
             yield
         finally:
@@ -126,6 +127,7 @@ def applied(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append(kwargs)
 
     monkeypatch.setattr(continuation_module, "apply_deferred_binding", _apply)
+    monkeypatch.setattr(delivery_ladder_module, "apply_deferred_binding", _apply)
     return calls
 
 
@@ -446,7 +448,7 @@ async def test_a_give_up_handler_reads_the_chained_stages_of_the_park(wired, mon
 
 async def _park_under(wired: SimpleNamespace, stage: PresetOutputStage) -> SuspendedInteraction:
     """Park an ask under a door preset's frame: a terminal stage."""
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), run_delivery(RunDelivery("rd-p", ADDRESS)), run_stage_scope(), stage_frame(stage):
             tool_token = set_resume_continuation_tool("resume_tool")
@@ -490,7 +492,7 @@ async def test_the_stages_ride_the_request_the_claim_and_the_due_record(wired, m
 
 async def test_a_park_under_no_stage_stores_no_stage_field(wired, monkeypatch) -> None:
     _wire_tools(monkeypatch, {})
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     tool_token = set_resume_continuation_tool("resume_tool")
     try:
         with tool_call_frame():

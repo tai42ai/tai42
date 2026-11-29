@@ -43,7 +43,7 @@ async def _register_reject_hook(
             "start_expr": {
                 "content": f'if .client_address == "{recipient}" then {{key: "{probe}", value: .reason}} else null end'
             },
-            "execution_key": exec_key,
+            "runs_as": exec_key,
         },
     )
 

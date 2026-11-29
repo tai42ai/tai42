@@ -7,10 +7,8 @@ evaluates the door contract with ``$parked`` bound, and drives the shared
 :func:`tai42_app.interactions.visit` — which applies the binding around the started tool alone, so a
 ``resume_expr`` resume never runs its continuation under the target's binding.
 
-:func:`backend_fire` is the seam each backend worker enters to fire a dequeued job: it pops the
-reserved ``backend_schedule_*`` job kwargs into objects and drives the door (binding the stamped
-firing identity when one rode the job), or, for a plain job, runs ``run_tool`` — under the ``schedule``
-door with no subject when the job is a scheduled fire, with no door context otherwise.
+The worker enters it for every schedule's job (:func:`tai42_kit.backend.worker_fire.backend_fire`),
+under the fire's identity bind.
 
 Homed in kit's backend package so a backend plugin reaches it without importing the skeleton; it
 drives the skeleton's ``visit`` only through the bound ``tai42_app`` handle.
@@ -25,15 +23,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 
 from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
-from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_DOOR_NAME,
-    pop_schedule_contract,
-    pop_schedule_door,
-    pop_schedule_execution_identity,
-    pop_schedule_state_binding,
-    pop_schedule_subject,
-    schedule_subject_context,
-)
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_NAME, schedule_subject_context
 from tai42_kit.utils.state_context import current_state_context
 
 if TYPE_CHECKING:
@@ -41,6 +31,9 @@ if TYPE_CHECKING:
 
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.states import StateBinding, StateSubject
+
+#: The role-gated feature the schedules' doors sit under.
+SCHEDULE_FEATURE = "schedules"
 
 #: The schedule door: every scheduled fire enters through it.
 SCHEDULE_DOOR = DoorDeclaration(
@@ -111,71 +104,4 @@ def _schedule_start(
     return _start
 
 
-async def backend_fire(tool_name: str, kwargs: dict[str, Any]) -> Any:
-    """The one seam a backend worker enters to fire a scheduled/forwarded job through the schedule door.
-
-    Pops the reserved ``backend_schedule_*`` kwargs (in place, so none reaches the tool) and:
-
-    * a job carrying a stamped firing identity (a contract-bearing schedule, or a background task tool
-      that forwarded the ambient subject + identity) → bind that identity and drive the door
-      receiver-less, returning the run's result / re-park sentinel;
-    * a job carrying a forwarded subject/binding but no identity → drive the door under the ambient
-      identity, receiver-less;
-    * a plain scheduled job (only the schedule door's signal) → ``run_tool`` under the ``schedule``
-      door with no subject, returning its result;
-    * a plain job with no door signal → ``run_tool`` with no door context, returning its result.
-
-    The job body (:func:`~tai42_kit.backend.job_run.run_dispatched_tool`) wraps this call in the
-    dispatched-job scope and the job's secret-capability bind; they are not this seam's concern.
-    """
-    scheduled = pop_schedule_door(kwargs)
-    subject = pop_schedule_subject(kwargs)
-    state_binding = pop_schedule_state_binding(kwargs)
-    identity = pop_schedule_execution_identity(kwargs)
-    contract = pop_schedule_contract(kwargs)
-
-    if subject is None and state_binding is None and identity is None and contract is None:
-        if not scheduled:
-            return await tai42_app.tools.run_tool(tool_name, kwargs, offload_sync=True)
-        with schedule_subject_context(None):
-            return await tai42_app.tools.run_tool(tool_name, kwargs, offload_sync=True)
-
-    if identity is not None:
-        user_id, fingerprint = identity
-        async with tai42_app.interactions.bound_execution_identity_for_fire(user_id, fingerprint):
-            outcome = await fire_schedule_door(
-                tool_name,
-                kwargs,
-                subject=subject,
-                state_binding=state_binding,
-                contract=contract,
-                receives_outcome=False,
-            )
-    else:
-        outcome = await fire_schedule_door(
-            tool_name,
-            kwargs,
-            subject=subject,
-            state_binding=state_binding,
-            contract=contract,
-            receives_outcome=False,
-        )
-    return visit_return(outcome)
-
-
-def visit_return(outcome: VisitOutcome) -> Any:
-    """The worker-job return for a door-driven fire: the result, else the re-park sentinel, else ``None``.
-
-    A receiver-less fire returns the run's terminal value (``kind="result"``); a park —
-    caller asks (``kind="asks"``) or user-only (``kind="parked"``) — returns the re-park sentinel so
-    the recorded job outcome is the ``SuspendedInteraction`` a parking tool returns; a run
-    that started nothing returns ``None``.
-    """
-    if outcome.kind == "result":
-        return outcome.result
-    if outcome.kind in ("asks", "parked"):
-        return outcome.suspended
-    return None
-
-
-__all__ = ["SCHEDULE_DOOR", "backend_fire", "fire_schedule_door", "visit_return"]
+__all__ = ["SCHEDULE_DOOR", "fire_schedule_door"]

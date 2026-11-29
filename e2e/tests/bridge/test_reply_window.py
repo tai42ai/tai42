@@ -71,7 +71,7 @@ async def _record_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_record_start_expr(probe),
@@ -194,7 +194,7 @@ async def test_web_channel_and_api_door_turns_have_no_window(bridge: BridgeHarne
             "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_record",
-            "execution_key": exec_key,
+            "runs_as": exec_key,
             "start_expr": {"content": _record_start_expr(api_probe)},
         },
     )
@@ -219,7 +219,7 @@ async def test_agent_route_start_expr_hands_the_window_to_the_agent_run(
     await bridge.create_channel_route(
         route_name=uniq("rwagent-route").replace("_", "-"),
         agent="tools_agent",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
         start_expr=(

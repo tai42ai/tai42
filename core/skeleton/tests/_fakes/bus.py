@@ -308,3 +308,11 @@ class FakeBus(GracefulExit):
             payload = self.remote_payloads.get(name, {"awaiting_respawn": []})
             results.append(WorkerResult(name=name, outcome=OpOutcome.applied, payload=payload))
         return FleetResult(op=op.op, local_only=self._busless, results=results)
+
+
+def fork_child_bus() -> FakeBus:
+    """A forked job child's bus: the non-member ``backend-1/fork-7`` acting for its member parent ``backend-1``."""
+    bus = FakeBus(origin="backend-1/fork-7", remotes=["backend-1"])
+    bus._identity = WorkerIdentity(name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False)
+    bus._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
+    return bus

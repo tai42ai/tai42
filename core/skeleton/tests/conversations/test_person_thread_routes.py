@@ -11,6 +11,7 @@ import pytest
 
 from tai42_skeleton.operations import conversations as ops
 
+from .._fakes.ownership_check import set_ownership_gate
 from .conftest import _channel_route
 from .linked_erase import (
     LINE,
@@ -36,6 +37,11 @@ from .test_person_erase_absorbed_refusals import _parks
 from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
 pytestmark = pytest.mark.usefixtures("door_context")
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 async def _unlinked_on_line_b(world, person_id: str, first: str, second: str, *, age_days: int) -> list[str]:  # noqa: F811

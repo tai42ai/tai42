@@ -479,12 +479,12 @@ class SubMcpAppRouter:
         from tai42_skeleton.authz.middleware import AuthzMiddleware
 
         mcp.add_middleware(AuthzMiddleware(self._app))
-        # Run-time tier fence for this sub-MCP edge, enforced for the same reason and in the
+        # The dispatch gate for this sub-MCP edge, enforced for the same reason and in the
         # same position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that fences the in-process doors.
-        from tai42_skeleton.tools.tier import ToolTierFenceMiddleware
+        # directly, never the ``ToolBinding.run_tool`` seam that gates the in-process doors.
+        from tai42_skeleton.tools.dispatch_gate import DispatchGateMiddleware
 
-        mcp.add_middleware(ToolTierFenceMiddleware(self._app))
+        mcp.add_middleware(DispatchGateMiddleware(self._app))
         # The shared dispatch scope for this sub-MCP edge, armed in the same innermost
         # position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
         # directly, never the ``ToolBinding.run_tool`` seam, so this edge enters the SAME

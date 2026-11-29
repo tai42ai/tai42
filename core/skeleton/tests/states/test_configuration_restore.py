@@ -1,0 +1,275 @@
+"""The states section's restore of its configuration rows, over the real use check.
+
+An administrator restores a backup whose declaration base, template fragment and declarations check
+are another maker's private stored files: every row lands as the backup holds it, the composed
+effective schema among them, and no stored file is read. A state lands only as its backup
+composition: a row whose composition a refused or missing row enters is refused with it, to a
+fixpoint; every row the refusal does not reach lands.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from tai42_contract.app import tai42_app
+from tai42_contract.states.binding import StateAttach, StateBinding
+from tai42_contract.states.errors import StateNotFoundError
+from tai42_contract.states.models import AttachBody, StateDeclaration
+from tai42_contract.template import TemplatedText
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.states import backup as backup_mod
+from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.backup import import_states
+from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.tools import state_binding
+
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.recording_storage import RecordingStorage
+from .conftest import FakeStatesPg
+from .fake_service_store import FakeStatesStore, _template_doc
+
+_BASE = {"type": "object", "properties": {"n": {"type": "integer"}}}
+_FRAGMENT = {"type": "object", "properties": {"y": {"type": "integer"}}}
+_CHECK = "true"
+
+
+@contextmanager
+def _gated_service(monkeypatch: pytest.MonkeyPatch, store: Any) -> Iterator[StatesService]:
+    """The maker ``x``'s state on its private base, template fragment and check, through the real check."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
+    with tai42_app.bound(instance.build_app()):
+        records = stage_gated_stored_files(monkeypatch)
+        stage_stored_file(records, "x/schema", json.dumps(_BASE), owner="x")
+        stage_stored_file(records, "x/fragment", json.dumps(_FRAGMENT), owner="x")
+        stage_stored_file(records, "x/check", _CHECK, owner="x")
+        svc = StatesService(store=store)
+        monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
+        yield svc
+
+
+@pytest.fixture
+def gated(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    with _gated_service(monkeypatch, FakeStatesStore()) as svc:
+        yield svc
+
+
+@pytest.fixture
+def gated_sql(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    """The gated state over the real store's SQL, run against the in-memory Postgres."""
+    with _gated_service(monkeypatch, PostgresStatesStore()) as svc:
+        yield svc
+
+
+def _rows(svc: StatesService) -> FakeStatesStore:
+    store = svc._store
+    assert isinstance(store, FakeStatesStore)
+    return store
+
+
+def _provider() -> RecordingStorage:
+    provider = instance.app.storage.provider
+    assert isinstance(provider, RecordingStorage)
+    return provider
+
+
+async def _source(svc: StatesService) -> dict[str, Any]:
+    """The maker declares, saves and attaches through the live doors; answers the export's payload."""
+    with bound_caller_identity("x"):
+        await svc.put_declaration(
+            StateDeclaration(
+                name="alerts",
+                schema=TemplatedText(id="x/schema"),
+                subject_kinds=["thread"],
+                default_subject_kind="thread",
+            )
+        )
+        await svc.put_template(
+            _template_doc(
+                "frag-by-id",
+                schema={"id": "x/fragment"},
+                declarations={"schema": {"type": "object"}, "check": {"id": "x/check"}},
+            ),
+            replace=False,
+        )
+        await svc.attach("alerts", "frag-by-id", AttachBody(path=["a"]))
+    decl = await svc._store.get_declaration("alerts")
+    assert decl is not None
+    return {
+        "version": 2,
+        "templates": [row["body"] for row in await svc._store.list_templates()],
+        "declarations": [
+            {
+                "name": "alerts",
+                "description": decl["description"] or "",
+                "schema": decl["schema"],
+                "subject_kinds": decl["subject_kinds"],
+                "default_subject_kind": decl["default_subject_kind"],
+                "retention_days": decl["retention_days"],
+                "effective_schema": decl["effective_schema"],
+            }
+        ],
+        "attachments": [
+            {"state": "alerts", "template": "frag-by-id", "path": ["a"], "parameters": {}, "declarations": {}}
+        ],
+        "aliases": [],
+        "records": [],
+    }
+
+
+def _fresh() -> StatesService:
+    fresh = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+    instance.app._serving_core._states_service = fresh
+    return fresh
+
+
+async def test_an_admin_s_restore_of_another_maker_s_private_state_lands_every_row_and_reads_no_stored_file(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+    reads_before = len(_provider().calls)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+
+    assert report.errors == []
+    assert report.created == 3
+    assert _rows(fresh).declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
+    assert TemplatedText.model_validate(_rows(fresh).declarations["alerts"]["schema"]) == TemplatedText(id="x/schema")
+    assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
+    assert _provider().calls[reads_before:] == []
+
+
+async def test_a_declaration_row_without_its_effective_schema_is_refused_with_its_composition(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    del payload["declarations"][0]["effective_schema"]
+    fresh = _fresh()
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors == [
+        "declaration 'alerts': the declaration row carries no effective_schema object",
+        "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it",
+    ]
+    assert _rows(fresh).declarations == {}
+    assert set(_rows(fresh).templates) == {"frag-by-id"}
+
+
+async def test_a_payload_state_missing_a_target_attachment_is_refused_and_the_rest_lands(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["attachments"] = []
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors == [
+        "declaration 'alerts': the target attaches 'frag-by-id' on it, which the backup does not restore"
+    ]
+    assert report.details["templates"] == {"created": 0, "updated": 1, "failed": 0}
+
+
+async def test_a_changed_template_attached_on_a_target_state_the_payload_lacks_is_refused(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["templates"][0] = {**payload["templates"][0], "description": "changed"}
+    payload["declarations"] = []
+    payload["attachments"] = []
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors == [
+        "template 'frag-by-id': its body changes and the target state 'alerts' attaching it is not restored"
+    ]
+
+
+async def test_a_template_with_an_uncompilable_inline_body_is_refused_with_the_states_it_enters(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["templates"][0] = {
+        **payload["templates"][0],
+        "template_jq": {"bump": {"purpose": "update", "jq": {"content": ".["}, "writes": [["y"]]}},
+    }
+    fresh = _fresh()
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.details["templates"]["failed"] == 1
+    assert _rows(fresh).declarations == {}
+    assert _rows(fresh).attachments == {}
+
+
+async def test_the_binding_restore_attaches_nothing_and_refuses_a_template_not_attached(
+    gated: StatesService,
+) -> None:
+    await _source(gated)
+    attached = StateBinding(
+        states=[StateAttach(state="alerts", subject_expr=TemplatedText(content=".x"), templates=["frag-by-id"])]
+    )
+    with bound_caller_identity("x"):
+        await gated.put_template(_template_doc("frag2-by-id", schema={"id": "x/fragment"}), replace=False)
+    unattached = StateBinding(
+        states=[StateAttach(state="alerts", subject_expr=TemplatedText(content=".x"), templates=["frag2-by-id"])]
+    )
+    reads_before = len(_provider().calls)
+    with bound_caller_identity("root", is_admin=True):
+        await state_binding.validate_restored_binding(instance.app, attached)
+        with pytest.raises(StateNotFoundError, match=r"^template 'frag2-by-id' is not attached on state 'alerts'$"):
+            await state_binding.validate_restored_binding(instance.app, unattached)
+    assert _provider().calls[reads_before:] == []
+    assert set(_rows(gated).attachments) == {("alerts", "frag-by-id")}
+
+
+async def test_with_records_present_a_restored_effective_schema_that_removes_a_field_is_refused(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    _rows(gated).records[("alerts", "agent", "a", "thread", "t1")] = {"data": {"n": 1}}
+    narrowed = {
+        "type": "object",
+        "properties": {"a": payload["declarations"][0]["effective_schema"]["properties"]["a"]},
+    }
+    payload["declarations"][0]["effective_schema"] = narrowed
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors[0].startswith("declaration 'alerts': state 'alerts' has records: removing or changing")
+    assert _rows(gated).declarations["alerts"]["effective_schema"] != narrowed
+
+
+async def test_with_records_present_an_unchanged_configuration_re_imports_over_the_real_store_s_guarded_read(
+    gated_sql: StatesService, pg: FakeStatesPg
+) -> None:
+    payload = await _source(gated_sql)
+    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    version_before = pg.declarations["alerts"]["version"]
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors == []
+    assert pg.declarations["alerts"]["version"] > version_before
+    assert pg.declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
+
+
+async def test_a_state_held_by_a_failed_save_is_refused_naming_the_save(
+    gated: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_contract.states.errors import StatePendingSaveFailedError
+
+    from tai42_skeleton.states import configuration_restore
+
+    payload = await _source(gated)
+
+    async def _held(*_args: Any, **_kwargs: Any) -> None:
+        raise StatePendingSaveFailedError("subject x of state 'alerts' has a failed pending save 7", save_id="7")
+
+    monkeypatch.setattr(configuration_restore, "drain_state", _held)
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors[0] == "declaration 'alerts': subject x of state 'alerts' has a failed pending save 7"

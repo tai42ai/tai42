@@ -9,6 +9,7 @@ import asyncio
 import contextvars
 import gc
 import weakref
+from contextlib import nullcontext
 
 import pytest
 from tai42_contract.template import TemplatedText
@@ -178,7 +179,7 @@ async def test_a_dir_delete_drops_only_the_ids_under_it(monkeypatch: pytest.Monk
     await manager.render_by_id("keep.j2", {"x": 1})
     await manager.render_by_id("dir/gone.j2", {"y": 2})
 
-    await manager.delete_template_dir("dir")
+    await manager.delete_template_dir("dir", ["dir/gone.j2"], standing=nullcontext())
     assert _compiled_size(manager) == 1
     assert await manager.render_by_id("keep.j2", {"x": 3}) == "3"
     assert store.loads == ["keep.j2", "dir/gone.j2"]

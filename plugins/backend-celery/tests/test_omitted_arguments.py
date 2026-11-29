@@ -12,7 +12,7 @@ from kombu.utils.json import dumps, loads
 
 from tai42_backend_celery.core.tasks import tool_execution
 
-_SHIPPED = {"text": "x", "backend_tool_name": "probe", "backend_secret_capability": False}
+_SHIPPED = {"text": "x", "backend_tool_name": "probe"}
 
 
 def test_the_worker_runs_the_named_tool_without_the_omitted_argument(stub_app: Any) -> None:

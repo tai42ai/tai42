@@ -1,12 +1,12 @@
 """The stored-entry reader: one stored object as a text, document or binary entry.
 
 Both entry doors (the storage door and the templates door) call
-:func:`read_stored_entry`. The content classifier (``classify``) decides the kind once,
-on the object's sample, and a text or document entry's content is what
-``load_classified`` loads through that decision: no other code here decides. A binary
-object is classified from its stat and at most two detection windows, never read
-whole. An object within two windows is sampled whole, so its sample is its bytes; a
-larger text or document object is read whole once more, bounded by the content cap.
+:func:`read_stored_entry`, which asks the one check for a read of the stored file first. The
+content classifier (``classify``) decides the kind once, on the object's sample, and a text or
+document entry's content is what ``load_classified`` loads through that decision: no other
+code here decides. A binary object is classified from its stat and at most two detection
+windows, never read whole. An object within two windows is sampled whole, so its sample is its
+bytes; a larger text or document object is read whole once more, bounded by the content cap.
 """
 
 from __future__ import annotations
@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.storage import ObjectStat, Storage
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.operations.template_door import template_door
+from tai42_skeleton.storage.ownership import reached_file
 from tai42_skeleton.template.errors import ContentNotLoadableError
 
 
@@ -70,6 +72,8 @@ async def _load_whole(provider: Storage, resource_id: str, size: int, sample: by
 async def read_stored_entry(resource_id: str) -> dict[str, Any]:
     """Read ``resource_id`` as ``{"kind", "id", "content_type", "size"}``, plus ``content`` for text and documents.
 
+    A read of the stored file: served to its owner while it is disabled, refused to a sharee
+    (``409 file <id> is disabled``), a ``404`` out of the caller's reach or with no record.
     Raises ``BadRequestError`` for a non-canonical key, a provider boundary ``ValueError``,
     and content the classifier refuses (over the cap, non-UTF-8 text, an extractor's
     failure); ``NotFoundError`` for a missing object; ``NotSupportedError`` with no
@@ -78,6 +82,7 @@ async def read_stored_entry(resource_id: str) -> dict[str, Any]:
     """
     checked_store_key(resource_id)
     provider = require_storage_provider()
+    await reached_file(resource_id, OwnershipAct.READ)
     async with template_door():
         from tai42_skeleton.template.file_loading import (
             DETECTION_WINDOW_BYTES,

@@ -78,7 +78,7 @@ async def test_link_on_one_channel_redeems_on_the_other(bridge: BridgeHarness, u
     await bridge.create_tool_channel_route(
         route_name=route_tw,
         tool=_TOOL,
-        execution_key=exec_tw,
+        runs_as=exec_tw,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr="{payload: .message}",
@@ -86,7 +86,7 @@ async def test_link_on_one_channel_redeems_on_the_other(bridge: BridgeHarness, u
     await bridge.create_tool_channel_route(
         route_name=route_wa,
         tool=_TOOL,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
         start_expr="{payload: .message}",
@@ -148,7 +148,7 @@ async def test_a_park_survives_a_mid_park_merge_and_resumes_under_the_merged_sub
     # route this spec's inbound to another spec's route on the same channel address.
     ident_tw = "+1666" + "".join(c for c in uniq("itw") if c.isdigit()).ljust(7, "0")[:7]
     ident_wa = "1666" + "".join(c for c in uniq("iwa") if c.isdigit()).ljust(8, "0")[:8]
-    for route_name, execution_key, channel, our_identity in (
+    for route_name, runs_as, channel, our_identity in (
         (route_tw, exec_tw, "twilio", ident_tw),
         (route_wa, exec_wa, "whatsapp", ident_wa),
     ):
@@ -158,7 +158,7 @@ async def test_a_park_survives_a_mid_park_merge_and_resumes_under_the_merged_sub
                 "door": f"channel:{channel}",
                 "target_kind": "tool",
                 "target_name": tool,
-                "execution_key": execution_key,
+                "runs_as": runs_as,
                 "our_identity": our_identity,
                 "start_expr": {"content": start_expr},
                 "reply_expr": {"content": reply_expr},

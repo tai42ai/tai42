@@ -7,6 +7,8 @@ import sys
 from typing import Any, NoReturn
 
 from tai42_contract.agent import PRESET_NAME_PATTERN
+from tai42_contract.ownership import OwnershipAct
+from tai42_contract.presets import PresetOwnership
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -21,9 +23,12 @@ from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundEr
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import bound_branches, holders_refusal, rename_holders
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier
 from tai42_skeleton.operations.presets.models import PresetRename
+from tai42_skeleton.operations.presets.ownership import preset_owner_write
+from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
 from tai42_skeleton.presets.manager import is_valid_preset_name
@@ -55,19 +60,23 @@ async def _check_rename_target(mgr: Any, new_name: str) -> None:
         raise ConflictError(f"preset {new_name!r} already exists")
 
 
-async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: str, branches: list[str]) -> Any:
+async def _rebind_new_then_drop_old(
+    mgr: Any, store: Any, name: str, new_name: str, branches: list[str], ownership: PresetOwnership
+) -> Any:
     """The local apply of a rename, NEW FIRST.
 
     Move the store key, bind ``new_name`` from the moved row's active body (compensating by re-pointing the
     store back on a re-register failure so store + live never diverge), run every rename cascade for the
     preset and each extension branch pair (undoing the rename when one raises), tear the OLD binding down
     — the point of no return — then re-key the tool_meta overlay of ``name`` and of each of its extension
-    ``branches``. Returns the moved store record; raises the mapped 409s and a cascade failure's 500.
+    ``branches``. The store move is made under the standing read of the preset's owner, ``ownership``'s.
+    Returns the moved store record; raises the mapped 409s and a cascade failure's 500.
     """
     # Move the store key. The pre-checks make the typed conflicts race-window catches,
     # mapped exactly as create maps its post-write errors.
     try:
-        record = await store.rename_preset(name, new_name)
+        async with preset_owner_write(ownership):
+            record = await store.rename_preset(name, new_name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
     except PresetExistsError as exc:
@@ -181,7 +190,7 @@ async def _unwind_rename(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetRename,
     response_model=PresetRenameResult,
 )
@@ -217,14 +226,11 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     if mgr.is_quarantined(name):
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
-    # A store-less deploy holds no preset, so an unquarantined name is a genuine 404
-    # without a Postgres open (delete's reasoning).
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotFoundError(f"preset {name!r} not found")
+    # The owner's edit; a name out of the caller's reach (none on a store-less deploy) is a 404.
+    ownership = await require_preset(name, OwnershipAct.EDIT)
 
     store = instance.app.presets.store
     try:
-        await store.get_preset(name)
         active_body = await store.get_active_body(name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
@@ -250,7 +256,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # assembled after the reload below.
     census = await fanout._census_at_start(fanout._RELOAD_OP)
 
-    record = await _rebind_new_then_drop_old(mgr, store, name, new_name, branches)
+    record = await _rebind_new_then_drop_old(mgr, store, name, new_name, branches, ownership)
 
     # A rename changes the tool listing by definition (old gone, new present), so the
     # emit is unconditional — no wire-diff guard.

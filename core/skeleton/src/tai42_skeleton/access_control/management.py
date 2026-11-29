@@ -35,12 +35,14 @@ from typing import Any, Literal
 
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, IdentityProvider
+from tai42_contract.template import TemplatedText
 from tai42_kit.access_control.registry import get_identity_provider_factory
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.everyone_shared import assert_shared_with_everyone
+from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.stored_refs import condition_template_refs
 
 # Identities that are infrastructure, not provisioned end-user keys, and so are
@@ -339,16 +341,20 @@ async def delete_principal_row(user_id: str) -> None:
     await policy_version.record_policy_change()
 
 
+async def assert_principal_condition_shared(user_id: str, condition: TemplatedText | Mapping[str, Any] | None) -> None:
+    """Raise ``ValueError`` when ``user_id``'s ``condition`` names no stored file, or one not shared with everyone."""
+    await assert_shared_with_everyone(f"principal {user_id}", condition_template_refs(condition), ValueError)
+
+
 async def create_principal_policy(
     user_id: str, scopes: list[str], policy_data: dict[str, Any] | None, condition: dict[str, Any] | None
 ) -> None:
     """Insert a principal's own policy row (the backup restore's create); the policy cache is invalidated.
 
-    A condition naming a stored template id the store lacks raises ``ValueError`` before the write.
+    A condition naming a stored template id the store lacks, or a stored file not shared with
+    everyone, raises ``ValueError`` before the write.
     """
-    from tai42_skeleton.app import instance
-
-    await assert_templates_stored(instance.app.storage.provider, condition_template_refs(condition), ValueError)
+    await assert_principal_condition_shared(user_id, condition)
     await access_control_store().create_policy(user_id, scopes, policy_data, condition)
     await policy_version.record_policy_change()
 
@@ -369,20 +375,18 @@ async def restore_policy_body(user_id: str, body: dict[str, Any]) -> dict[str, A
 
     Returns the restored body, or ``None`` if ``user_id`` is not provisioned (a falsy sentinel the
     route's 404 guard tests). A restored body invalidates the policy cache. A body whose condition
-    names a stored template id the store lacks raises ``ValueError`` before the write. A principal's
-    own row is written under the last-admin guard: a body that demotes the last enabled admin
-    principal raises :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written.
+    names a stored template id the store lacks raises ``ValueError`` before the write, as does a
+    principal's naming a stored file not shared with everyone. A principal's own row is written
+    under the last-admin guard: a body that demotes the last enabled admin principal raises
+    :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written.
     """
-    from tai42_skeleton.app import instance
-
-    await assert_templates_stored(
-        instance.app.storage.provider, condition_template_refs(body.get("condition")), ValueError
-    )
     store = access_control_store()
     if await store.get_principal(user_id) is not None:
+        await assert_principal_condition_shared(user_id, body.get("condition"))
         async with store.principal_guard_txn() as guard:
             restored = await guard.restore_policy_body(user_id, body)
     else:
+        await assert_templates_recorded(condition_template_refs(body.get("condition")), ValueError)
         restored = await store.restore_policy_body(user_id, body)
     if restored is not None:
         await policy_version.record_policy_change()

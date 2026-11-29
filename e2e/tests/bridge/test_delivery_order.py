@@ -98,7 +98,7 @@ async def _ask_for_a_long_answer(bridge: BridgeHarness, uniq: Callable[[str], st
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("do-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="whatsapp", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="whatsapp", our_identity=identity
     )
     marker = uniq("do-ans")
     bridge.fake_whatsapp.receipts.withhold(marker)

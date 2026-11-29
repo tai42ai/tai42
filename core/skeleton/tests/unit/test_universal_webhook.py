@@ -26,6 +26,8 @@ from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers.hooks import universal_webhook
 
+from .._fakes.ownership_check import set_ownership_gate
+
 _MANIFEST = {}
 
 
@@ -50,6 +52,7 @@ def _access_control_off(monkeypatch: pytest.MonkeyPatch):
     execution identity, built from the key alone with no policy store to read, and the
     dispatch seam allows — exactly the gate-off posture of every other door here."""
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 def _request(topic: str, body: dict) -> Request:
@@ -84,11 +87,12 @@ def test_webhook_fires_registered_hook_tool(monkeypatch: pytest.MonkeyPatch):
             manager = get_hooks_manager()
             await manager.register(
                 HookParams(
+                    owner="k-fire",
                     name="on-event",
                     topic="events",
                     tool="run_event_tool",
-                    execution_key="k-fire",
-                    execution_key_fingerprint="fp-fire",
+                    runs_as="k-fire",
+                    runs_as_fingerprint="fp-fire",
                     start_expr=TemplatedText(content=".payload"),
                     tool_kwargs={"source": "webhook"},
                 )

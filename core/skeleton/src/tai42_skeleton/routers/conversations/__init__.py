@@ -10,7 +10,7 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   replace a route from a door-discriminated route create body. An ``api`` row's minted
   ``callback_secret`` (present only when the row declares a ``callback_url``) is returned
   ONCE here and never again. Binding the route's
-  ``execution_key`` is a pass-role decision the operation takes before any write.
+  ``runs_as`` key is a pass-role decision the operation takes before any write.
 - ``DELETE /api/conversations/{route_name}`` (AUTHED) — delete a route by name; an
   unknown name is a loud 404.
 - ``GET /api/conversations/{route_name}/threads`` (AUTHED, admin) — the route's threads,
@@ -116,6 +116,8 @@ from .routes import (
     set_conversation_config,
     set_conversation_person_locale,
     set_conversation_thread_mode,
+    share_conversation_route,
+    unshare_conversation_route,
 )
 from .submissions import ConversationTurnAck, send_conversation_event, send_conversation_message
 
@@ -159,4 +161,6 @@ __all__ = [
     "set_conversation_config",
     "set_conversation_person_locale",
     "set_conversation_thread_mode",
+    "share_conversation_route",
+    "unshare_conversation_route",
 ]

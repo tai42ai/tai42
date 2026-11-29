@@ -207,6 +207,19 @@ async def test_create_principal_over_a_minted_key_id_is_409(
     assert pg.policy_body("key-1") == key_body
 
 
+async def test_create_principal_with_the_deployment_id_is_refused(
+    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+) -> None:
+    # The deployment's id names the principal every access-control-off act binds and every seeded
+    # record's owner: a principal created under it would own those records.
+    await _seed_roles(pg)
+    with pytest.raises(ConflictError) as exc:
+        await principals_ops.create_principal(user_id="deployment", kind="human", display_name="D", role="editor")
+    assert exc.value.message == "principal id 'deployment' is the deployment's own; choose another id"
+    assert pg.principal("deployment") is None
+    assert pg.policy("deployment") is None
+
+
 async def test_create_unknown_role_is_400_and_compensates(
     pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
 ) -> None:

@@ -14,10 +14,11 @@ from tai42_contract.hooks import HookParams, HooksManager, HookSubject
 from tai42_contract.template import TemplatedText
 from tests._fakes.recording_storage import MappedStorage
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
+
+from .._fakes.stored_file_ownership import install_held_stored_files
 
 
 def _settings() -> HooksSettings:
@@ -37,11 +38,12 @@ def test_redis_manager_satisfies_contract_protocol():
 async def test_in_memory_register_list_unregister():
     manager = InMemoryHooksManager(_settings())
     hook = HookParams(
+        owner="k-fire",
         name="h1",
         topic="events",
         tool="forward",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         condition=TemplatedText(content='.status == "ready"'),
     )
 
@@ -60,11 +62,12 @@ async def test_in_memory_register_list_unregister():
 async def test_register_rejects_invalid_jq():
     manager = InMemoryHooksManager(_settings())
     bad = HookParams(
+        owner="k-fire",
         name="bad",
         topic="t",
         tool="noop",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         condition=TemplatedText(content="this is ( not jq"),
     )
 
@@ -78,7 +81,7 @@ _STORED_JQ = "jq/x"
 @pytest.fixture
 def stored(monkeypatch: pytest.MonkeyPatch) -> MappedStorage:
     storage = MappedStorage({_STORED_JQ: ".a"})
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
+    install_held_stored_files(monkeypatch, storage)
     return storage
 
 
@@ -90,11 +93,12 @@ def _hook_naming(field: str, text: TemplatedText) -> HookParams:
     else:
         extra = {field: text}
     return HookParams(
+        owner="k-fire",
         name="h",
         topic="events",
         tool="forward",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         **extra,  # type: ignore[arg-type]
     )
 
@@ -124,11 +128,3 @@ async def test_register_refuses_a_non_canonical_id_with_the_guard_line(stored: M
     with pytest.raises(ValueError, match="^" + re.escape(prefix)):
         await manager.register(_hook_naming("subject.key_expr", TemplatedText(id="./x")))
     assert await manager.list_hooks() == {}
-
-
-async def test_register_with_no_storage_provider_names_the_missing_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
-    manager = InMemoryHooksManager(_settings())
-    line = f"stored id '{_STORED_JQ}' at condition is not a stored template: no storage provider is installed"
-    with pytest.raises(ValueError, match="^" + re.escape(line) + "$"):
-        await manager.register(_hook_naming("condition", TemplatedText(id=_STORED_JQ)))

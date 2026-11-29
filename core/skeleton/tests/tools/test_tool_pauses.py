@@ -31,6 +31,8 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 tai42_app.bind(app)
 
 _TOOLS = "tests.app._fixtures.pause_tools"

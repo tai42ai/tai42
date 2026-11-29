@@ -38,7 +38,7 @@ def _identity(key: str, *, fingerprint: str | None = None, owner: str | None = N
     """The execution identity a fire runs as, carrying the bound per-mint fingerprint the
     tail re-asserts against the live policy."""
     claims = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    return CallerIdentity(user_id=key, claims=claims, execution_key_fingerprint=fingerprint or f"fp-{key}")
+    return CallerIdentity(user_id=key, claims=claims, key_fingerprint=fingerprint or f"fp-{key}")
 
 
 @contextmanager

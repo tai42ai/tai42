@@ -26,7 +26,10 @@ from tai42_contract.states.models import AttachBody, StateTemplateDeclarations, 
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.service.attachments import _validate_attach_declarations, _validate_effective_parameters
+from tai42_skeleton.states.service.attachments import (
+    _validate_effective_parameters,
+    validate_attach_declarations_schema,
+)
 from tai42_skeleton.states.templates.validate import validate_template
 
 from .fake_service_store import _STATE, FakeStatesStore, _FakeApp, _template_doc
@@ -204,5 +207,5 @@ async def test_the_attach_declarations_validator_fetches_no_schema(hits: tuple[s
     url, asked = hits
     template = await _unchecked_template(declarations={"$ref": f"{url}/decl.json"})
     with pytest.raises(referencing.exceptions.Unresolvable):
-        await _validate_attach_declarations(template, {"n": 1}, {})
+        validate_attach_declarations_schema(template, {"n": 1})
     assert asked == []

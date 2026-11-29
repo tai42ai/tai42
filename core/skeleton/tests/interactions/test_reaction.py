@@ -220,7 +220,7 @@ async def test_handler_runs_as_the_parks_run_under_the_continuation_door(wired, 
     seen: list[StateContext | None] = []
 
     @asynccontextmanager
-    async def _bind(identity, *, bound_fingerprint=""):
+    async def _bind(identity, *, bound_fingerprint="", door, owner):
         bound.append(identity)
         yield
 
@@ -318,7 +318,7 @@ async def test_react_never_touches_the_durable_record(wired, monkeypatch):
 
 
 @asynccontextmanager
-async def _fake_bind(identity, *, bound_fingerprint=""):
+async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
     yield
 
 

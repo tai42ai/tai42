@@ -1,6 +1,6 @@
 """Execution identity on the bridge path.
 
-The turn runs AS the route's bound execution key, authorized live at fire against that key's
+The turn runs AS the route's runs_as key, authorized live at fire against that key's
 current grants:
 
 * Automatic revocation: a bound key that runs, then is de-scoped (deleted), makes the next
@@ -61,12 +61,12 @@ async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callab
     identity = default_twilio_identity()
     client = BRIDGE_TWILIO_CLIENT
     route_name = uniq("l4-route").replace("_", "-")
-    execution_key = uniq("l4-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l4-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )
@@ -77,8 +77,8 @@ async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callab
     await _fire(bridge, identity, client, "first question")
     await wait_twilio_send(bridge.fake_twilio, answer)
 
-    # Revoke the execution key by deleting it — no route-side step.
-    await bridge.delete_key(execution_key)
+    # Revoke the runs_as key by deleting it — no route-side step.
+    await bridge.delete_key(runs_as)
 
     # The next fire is denied at authorize-agent-run: no LLM call, a client-safe error answer.
     bridge.fake_twilio.reset()
@@ -106,7 +106,7 @@ async def test_bind_a_key_you_do_not_own_is_rejected(bridge: BridgeHarness, uniq
     await bridge.create_channel_route(
         route_name=uniq("l4-badroute").replace("_", "-"),
         agent="tools_agent",
-        execution_key=foreign_key,
+        runs_as=foreign_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         token=owner_token,

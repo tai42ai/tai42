@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import string
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Annotated, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, cast
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -25,12 +25,16 @@ from tai42_contract.conversations.overlap import OverlapPolicy
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, ParkableDoorMixin
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN, ReplyText
 from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody
 
 #: The registry name of the door a message posted to an ``api`` route enters through.
+#: The conversation route's owned kind: a team thing.
+ROUTE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="routes", noun=KindNoun(one="route", many="routes"))
+
 API_CONVERSATIONS_MESSAGES_DOOR_NAME: Final = "api:conversations-messages"
 
 #: The prefix of a channel's door name, ``channel:<name>``; ``<name>`` is the name the
@@ -340,7 +344,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     """The client-facing create/edit body for a conversation route: the fields a caller supplies.
 
     Binds a ``(target_kind, target_name)`` — an ``agent`` run or a ``tool`` dispatch — to
-    an ``execution_key`` the turn runs AS (bound with pass-role at create). Both target kinds
+    the ``runs_as`` key the turn runs AS (bound with pass-role at create). Both target kinds
     may carry the parkable-door jq (:class:`ParkableDoorMixin`: ``cancel_expr`` / ``resume_expr`` /
     ``start_expr`` / ``extras_expr``) plus a ``reply_expr`` (jq mapping the started run's result to
     the reply): ``start_expr`` builds the run's kwargs (a tool dispatch's kwargs or an agent run's
@@ -351,11 +355,12 @@ class _ConversationRouteFields(ParkableDoorMixin):
     :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
     ``our_identity`` the medium is texted at (N rows may share a channel, each its own identity).
     Each variant keeps every field, a field exclusive to the other door typed ``None``. The
-    server-derived ``callback_secret`` and ``execution_key_fingerprint`` are deliberately absent;
-    the stored variants are these shapes plus those. Frozen.
+    server-derived ``callback_secret`` and ``runs_as_fingerprint`` are deliberately absent;
+    the stored variants are these shapes plus those. Frozen; a key it does not declare — an
+    ownership field the platform writes among them — is refused.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     # A ``:``-free slug: it keys the ``bridge:{route_name}:{client_address}`` thread
     # namespace, where a ``:`` would let one route's threads collide with another's.
@@ -371,11 +376,13 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # The thread's control mode when no per-thread override is set: ``agent`` runs the
     # target turn, ``manual`` suppresses it for an operator to answer.
     initial_mode: ConversationMode = "agent"
-    execution_key: str = Field(
+    runs_as: str | None = Field(
+        default=None,
         min_length=1,
         description=(
-            "The api-key ``user_id`` the turn runs AS; its live stored grants authorize "
-            "the agent run or tool dispatch and every tool call the turn makes."
+            "The api key the turn runs AS; its live stored grants authorize the agent run or "
+            "tool dispatch and every tool call the turn makes. Required with access control on, "
+            "refused with it off, where the turn runs as the deployment."
         ),
     )
     # A per-route override of the global ``per_address_turns_per_hour`` cap: the positive
@@ -439,35 +446,41 @@ class ConversationRouteCreateBody(RootModel[ConversationRouteCreate]):
     """The published, validating form of a route create: ``.root`` is the door's variant."""
 
 
-class ApiConversationRoute(ApiConversationRouteCreate):
-    """The stored ``api`` routing row: the create shape plus the two server-derived fields.
+class ApiConversationRoute(ApiConversationRouteCreate, OwnedRecord):
+    """The stored ``api`` routing row: the create shape plus its ownership fields and the server-derived ones.
 
     ``callback_secret`` (present only when the row declares a ``callback_url``) signs the
     delivery callback; it is excluded from export and re-minted per row on import, so
     callbacks signed with the pre-import secret no longer verify.
-    ``execution_key_fingerprint`` is the bound key's per-mint identity: a turn matches it
-    against the live key, so a revoke+remint of the same ``user_id`` fails closed.
+    ``runs_as_fingerprint`` is the bound key's per-mint identity, present where ``runs_as`` is:
+    a turn matches it against the live key, so a revoke+remint of the same key fails closed.
     """
 
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
+
     callback_secret: str | None = None
-    execution_key_fingerprint: str = Field(
+    runs_as_fingerprint: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "The bound key's per-mint identity the turn resolves against, derived "
-            "server-side at create and never client-supplied."
+            "server-side at create and never client-supplied, present where ``runs_as`` is."
         ),
     )
 
 
-class ChannelConversationRoute(ChannelConversationRouteCreate):
-    """The stored ``channel`` routing row: the create shape plus the bound key's fingerprint (no callback secret)."""
+class ChannelConversationRoute(ChannelConversationRouteCreate, OwnedRecord):
+    """The stored ``channel`` routing row: the create shape plus its ownership fields and its key's fingerprint."""
+
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
     callback_secret: None = None
-    execution_key_fingerprint: str = Field(
+    runs_as_fingerprint: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "The bound key's per-mint identity the turn resolves against, derived "
-            "server-side at create and never client-supplied."
+            "server-side at create and never client-supplied, present where ``runs_as`` is."
         ),
     )
 

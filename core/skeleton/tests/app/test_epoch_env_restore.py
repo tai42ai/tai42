@@ -14,7 +14,6 @@ from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.clients.base import current_client_epoch
 from tai42_kit.settings import cache_registry
 from tai42_kit.settings.cache_registry import register_settings_reset
-from tai42_kit.utils import worker_secret_capability as gate_state
 from tests._fakes.rebuild import no_rebuild
 
 from tai42_skeleton.app import applied_env, instance, registry_staging
@@ -68,7 +67,6 @@ def _no_open_staged_generation() -> bool:
             route_registry._shapes.staging,
             monitoring_registry._BACKEND._staging,
             studio_registry._REGISTRY._staging,
-            gate_state._GATE_STATE._staging,
         )
     )
 

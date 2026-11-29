@@ -4,7 +4,7 @@ A ``target_kind=tool`` route dispatches a registered tool per inbound message in
 running an agent: the message maps to the tool kwargs (``start_expr``), the tool result
 maps to the reply (``reply_expr`` or a null/string pass-through), and a reply that maps to
 null/blank sends nothing at all. No scripted LLM is involved — the tool runs directly under
-the route's execution key.
+the route's runs_as key.
 
 Silence differs by door. On the CHANNEL door a null-mapped reply is terminal ``silent`` and
 nothing is ever sent. On the API door it is a durable ``silent`` marker delivered through the
@@ -68,7 +68,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     await bridge.create_tool_channel_route(
         route_name=route_echo,
         tool="e2e_echo",
-        execution_key=exec_echo,
+        runs_as=exec_echo,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr="{payload: .message}",
@@ -81,7 +81,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     await bridge.create_tool_channel_route(
         route_name=route_silent,
         tool="e2e_record",
-        execution_key=exec_silent,
+        runs_as=exec_silent,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         start_expr=f'{{key: "{silent_probe}", value: .message}}',
@@ -139,7 +139,7 @@ async def test_api_tool_target_null_reply_answers_silent_inline(
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr="{payload: .message}",
         reply_expr="null",
@@ -179,7 +179,7 @@ async def test_api_tool_target_null_reply_delivers_silent_marker_async(
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr="{payload: .message}",
         reply_expr="null",
@@ -209,7 +209,7 @@ async def _api_failing_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_failed_terminal_reply",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=start_expr,
     )

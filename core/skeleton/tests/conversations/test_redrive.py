@@ -273,7 +273,7 @@ async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(env,
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert channel.sends  # the error outcome reached the client
-    # The turn is NOT re-run: it dispatches authorized tools under a real execution key,
+    # The turn is NOT re-run: it dispatches authorized tools under a real runs_as key,
     # so re-running it could repeat a real-world side effect.
     assert agent.calls == []
 

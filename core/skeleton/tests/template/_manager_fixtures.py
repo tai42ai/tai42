@@ -1,4 +1,4 @@
-"""A ResourceManager over an in-memory ``Storage`` double that records every load, delete and directory delete.
+"""A ResourceManager over an in-memory ``Storage`` double that records every load, delete and set delete.
 
 A load of a held path waits until the test releases it, so a test can see which loads are in flight
 together; a path given a failure raises it when loaded.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.tools import ReferenceHolder
@@ -17,13 +17,14 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
+from .._fakes.stored_use import EveryStoredIdUsable
 
 
 class _InMemoryStorage(Storage):
     def __init__(self, items: dict[str, str] | None = None) -> None:
         self.items: dict[str, str] = dict(items or {})
         self.deleted: list[str] = []
-        self.deleted_dirs: list[str] = []
+        self.set_deletes: list[list[str]] = []
         self.loads: list[str] = []
         self.cancelled_loads: list[str] = []
         self.failures: dict[str, Exception] = {}
@@ -75,11 +76,9 @@ class _InMemoryStorage(Storage):
         self.deleted.append(path)
         self.items.pop(path, None)
 
-    async def delete_dir(self, path: str) -> None:
-        self.deleted_dirs.append(path)
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
+    async def delete_objects(self, paths: Sequence[str]) -> None:
+        self.set_deletes.append(list(paths))
+        await super().delete_objects(paths)
 
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
@@ -100,4 +99,6 @@ def _manager(
     registry = StorageRegistry()
     store = _InMemoryStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=held_by), store
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=held_by, stored_uses=EveryStoredIdUsable
+    ), store

@@ -111,7 +111,7 @@ async def test_delete_thread_clears_checkpoint_records_and_indexes(wired, record
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -141,7 +141,7 @@ async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     store = ConversationRecordStore(ConversationsSettings())
@@ -165,7 +165,7 @@ async def test_delete_never_seen_thread_on_its_route_forgets_the_checkpoint_with
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     result = await ops.delete_conversation_thread("chat", "bridge:chat:never")
@@ -185,7 +185,7 @@ async def test_delete_thread_rejects_a_foreign_route_prefix_and_forgets_no_check
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     with pytest.raises(BadRequestError, match="not a thread of route 'chat'"):
@@ -199,7 +199,7 @@ async def test_delete_thread_with_a_turn_in_flight_is_a_409(wired, record_redis,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_accepted(message_id="live", route_name="chat", thread_id=_THREAD)
@@ -226,7 +226,7 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -277,7 +277,7 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -326,7 +326,7 @@ async def test_delete_thread_ignores_a_live_intake_on_another_thread(wired, reco
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -348,7 +348,7 @@ async def test_delete_thread_proceeds_when_the_target_thread_intake_lease_has_la
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_accepted(message_id="lapsed", route_name="chat", thread_id=_THREAD)
@@ -498,7 +498,7 @@ async def test_an_interrupted_thread_delete_is_finished_by_a_retry_not_404d(
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="r0", route_name="chat", thread_id=_THREAD)
@@ -565,7 +565,7 @@ async def test_delete_thread_cascade_cancels_a_parked_ask(wired, record_redis, c
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -590,7 +590,7 @@ async def test_delete_thread_cascade_is_idempotent_on_rerun(wired, record_redis,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=_THREAD)

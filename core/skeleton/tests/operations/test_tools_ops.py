@@ -46,6 +46,13 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.bus import FakeBus
+from .._fakes.ownership_check import set_ownership_gate
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture(autouse=True)
@@ -181,17 +188,12 @@ async def test_run_tool_delegates_and_returns(monkeypatch: pytest.MonkeyPatch) -
 
 
 async def test_run_tool_deposits_caller_identity_as_run_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The sync door deposits the caller's identity as the run attribution, so a runs-index
+    # The sync door deposits the bound identity's key as the run attribution, so a runs-index
     # row the dispatch registers is born with a ``user_id`` rather than NULL. Read the
     # ambient attribution at dispatch time to prove it is in scope for the chokepoint.
-    from tai42_skeleton.access_control import user as user_mod
-    from tai42_skeleton.authz import execution_identity as exec_id_mod
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.tools.attribution import get_run_attribution
-
-    monkeypatch.setattr(user_mod, "request_identity", lambda: ("person-9", None))
-    # A bound identity skips the opportunistic rebuild branch, keeping the test hermetic;
-    # the attribution deposit is independent of it.
-    monkeypatch.setattr(exec_id_mod, "get_execution_identity", lambda: object())
 
     seen: dict[str, str | None] = {}
 
@@ -206,7 +208,8 @@ async def test_run_tool_deposits_caller_identity_as_run_attribution(monkeypatch:
     tools = _AttrTools({"calc"}, run_result={"ok": True})
     _install(monkeypatch, tools=tools)
 
-    await tools_ops.run_tool("calc", {})
+    with execution_identity_scope(CallerIdentity(user_id="person-9", principal="person-9", key_fingerprint="")):
+        await tools_ops.run_tool("calc", {})
 
     assert seen["user_id"] == "person-9"
 
@@ -222,6 +225,7 @@ async def test_run_tool_reveals_wrapped_secrets_for_the_live_caller(monkeypatch:
     assert result == RunResultAnswer(result={"token": "tok-4242-xyzzy"})
 
 
+@pytest.mark.usefixtures("preset_use_admitted")
 async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     # A real PRESET run by name through the sync door: the in-process dispatch carries
     # the wrapper out intact, and the door reveals it — the live caller gets the real
@@ -242,6 +246,7 @@ async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     assert result == RunResultAnswer(result={"account": "acme", "token": "tok-acme"})
 
 
+@pytest.mark.usefixtures("preset_use_admitted")
 async def test_run_tool_of_a_preset_over_a_failed_connector_answers_the_error_envelope() -> None:
     # A connector's failed call keeps its error flag through a preset over it: the sync door
     # answers the same error envelope for the preset as for the connector itself, and a preset
@@ -720,7 +725,7 @@ def test_reload_and_remove_tool_project_with_destructive_hint() -> None:
     assert app.tools.registered["remove_tool"]["annotations"].destructiveHint is True
 
 
-# -- the sync door binds the caller's own execution identity -----------------
+# -- the sync door dispatches under the identity the guard bound -------------
 
 
 class _IdentityReadingTools(_Tools):
@@ -738,109 +743,27 @@ class _IdentityReadingTools(_Tools):
         return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
 
-def _wire_caller(monkeypatch: pytest.MonkeyPatch, identity_result) -> None:
-    from tai42_skeleton.access_control import user as ac_user
-    from tai42_skeleton.authz import execution as authz_execution
-
-    monkeypatch.setattr(ac_user, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild(key: str):
-        assert key == "usr-caller"
-        return identity_result
-
-    monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-
-async def test_run_tool_binds_the_callers_own_execution_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The sync door rebuilds the CALLER'S OWN key (live grants) around the dispatch,
-    # so an async-parking tool can rebind its continuation instead of 500ing; the
-    # binding never outlives the dispatch.
+async def test_run_tool_dispatches_under_the_identity_the_guard_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The sync door runs the dispatch under the identity the HTTP guard bound for the request,
+    # so an async-parking tool can rebind its continuation; nothing of it outlives the request.
+    from tai42_skeleton.authz.execution import execution_identity_scope
     from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.authz.identity import CallerIdentity
 
     tools = _IdentityReadingTools()
     _install(monkeypatch, tools=tools)
-    rebuilt = CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-    _wire_caller(monkeypatch, rebuilt)
+    bound = CallerIdentity(user_id="usr-caller", principal="usr-caller", key_fingerprint="")
 
-    await tools_ops.run_tool("calc", {"a": 1})
-
-    assert tools.seen_identities == [rebuilt]
-    assert get_execution_identity() is None
-
-
-async def test_run_tool_releases_the_binding_when_the_tool_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    tools = _IdentityReadingTools()
-
-    async def _boom(key, arguments, *, offload_sync=False):
-        raise RuntimeError("boom")
-
-    tools.run_tool = _boom  # type: ignore[method-assign]
-    _install(monkeypatch, tools=tools)
-    _wire_caller(monkeypatch, CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live"))
-
-    with pytest.raises(OperationFailedError):
+    with execution_identity_scope(bound):
         await tools_ops.run_tool("calc", {"a": 1})
 
-    assert get_execution_identity() is None
-
-
-async def test_run_tool_keeps_an_existing_binding_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An inline fire reaching this op is already bound; the door must never clobber
-    # the fire's authority with the request-scope caller. The caller IS
-    # authenticated here and the rebuild WOULD return a different identity — only
-    # the no-clobber guard keeps the fire's binding in place, so removing the
-    # guard flips the dispatch to the caller identity and fails this test.
-    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    tools = _IdentityReadingTools()
-    _install(monkeypatch, tools=tools)
-    _wire_caller(monkeypatch, CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live"))
-    fire_identity = CallerIdentity(user_id="svc-fire", execution_key_fingerprint="fp-fire")
-
-    token = set_execution_identity(fire_identity)
-    try:
-        await tools_ops.run_tool("calc", {"a": 1})
-    finally:
-        reset_execution_identity(token)
-
-    assert tools.seen_identities == [fire_identity]
-
-
-async def test_run_tool_degrades_to_unbound_when_the_rebuild_cannot_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The bind is opportunistic, never this door's authz gate: a rebuild the
-    # infrastructure cannot answer (redis down, enforcer fault) degrades to the
-    # pre-bind behavior — the tool still runs, unbound — instead of failing the door.
-    from tai42_skeleton.access_control import user as ac_user
-    from tai42_skeleton.authz import execution as authz_execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    tools = _IdentityReadingTools()
-    _install(monkeypatch, tools=tools)
-    monkeypatch.setattr(ac_user, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild_raises(key: str):
-        raise RuntimeError("policy store unreachable")
-
-    monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild_raises)
-
-    result = await tools_ops.run_tool("calc", {"a": 1})
-
-    assert result == RunResultAnswer(result={"ok": 1})
-    assert tools.seen_identities == [None]
+    assert tools.seen_identities == [bound]
     assert get_execution_identity() is None
 
 
 async def test_run_tool_unauthenticated_binds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.access_control import user as ac_user
-
     tools = _IdentityReadingTools()
     _install(monkeypatch, tools=tools)
-    monkeypatch.setattr(ac_user, "request_identity", lambda: (None, False))
 
     await tools_ops.run_tool("calc", {"a": 1})
 

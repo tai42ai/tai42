@@ -39,14 +39,14 @@ def _api(bridge_stack: tuple[TaiStack, str], port: int) -> ApiClient:
     return stack.api(port).with_token(root_token)
 
 
-async def _put_route(api: ApiClient, route_name: str, execution_key: str, body: str) -> None:
+async def _put_route(api: ApiClient, route_name: str, runs_as: str, body: str) -> None:
     await api.post(
         f"/api/conversations/{route_name}",
         json={
             "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_extras_probe",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "callback_url": _UNREACHABLE_CALLBACK,
             "start_expr": {
                 "content": f'{{marker: ("{body}:" + (if .event then .event.payload.marker else .message end))}}'
@@ -69,9 +69,9 @@ async def test_a_route_edit_on_one_replica_is_seen_by_the_next_message_everywher
     stack, _root = bridge_stack
     on_a, on_b = _api(bridge_stack, stack.port_a), _api(bridge_stack, stack.port_b)
     route_name = uniq("edit-route").replace("_", "-")
-    execution_key = uniq("edit-exec")
+    runs_as = uniq("edit-exec")
     await on_b.post(
-        "/api/auth/api-keys", json={"user_id": execution_key, "description": "e2e route key", "scopes": ["e2e-all"]}
+        "/api/auth/api-keys", json={"user_id": runs_as, "description": "e2e route key", "scopes": ["e2e-all"]}
     )
     user = uniq("edit-user")
 
@@ -83,13 +83,13 @@ async def test_a_route_edit_on_one_replica_is_seen_by_the_next_message_everywher
         )
 
     # 1. Created on B, routed by A.
-    await _put_route(on_b, route_name, execution_key, "created")
+    await _put_route(on_b, route_name, runs_as, "created")
     first = uniq("m1")
     await send(first)
     await _recorded(stack, f"created:{first}")
 
     # 2. Replaced on B: the next message on A reaches the new target mapping.
-    await _put_route(on_b, route_name, execution_key, "replaced")
+    await _put_route(on_b, route_name, runs_as, "replaced")
     second = uniq("m2")
     await send(second)
     await _recorded(stack, f"replaced:{second}")

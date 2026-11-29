@@ -40,6 +40,8 @@ from tai42_skeleton.tools.binding.errors import UnknownToolError
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 # The addressed subject a parkable submit/fire names, and the matching candidates a caller ask
 # is seeded and indexed under, so the visit's subject listing reaches the ask.
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="person", key="pA")
@@ -225,7 +227,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
 
     tools.run_tool = _run_tool
 
-    identity = CallerIdentity(user_id="svc-key", is_admin=True, execution_key_fingerprint="")
+    identity = CallerIdentity(user_id="svc-key", is_admin=True, key_fingerprint="")
     id_token = set_execution_identity(identity)
     secret_token = set_request_secret_capability(True)
     attribution_token = set_run_attribution(RunAttribution(user_id="svc-key"))
@@ -911,93 +913,32 @@ class _IdentityReadingTools(_FakeTools):
         return await super().run_tool(key, arguments, offload_sync=offload_sync)
 
 
-async def test_submit_binds_the_callers_own_key_into_the_detached_run(wired):
-    # An HTTP submit carries no execution identity; the door rebuilds the CALLER'S OWN
-    # key (live grants) and the spawned supervisor inherits it — the seam an
-    # async-parking tool needs to rebind its continuation.
+async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
+    # The submit runs under the identity its door bound (the guard's, or a fire's); the spawned
+    # supervisor inherits it — the seam an async-parking tool needs to rebind its continuation —
+    # and the record is owned by that identity's key.
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.authz.identity import CallerIdentity
 
     tools = _IdentityReadingTools()
     _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
+    bound = CallerIdentity(user_id="key-caller", principal="alice", key_fingerprint="fp-live")
 
-    rebuilt = CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-
-    async def _rebuild(key: str):
-        assert key == "usr-caller"
-        return rebuilt
-
-    from tai42_skeleton.authz import execution as authz_execution
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-    await ops.submit_run("alpha", {"x": 1})
+    with execution_identity_scope(bound):
+        out = await ops.submit_run("alpha", {"x": 1})
     await _drain()
 
-    assert tools.seen_identities == [rebuilt]
+    assert tools.seen_identities == [bound]
+    record = await wired.store.get_run(wired.fake, out["run_id"])
+    assert record["user_id"] == "key-caller"
     # The submit request itself is released — the binding lives only in the copy.
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    assert get_execution_identity() is None
-
-
-async def test_submit_from_a_fire_keeps_the_fires_binding(wired):
-    # A hook/schedule fire submits WITH its identity already bound; the door must
-    # inherit it untouched, never clobber it with a rebuild. The submit ALSO sees
-    # a request identity and the rebuild WOULD return a different identity — only
-    # the no-clobber guard keeps the fire's binding, so removing the guard flips
-    # the detached run to the caller identity and fails this test.
-    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
-    fire_identity = CallerIdentity(user_id="svc-fire", execution_key_fingerprint="fp-fire")
-
-    async def _rebuild(key: str):
-        return CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-
-    from tai42_skeleton.authz import execution as authz_execution
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-    token = set_execution_identity(fire_identity)
-    try:
-        await ops.submit_run("alpha", {"x": 1})
-        await _drain()
-    finally:
-        reset_execution_identity(token)
-
-    assert tools.seen_identities == [fire_identity]
-
-
-async def test_submit_degrades_to_unbound_when_the_rebuild_cannot_answer(wired):
-    # A rebuild the infrastructure cannot answer degrades to the pre-bind behavior:
-    # the submit succeeds, the detached run stays unbound, nothing propagates.
-    from tai42_skeleton.authz import execution as authz_execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild_raises(key: str):
-        raise RuntimeError("policy store unreachable")
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild_raises)
-
-    out = await ops.submit_run("alpha", {"x": 1})
-    await _drain()
-
-    assert isinstance(out["run_id"], str)
-    assert tools.seen_identities == [None]
     assert get_execution_identity() is None
 
 
 async def test_submit_unauthenticated_binds_nothing(wired):
-    # No caller id (gate off / anonymous): the run stays identity-less, exactly as
-    # before — the async-ask seam then fail-closes loudly inside the tool.
+    # No identity bound (an anonymous caller): the run stays identity-less — the async-ask
+    # seam then fail-closes loudly inside the tool.
     tools = _IdentityReadingTools()
     _bind_impl(wired.monkeypatch, tools)
     wired.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))

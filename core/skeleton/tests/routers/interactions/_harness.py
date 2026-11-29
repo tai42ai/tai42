@@ -11,12 +11,11 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, MediaItem, MediaKind
 
-from tai42_skeleton.access_control.request_scopes import reset_request_identity_claims, set_request_identity_claims
 from tai42_skeleton.routers.interactions.stream import _stream_events
+
+from ..._fakes.caller_identity import bound_caller_identity
 
 
 def make_request(method, *, path_params=None, query="", body=b"", headers=None, client=("1.2.3.4", 1111)):
@@ -173,15 +172,8 @@ def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterat
     RESTRICTED owned key (isolated to its OWN id ``user_id`` — NOT its owner; each key
     is its own island), ``owner=None`` an unrestricted caller. Tests pass an ``owner``
     DIFFERENT from ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+    with bound_caller_identity(user_id, owner=owner):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
 
 
 async def _collect_stream(gen) -> list[str]:

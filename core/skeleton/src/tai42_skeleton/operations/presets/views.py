@@ -8,12 +8,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PresetBody, PresetOwnership
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.operations._broadcast import fleet_fanout
+from tai42_skeleton.operations.presets.ownership import ownership_view
 
 if TYPE_CHECKING:
     from tai42_skeleton.operations.presets.create import CreateCrossReferences
@@ -29,20 +30,23 @@ def _store_record_view(
     active_version: int,
     body: PresetBody,
     *,
+    ownership: PresetOwnership,
     uses: list[str],
     used_by: list[str],
 ) -> dict[str, Any]:
-    """A store-backed record row: identity + active-body fields plus conflict and cross-reference metadata.
+    """A store-backed record row: identity, ownership and active-body fields, conflict and cross-reference metadata.
 
     The ``conflicted`` flag (name in the quarantine map) with its ``conflicted_reason`` (the human-readable
     cause, ``null`` when not conflicted), plus the ``uses`` / ``used_by`` cross-references (sorted OTHER
-    active presets this body composes, and that compose it — see :func:`_reference_maps`). Takes the
+    active presets in the caller's reach that this body composes, and that compose it — see
+    :func:`_reference_maps`). Takes the
     already-fetched active ``body`` and this row's two reference lists so the caller batches the reads (the
     list route) or reuses one read (the get route) rather than round-tripping per row.
     """
     mgr = instance.app.preset_manager
     return {
         "name": name,
+        **ownership_view(ownership),
         "base_tool": body.base_tool,
         "description": body.description,
         "active_version": active_version,
@@ -69,18 +73,20 @@ def _new_record_view(
     input_map: TemplatedText | str | None,
     output_map: TemplatedText | str | None,
     active_version: int,
+    ownership: PresetOwnership,
     uses: list[str],
     used_by: list[str],
 ) -> dict[str, Any]:
     """The record shape a fresh create returns.
 
     The identity + active-body fields from the just-applied spec (a fresh preset is never conflicted), plus
-    this row's ``uses`` / ``used_by`` cross-references (see :func:`_reference_maps`), computed by the caller
-    from the post-write active-body population so the create response parses under the same record schema as
-    the list / get rows.
+    this row's ``uses`` / ``used_by`` cross-references (sorted OTHER active presets in the caller's reach that
+    this body composes, and that compose it — see :func:`_reference_maps`), computed by the caller so the
+    create response parses under the same record schema as the list / get rows.
     """
     return {
         "name": name,
+        **ownership_view(ownership),
         "base_tool": base_tool,
         "description": description,
         "active_version": active_version,
@@ -117,14 +123,15 @@ def _create_response(
     input_map: TemplatedText | str | None,
     output_map: TemplatedText | str | None,
     active_version: int,
+    ownership: PresetOwnership,
     report: FleetResult,
     cross: CreateCrossReferences,
 ) -> dict[str, Any]:
     """The create response every create door returns, built once so no two doors drift.
 
     The fresh record view plus its ``uses`` / ``used_by``, with the per-worker rebind fan-out
-    report embedded under ``fanout``. The cross-references are the population read just
-    before the commit plus the new body, so a create that commits answers its record view;
+    report embedded under ``fanout``. The cross-references are the presets in the creator's
+    reach read just before the commit plus the new body, so a create that commits answers its record view;
     a write to another preset landing between that read and the response is not in it (the
     list and get rows read fresh). The ``fanout`` (the same shape the template writers
     return) is the read-your-writes barrier signal — proof the new binding propagated to
@@ -140,6 +147,7 @@ def _create_response(
         input_map=input_map,
         output_map=output_map,
         active_version=active_version,
+        ownership=ownership,
         uses=cross.uses,
         used_by=cross.used_by,
     )

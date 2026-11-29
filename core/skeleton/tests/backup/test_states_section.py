@@ -14,7 +14,7 @@ async def test_export_empty_when_feature_off(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: False)
     payload = await export_states()
     assert payload == {
-        "version": 1,
+        "version": 2,
         "templates": [],
         "declarations": [],
         "attachments": [],

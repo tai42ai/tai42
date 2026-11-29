@@ -135,7 +135,7 @@ async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         result = await doors.send_conversation_message("chat", "u-7", "hello")
     await _settle()
 
@@ -159,7 +159,7 @@ async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
     ac.add_route("/api/conversations/other/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"])
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("other", "u-7", "hello")
 
@@ -182,7 +182,7 @@ async def test_a_star_identity_posts_anywhere(
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "super", ["*"])
 
-    async with bind_execution_identity("super", bound_fingerprint="fp-super"):
+    async with bind_execution_identity("super", bound_fingerprint="fp-super", door="schedule", owner=None):
         result = await doors.send_conversation_message("chat", "u-7", "hi")
     await _settle()
     assert set(result) == {"message_id", "thread_id"}
@@ -200,7 +200,7 @@ async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
     _seed_key(ac, "owned", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     ac.add_policy("owner1", scopes=["conv-x"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
 
-    async with bind_execution_identity("owned", bound_fingerprint="fp-owned"):
+    async with bind_execution_identity("owned", bound_fingerprint="fp-owned", door="schedule", owner=None):
         # Before the narrowing: the effective (owner-attenuated) scope still covers the door.
         _wire(monkeypatch, FakeManager(_api_route()))
         env.seed_route("chat")
@@ -224,7 +224,7 @@ async def test_a_failing_jq_condition_refuses_the_run(ac, bound_app, door_routes
     # A condition the run cannot satisfy (its subject is not "nobody").
     _seed_key(ac, "runner", ["conv-x"], condition={"content": '.sub == "nobody"'})
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("chat", "u-7", "hi")
 
@@ -260,7 +260,7 @@ async def test_event_tool_addresses_an_existing_thread_by_id_as_the_run_identity
     _wire_tool(monkeypatch, lambda kw: "handled")
     event = ConversationEvent(event_id="evt-1", kind="provider.update")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         result = await doors.send_conversation_event("tool-api", event, thread_id=seed.thread_id)
     await _settle()
 
@@ -277,7 +277,7 @@ async def test_event_tool_is_refused_on_a_route_the_run_lacks_scope_for(ac, boun
     _seed_key(ac, "runner", ["conv-x"])
     event = ConversationEvent(event_id="evt-1", kind="provider.update")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_event("tool-api", event, thread_id="bridge:tool-api:x")
 
@@ -325,7 +325,7 @@ async def test_the_message_tool_hands_the_engine_the_quoted_message_id_as_a_stri
     monkeypatch.setattr(conversations_package, "submit_api_message", recorder)
     quoted = UUID("3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi", reply_to_message_id=quoted)
         await doors.send_conversation_message("chat", "u-7", "hi")
 
@@ -368,14 +368,14 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
 
     # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal.
     assert _http("chat").status_code == 202
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi")
     assert ("chat", "u-7", "runner") in recorder.calls
     admitted = len(recorder.calls)
 
     # The FORBIDDEN route: the HTTP door answers 403 and the tool raises — neither reaches the engine.
     assert _http("locked").status_code == 403
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("locked", "u-7", "hi")
     assert len(recorder.calls) == admitted
@@ -412,7 +412,7 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
     _seed_key(ac, "runner", ["conv-x"])
     monkeypatch.setattr(admission, "reload_gate", SimpleNamespace(reloading=True))
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(ServerReloadingError) as excinfo:
             await doors.send_conversation_message("chat", "u-7", "hello")
     assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE

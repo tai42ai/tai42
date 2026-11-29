@@ -12,7 +12,7 @@ manager + tool runner the firing path reaches.
 ``lua_redis`` is a Lua-executing fake Redis for the scripts ``FakeRedis`` does not emulate
 (the hook-run store's).
 
-``execution_gate_off`` short-circuits the execution-key machinery, so these oracles
+``execution_gate_off`` short-circuits the runs_as machinery, so these oracles
 read hook/link behavior rather than a policy store.
 """
 
@@ -32,6 +32,9 @@ from tai42_contract.template import TemplateNotFoundError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
+
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import install_held_stored_files
 
 
 def _bind_app_and_load_tool_runs() -> None:
@@ -56,6 +59,7 @@ def execution_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assertion short-circuit and these oracles stay on hook/link behavior. A test needing
     the gate ON re-patches the same seam."""
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 class _FakePipeline:
@@ -427,13 +431,11 @@ def make_app(monkeypatch: pytest.MonkeyPatch):
     from tai42_contract.app import tai42_app
     from tests._fakes.recording_storage import MappedStorage
 
-    from tai42_skeleton.app import instance
-
     with ExitStack() as stack:
 
         def _make(*, by_id: dict | None = None, raise_tools: set[str] | None = None) -> _FakeApp:
             app = _FakeApp(by_id=by_id, raise_tools=raise_tools)
-            monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(dict(by_id or {})))
+            install_held_stored_files(monkeypatch, MappedStorage(dict(by_id or {})))
             stack.enter_context(tai42_app.bound(app))
             return app
 

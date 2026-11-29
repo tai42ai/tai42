@@ -1,5 +1,5 @@
 """Backend-level checks: the extended ``FakeRedis`` string/clock/scan behaviours,
-the ``_scan_all`` rehash dedupe, the in-memory backend's refusals and truthfully
+the ``scan_all_keys`` rehash dedupe, the in-memory backend's refusals and truthfully
 empty export, and the create/resolve/revoke log doctrine (no raw token, correlation
 by hash prefix)."""
 
@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.authz.execution import ExecutionKeyScan
+from tai42_skeleton.authz.execution import RunsAsScan
 from tai42_skeleton.hooks import trigger_links
+from tai42_skeleton.hooks.trigger_link_backup import (
+    export_trigger_links,
+    restore_tombstone,
+    restore_trigger_link,
+)
 from tai42_skeleton.hooks.trigger_links import (
     TriggerLinkError,
     create_trigger_link,
-    export_trigger_links,
     list_trigger_links,
     resolve_trigger_token,
-    restore_tombstone,
-    restore_trigger_link,
     revoke_trigger_link,
 )
 
@@ -68,7 +70,7 @@ async def test_scan_all_dedupes_rehash_duplicate_keys() -> None:
                 return 1, ["k:a", "k:a", "k:b"]
             return 0, ["k:a"]
 
-    result = await trigger_links._scan_all(_DupScan(), "k:*")
+    result = await trigger_links.scan_all_keys(_DupScan(), "k:*")
     assert result == ["k:a", "k:b"]
 
 
@@ -79,15 +81,15 @@ async def test_in_memory_crud_501_resolve_404(in_memory_store) -> None:
             name="x",
             ttl_seconds=None,
             tool_kwargs=None,
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=False,
-            created_by=None,
+            ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
         ),
         list_trigger_links(),
         revoke_trigger_link("x"),
         restore_tombstone("a" * 64),
-        restore_trigger_link(name="x", token_hash="a" * 64, record=valid_record(name="x"), scan=ExecutionKeyScan()),
+        restore_trigger_link(name="x", token_hash="a" * 64, record=valid_record(name="x"), scan=RunsAsScan()),
     ):
         with pytest.raises(TriggerLinkError) as ei:
             await coro
@@ -108,10 +110,10 @@ async def test_log_doctrine_no_raw_token_and_correlation(store, caplog) -> None:
             name="logname",
             ttl_seconds=1200,
             tool_kwargs=None,
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=False,
-            created_by="carol",
+            ownership={"owner": "carol", "visibility": "private", "shared_with": None, "enabled": True},
         )
         listing = await list_trigger_links()
         await resolve_trigger_token(result["token"])
@@ -121,8 +123,8 @@ async def test_log_doctrine_no_raw_token_and_correlation(store, caplog) -> None:
     for token_part in ("carol", "logname", "topicX", "1200"):
         assert token_part in text
     # resolve outcome line carries the hash prefix matching the list's token_hash_prefix.
-    (record,) = [r for r in listing["items"] if r["name"] == "logname"]
-    assert record["token_hash_prefix"] in text
+    (row,) = [r for r in listing if r.record.name == "logname"]
+    assert row.token_hash_prefix in text
     # revoke line carries name + hash prefix.
     assert "revoked name=logname" in text
     # NEVER the raw token.

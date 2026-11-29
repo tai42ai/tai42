@@ -22,13 +22,14 @@ from .conftest import NO_REPLY_WINDOW
 
 def _route(locale: str | None = None) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="r",
         door="channel:telegram",
         target_kind="tool",
         target_name="a",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="42",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
         locale=locale,
     )
 

@@ -5,7 +5,8 @@ sub-MCP surfaces, each plugin's and each channel's routes, the routes outside ``
 route deposits its own. It matches the request against the route registry (the same matcher table
 the rate limiter and the body cap read) and deposits a :class:`~tai42_contract.states.StateContext`
 carrying the route's door, no subject, and the request's acting principal as ``actor``. It sits
-inside the access-control gate, so the principal is the one the gate bound. A request no registered
+inside the entry that binds the request's identity (the access-control gate, or with access control
+off the deployment principal's entry), so the principal is the one that entry bound. A request no registered
 route covers deposits nothing; non-http scopes pass straight through.
 """
 
@@ -15,7 +16,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.states import StateContext
 
 from tai42_skeleton.access_control.path_canon import strip_root_path
-from tai42_skeleton.access_control.user import request_identity
+from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, load_all_routes, route_registry
 from tai42_skeleton.states.context import state_context
 
@@ -54,6 +55,5 @@ class DoorDepositMiddleware:
         if door is None:
             await self.app(scope, receive, send)
             return
-        actor, _restricted = request_identity()
-        with state_context(StateContext(door=door, candidates=None, thread=None, actor=actor)):
+        with state_context(StateContext(door=door, candidates=None, thread=None, actor=acting_principal())):
             await self.app(scope, receive, send)

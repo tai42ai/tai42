@@ -1,9 +1,9 @@
 """Every delete of a stored object goes through the store writes, where a held object is refused.
 
-A storage provider's ``delete`` / ``delete_dir`` is called only from
-``template/store_writes.py``; a call anywhere else would remove an object a stored
-object still names. A provider is recognised by its receiver: any ``delete_dir`` call, and
-a ``delete`` call whose receiver names a provider or a storage.
+A storage provider's ``delete`` and ``delete_objects`` are called only from
+``template/store_writes.py``; a call anywhere else would remove an object a stored object still
+names. A provider is recognised by its receiver: a delete call whose receiver names a provider or
+a storage.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import tai42_skeleton
 
 _SKELETON_SRC = Path(tai42_skeleton.__file__).parent
 _SEAM = "template/store_writes.py"
+_PROVIDER_DELETES = frozenset({"delete", "delete_objects"})
 
 
 def _receiver_names(node: ast.expr) -> list[str]:
@@ -29,9 +30,7 @@ def _is_provider_delete(call: ast.Call) -> bool:
     func = call.func
     if not isinstance(func, ast.Attribute):
         return False
-    if func.attr == "delete_dir":
-        return True
-    if func.attr != "delete":
+    if func.attr not in _PROVIDER_DELETES:
         return False
     return any("provider" in name.lower() or "storage" in name.lower() for name in _receiver_names(func.value))
 
@@ -52,7 +51,7 @@ def _provider_delete_sites() -> list[str]:
 def test_only_the_store_writes_delete_through_a_storage_provider() -> None:
     sites = _provider_delete_sites()
     assert [site for site in sites if not site.startswith(f"{_SEAM}:")] == []
-    assert len(sites) == 2
+    assert len(sites) == 3
 
 
 def test_the_check_recognises_a_provider_delete() -> None:
@@ -60,6 +59,6 @@ def test_the_check_recognises_a_provider_delete() -> None:
         return [_is_provider_delete(node) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
 
     assert calls("provider.delete(p)") == [True]
+    assert calls("storage.delete_objects(ps)") == [True]
     assert calls("storage_provider().delete(p)") == [True, False]
-    assert calls("x.delete_dir(p)") == [True]
     assert calls("self._store.delete(p)") == [False]

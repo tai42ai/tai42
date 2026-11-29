@@ -15,7 +15,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.states import service as service_mod
@@ -23,6 +22,8 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
@@ -63,8 +64,12 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
     _STORED.update(_STORED_BASE)
     registry = StorageRegistry()
     registry.register_storage(_Store)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", registry.provider)
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    provider = registry.provider
+    assert provider is not None
+    install_held_stored_files(monkeypatch, provider)
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
 
 
 @pytest.fixture

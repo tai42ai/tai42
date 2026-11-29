@@ -185,7 +185,7 @@ def _wire(monkeypatch, fake_client_ctx) -> InteractionsSettings:
 async def test_ask_captures_thread_from_a_tool_route_turns_door_context(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     # A TOOL route target's turn deposits its thread on the door context; the delivery address
     # carries only the delivery tool and its routing context.
     completion_token = set_park_completion("deliver_tool_completion", {"route_name": "chat"})
@@ -205,7 +205,7 @@ async def test_ask_captures_thread_from_a_tool_route_turns_door_context(monkeypa
 async def test_ask_captures_thread_from_an_agent_route_turns_door_context(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     # An AGENT route target runs inside a bridge turn context, nested in the turn's door context,
     # whose thread the park records.
     park_token = set_park_completion("agent_completion", {"message_id": "m-1"})
@@ -226,7 +226,7 @@ async def test_ask_captures_thread_from_an_agent_route_turns_door_context(monkey
 async def test_ask_with_no_bound_thread_indexes_nothing(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame():
             result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))

@@ -2,15 +2,15 @@
 
 ``Storage`` is "where content is stored" — distinct from
 :mod:`tai42_contract.template` ("what we do with it", the render mixins). The store
-exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete`` /
-``delete_dir``, the metadata read ``stat`` (content type and byte size), the bounded
+exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set delete
+``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
 whole-object read ``load_object`` (the bytes with their content type), with the
 module-level ``assert_not_root`` guarding deletes against the store root. ``stat`` and
 ``load_range`` are abstract: only the backend knows an object's size and how to read a
-slice of it without reading all of it. ``load_bytes`` / ``upload_bytes`` ship
-text-bridging defaults and ``load_object`` a default built on ``load_bytes`` and
-``stat``; binary-native backends override them.
+slice of it without reading all of it. ``delete_objects`` ships a default built on
+``delete``, ``load_bytes`` / ``upload_bytes`` text-bridging defaults and ``load_object`` a
+default built on ``load_bytes`` and ``stat``; a backend with a native form overrides them.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from __future__ import annotations
 import builtins
 import posixpath
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -171,15 +172,20 @@ class Storage(ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
-    async def delete_dir(self, path: str) -> None:
-        """Delete every object under ``path``.
+    async def delete_objects(self, paths: Sequence[str]) -> None:
+        """Delete every object of ``paths``; an object already absent is deleted already.
 
-        Path and existence validation (``ValueError`` / ``FileNotFoundError``) must complete
-        before any deletion begins — once destruction starts, failures surface as other
-        exception types, so callers can treat those two as pre-mutation.
+        An empty ``paths`` deletes nothing. A failure once deletion began propagates as the
+        backend raises it, with the objects before it possibly deleted.
+
+        Default: :meth:`delete` per path, its ``FileNotFoundError`` taken as deleted. A backend
+        with a bulk delete (e.g. S3) overrides, so a set costs it one request per batch.
         """
-        raise NotImplementedError
+        for path in paths:
+            try:
+                await self.delete(path)
+            except FileNotFoundError:
+                continue
 
     async def load_bytes(self, path: str) -> bytes:
         """Return the raw bytes at ``path``, with the same ``FileNotFoundError`` contract as :meth:`load`.

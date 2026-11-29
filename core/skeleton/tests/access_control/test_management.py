@@ -9,15 +9,27 @@ each CRUD writer makes — not the store SQL (that is ``test_store.py``).
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
+from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.storage import ownership as ownership_module
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import (
+    HeldStoredFiles,
+    MemoryStoredFileOwnership,
+    install_held_stored_files,
+    stage_another_makers_private_file,
+)
 from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, make_client_ctx
 
 S = access_control_settings()
@@ -328,3 +340,109 @@ async def test_restore_policy_body_refuses_a_condition_id_the_store_lacks(
     with pytest.raises(ValueError, match=ACL_MATCH):
         await management.restore_policy_body("u1", body)
     assert pg.policy("u1")["condition"] is None
+
+
+# -- a principal's condition names only a stored file shared with everyone ------
+
+_NOT_EVERYONE = "principal p1 names file jq/acl, which is not shared with everyone"
+
+
+@pytest.fixture
+def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
+    """The stored files' records over an empty content store: ``jq/acl`` is no stored file until a test records it."""
+    return install_held_stored_files(monkeypatch, MappedStorage({}))
+
+
+def _record_acl(storage_records: HeldStoredFiles, shared_with: list[str] | str | None) -> None:
+    """Record ``jq/acl`` as its maker ``x``'s file, private (``None``) or shared with ``shared_with``."""
+    if shared_with is None:
+        storage_records.own("jq/acl", "x")
+    else:
+        storage_records.own("jq/acl", "x", visibility="shared", shared_with=shared_with)
+
+
+@pytest.mark.parametrize("shared_with", [None, ["alice"]])
+async def test_create_principal_policy_refuses_a_file_not_shared_with_everyone_until_shared(
+    pg: FakeAccessControlPg, redis: FakeRedis, held_files: HeldStoredFiles, shared_with: list[str] | None
+) -> None:
+    records = held_files
+    _record_acl(records, shared_with)
+    with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
+        await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+    assert pg.policy("p1") is None
+
+    _record_acl(records, "*")
+    await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+    assert records.records["jq/acl"].owner == "x"
+
+
+@pytest.mark.parametrize("shared_with", [None, ["alice"]])
+async def test_restore_policy_body_of_a_principal_refuses_a_file_not_shared_with_everyone_until_shared(
+    pg: FakeAccessControlPg, redis: FakeRedis, held_files: HeldStoredFiles, shared_with: list[str] | None
+) -> None:
+    records = held_files
+    pg.add_principal("p1")
+    await management.create_principal_policy("p1", [], None, None)
+    _record_acl(records, shared_with)
+    body = {**pg.policy_body("p1"), "condition": {"id": "jq/acl"}}
+    with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
+        await management.restore_policy_body("p1", body)
+    assert pg.policy("p1")["condition"] is None
+
+    _record_acl(records, "*")
+    assert await management.restore_policy_body("p1", body) is not None
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+
+
+@pytest.mark.parametrize("shared_with", [None, ["alice"]])
+async def test_edit_of_a_principal_policy_refuses_a_file_not_shared_with_everyone_until_shared(
+    pg: FakeAccessControlPg, redis: FakeRedis, held_files: HeldStoredFiles, shared_with: list[str] | None
+) -> None:
+    records = held_files
+    pg.add_principal("p1")
+    await management.create_principal_policy("p1", [], None, None)
+    before = pg.policy_body("p1")
+    _record_acl(records, shared_with)
+    with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
+        await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+    assert pg.policy_body("p1") == before
+
+    _record_acl(records, "*")
+    committed = await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+    assert committed is not None
+    assert committed["condition"] == {"id": "jq/acl"}
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+
+
+async def test_an_administrator_s_edit_of_a_principal_policy_naming_another_maker_s_file_gets_the_one_text(
+    monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, redis: FakeRedis
+) -> None:
+    pg.add_principal("p1")
+    await management.create_principal_policy("p1", [], None, None)
+    before = pg.policy_body("p1")
+    stage_another_makers_private_file(monkeypatch, "jq/acl", maker="x")
+    records = ownership_module.stored_file_ownership()
+    assert isinstance(records, MemoryStoredFileOwnership)
+
+    with bound_caller_identity("root", is_admin=True):
+        with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
+            await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+        assert pg.policy_body("p1") == before
+
+        records.own("jq/acl", "x", visibility="shared", shared_with="*")
+        committed = await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+
+    assert committed is not None
+    assert committed["condition"] == {"id": "jq/acl"}
+    assert records.records["jq/acl"].owner == "x"
+
+
+async def test_restore_policy_body_of_a_key_may_name_a_private_file(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, held_files: HeldStoredFiles
+) -> None:
+    _record_acl(held_files, None)
+    await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id=OWNER)
+    body = {**pg.policy_body("u1"), "condition": {"id": "jq/acl"}}
+    assert await management.restore_policy_body("u1", body) is not None
+    assert pg.policy("u1")["condition"] == {"id": "jq/acl"}

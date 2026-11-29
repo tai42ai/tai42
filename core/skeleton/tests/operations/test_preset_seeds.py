@@ -41,7 +41,15 @@ from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
+from .._fakes.ownership_check import set_ownership_gate
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _SEED_LOGGER = "tai42_skeleton.operations.presets.create"
 
@@ -202,6 +210,29 @@ def test_rerun_is_a_noop(pg) -> None:
             # is a pure no-op.
             versions = await instance.app.presets.store.list_versions("echo_default")
             assert len(versions) == 1
+
+    asyncio.run(run())
+
+
+def test_a_seed_is_the_deployment_s_and_shared_with_everyone_with_no_acting_principal(pg, monkeypatch) -> None:
+    # The applier runs at boot with nobody acting; with access control on, its create is the
+    # platform's own write, owned by the deployment and shared with every principal.
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.ownership import standing as standing_module
+
+    monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            instance.app.presets.register_seed(PresetSeed(name="echo_default", description="d", base_tool="echo"))
+            await preset_ops.apply_preset_seeds()
+            ownership = await instance.app.presets.store.preset_ownership("echo_default")
+            assert (ownership.owner, ownership.visibility, ownership.shared_with, ownership.enabled) == (
+                "deployment",
+                "shared",
+                "*",
+                True,
+            )
 
     asyncio.run(run())
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
 
 from fastmcp.utilities.types import Audio, File, Image
@@ -108,6 +108,15 @@ def validate_body[M: BaseModel](model: type[M], body: object, what: str) -> M:
     except ValidationError as exc:
         refusals = (_refusal(model, error["loc"], _rule_text(error)) for error in exc.errors())
         raise BadRequestError(f"invalid {what}: " + "; ".join(refusals)) from exc
+
+
+def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: str) -> None:
+    """Refuse a hand-read ``body`` naming a key outside ``fields``, as :func:`validate_body` refuses an extra key.
+
+    ``BadRequestError("invalid <what>: Extra inputs are not permitted")``, value-free.
+    """
+    if not set(body) <= set(fields):
+        raise BadRequestError(f"invalid {what}: Extra inputs are not permitted")
 
 
 def _refusal(model: type[BaseModel], loc: tuple[int | str, ...], msg: str) -> str:

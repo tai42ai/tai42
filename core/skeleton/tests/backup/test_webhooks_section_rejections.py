@@ -10,7 +10,7 @@ from tai42_contract.hooks import HookParams
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import webhooks_section
-from tai42_skeleton.hooks import trigger_links
+from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 
 from .._fakes.recording_storage import MappedStorage
 from .conftest import _link_record
@@ -24,27 +24,27 @@ from .conftest import _link_record
         {
             "name": "g",
             "topic": "t",
-            "execution_key": "k-fire",
-            "execution_key_fingerprint": "fp",
+            "runs_as": None,
+            "runs_as_fingerprint": None,
             "created_at": "2026-07-21T00:00:00+00:00",
             "expires_at": "garbage",
         },
         {
             "name": "g",
             "topic": "",
-            "execution_key": "k-fire",
-            "execution_key_fingerprint": "fp",
+            "runs_as": None,
+            "runs_as_fingerprint": None,
             "created_at": "2026-07-21T00:00:00+00:00",
             "expires_at": None,
         },
-        # A link record naming no execution key has no bounded authority to fire under.
-        {"name": "g", "topic": "t", "execution_key": "", "created_at": "2026-07-21T00:00:00+00:00", "expires_at": None},
+        # A link record naming no runs_as key has no bounded authority to fire under.
+        {"name": "g", "topic": "t", "runs_as": "", "created_at": "2026-07-21T00:00:00+00:00", "expires_at": None},
         {"name": "g", "topic": "t", "created_at": "2026-07-21T00:00:00+00:00", "expires_at": None},
         {
             "name": "g",
             "topic": "t",
-            "execution_key": "k-fire",
-            "execution_key_fingerprint": "fp",
+            "runs_as": None,
+            "runs_as_fingerprint": None,
             "tool_kwargs": [1],
             "created_at": "2026-07-21T00:00:00+00:00",
             "expires_at": None,
@@ -54,7 +54,14 @@ from .conftest import _link_record
 async def test_per_item_malformation_error_and_skipped_rest_proceeds(store, record) -> None:
     doc = {
         "hooks": [
-            {"name": "h", "topic": "t", "tool": "notify", "execution_key": "k-fire", "execution_key_fingerprint": "fp"}
+            {
+                "name": "h",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+            }
         ],
         "trigger_links": [{"name": "g", "token_hash": "f" * 64, "record": record}],
         "topic_verifiers": {},
@@ -67,41 +74,48 @@ async def test_per_item_malformation_error_and_skipped_rest_proceeds(store, reco
     assert set(await store.manager.list_hooks()) == {"h"}
 
 
-@pytest.mark.parametrize(
-    "keyless",
-    [
-        {"name": "keyless", "topic": "t", "tool": "notify"},
-        {"name": "keyless", "topic": "t", "tool": "notify", "execution_key": ""},
-    ],
-)
-async def test_import_rejects_a_keyless_hook_per_record_rest_restored(store, keyless) -> None:
-    # A hook record naming no execution key has no bounded authority to fire under, and
-    # the server's own is not a substitute: refused PER RECORD into ``errors``, never
-    # written, never aborting the rest.
+async def test_import_with_access_control_off_rejects_a_keyed_row_per_record_and_restores_a_keyless_one(
+    store,
+) -> None:
+    # With access control off the owner is the deployment, which holds no key: a row naming
+    # one is refused PER RECORD with the write rule's text, never aborting the rest; a row
+    # naming none restores and fires as the deployment.
     doc = {
         "hooks": [
-            keyless,
             {
-                "name": "bound",
+                "name": "keyed",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp",
+            },
+            {"name": "keyless", "topic": "t", "owner": "deployment", "tool": "notify"},
+        ],
+        "trigger_links": [
+            {"name": "keyed-link", "token_hash": "a" * 64, "record": _link_record("keyed-link", "k-fire")},
+            {
+                "name": "keyless-link",
+                "token_hash": "b" * 64,
+                "record": {**_link_record("keyless-link", "k-fire"), "runs_as": None, "runs_as_fingerprint": None},
             },
         ],
-        "trigger_links": [],
         "topic_verifiers": {},
         "tombstones": [],
     }
     report = await webhooks_section._import_webhooks(doc)
 
-    assert len(report.errors) == 1
-    assert "keyless" in report.errors[0]
-    assert "execution_key" in report.errors[0]
-    assert report.skipped == 1
-    assert report.created == 1
-    # The keyless record was never stored; the record after it still was.
-    assert set(await store.manager.list_hooks()) == {"bound"}
+    assert report.errors == [
+        "hook 'keyed': runs_as names a key the owner does not hold",
+        "trigger link 'keyed-link': runs_as names a key the owner does not hold",
+    ]
+    assert report.skipped == 2
+    assert report.created == 2
+    hooks = await store.manager.list_hooks()
+    assert set(hooks) == {"keyless"}
+    assert hooks["keyless"].runs_as is None
+    assert hooks["keyless"].runs_as_fingerprint is None
+    assert set(await trigger_link_backup.bound_hashes_by_name()) == {"keyless-link"}
 
 
 async def test_non_string_name_or_hash_per_item_error_valid_entries_restored(store) -> None:
@@ -111,17 +125,27 @@ async def test_non_string_name_or_hash_per_item_error_valid_entries_restored(sto
     good = {
         "name": "good",
         "topic": "t",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "require_api_key": False,
         "tool_kwargs": None,
-        "created_by": None,
+        "owner": "deployment",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
         "created_at": "2026-07-21T00:00:00+00:00",
         "expires_at": None,
     }
     doc = {
         "hooks": [
-            {"name": "h", "topic": "t", "tool": "notify", "execution_key": "k-fire", "execution_key_fingerprint": "fp"}
+            {
+                "name": "h",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+            }
         ],
         "trigger_links": [
             {"name": 123, "token_hash": "a" * 64, "record": {**good, "name": "x"}},
@@ -138,7 +162,7 @@ async def test_non_string_name_or_hash_per_item_error_valid_entries_restored(sto
     # The hook and the valid trigger link were restored despite the two bad rows.
     assert set(await store.manager.list_hooks()) == {"h"}
     assert store.settings.trigger_record_key("b" * 64) in store.redis._strings
-    assert trigger_links._as_str(store.redis._get_str(store.settings.trigger_name_key("good"))) == "b" * 64
+    assert trigger_links.as_str(store.redis._get_str(store.settings.trigger_name_key("good"))) == "b" * 64
 
 
 async def test_non_string_tombstone_per_item_error_section_proceeds(store) -> None:
@@ -148,17 +172,27 @@ async def test_non_string_tombstone_per_item_error_section_proceeds(store) -> No
     good = {
         "name": "good",
         "topic": "t",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "require_api_key": False,
         "tool_kwargs": None,
-        "created_by": None,
+        "owner": "deployment",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
         "created_at": "2026-07-21T00:00:00+00:00",
         "expires_at": None,
     }
     doc = {
         "hooks": [
-            {"name": "h", "topic": "t", "tool": "notify", "execution_key": "k-fire", "execution_key_fingerprint": "fp"}
+            {
+                "name": "h",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+            }
         ],
         "trigger_links": [{"name": "good", "token_hash": "b" * 64, "record": good}],
         "topic_verifiers": {},
@@ -183,17 +217,19 @@ async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> Non
             {
                 "name": "broken",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
                 "start_expr": {"content": ".foo |"},
             },
             {
                 "name": "sound",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             },
         ],
         "trigger_links": [],
@@ -217,17 +253,19 @@ async def test_hook_naming_a_stored_id_the_store_lacks_per_record_rest_restored(
             {
                 "name": "h",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
                 "condition": {"id": "jq/gate"},
             },
             {
                 "name": "sound",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             },
         ],
         "trigger_links": [],
@@ -260,16 +298,18 @@ async def test_import_refuses_records_bound_to_a_key_no_fire_can_evaluate(store,
             {
                 "name": "blind",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-blind",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-blind",
+                "runs_as_fingerprint": "fp",
             },
             {
                 "name": "bound",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp",
             },
         ],
         "trigger_links": [
@@ -299,16 +339,18 @@ async def test_import_refuses_records_bound_to_a_key_with_no_policy_row(store, p
             {
                 "name": "ghost",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-ghost",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-ghost",
+                "runs_as_fingerprint": "fp",
             },
             {
                 "name": "bound",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp",
             },
         ],
         "trigger_links": [
@@ -333,24 +375,26 @@ async def test_import_refuses_a_record_whose_bound_fingerprint_no_longer_matches
     # refused per record, so a stale record is never revived as the reminted key.
     policy_store.add_policy("svc", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "F2"})
     stale_link = _link_record("stale", "svc")
-    stale_link["execution_key_fingerprint"] = "F1"
+    stale_link["runs_as_fingerprint"] = "F1"
     fresh_link = _link_record("fresh", "svc")
-    fresh_link["execution_key_fingerprint"] = "F2"
+    fresh_link["runs_as_fingerprint"] = "F2"
     doc = {
         "hooks": [
             {
                 "name": "stale",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "svc",
-                "execution_key_fingerprint": "F1",
+                "runs_as": "svc",
+                "runs_as_fingerprint": "F1",
             },
             {
                 "name": "fresh",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "svc",
-                "execution_key_fingerprint": "F2",
+                "runs_as": "svc",
+                "runs_as_fingerprint": "F2",
             },
         ],
         "trigger_links": [
@@ -380,9 +424,10 @@ async def test_a_corrupt_stored_policy_fails_the_section_instead_of_blaming_the_
             {
                 "name": "h",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-corrupt",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-corrupt",
+                "runs_as_fingerprint": "fp",
             }
         ],
         "trigger_links": [],
@@ -395,8 +440,8 @@ async def test_a_corrupt_stored_policy_fails_the_section_instead_of_blaming_the_
     assert await store.manager.list_hooks() == {}
 
 
-async def test_one_execution_key_is_read_once_for_the_whole_import(store, policy_store) -> None:
-    # Each DISTINCT execution key is asserted once, so the policy read and condition
+async def test_one_runs_as_key_is_read_once_for_the_whole_import(store, policy_store) -> None:
+    # Each DISTINCT runs_as key is asserted once, so the policy read and condition
     # render do not repeat per record.
     policy_store.add_policy("k-fire", condition={"content": _EVALUABLE}, policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
     doc = {
@@ -404,16 +449,18 @@ async def test_one_execution_key_is_read_once_for_the_whole_import(store, policy
             {
                 "name": "h1",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp",
             },
             {
                 "name": "h2",
                 "topic": "t",
+                "owner": "deployment",
                 "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp",
             },
         ],
         "trigger_links": [
@@ -436,8 +483,22 @@ async def test_a_refused_key_is_read_once_and_refuses_every_record_naming_it(sto
     policy_store.add_policy("k-bad", condition={"content": _UNEVALUABLE}, policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
     doc = {
         "hooks": [
-            {"name": "h1", "topic": "t", "tool": "notify", "execution_key": "k-bad", "execution_key_fingerprint": "fp"},
-            {"name": "h2", "topic": "t", "tool": "notify", "execution_key": "k-bad", "execution_key_fingerprint": "fp"},
+            {
+                "name": "h1",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": "k-bad",
+                "runs_as_fingerprint": "fp",
+            },
+            {
+                "name": "h2",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": "k-bad",
+                "runs_as_fingerprint": "fp",
+            },
         ],
         "trigger_links": [
             {"name": "l1", "token_hash": "a" * 64, "record": _link_record("l1", "k-bad")},
@@ -462,8 +523,22 @@ async def test_keys_of_one_owner_read_the_owner_row_once_for_the_batch(store, po
     policy_store.add_policy("k-two", scopes=["hooks"], policy_data=owner_claim)
     doc = {
         "hooks": [
-            {"name": "h1", "topic": "t", "tool": "notify", "execution_key": "k-one", "execution_key_fingerprint": "fp"},
-            {"name": "h2", "topic": "t", "tool": "notify", "execution_key": "k-two", "execution_key_fingerprint": "fp"},
+            {
+                "name": "h1",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": "k-one",
+                "runs_as_fingerprint": "fp",
+            },
+            {
+                "name": "h2",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": "k-two",
+                "runs_as_fingerprint": "fp",
+            },
         ],
         "topic_verifiers": {},
         "trigger_links": [],
@@ -502,7 +577,7 @@ async def test_a_tombstoned_record_skips_benignly_before_its_key_is_read(store, 
 @pytest.mark.parametrize("payload", [[], "x", None])
 async def test_non_envelope_payload_whole_section_refusal_zero_written(store, payload) -> None:
     await store.manager.register(
-        HookParams(name="pre", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
     )
     with pytest.raises(ValueError, match="must be an envelope dict"):
         await webhooks_section._import_webhooks(payload)
@@ -523,7 +598,7 @@ async def test_envelope_non_list_key_whole_section_refusal_zero_written(store, k
     # whole-section refusal naming the key, BEFORE any write — never a silent
     # degrade (an empty dict iterating to nothing) or an ungraceful failure deeper in.
     await store.manager.register(
-        HookParams(name="pre", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
     )
     doc = {"hooks": [], "topic_verifiers": {}, "trigger_links": [], "tombstones": []}
     doc[key] = value
@@ -537,9 +612,37 @@ async def test_envelope_non_mapping_topic_verifiers_whole_section_refusal_zero_w
     # The bindings ride as a MAPPING; a hand-edited list is a loud whole-section
     # refusal before any write, exactly as a non-list required key is.
     await store.manager.register(
-        HookParams(name="pre", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
     )
     doc = {"hooks": [], "topic_verifiers": [], "trigger_links": [], "tombstones": []}
     with pytest.raises(ValueError, match="'topic_verifiers' must be a mapping"):
         await webhooks_section._import_webhooks(doc)
     assert set(await store.manager.list_hooks()) == {"pre"}
+
+
+async def test_an_admin_s_restore_of_a_hook_naming_another_maker_s_private_file_restores_it(store, monkeypatch) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.stored_file_ownership import stage_another_makers_private_file
+
+    stage_another_makers_private_file(monkeypatch, "x/gate")
+    doc = {
+        "hooks": [
+            {
+                "name": "h",
+                "topic": "t",
+                "owner": "deployment",
+                "tool": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+                "condition": {"id": "x/gate"},
+            },
+        ],
+        "trigger_links": [],
+        "topic_verifiers": {},
+        "tombstones": [],
+    }
+    with bound_caller_identity("root", is_admin=True):
+        report = await webhooks_section._import_webhooks(doc)
+
+    assert report.errors == []
+    assert set(await store.manager.list_hooks()) == {"h"}

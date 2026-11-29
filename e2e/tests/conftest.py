@@ -27,6 +27,7 @@ from tai42_e2e.manifests import (
     POSTGRES_MCP_PROBE_ROW_NAME,
     POSTGRES_MCP_PROBE_SCHEMA,
     POSTGRES_MCP_PROBE_TABLE,
+    build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
     build_agent_async_park_stack,
@@ -34,6 +35,7 @@ from tai42_e2e.manifests import (
     build_agents_redis_stack,
     build_agents_stack,
     build_api_router_stack,
+    build_async_park_authz_stack,
     build_async_park_stack,
     build_auth_stack,
     build_bare_stack,
@@ -49,7 +51,7 @@ from tai42_e2e.manifests import (
     build_deep_agent_durable_stack,
     build_default_router_stack,
     build_discovered_connectors_stack,
-    build_door_schedule_stack,
+    build_doors_stack,
     build_embed_prefix_stack,
     build_embed_stack,
     build_extensions_stack,
@@ -309,6 +311,13 @@ def async_park_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     """REPLICAS, no backend — the async ``ask`` park lifecycle stack (park on A,
     resolve on B via an answer or the 1s expiry reaper)."""
     yield from _boot(infra, tmp_path_factory.mktemp("async-park"), build_async_park_stack)
+
+
+@pytest.fixture(scope="module")
+def async_park_authz_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The async-park stack with access control ON, its stack token the seeded root key — the
+    park rebind under a restricted key, answered by another identity."""
+    yield from _boot(infra, tmp_path_factory.mktemp("async-park-authz"), build_async_park_authz_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="module")
@@ -725,12 +734,18 @@ def schedule_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> It
 
 
 @pytest.fixture(scope="module")
-def door_schedule_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """REPLICAS backend + scheduler with access control ON and the in-process conversation door
-    tools + the ``schedule_task`` branch — the home of the keyless-fire door refusal. Seeded with a
-    root key (``seed_auth=True``) so the create door authenticates; the keyless recurring FIRE runs
-    in the worker with no bound execution identity, and its door call is refused under the gate."""
-    yield from _boot(infra, tmp_path_factory.mktemp("door-schedule"), build_door_schedule_stack, seed_auth=True)
+def doors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """Every router module over a backend with its scheduler, access control off, the stub channel
+    and the fixture plugin's owned kinds registered — every door declared and fired, every owned
+    kind served, each act bound as the ``deployment`` principal."""
+    yield from _boot(infra, tmp_path_factory.mktemp("doors"), build_doors_stack)
+
+
+@pytest.fixture(scope="module")
+def access_controlled_doors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The doors stack with access control ON, its stack token the seeded root key — each door's
+    acting principal under a key, and the ownership rule with a key acting."""
+    yield from _boot(infra, tmp_path_factory.mktemp("gated-doors"), build_access_controlled_doors_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="session")

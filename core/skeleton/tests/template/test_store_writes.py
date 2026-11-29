@@ -6,15 +6,40 @@ in-memory ``Storage`` double."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from typing import Any
+
 import pytest
 from tai42_contract.errors import OperationError
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.template import HolderUnreadableError, PartialDirectoryDeleteError, StoredObjectHeldError
+from tai42_skeleton.template import (
+    HolderUnreadableError,
+    PartialDirectoryDeleteError,
+    ResourceManager,
+    StoredObjectHeldError,
+)
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
-from ._manager_fixtures import _manager
+from .._fakes.owner_share import record_held_checks
+from .._fakes.stored_use import EveryStoredIdUsable
+from ._manager_fixtures import _manager, _no_holders
+
+
+async def _warm_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[ResourceManager, Any]:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
+    manager, store = _manager({"dir/a.j2": "{{ x }}"})
+    await manager.render_by_id("dir/a.j2", {"x": 1})
+    return manager, store
+
+
+def _cached(manager: ResourceManager) -> int:
+    info = manager.get_cache_info()
+    assert info is not None
+    return info.currsize
+
 
 # --- upload invalidates the compiled-template cache -------------------------
 
@@ -39,15 +64,11 @@ async def test_delete_template_delegates_and_evicts_key(monkeypatch: pytest.Monk
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"d.j2": "{{ x }}"})
     await manager.render_by_id("d.j2", {"x": 1})  # populate cache
-    populated = manager.get_cache_info()
-    assert populated is not None
-    assert populated.currsize == 1
+    assert _cached(manager) == 1
 
-    await manager.delete_template("d.j2")
+    await manager.delete_template("d.j2", standing=nullcontext())
     assert store.deleted == ["d.j2"]
-    evicted = manager.get_cache_info()
-    assert evicted is not None
-    assert evicted.currsize == 0
+    assert _cached(manager) == 0
 
 
 async def test_delete_template_evicts_only_deleted_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -57,61 +78,41 @@ async def test_delete_template_evicts_only_deleted_key(monkeypatch: pytest.Monke
     manager, _ = _manager({"a.j2": "{{ x }}", "b.j2": "{{ y }}"})
     await manager.render_by_id("a.j2", {"x": 1})
     await manager.render_by_id("b.j2", {"y": 2})
-    both = manager.get_cache_info()
-    assert both is not None
-    assert both.currsize == 2
+    assert _cached(manager) == 2
 
-    await manager.delete_template("a.j2")
-    survivor = manager.get_cache_info()
-    assert survivor is not None
-    assert survivor.currsize == 1
+    await manager.delete_template("a.j2", standing=nullcontext())
+    assert _cached(manager) == 1
     # The surviving entry is served from cache (no re-fetch needed).
     assert await manager.render_by_id("b.j2", {"y": 9}) == "9"
 
 
 async def test_delete_template_dir_evicts_prefix_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Dir delete is non-atomic: entries under the prefix must be evicted in the
-    ``finally`` even when the provider's delete_dir raises."""
-    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
-    manager, store = _manager({"dir/a.j2": "{{ x }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
-    populated = manager.get_cache_info()
-    assert populated is not None
-    assert populated.currsize == 1
+    ``finally`` even when the provider's set delete raises."""
+    manager, store = await _warm_cache(monkeypatch)
+    assert _cached(manager) == 1
 
-    async def boom(path: str) -> None:
+    async def boom(paths: object) -> None:
         raise RuntimeError("partial delete")
 
-    monkeypatch.setattr(store, "delete_dir", boom)
+    monkeypatch.setattr(store, "delete_objects", boom)
     with pytest.raises(PartialDirectoryDeleteError, match="partial delete") as caught:
-        await manager.delete_template_dir("dir")
+        await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
     assert caught.value.path == "dir"
     assert isinstance(caught.value.__cause__, RuntimeError)
-    evicted = manager.get_cache_info()
-    assert evicted is not None
-    assert evicted.currsize == 0
+    assert _cached(manager) == 0
 
 
-@pytest.mark.parametrize("fault", [FileNotFoundError("dir"), ValueError("dir is the storage root")])
-async def test_delete_template_dir_passes_the_providers_pre_deletion_error_through(
-    monkeypatch: pytest.MonkeyPatch, fault: Exception
+async def test_delete_template_dir_deletes_an_object_already_absent_and_still_evicts(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The contract's pre-deletion errors from ``delete_dir`` propagate as they are; the
-    eviction still runs."""
-    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
-    manager, store = _manager({"dir/a.j2": "{{ x }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
+    """An id whose object is already gone is deleted already: the rest are deleted and the prefix evicted."""
+    manager, store = await _warm_cache(monkeypatch)
 
-    async def refuse(path: str) -> None:
-        raise fault
+    await manager.delete_template_dir("dir", ["dir/gone.j2", "dir/a.j2"], standing=nullcontext())
 
-    monkeypatch.setattr(store, "delete_dir", refuse)
-    with pytest.raises(type(fault)) as caught:
-        await manager.delete_template_dir("dir")
-    assert caught.value is fault
-    evicted = manager.get_cache_info()
-    assert evicted is not None
-    assert evicted.currsize == 0
+    assert store.items == {}
+    assert _cached(manager) == 0
 
 
 async def test_delete_template_dir_evicts_only_under_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,21 +122,17 @@ async def test_delete_template_dir_evicts_only_under_prefix(monkeypatch: pytest.
     manager, _ = _manager({"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
     await manager.render_by_id("dir/a.j2", {"x": 1})
     await manager.render_by_id("other.j2", {"y": 2})
-    both = manager.get_cache_info()
-    assert both is not None
-    assert both.currsize == 2
+    assert _cached(manager) == 2
 
-    await manager.delete_template_dir("dir")
-    survivor = manager.get_cache_info()
-    assert survivor is not None
-    assert survivor.currsize == 1
+    await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
+    assert _cached(manager) == 1
     assert await manager.render_by_id("other.j2", {"y": 7}) == "7"
 
 
-async def test_delete_template_dir_success_delegates() -> None:
+async def test_delete_template_dir_deletes_the_set_in_one_provider_call() -> None:
     manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"})
-    await manager.delete_template_dir("dir")
-    assert store.deleted_dirs == ["dir"]
+    await manager.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext())
+    assert store.set_deletes == [["dir/a.j2", "dir/b.j2"]]
     assert store.items == {}
 
 
@@ -146,8 +143,8 @@ async def test_delete_template_dir_with_caching_disabled_is_noop(monkeypatch: py
     manager, store = _manager({"dir/a.j2": "A"})
     assert manager.get_cache_info() is None  # caching disabled
 
-    await manager.delete_template_dir("dir")
-    assert store.deleted_dirs == ["dir"]
+    await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
+    assert store.deleted == ["dir/a.j2"]
     assert store.items == {}
 
 
@@ -175,7 +172,7 @@ async def _answers_its_own_error(ids: frozenset[str]) -> list[ReferenceHolder]:
 async def test_a_held_object_raises_the_held_error_and_deletes_nothing() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
-        await manager.delete_object("dir/a.j2")
+        await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert caught.value.head == "stored template 'dir/a.j2' cannot be deleted"
     assert caught.value.holders == [_HOLDER]
     assert str(caught.value) == ("stored template 'dir/a.j2' cannot be deleted\nhook 'h' names 'dir/a.j2' at condition")
@@ -186,17 +183,17 @@ async def test_a_held_object_raises_the_held_error_and_deletes_nothing() -> None
 async def test_a_held_directory_raises_the_held_error_and_deletes_nothing() -> None:
     manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_by=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
-        await manager.delete_template_dir("dir")
+        await manager.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext())
     assert caught.value.head == "directory 'dir' cannot be deleted"
     assert caught.value.holders == [_HOLDER]
-    assert store.deleted_dirs == []
+    assert store.deleted == []
     assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
 
 
 async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_fault() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:
-        await manager.delete_object("dir/a.j2")
+        await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert str(caught.value) == "stored template 'dir/a.j2' cannot be deleted: a holder could not be read (ValueError)"
     assert isinstance(caught.value.__cause__, ValueError)
     assert store.deleted == []
@@ -205,12 +202,147 @@ async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_f
 async def test_a_referees_own_operation_error_passes_through_as_it_is() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_answers_its_own_error)
     with pytest.raises(_RefereeOwnError, match="a referee's own typed answer"):
-        await manager.delete_object("dir/a.j2")
+        await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert store.deleted == []
 
 
 async def test_a_referees_own_operation_error_on_a_directory_delete_passes_through_as_it_is() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_answers_its_own_error)
     with pytest.raises(_RefereeOwnError, match="a referee's own typed answer"):
-        await manager.delete_template_dir("dir")
-    assert store.deleted_dirs == []
+        await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
+    assert store.deleted == []
+
+
+# --- the owner's standing is entered after the held check, around the provider's delete ----
+
+
+def _recording(
+    monkeypatch: pytest.MonkeyPatch, events: list[str], manager: ResourceManager, store: Any
+) -> AbstractAsyncContextManager[None]:
+    """A standing that records its entry, the provider's deletes made inside it, and its exit; the held check too."""
+    record_held_checks(monkeypatch, manager, events)
+
+    def provider_deletes() -> int:
+        return len(store.deleted) + len(store.set_deletes)
+
+    @asynccontextmanager
+    async def standing() -> AsyncIterator[None]:
+        events.append("standing entered")
+        before = provider_deletes()
+        yield
+        if provider_deletes() > before:
+            events.append("deleted")
+        events.append("standing exited")
+
+    return standing()
+
+
+_DELETES_UNDER_STANDING = [
+    pytest.param(lambda m, s: m.delete_object("dir/a.j2", standing=s), id="object"),
+    pytest.param(lambda m, s: m.delete_template("dir/a.j2", standing=s), id="template"),
+    pytest.param(lambda m, s: m.delete_template_dir("dir", ["dir/a.j2"], standing=s), id="directory"),
+]
+
+
+@pytest.mark.parametrize("delete", _DELETES_UNDER_STANDING)
+async def test_a_delete_reads_its_holders_then_holds_the_standing_around_the_provider_s_delete(
+    monkeypatch: pytest.MonkeyPatch, delete: Any
+) -> None:
+    events: list[str] = []
+    manager, store = _manager({"dir/a.j2": "A"})
+
+    await delete(manager, _recording(monkeypatch, events, manager, store))
+
+    assert events == ["holders", "standing entered", "deleted", "standing exited"]
+    assert store.items == {}
+
+
+@pytest.mark.parametrize("delete", _DELETES_UNDER_STANDING)
+async def test_a_held_delete_never_enters_the_standing(monkeypatch: pytest.MonkeyPatch, delete: Any) -> None:
+    events: list[str] = []
+    manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
+
+    with pytest.raises(StoredObjectHeldError):
+        await delete(manager, _recording(monkeypatch, events, manager, store))
+
+    assert events == ["holders"]
+    assert store.items == {"dir/a.j2": "A"}
+
+
+@pytest.mark.parametrize("delete", _DELETES_UNDER_STANDING)
+async def test_a_delete_with_no_provider_registered_fails_inside_the_standing_with_the_manager_s_error(
+    monkeypatch: pytest.MonkeyPatch, delete: Any
+) -> None:
+    events: list[str] = []
+    unregistered = ResourceManager(
+        None, on_evicted=lambda _eviction: None, held_by=_no_holders, stored_uses=EveryStoredIdUsable
+    )
+    _, unused = _manager()
+
+    with pytest.raises(RuntimeError, match="no Storage provider registered") as caught:
+        await delete(unregistered, _recording(monkeypatch, events, unregistered, unused))
+
+    assert type(caught.value) is RuntimeError
+    assert events == ["holders", "standing entered"]
+
+
+async def test_a_template_delete_of_an_absent_object_completes_the_standing_s_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    manager, store = _manager({})
+    standing = _recording(monkeypatch, events, manager, store)
+
+    async def absent(path: str) -> None:
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(store, "delete", absent)
+
+    await manager.delete_template("gone.j2", standing=standing)
+
+    assert events == ["holders", "standing entered", "standing exited"]
+
+
+_EVICTING_DELETES = [delete for delete in _DELETES_UNDER_STANDING if delete.id in {"template", "directory"}]
+
+
+@asynccontextmanager
+async def _exit_fails() -> AsyncIterator[None]:
+    yield
+    raise ConnectionError("the standing's exit failed")
+
+
+class _EntryRefused:
+    """A standing refused at its entry, before any delete is made under it."""
+
+    async def __aenter__(self) -> None:
+        raise ConnectionError("the standing was refused")
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize("delete", _EVICTING_DELETES)
+async def test_a_delete_whose_standing_s_exit_raises_evicts_and_propagates_the_failure(
+    monkeypatch: pytest.MonkeyPatch, delete: Any
+) -> None:
+    manager, store = await _warm_cache(monkeypatch)
+
+    with pytest.raises(ConnectionError, match="the standing's exit failed"):
+        await delete(manager, _exit_fails())
+
+    assert _cached(manager) == 0
+    assert store.items == {}
+
+
+@pytest.mark.parametrize("delete", _EVICTING_DELETES)
+async def test_a_standing_refused_at_entry_deletes_and_evicts_nothing(
+    monkeypatch: pytest.MonkeyPatch, delete: Any
+) -> None:
+    manager, store = await _warm_cache(monkeypatch)
+
+    with pytest.raises(ConnectionError, match="the standing was refused"):
+        await delete(manager, _EntryRefused())
+
+    assert _cached(manager) == 1
+    assert store.items == {"dir/a.j2": "{{ x }}"}

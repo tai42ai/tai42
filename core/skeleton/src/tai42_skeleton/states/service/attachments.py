@@ -40,6 +40,9 @@ from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, regime_for
 
+#: A template whose parameters and declarations an attach reads: validated, or its stored document.
+type AttachedTemplate = StateTemplate | StateTemplateDocument
+
 
 def _deadline() -> float:
     return monotonic() + states_settings().outbox_drain_timeout_seconds
@@ -180,9 +183,7 @@ class _AttachmentMixin(_StatesServiceBase):
             for r in rows
         ]
 
-    async def attach(
-        self, state: str, template_name: str, body: AttachBody, *, skip_reconcilers: bool = False
-    ) -> list[HeldPendingSave]:
+    async def attach(self, state: str, template_name: str, body: AttachBody) -> list[HeldPendingSave]:
         """Attach a template on a state.
 
         Validate path/parameters/declarations (+ check), run every registered attach validator
@@ -191,8 +192,7 @@ class _AttachmentMixin(_StatesServiceBase):
         derived is materialized). The reconcilers and the attach write share ONE transaction, so
         a reconciler's record writes commit with the attach or roll back together with a refusal.
         ``body.options`` is a per-operation directive passed to the reconcilers, never stored.
-        ``skip_reconcilers`` (backup restore only) runs the validators but not the
-        reconcilers — a restored attachment is a snapshot, not a re-attach. The state's pending
+        The state's pending
         saves are applied first; the validators and reconcilers read the committed records of the
         subjects held by a failed save, and the held saves are returned.
         """
@@ -219,7 +219,7 @@ class _AttachmentMixin(_StatesServiceBase):
         )
         template_doc = StateTemplateDocument.model_validate(template.to_document())
         await self._run_attach_validators(state, template_doc, declarations, effective)
-        reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
+        reconcilers = self._attach_reconcilers.all()
         if reconcilers:
             async with self._store.begin() as conn:
                 await self._run_attach_reconcilers(
@@ -248,14 +248,12 @@ class _AttachmentMixin(_StatesServiceBase):
         declarations: dict[str, Any],
         *,
         options: dict[str, Any] | None = None,
-        skip_reconcilers: bool = False,
     ) -> list[HeldPendingSave]:
         """Rewrite an attachment's declarations, recomposing the effective schema before the write.
 
         Re-runs every registered attach validator and reconciler before the write. The reconcilers
         and the write share ONE transaction. ``options`` is a per-operation directive
-        passed to the reconcilers, never stored. ``skip_reconcilers`` (backup restore only)
-        runs the validators but not the reconcilers. The state's pending saves are applied first;
+        passed to the reconcilers, never stored. The state's pending saves are applied first;
         the saves held by a failed save are returned.
         """
         self._ensure_available()
@@ -270,7 +268,7 @@ class _AttachmentMixin(_StatesServiceBase):
         effective = await self._compose_effective(state, (await self._require_declaration(state))["schema"])
         template_doc = StateTemplateDocument.model_validate(template.to_document())
         await self._run_attach_validators(state, template_doc, declarations, effective)
-        reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
+        reconcilers = self._attach_reconcilers.all()
         if reconcilers:
             async with self._store.begin() as conn:
                 await self._run_attach_reconcilers(
@@ -414,29 +412,43 @@ class _AttachmentMixin(_StatesServiceBase):
     @staticmethod
     def _effective_parameters(template: StateTemplate, parameters: dict[str, Any]) -> dict[str, Any]:
         """The parameter map an attach PERSISTS: the template's defaults overlaid by the client's supplied values."""
-        return {**template.defaults(), **dict(parameters or {})}
+        return attach_parameters(template, parameters)
 
     async def _validate_attach_values(
         self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any]
     ) -> None:
-        """Validate an attach's effective parameter values and declarations, loud on the first failure.
-
-        Each parameter value is checked against its parameter's schema (every no-default parameter
-        supplied) and the declarations against the template's declarations schema and optional
-        ``check`` predicate.
-
-        The ``check`` runs over the declarations with the attach's EFFECTIVE parameters
-        (template defaults overlaid by supplied values — the map the runtime sees) bound as
-        the named jq variable ``$parameters``, so a check may constrain a declaration
-        against a parameter (e.g. against a parameter-declared enum) at the earliest point
-        both are known.
-        """
-        effective = self._effective_parameters(template, parameters)
-        _validate_effective_parameters(template, effective)
-        await _validate_attach_declarations(template, declarations, effective)
+        """Validate an attach's effective parameter values and declarations (:func:`validate_attach_values`)."""
+        await validate_attach_values(template, parameters, declarations)
 
 
-def _validate_effective_parameters(template: StateTemplate, effective: dict[str, Any]) -> None:
+def attach_parameters(template: AttachedTemplate, parameters: dict[str, Any]) -> dict[str, Any]:
+    """The parameter map an attach persists: the template's defaults overlaid by the supplied values."""
+    defaults = {name: copy.deepcopy(p.default) for name, p in template.parameters.items() if p.has_default}
+    return {**defaults, **dict(parameters or {})}
+
+
+async def validate_attach_values(
+    template: AttachedTemplate, parameters: dict[str, Any], declarations: dict[str, Any]
+) -> None:
+    """Validate an attach's effective parameter values and declarations, loud on the first failure.
+
+    Reads the template's parameters and declarations alone, so a validated template and its stored
+    document answer alike: :func:`validate_attach_parameters`, :func:`validate_attach_declarations_schema`,
+    then :func:`evaluate_declarations_check`.
+    """
+    effective = validate_attach_parameters(template, parameters)
+    validate_attach_declarations_schema(template, declarations)
+    await evaluate_declarations_check(template, declarations, effective)
+
+
+def validate_attach_parameters(template: AttachedTemplate, parameters: dict[str, Any]) -> dict[str, Any]:
+    """The attach's effective parameters, each against its parameter schema; answers the effective map."""
+    effective = attach_parameters(template, parameters)
+    _validate_effective_parameters(template, effective)
+    return effective
+
+
+def _validate_effective_parameters(template: AttachedTemplate, effective: dict[str, Any]) -> None:
     """Each effective parameter value against its parameter schema, and every no-default parameter supplied.
 
     Loud on the first failure.
@@ -456,13 +468,8 @@ def _validate_effective_parameters(template: StateTemplate, effective: dict[str,
             )
 
 
-async def _validate_attach_declarations(
-    template: StateTemplate, declarations: dict[str, Any], effective: dict[str, Any]
-) -> None:
-    """The attach's declarations against the template's declarations schema and its optional ``check`` predicate.
-
-    The ``check`` binds the effective parameters as ``$parameters``. Loud on the first failure.
-    """
+def validate_attach_declarations_schema(template: AttachedTemplate, declarations: dict[str, Any]) -> None:
+    """The attach's declarations against the template's declarations schema; none where it declares none."""
     if template.declarations is None:
         if declarations:
             raise TemplateValidationError(
@@ -475,15 +482,25 @@ async def _validate_attach_declarations(
         raise TemplateValidationError(
             f"attach declarations are invalid under template {template.name!r}: {exc.message}"
         ) from exc
-    if template.declarations.check is not None:
-        try:
-            # The program's failure is the check's refusal; a pool fault is not and propagates.
-            rendered = await tai42_app.storage.resource_manager.render_templated_text(template.declarations.check)
-            result = await run_jq_first(rendered, declarations, variables={"parameters": effective})
-        except (JqProgramError, TemplateRenderError) as exc:
-            raise TemplateValidationError(
-                f"template {template.name!r} declarations check failed to evaluate: {exc}"
-            ) from exc
-        if result is not True:
-            message = result if isinstance(result, str) else "the declarations violate the template's check rule"
-            raise TemplateValidationError(f"attach declarations rejected by template {template.name!r}: {message}")
+
+
+async def evaluate_declarations_check(
+    template: AttachedTemplate, declarations: dict[str, Any], effective: dict[str, Any]
+) -> None:
+    """Run the template's optional declarations ``check`` over ``declarations``, ``$parameters`` bound to ``effective``.
+
+    The check renders as the acting principal, then evaluates; a failure or a non-``true`` result refuses.
+    """
+    if template.declarations is None or template.declarations.check is None:
+        return
+    try:
+        # The program's failure is the check's refusal; a pool fault is not and propagates.
+        rendered = await tai42_app.storage.resource_manager.render_templated_text(template.declarations.check)
+        result = await run_jq_first(rendered, declarations, variables={"parameters": effective})
+    except (JqProgramError, TemplateRenderError) as exc:
+        raise TemplateValidationError(
+            f"template {template.name!r} declarations check failed to evaluate: {exc}"
+        ) from exc
+    if result is not True:
+        message = result if isinstance(result, str) else "the declarations violate the template's check rule"
+        raise TemplateValidationError(f"attach declarations rejected by template {template.name!r}: {message}")

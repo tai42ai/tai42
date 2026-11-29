@@ -44,6 +44,8 @@ from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._fakes.access_control_gate import set_access_control
+
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
 
@@ -380,6 +382,8 @@ async def test_schedulable_via_create_schedule(monkeypatch: pytest.MonkeyPatch, 
         return None
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _allow)
+    # The deployment creates it: the dispatch by name is under test, not the ``runs_as`` write rule.
+    set_access_control(monkeypatch, enable=False)
 
     cadence = CrontabCadence(minute="0", hour="3")
     result = await schedules_ops.create_schedule("sweep_checkpoints", {}, cadence=cadence)

@@ -71,7 +71,8 @@ Importing the package registers, as an import side-effect on the global
   `backend_list_schedules`, `backend_delete_schedule`,
   `backend_export_schedules`, and `backend_import_schedules` are the marker
   tools the host probes for scheduling availability and uses for the backup
-  round-trip.
+  round-trip; the import is entered by the platform's backup restore, which
+  decides each row first, and a direct call is refused.
 - **Three BACKEND tool extensions** via `@tai42_app.extensions.extension`:
   `sync_task` (queue and wait for the result), `async_task` (queue and return
   the job id), and `schedule_task` (register a recurring schedule from the
@@ -303,17 +304,18 @@ take a `worker_name` that narrows the call to one worker.
 Schedule tools: `backend_schedule_exists`, `backend_get_schedule` (the
 contract's `ScheduleDetail`: the listing row plus `args` and `kwargs`),
 `backend_list_schedules` (the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `enabled` / `next_run_at_ts` / `next_run_at_iso` / `error`;
-`enabled` is always true because RQ has no disabled-schedule state),
-`backend_delete_schedule`, `backend_enable_schedule` (writes nothing: every
-stored schedule is enabled; replies `enabled` or `not_found`),
-`backend_disable_schedule` (raises `UnsupportedBackendTool` and leaves the
-schedule as it is — RQ has no disabled-schedule state),
+`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`;
+`paused` is always false because RQ has no paused-schedule state),
+`backend_delete_schedule`, `backend_resume_schedule` (writes nothing: no
+stored schedule is paused; replies `resumed` or `not_found`),
+`backend_pause_schedule` (raises `UnsupportedBackendTool` and leaves the
+schedule as it is — RQ has no paused-schedule state),
 `backend_run_schedule_now`, `backend_update_schedule`,
 `backend_export_schedules`, `backend_import_schedules` (the contract's
 `ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
 `{"index", "name", "error"}`, never swallowed; a relative interval or a
-disabled row is a per-row error). A status reply is `{"status", "name"}`; an
+paused row is a per-row error; entered by the platform's backup restore alone,
+a direct call refused). A status reply is `{"status", "name"}`; an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`
 

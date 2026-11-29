@@ -69,7 +69,18 @@ def test_storage_info_list_stat(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def list_handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/storage/resources"
-        return data_response({"resources": ["a.txt"]})
+        row = {
+            "id": "a.txt",
+            "owner": "alice",
+            "visibility": "private",
+            "enabled": True,
+            "shared_with": None,
+            "runs_as": None,
+            "runs_as_fingerprint": None,
+            "transferred_by": None,
+            "transferred_at": None,
+        }
+        return data_response({"resources": [row]})
 
     assert run_cli(monkeypatch, list_handler, ["storage", "list"]).exit_code == 0
 

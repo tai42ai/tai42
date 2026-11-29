@@ -65,22 +65,19 @@ class RecordingStorage(Storage):
             raise FileNotFoundError(path)
         del self.objects[path]
 
-    async def delete_dir(self, path: str) -> None:
-        prefix = f"{path}/"
-        doomed = [key for key in self.objects if key.startswith(prefix)]
-        if not doomed:
-            raise FileNotFoundError(path)
-        for key in doomed:
-            del self.objects[key]
-
 
 class PartialDeleteStorage(RecordingStorage):
-    """Deletes the first object under a directory, then fails as a provider does mid-delete."""
+    """Deletes its first object, then fails every later delete as a provider does mid-delete."""
 
-    async def delete_dir(self, path: str) -> None:
-        doomed = sorted(key for key in self.objects if key.startswith(f"{path}/"))
-        del self.objects[doomed[0]]
-        raise OSError("disk vanished mid-delete")
+    def __init__(self, objects: dict[str, tuple[bytes, str | None]] | None = None) -> None:
+        super().__init__(objects)
+        self.deleted = 0
+
+    async def delete(self, path: str) -> None:
+        if self.deleted:
+            raise OSError("disk vanished mid-delete")
+        self.deleted += 1
+        await super().delete(path)
 
 
 class MappedStorage(RecordingStorage):

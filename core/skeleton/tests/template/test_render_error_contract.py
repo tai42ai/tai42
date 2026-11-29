@@ -23,6 +23,7 @@ from tai42_contract.template import (
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.render_locale import LOCALE_CONTEXT_KEY
 
+from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import _InMemoryStorage, _manager, _no_holders
 
 
@@ -44,7 +45,9 @@ class _FaultyStorage(_InMemoryStorage):
 
 def _faulty_manager(items: dict[str, str], *, faulty: str = "", fault: Exception | None = None) -> ResourceManager:
     store = _FaultyStorage(items, faulty=faulty, fault=fault)
-    return ResourceManager(store, on_evicted=lambda _eviction: None, held_by=_no_holders)
+    return ResourceManager(
+        store, on_evicted=lambda _eviction: None, held_by=_no_holders, stored_uses=EveryStoredIdUsable
+    )
 
 
 # --- the author's text at fault ---------------------------------------------
@@ -175,7 +178,9 @@ async def test_a_storage_plugins_own_runtime_error_inside_an_include_propagates(
 
 
 async def test_an_unconfigured_manager_rendering_an_include_raises_its_own_error() -> None:
-    manager = ResourceManager(None, on_evicted=lambda _eviction: None, held_by=_no_holders)
+    manager = ResourceManager(
+        None, on_evicted=lambda _eviction: None, held_by=_no_holders, stored_uses=EveryStoredIdUsable
+    )
     with pytest.raises(RuntimeError, match="no Storage provider registered"):
         await manager.render_templated_text(TemplatedText(content="{% include 'dep.j2' %}"))
 

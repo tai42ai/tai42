@@ -37,7 +37,6 @@ async def test_hook_register_rejects_out_of_charset_segment(
         "name": uniq("hook").replace("_", "-"),
         "topic": uniq("topic").replace("_", "-"),
         "tool": "e2e_record",
-        "execution_key": uniq("exec"),
         field: value,
     }
     resp = await api.request_raw("POST", "/api/hooks", json=body)

@@ -59,7 +59,7 @@ def _faked_boot_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     snapshot = dict(os.environ)
     loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setattr(instance, "app", SimpleNamespace(lifecycle=_BootRead([])), raising=False)
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_BootRead([])))
     yield
     os.environ.clear()
     os.environ.update(snapshot)
@@ -70,7 +70,7 @@ def _faked_boot_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, rows: list[InstallRecord], pip: LayingPip) -> list[str]:
     """Serve the command from ``rows`` and ``pip`` under a recording fleet lock; return the events."""
     events: list[str] = []
-    monkeypatch.setattr(instance, "app", SimpleNamespace(lifecycle=_BootRead(events)), raising=False)
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_BootRead(events)))
 
     @asynccontextmanager
     async def _lock():
@@ -192,7 +192,7 @@ def test_a_rebuild_reads_a_database_setting_kept_only_in_the_env_store(
     manager = FileConfigManager(config_dir_path=str(config_dir))
     manager.write_env({password_env: "stored-only"})
     _seams(monkeypatch, tmp_path / "plugins", [], LayingPip())
-    monkeypatch.delattr(instance, "app", raising=False)
+    monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setattr(instance.app, "_config_manager", manager)
     monkeypatch.setattr(instance.app, "_bus", None)
     monkeypatch.setattr(plugins_rebuild, "MarketplaceInstallStore", _SettingsReadingStore)
@@ -212,7 +212,7 @@ def test_a_manifest_that_does_not_exist_exits_non_zero_naming_it(
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     _seams(monkeypatch, tmp_path / "plugins", [], LayingPip())
-    monkeypatch.delattr(instance, "app", raising=False)
+    monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setattr(instance.app, "_config_manager", FileConfigManager(config_dir_path=str(config_dir)))
     monkeypatch.setattr(instance.app, "_bus", None)
 

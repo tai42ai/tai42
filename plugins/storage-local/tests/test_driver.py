@@ -90,8 +90,6 @@ async def test_symlink_escape_raises(tmp_path):
         await driver.write_bytes("link/new.bin", b"x")
     with pytest.raises(ValueError, match="outside the storage root"):
         await driver.delete_file("link/secret.txt")
-    with pytest.raises(ValueError, match="outside the storage root"):
-        await driver.delete_dir("link")
     # The outside tree is untouched.
     assert (outside / "secret.txt").read_text() == "s"
     assert not (outside / "new.bin").exists()
@@ -123,64 +121,6 @@ async def test_delete_file_removes_file(tmp_path):
 async def test_delete_file_missing_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         await _driver(tmp_path).delete_file("nope.txt")
-
-
-# --- delete_dir -------------------------------------------------------------
-
-
-async def test_delete_dir_removes_tree(tmp_path):
-    sub = tmp_path / "d"
-    sub.mkdir()
-    (sub / "x.txt").write_text("x")
-    (sub / "y.txt").write_text("y")
-    await _driver(tmp_path).delete_dir("d")
-    assert not sub.exists()
-
-
-async def test_delete_dir_root_refused(tmp_path):
-    # A path resolving to the root itself is refused by the driver's own guard.
-    with pytest.raises(ValueError, match="storage root"):
-        await _driver(tmp_path).delete_dir("")
-    assert tmp_path.exists()
-
-
-async def test_delete_dir_missing_raises(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        await _driver(tmp_path).delete_dir("no_such_dir")
-
-
-async def test_delete_dir_escape_raises(tmp_path):
-    with pytest.raises(ValueError, match="outside the storage root"):
-        await _driver(tmp_path).delete_dir("../outside")
-
-
-async def test_delete_dir_tolerates_vanished_file(tmp_path, monkeypatch):
-    # A file vanishing mid-rmtree (concurrent delete) is tolerated; the delete still completes.
-    sub = tmp_path / "d"
-    sub.mkdir()
-    (sub / "x.txt").write_text("x")
-    driver = _driver(tmp_path)
-
-    def fake_rmtree(target, onexc):
-        onexc(os.unlink, str(target / "x.txt"), FileNotFoundError("vanished"))
-
-    monkeypatch.setattr(driver_module.shutil, "rmtree", fake_rmtree)
-    await driver.delete_dir("d")  # no raise
-
-
-async def test_delete_dir_real_error_propagates(tmp_path, monkeypatch):
-    # Any non-vanished failure (e.g. a permission error) must surface loudly.
-    sub = tmp_path / "d"
-    sub.mkdir()
-    (sub / "x.txt").write_text("x")
-    driver = _driver(tmp_path)
-
-    def fake_rmtree(target, onexc):
-        onexc(os.unlink, str(target / "x.txt"), PermissionError("denied"))
-
-    monkeypatch.setattr(driver_module.shutil, "rmtree", fake_rmtree)
-    with pytest.raises(PermissionError):
-        await driver.delete_dir("d")
 
 
 # --- list_recursive ---------------------------------------------------------
@@ -263,15 +203,6 @@ async def test_delete_file_keeps_non_empty_parent(tmp_path):
     # "a/b" empties and is pruned, but "a" still holds a sibling and stays.
     assert not (tmp_path / "a" / "b").exists()
     assert (tmp_path / "a" / "keep.txt").read_text() == "y"
-
-
-async def test_delete_dir_prunes_empty_parents(tmp_path):
-    driver = _driver(tmp_path)
-    await driver.write_file("x/y/z.txt", "x")
-    await driver.delete_dir("x/y")
-    # The deleted subtree AND the now-empty ancestor "x" are gone.
-    assert not (tmp_path / "x" / "y").exists()
-    assert not (tmp_path / "x").exists()
 
 
 async def test_upload_over_empty_leftover_directory_succeeds(tmp_path):

@@ -13,6 +13,8 @@ from tai42_skeleton.manifest import Manifest
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 
 def test_register_binds_runnable_tool_and_rejects_baked_key(pg: FakeVersioningPg):
     async def run():

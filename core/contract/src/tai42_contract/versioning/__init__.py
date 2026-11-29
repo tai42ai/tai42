@@ -71,10 +71,12 @@ class VersionedStore(Protocol):
         tags: list[str] | None = None,
         *,
         tx: VersionedStoreTransaction | None = None,
+        ownership: dict[str, Any] | None = None,
     ) -> DocumentRecord:
         """Insert a new document at ``active_version = 1`` plus its version 1, one transaction.
 
-        Raise :class:`DocumentExistsError` if ``(kind, name)`` is
+        ``ownership`` is the document's ownership fields, stored as given — for a kind whose
+        documents have an owner. Raise :class:`DocumentExistsError` if ``(kind, name)`` is
         already a live document. Runs within ``tx`` when one is supplied; the
         duplicate raise MUST leave a caller-supplied ``tx`` usable — losing a
         concurrent create is an outcome, never a poisoned unit of work.
@@ -156,6 +158,14 @@ class VersionedStore(Protocol):
 
         Raise :class:`DocumentVersionNotFoundError` if that version does not exist. Runs
         within ``tx`` when one is supplied.
+        """
+        ...
+
+    async def set_ownership(self, kind: str, name: str, ownership: dict[str, Any]) -> None:
+        """Replace the ownership fields of the active document ``(kind, name)`` with ``ownership``.
+
+        No version is written and the active pointer stays. Raise :class:`DocumentNotFoundError`
+        if there is no active row.
         """
         ...
 

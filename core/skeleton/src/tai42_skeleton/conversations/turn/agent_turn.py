@@ -1,8 +1,9 @@
-"""Run one agent turn to its resolved outcome, as the route's execution key."""
+"""Run one agent turn to its resolved outcome, as the route's runs_as key."""
 
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.agent.events import (
@@ -31,7 +32,8 @@ from tai42_contract.tools import tool_call_frame
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
 
 from tai42_skeleton.agent.thread_reservation import run_kwargs_from_tool_input
-from tai42_skeleton.authz.execution import authorize_execution_agent_run, bind_execution_identity
+from tai42_skeleton.authz.execution import authorize_execution_agent_run
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_route
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
@@ -44,7 +46,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     _tool_error,
     _ToolOutcome,
 )
-from tai42_skeleton.conversations.turn.tool_turn import _reply_parts, _tool_payload, _tool_reply
+from tai42_skeleton.conversations.turn.tool_turn import _bind_route_turn, _reply_parts, _tool_payload, _tool_reply
 from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.interactions.visit import visit
@@ -206,10 +208,11 @@ async def _run_agent_turn(
     location: LocationElement | None = None,
     reply_window: ReplyWindow,
 ) -> _ToolOutcome:
-    """Run one agent turn as the route's execution key, through the shared visit, and return its outcome.
+    """Run one agent turn as the route's runs_as key, through the shared visit, and return its outcome.
 
-    The identity is bound for the turn's duration and the run authorized against it before the agent
-    runs. The route's door contract (``cancel_expr`` / ``resume_expr`` / ``start_expr`` /
+    The route's key is bound once for the whole turn — the door contract, the run and the reply
+    mapping — and the run authorized against it before the agent runs; a refused bind or use is
+    the turn's error outcome. The route's door contract (``cancel_expr`` / ``resume_expr`` / ``start_expr`` /
     ``extras_expr``) is evaluated over the turn payload with the run's parked interactions bound as
     ``$parked``; ``start_expr`` builds the ``astream`` kwargs (default ``{user_message}``), the
     cancel/resume jqs act on the parked interactions, and the terminal maps to a reply. A denied run,
@@ -247,6 +250,36 @@ async def _run_agent_turn(
         location=location,
         reply_window=reply_window,
     )
+    # One bind spans the turn: the door contract, the run and the reply mapping all run as the
+    # route's key.
+    async with AsyncExitStack() as turn_bind:
+        identity = await _bind_route_turn(turn_bind, route)
+        if not isinstance(identity, CallerIdentity):
+            return identity
+        return await _agent_turn_as_route(
+            route,
+            agent,
+            identity,
+            payload,
+            text=text,
+            thread_id=thread_id,
+            client_address=client_address,
+            record=record,
+        )
+
+
+async def _agent_turn_as_route(
+    route: ConversationRoute,
+    agent: Agent,
+    identity: CallerIdentity,
+    payload: dict[str, object],
+    *,
+    text: str,
+    thread_id: str,
+    client_address: str,
+    record: ConversationRecord,
+) -> _ToolOutcome:
+    """The agent turn under the route's bound key: the door contract, the authorized run and its reply mapping."""
     parked = parked_entries_for_jq(await list_parked())
     try:
         contract = await evaluate_door_contract(route, payload, parked)
@@ -307,35 +340,32 @@ async def _run_agent_turn(
             # the seam's raise takes, so the fail-fast and the seam produce one identical failure.
             raise RunTerminalFailed(caller_ask_no_landing_outcome(landing.label))  # noqa: TRY301
         with bridge_turn_context(turn_context):
-            async with bind_execution_identity(
-                route.execution_key, bound_fingerprint=route.execution_key_fingerprint
-            ) as identity:
-                await authorize_execution_agent_run(identity, route.target_name)
-                completion_token = set_park_completion(
-                    COMPLETION_TOOL_NAME,
-                    {"message_id": record.message_id, "inbound_kind": record.inbound_kind},
-                )
-                try:
-                    # The outermost minting call frame as a PUSH of the agent's name, under the
-                    # bound identity and completion, carrying the door's extras: it mints the
-                    # run-delivery id and reads the completion as the run's out-of-band address, and
-                    # wraps the whole visit (a start OR a resume). The agent target carries no state
-                    # binding, so ``visit`` deposits none. The declared landing wraps the drive so a
-                    # caller ask the agent resolves inside itself is judged by this door's fact.
-                    with (
-                        tool_call_frame(name=route.target_name, extras=contract.extras),
-                        declare_caller_ask_landing(landing),
-                    ):
-                        outcome = await visit(
-                            target_name=route.target_name,
-                            cancel=contract.cancel,
-                            resume=contract.resume,
-                            start=_start if start_requested else None,
-                            extras=contract.extras,
-                            receives_outcome=True,
-                        )
-                finally:
-                    reset_park_completion(completion_token)
+            await authorize_execution_agent_run(identity, route.target_name)
+            completion_token = set_park_completion(
+                COMPLETION_TOOL_NAME,
+                {"message_id": record.message_id, "inbound_kind": record.inbound_kind},
+            )
+            try:
+                # The outermost minting call frame as a PUSH of the agent's name, under the
+                # bound identity and completion, carrying the door's extras: it mints the
+                # run-delivery id and reads the completion as the run's out-of-band address, and
+                # wraps the whole visit (a start OR a resume). The agent target carries no state
+                # binding, so ``visit`` deposits none. The declared landing wraps the drive so a
+                # caller ask the agent resolves inside itself is judged by this door's fact.
+                with (
+                    tool_call_frame(name=route.target_name, extras=contract.extras),
+                    declare_caller_ask_landing(landing),
+                ):
+                    outcome = await visit(
+                        target_name=route.target_name,
+                        cancel=contract.cancel,
+                        resume=contract.resume,
+                        start=_start if start_requested else None,
+                        extras=contract.extras,
+                        receives_outcome=True,
+                    )
+            finally:
+                reset_park_completion(completion_token)
     except RunTerminalFailed as exc:
         # A run's failed terminal RAISES this typed run failure — the agent's own, or a caller ask
         # with no landing (the fail-fast above, or the seam inside the run), never a tool-level error

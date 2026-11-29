@@ -98,12 +98,12 @@ async def _open_agent_target_web_visitor(bridge: BridgeHarness, uniq: Callable[[
     chat page as a first-time visitor, returning the door client bound to the minted session."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent=_PARK_AGENT,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
     )

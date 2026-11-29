@@ -123,7 +123,7 @@ class _FakeCursor:
         self.rowcount = 0
 
         if norm.startswith("INSERT INTO versioned_documents"):
-            kind, name = params
+            kind, name, ownership = params
             if any(d["kind"] == kind and d["name"] == name and d["is_active"] for d in pg.documents):
                 # ``ON CONFLICT ... DO NOTHING`` absorbs the live duplicate (nothing
                 # written, empty RETURNING); a plain insert trips the index.
@@ -140,6 +140,7 @@ class _FakeCursor:
                 "active_version": 1,
                 "is_active": True,
                 "created_at": pg.next_time(),
+                "ownership": _unwrap(ownership),
             }
             pg.documents.append(doc)
             self._one = (doc["id"], doc["created_at"])
@@ -182,8 +183,14 @@ class _FakeCursor:
                     raise _ActiveNameViolation()
                 doc["name"] = new_name
                 self.rowcount = 1
-                if "RETURNING active_version, created_at" in norm:
-                    self._one = (doc["active_version"], doc["created_at"])
+                if "RETURNING active_version, created_at, ownership" in norm:
+                    self._one = (doc["active_version"], doc["created_at"], doc["ownership"])
+        elif norm.startswith("UPDATE versioned_documents SET ownership"):
+            ownership, kind, name = params
+            doc = pg.active_doc(kind, name)
+            if doc is not None:
+                doc["ownership"] = _unwrap(ownership)
+                self.rowcount = 1
         elif norm.startswith("UPDATE versioned_document_versions SET tags"):
             tags, doc_id, version = params
             ver = pg.version_row(doc_id, version)
@@ -205,16 +212,18 @@ class _FakeCursor:
                 self.rowcount = 1
         elif norm.startswith("SELECT id, active_version FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id", "active_version"))
-        elif norm.startswith("SELECT id, created_at FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("id", "created_at"))
+        elif norm.startswith("SELECT id, created_at, ownership FROM versioned_documents"):
+            self._one = self._active_doc_tuple(params, ("id", "created_at", "ownership"))
         elif norm.startswith("SELECT id FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id",))
-        elif norm.startswith("SELECT active_version, created_at FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("active_version", "created_at"))
-        elif norm.startswith("SELECT kind, name, active_version, is_active, created_at FROM versioned_documents"):
+        elif norm.startswith("SELECT active_version, created_at, ownership FROM versioned_documents"):
+            self._one = self._active_doc_tuple(params, ("active_version", "created_at", "ownership"))
+        elif norm.startswith(
+            "SELECT kind, name, active_version, is_active, created_at, ownership FROM versioned_documents"
+        ):
             (kind,) = params
             self._all = [
-                (d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"])
+                (d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"], d["ownership"])
                 for d in sorted(pg.documents, key=lambda d: d["name"])
                 if d["kind"] == kind and d["is_active"]
             ]

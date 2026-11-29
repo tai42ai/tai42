@@ -77,15 +77,15 @@ async def _create_extras_route(
     api = stack.api(stack.port_b).with_token(root_token)
     identity = uniq("ex-site").replace("_", "-")
     route_name = uniq("ex-route").replace("_", "-")
-    execution_key = uniq("ex-exec")
+    runs_as = uniq("ex-exec")
     await api.post(
-        "/api/auth/api-keys", json={"user_id": execution_key, "description": "e2e extras key", "scopes": ["e2e-all"]}
+        "/api/auth/api-keys", json={"user_id": runs_as, "description": "e2e extras key", "scopes": ["e2e-all"]}
     )
     body = {
         "door": "channel:web",
         "target_kind": "agent",
         "target_name": _EXTRAS_AGENT,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "our_identity": identity,
         "extras_expr": {"content": extras_expr},
     }

@@ -18,6 +18,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
 
@@ -77,8 +78,8 @@ def _can_hold(annotation: Any, seen: set[type[BaseModel]]) -> bool:
 
 def _stored_ids(value: Any, path: str) -> Iterator[tuple[str, str]]:
     if isinstance(value, TemplatedText):
-        if value.id is not None:
-            yield path, value.id
+        for resource_id in stored_ids_named(value):
+            yield path, resource_id
     elif isinstance(value, BaseModel):
         for name in type(value).model_fields:
             yield from _stored_ids(getattr(value, name), f"{path}.{name}")
@@ -99,7 +100,7 @@ def _error_text(exc: ValidationError) -> str:
 
 
 async def annotated_template_ids(tool: str, kwargs: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """``(path, id)`` of every ``TemplatedText`` given by ``id`` in ``kwargs``, in field then document order.
+    """``(path, id)`` of every stored id a ``TemplatedText`` in ``kwargs`` names, in field then document order.
 
     Reads only the fields whose annotation can hold a ``TemplatedText``; raises ``ValueError`` naming the
     field, quoting no value, for a value that annotation refuses.

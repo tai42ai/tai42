@@ -20,12 +20,12 @@ from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states import template_jq as template_jq_mod
 from tai42_kit.utils.data import JqBudgetExceededError
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import reconcile as reconcile_mod
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -118,7 +118,7 @@ def svc(monkeypatch: pytest.MonkeyPatch):
     # stored-program map each test.
     _STORED_PROGRAMS.clear()
     _STORED_PROGRAMS.update(_STORED_PROGRAMS_BASE)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_STORED_PROGRAMS))
+    install_held_stored_files(monkeypatch, MappedStorage(_STORED_PROGRAMS))
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 

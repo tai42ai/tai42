@@ -62,10 +62,11 @@ class ReferenceHolder(BaseModel):
     ``kind`` is the holder's kind (``"hook"``, ``"preset version"``; a plugin declares its own),
     ``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant
     map names), ``name`` the holder's own name, ``locator`` the fields that place the reference
-    inside the holder (a version, a node id), and ``summary`` the line a person reads. A caller
-    whose role may not read ``tag`` reads the holders of one kind as a single count holder:
-    ``kind`` and ``tag`` as above, ``name`` the tag, ``locator`` only ``count``, and a ``summary``
-    that names no holder.
+    inside the holder (a version, a position in it), ``summary`` the line a person reads, and
+    ``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).
+    A caller whose role may not read ``tag``, or who may not read the record a holder is, reads
+    those holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``
+    the tag, ``locator`` only ``count``, a ``summary`` that names no holder, and no ``owned_kind``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -75,6 +76,7 @@ class ReferenceHolder(BaseModel):
     name: str = Field(min_length=1)
     locator: dict[str, str | int] = Field(default_factory=dict)
     summary: str = Field(min_length=1)
+    owned_kind: str | None = Field(default=None, min_length=1)
 
 
 class ComposedToolRef(BaseModel):
@@ -490,7 +492,7 @@ class AppTools(Protocol):
     def register_detach_referee(self, provider: StateTemplateDetachReferee) -> None:
         """Register a :data:`StateTemplateDetachReferee` consulted before a state-template detach.
 
-        A holder of door bindings that name templates (e.g. per-node state bindings, or the
+        A holder of door bindings that name templates (e.g. a plugin's state bindings, or the
         platform's own preset/route/hook/schedule bindings) calls this through the
         ``tai42_app`` handle when its module loads. Every registered referee is asked for the
         ``(state, template)`` on a detach and on the detach preview; it answers holders and

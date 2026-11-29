@@ -36,12 +36,17 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.ownership_check import set_ownership_gate
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 
 @pytest.fixture(autouse=True)
@@ -73,10 +78,11 @@ def _wire(monkeypatch, fake) -> SimpleNamespace:
     async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
         yield fake
 
-    for module in (ops, helper_module, continuation_module, kill_module):
+    for module in (ops, helper_module, continuation_module, delivery_ladder_module, kill_module):
         monkeypatch.setattr(module, "client_ctx", _ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake)
 
 
@@ -104,7 +110,9 @@ async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypat
     async def _capture(store, **kwargs):
         delivered.append(kwargs)
 
-    monkeypatch.setattr(continuation_module, "_deliver_terminal", _capture)
+    # A failed terminal reaches the ladder from the drive, a succeeded one through its run-outcome rung.
+    monkeypatch.setattr(continuation_module, "deliver_terminal", _capture)
+    monkeypatch.setattr(delivery_ladder_module, "deliver_terminal", _capture)
     monkeypatch.setattr(continuation_module, "_clear_due", lambda *a, **k: asyncio.sleep(0))
     deadline = datetime.now(UTC) + timedelta(hours=1)
 
@@ -124,7 +132,7 @@ async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypat
         schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
         await app.preset_manager.register("po", "asking_driver", {}, [], "a parking preset", output_schema=schema)
 
-        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
         try:
             parked = await app.tools.run_tool("po", {"x": 5})
         finally:
@@ -182,7 +190,7 @@ async def test_a_park_under_an_adopted_frame_carries_the_stage_on_the_in_process
 
         await app.preset_manager.register("nested", "nested_asker", {}, [], "a nested preset", output_schema=schema)
 
-        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
         try:
             await app.tools.run_tool("adopting_driver", {})
             async with Client(app._fast_mcp) as client:
@@ -245,7 +253,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
 
         await app.preset_manager.register("pa", "asking_tool", {}, [], "an asking preset", output_map="{seen: .}")
 
-        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+        id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
         try:
             answerer = asyncio.create_task(_answer_live())
             await app.tools.run_tool("asking_driver", {"mode": "sync"})
@@ -255,7 +263,8 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
             reset_execution_identity(id_token)
         assert isinstance(parked, SuspendedInteraction)
 
-        monkeypatch.setattr(continuation_module, "_deliver_terminal", lambda *a, **k: asyncio.sleep(0))
+        monkeypatch.setattr(continuation_module, "deliver_terminal", lambda *a, **k: asyncio.sleep(0))
+        monkeypatch.setattr(delivery_ladder_module, "deliver_terminal", lambda *a, **k: asyncio.sleep(0))
         monkeypatch.setattr(continuation_module, "_clear_due", lambda *a, **k: asyncio.sleep(0))
         state = await wired.store.get_state(fake_redis, parked.interaction_id)
         assert state is not None

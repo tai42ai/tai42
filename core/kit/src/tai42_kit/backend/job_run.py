@@ -18,11 +18,10 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 
-from tai42_kit.backend.schedule_fire import backend_fire
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.run_bound import bounded_run
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG, bind_worker_secret_capability
 
 
 @asynccontextmanager
@@ -45,15 +44,12 @@ async def run_dispatched_tool(kwargs: dict[str, Any], *, settings: BackendDispat
     """Run the tool a dequeued job names, with the job's kwargs, as a dispatched job bounded by its budget.
 
     ``settings`` are the backend's dispatch settings: the job runs under their ``task_timeout``.
-    Pops the tool name from ``kwargs[settings.tool_name_arg]`` and the secret-read capability the job
-    carried from ``kwargs[WORKER_SECRET_CAPABILITY_ARG]``; a job without either raises
-    ``KeyError``. No HTTP request bound the capability in a worker, so the job's own is bound for
-    the run. :func:`~tai42_kit.backend.schedule_fire.backend_fire` then pops the reserved
-    ``backend_schedule_*`` kwargs and either drives the schedule door under the stamped firing
-    identity or runs the tool plainly; a park comes back as the re-park sentinel it returns.
+    Pops the tool name from ``kwargs[settings.tool_name_arg]``; a job without it raises ``KeyError``.
+    The job's door signals are popped too, and the tool runs through
+    :func:`~tai42_kit.backend.worker_fire.backend_fire`, which binds the job's identity; a park
+    comes back as the re-park sentinel it returns.
     """
     tool_name = kwargs.pop(settings.tool_name_arg)
-    secret_capability = kwargs.pop(WORKER_SECRET_CAPABILITY_ARG)
+    signals = pop_job_signals(kwargs)
     async with dispatched_job(budget=settings.task_timeout):
-        with bind_worker_secret_capability(secret_capability):
-            return await backend_fire(tool_name, kwargs)
+        return await backend_fire(tool_name, kwargs, signals)

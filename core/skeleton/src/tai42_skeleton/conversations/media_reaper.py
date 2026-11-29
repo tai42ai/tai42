@@ -23,11 +23,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from tai42_contract.states import StateContext
 
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
+from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
@@ -72,11 +74,12 @@ async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore
     is still dropped. Any OTHER exception from the blob delete (a held blob's
     :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` among them)
     propagates to the per-member guard, which keeps the member for the next pass — the blob delete
-    precedes the record delete, so the member is never removed while its blob may still exist.
+    precedes the record delete, so the member is never removed while its blob may still exist. The blob is
+    no stored file and the pass no request's write, so the delete is made under no owner's standing.
     """
     storage_path = inbound_media_blob_path(media_id)
     try:
-        await manager.delete_object(storage_path)
+        await manager.delete_object(storage_path, standing=nullcontext())
     except FileNotFoundError:
         logger.warning("media retention reaper: blob %s already absent; dropping its metadata record", storage_path)
     await store.delete(media_id)
@@ -90,11 +93,13 @@ async def reap_expired_media_once() -> int:
     guard, so a scan-level fault propagates; a per-member delete fault is logged + evented and its member
     kept for the next pass.
 
-    The pass runs under the ``system`` door — a job the platform starts for itself — with no subject and
-    no actor, so every write it reaches (the blob delete's held check) carries that door.
+    The pass runs under the ``system`` door — a job the platform starts for itself — as the
+    platform-internal principal, with no subject and no actor, so every write it reaches (the blob
+    delete's held check) carries that door and every check it meets admits it.
     """
-    with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)):
-        return await _reap_due_media()
+    async with bind_internal_identity():
+        with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)):
+            return await _reap_due_media()
 
 
 async def _reap_due_media() -> int:

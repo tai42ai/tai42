@@ -1,7 +1,8 @@
 {
   "$defs": {
     "ApiConversationRoute": {
-      "description": "The stored ``api`` routing row: the create shape plus the two server-derived fields.\n\n``callback_secret`` (present only when the row declares a ``callback_url``) signs the\ndelivery callback; it is excluded from export and re-minted per row on import, so\ncallbacks signed with the pre-import secret no longer verify.\n``execution_key_fingerprint`` is the bound key's per-mint identity: a turn matches it\nagainst the live key, so a revoke+remint of the same ``user_id`` fails closed.",
+      "additionalProperties": false,
+      "description": "The stored ``api`` routing row: the create shape plus its ownership fields and the server-derived ones.\n\n``callback_secret`` (present only when the row declares a ``callback_url``) signs the\ndelivery callback; it is excluded from export and re-minted per row on import, so\ncallbacks signed with the pre-import secret no longer verify.\n``runs_as_fingerprint`` is the bound key's per-mint identity, present where ``runs_as`` is:\na turn matches it against the live key, so a revoke+remint of the same key fails closed.",
       "properties": {
         "callback_secret": {
           "anyOf": [
@@ -69,17 +70,10 @@
           "title": "Door",
           "type": "string"
         },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
-        },
-        "execution_key_fingerprint": {
-          "description": "The bound key's per-mint identity the turn resolves against, derived server-side at create and never client-supplied.",
-          "minLength": 1,
-          "title": "Execution Key Fingerprint",
-          "type": "string"
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
         },
         "extras_expr": {
           "anyOf": [
@@ -150,6 +144,11 @@
             "running": "continue",
             "settle_seconds": 0
           }
+        },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
         },
         "reply_expr": {
           "anyOf": [
@@ -272,6 +271,55 @@
           "pattern": "^[a-z0-9-]+$",
           "title": "Route Name",
           "type": "string"
+        },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+          "title": "Runs As"
+        },
+        "runs_as_fingerprint": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The bound key's per-mint identity the turn resolves against, derived server-side at create and never client-supplied, present where ``runs_as`` is.",
+          "title": "Runs As Fingerprint"
+        },
+        "shared_with": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "const": "*",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shared With"
         },
         "start_expr": {
           "anyOf": [
@@ -397,6 +445,32 @@
           "title": "Target Name",
           "type": "string"
         },
+        "transferred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred At"
+        },
+        "transferred_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred By"
+        },
         "turns_per_hour_override": {
           "anyOf": [
             {
@@ -409,20 +483,29 @@
           ],
           "default": null,
           "title": "Turns Per Hour Override"
+        },
+        "visibility": {
+          "default": "private",
+          "enum": [
+            "private",
+            "shared"
+          ],
+          "title": "Visibility",
+          "type": "string"
         }
       },
       "required": [
+        "owner",
         "route_name",
         "target_kind",
         "target_name",
-        "execution_key",
-        "door",
-        "execution_key_fingerprint"
+        "door"
       ],
       "title": "ApiConversationRoute",
       "type": "object"
     },
     "ApiConversationRouteCreate": {
+      "additionalProperties": false,
       "description": "An ``api`` route: answers by signed callback to ``callback_url`` when set, else by the poll door.",
       "properties": {
         "callback_url": {
@@ -479,12 +562,6 @@
           "title": "Door",
           "type": "string"
         },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
-        },
         "extras_expr": {
           "anyOf": [
             {
@@ -677,6 +754,20 @@
           "title": "Route Name",
           "type": "string"
         },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+          "title": "Runs As"
+        },
         "start_expr": {
           "anyOf": [
             {
@@ -819,14 +910,14 @@
         "route_name",
         "target_kind",
         "target_name",
-        "execution_key",
         "door"
       ],
       "title": "ApiConversationRouteCreate",
       "type": "object"
     },
     "ChannelConversationRoute": {
-      "description": "The stored ``channel`` routing row: the create shape plus the bound key's fingerprint (no callback secret).",
+      "additionalProperties": false,
+      "description": "The stored ``channel`` routing row: the create shape plus its ownership fields and its key's fingerprint.",
       "properties": {
         "callback_secret": {
           "default": null,
@@ -879,17 +970,10 @@
           "title": "Door",
           "type": "string"
         },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
-        },
-        "execution_key_fingerprint": {
-          "description": "The bound key's per-mint identity the turn resolves against, derived server-side at create and never client-supplied.",
-          "minLength": 1,
-          "title": "Execution Key Fingerprint",
-          "type": "string"
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
         },
         "extras_expr": {
           "anyOf": [
@@ -960,6 +1044,11 @@
             "running": "continue",
             "settle_seconds": 0
           }
+        },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
         },
         "reply_expr": {
           "anyOf": [
@@ -1082,6 +1171,55 @@
           "pattern": "^[a-z0-9-]+$",
           "title": "Route Name",
           "type": "string"
+        },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+          "title": "Runs As"
+        },
+        "runs_as_fingerprint": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The bound key's per-mint identity the turn resolves against, derived server-side at create and never client-supplied, present where ``runs_as`` is.",
+          "title": "Runs As Fingerprint"
+        },
+        "shared_with": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "const": "*",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shared With"
         },
         "start_expr": {
           "anyOf": [
@@ -1207,6 +1345,32 @@
           "title": "Target Name",
           "type": "string"
         },
+        "transferred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred At"
+        },
+        "transferred_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred By"
+        },
         "turns_per_hour_override": {
           "anyOf": [
             {
@@ -1219,21 +1383,30 @@
           ],
           "default": null,
           "title": "Turns Per Hour Override"
+        },
+        "visibility": {
+          "default": "private",
+          "enum": [
+            "private",
+            "shared"
+          ],
+          "title": "Visibility",
+          "type": "string"
         }
       },
       "required": [
+        "owner",
         "route_name",
         "target_kind",
         "target_name",
-        "execution_key",
         "door",
-        "our_identity",
-        "execution_key_fingerprint"
+        "our_identity"
       ],
       "title": "ChannelConversationRoute",
       "type": "object"
     },
     "ChannelConversationRouteCreate": {
+      "additionalProperties": false,
       "description": "A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address.",
       "properties": {
         "callback_url": {
@@ -1282,12 +1455,6 @@
           "title": "Door",
           "type": "string"
         },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
-        },
         "extras_expr": {
           "anyOf": [
             {
@@ -1480,6 +1647,20 @@
           "title": "Route Name",
           "type": "string"
         },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+          "title": "Runs As"
+        },
         "start_expr": {
           "anyOf": [
             {
@@ -1622,7 +1803,6 @@
         "route_name",
         "target_kind",
         "target_name",
-        "execution_key",
         "door",
         "our_identity"
       ],
@@ -2079,6 +2259,83 @@
         }
       },
       "title": "ReplyTexts",
+      "type": "object"
+    },
+    "ScheduleOwnership": {
+      "additionalProperties": false,
+      "description": "The ownership fields a schedule's store holds beside its definition.\n\nThe record's ``runs_as`` key and its fingerprint ride its job kwargs, where its fire reads\nthem; :class:`OwnedSchedule` is the two together.",
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "shared_with": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "const": "*",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Shared With"
+        },
+        "transferred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred At"
+        },
+        "transferred_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred By"
+        },
+        "visibility": {
+          "enum": [
+            "private",
+            "shared"
+          ],
+          "title": "Visibility",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "visibility",
+        "enabled",
+        "shared_with"
+      ],
+      "title": "ScheduleOwnership",
       "type": "object"
     },
     "ScheduleRowError": {
@@ -2978,7 +3235,8 @@
       "title": "FormReactionEventBody"
     },
     "HookParams": {
-      "description": "The stored hook record: :class:`HookRegister` plus the server-derived ``execution_key_fingerprint``.\n\nManagers persist this shape, never the request body.",
+      "additionalProperties": false,
+      "description": "The stored hook record: :class:`HookRegister` plus its ownership fields.\n\n``owner`` and the sharing fields are the platform's, never a request body's;\n``runs_as_fingerprint`` is server-derived at bind. Managers persist this shape, never\nthe request body.",
       "properties": {
         "cancel_expr": {
           "anyOf": [
@@ -3033,17 +3291,10 @@
             "returns": "truthy to proceed; a falsy result gates the surface's action off"
           }
         },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the hook fires as; its live stored grants authorize every tool call the fire makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
-        },
-        "execution_key_fingerprint": {
-          "description": "The bound key's per-mint identity, derived server-side at bind and never client-supplied. The fire matches it against the live key, so a revoke+remint of the same ``user_id`` fails closed.",
-          "minLength": 1,
-          "title": "Execution Key Fingerprint",
-          "type": "string"
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
         },
         "extras_expr": {
           "anyOf": [
@@ -3086,6 +3337,11 @@
           "title": "Name",
           "type": "string"
         },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
         "resume_expr": {
           "anyOf": [
             {
@@ -3121,6 +3377,55 @@
               }
             ]
           }
+        },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the hook fires as; its live stored grants authorize every tool call the fire makes. Required with access control on, refused with it off, where the hook fires as the deployment.",
+          "title": "Runs As"
+        },
+        "runs_as_fingerprint": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The bound key's per-mint identity, derived server-side at bind and never client-supplied, present where ``runs_as`` is. The fire matches it against the live key, so a revoke+remint of the same key fails closed.",
+          "title": "Runs As Fingerprint"
+        },
+        "shared_with": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "const": "*",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shared With"
         },
         "start_expr": {
           "anyOf": [
@@ -3194,20 +3499,55 @@
           "minLength": 1,
           "title": "Topic",
           "type": "string"
+        },
+        "transferred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred At"
+        },
+        "transferred_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred By"
+        },
+        "visibility": {
+          "default": "private",
+          "enum": [
+            "private",
+            "shared"
+          ],
+          "title": "Visibility",
+          "type": "string"
         }
       },
       "required": [
+        "owner",
         "name",
         "topic",
-        "tool",
-        "execution_key",
-        "execution_key_fingerprint"
+        "tool"
       ],
       "title": "HookParams",
       "type": "object"
     },
     "HookRegister": {
-      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``execution_key_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field.",
+      "additionalProperties": false,
+      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
       "properties": {
         "cancel_expr": {
           "anyOf": [
@@ -3261,12 +3601,6 @@
             "language": "jq",
             "returns": "truthy to proceed; a falsy result gates the surface's action off"
           }
-        },
-        "execution_key": {
-          "description": "The api-key ``user_id`` the hook fires as; its live stored grants authorize every tool call the fire makes.",
-          "minLength": 1,
-          "title": "Execution Key",
-          "type": "string"
         },
         "extras_expr": {
           "anyOf": [
@@ -3345,6 +3679,20 @@
             ]
           }
         },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key the hook fires as; its live stored grants authorize every tool call the fire makes. Required with access control on, refused with it off, where the hook fires as the deployment.",
+          "title": "Runs As"
+        },
         "start_expr": {
           "anyOf": [
             {
@@ -3422,8 +3770,7 @@
       "required": [
         "name",
         "topic",
-        "tool",
-        "execution_key"
+        "tool"
       ],
       "title": "HookRegister",
       "type": "object"
@@ -3887,7 +4234,7 @@
     },
     "ScheduleCreate": {
       "additionalProperties": false,
-      "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``. Any contract jq\nneeds an ``execution_key`` (the api-key ``user_id`` the recurring fire runs as, so a park it\nraises can be rebound and resumed under that authority).",
+      "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``.",
       "properties": {
         "cadence": {
           "anyOf": [
@@ -3951,20 +4298,6 @@
               }
             ]
           }
-        },
-        "execution_key": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "The api-key user_id a contract-bearing recurring fire runs as (required with any contract jq).",
-          "title": "Execution Key"
         },
         "extras_expr": {
           "anyOf": [
@@ -4037,6 +4370,20 @@
               }
             ]
           }
+        },
+        "runs_as": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The api key every fire of a recurring schedule runs as: required with access control on, refused with it off, where the schedule runs as the deployment. A run-once schedule carries none and runs as its caller.",
+          "title": "Runs As"
         },
         "schedule_name": {
           "anyOf": [
@@ -4129,7 +4476,7 @@
     },
     "ScheduleListRow": {
       "additionalProperties": false,
-      "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
+      "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,\n``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
       "properties": {
         "cadence": {
           "discriminator": {
@@ -4192,8 +4539,70 @@
           "default": null,
           "title": "Next Run At Ts"
         },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "paused": {
+          "title": "Paused",
+          "type": "boolean"
+        },
+        "shared_with": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "*",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Shared With"
+        },
         "tool": {
           "title": "Tool",
+          "type": "string"
+        },
+        "transferred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred At"
+        },
+        "transferred_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transferred By"
+        },
+        "visibility": {
+          "enum": [
+            "private",
+            "shared"
+          ],
+          "title": "Visibility",
           "type": "string"
         }
       },
@@ -4201,14 +4610,18 @@
         "name",
         "tool",
         "cadence",
-        "enabled"
+        "paused",
+        "enabled",
+        "owner",
+        "visibility",
+        "shared_with"
       ],
       "title": "ScheduleListRow",
       "type": "object"
     },
     "ScheduleRecord": {
       "additionalProperties": false,
-      "description": "One exported or imported schedule: the durable definition, never runtime state.",
+      "description": "One exported or imported schedule: the durable definition and its ownership, never runtime state.",
       "properties": {
         "args": {
           "items": {},
@@ -4233,10 +4646,6 @@
           ],
           "title": "Cadence"
         },
-        "enabled": {
-          "title": "Enabled",
-          "type": "boolean"
-        },
         "kwargs": {
           "additionalProperties": true,
           "description": "The tool arguments plus the reserved door stamps the fire needs.",
@@ -4247,6 +4656,13 @@
           "minLength": 1,
           "title": "Name",
           "type": "string"
+        },
+        "ownership": {
+          "$ref": "#/$defs/ScheduleOwnership"
+        },
+        "paused": {
+          "title": "Paused",
+          "type": "boolean"
         },
         "tool": {
           "description": "The name of the tool the schedule fires.",
@@ -4259,7 +4675,8 @@
         "name",
         "tool",
         "cadence",
-        "enabled"
+        "paused",
+        "ownership"
       ],
       "title": "ScheduleRecord",
       "type": "object"

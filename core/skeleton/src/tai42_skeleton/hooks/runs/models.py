@@ -40,10 +40,26 @@ class ReplayClaim:
 
 @dataclass(frozen=True, slots=True)
 class DispatchKey:
-    """The trigger link's execution key and its per-mint fingerprint, bound around every attempt."""
+    """The trigger link's ``runs_as`` key, its per-mint fingerprint and the link's owner, bound around every attempt.
 
-    execution_key: str
-    fingerprint: str
+    The key and the fingerprint are ``None`` for a link minted with access control off; a run
+    carries this whenever a link dispatched it, so every attempt of a link's run binds, the key
+    one of ``owner``'s.
+    """
+
+    runs_as: str | None
+    fingerprint: str | None
+    owner: str
+
+    def to_json(self) -> str:
+        """The key's JSON form."""
+        return json.dumps({"runs_as": self.runs_as, "fingerprint": self.fingerprint, "owner": self.owner})
+
+    @classmethod
+    def from_json(cls, raw: str) -> DispatchKey:
+        """Read a key back from its JSON form."""
+        data = json.loads(raw)
+        return cls(runs_as=data["runs_as"], fingerprint=data["fingerprint"], owner=data["owner"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,8 +181,7 @@ class HookRun:
             "tool_kwargs_override": (
                 None if self.tool_kwargs_override is None else json.dumps(self.tool_kwargs_override)
             ),
-            "dispatch_key": None if self.dispatch_key is None else self.dispatch_key.execution_key,
-            "dispatch_fingerprint": None if self.dispatch_key is None else self.dispatch_key.fingerprint,
+            "dispatch_key": None if self.dispatch_key is None else self.dispatch_key.to_json(),
             "monitoring_disabled": "1" if self.monitoring_disabled else None,
             "claimed_by": self.claimed_by,
             "lease_until": None if self.lease_until is None else repr(self.lease_until),
@@ -189,9 +204,7 @@ class HookRun:
         acted = fields.get("acted", "")
         if acted not in _ACTED:
             raise ValueError(f"hook run {fields.get('id')!r} carries an unknown acted marker {acted!r}")
-        dispatch_key = (
-            DispatchKey(fields["dispatch_key"], fields["dispatch_fingerprint"]) if "dispatch_key" in fields else None
-        )
+        dispatch_key = DispatchKey.from_json(fields["dispatch_key"]) if "dispatch_key" in fields else None
         return cls(
             id=fields["id"],
             topic=fields["topic"],

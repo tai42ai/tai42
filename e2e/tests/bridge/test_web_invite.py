@@ -93,7 +93,7 @@ async def test_a_pair_url_invite_redeems_on_the_first_and_only_submit(
     await bridge.mint_key(user_id=exec_ch, scopes=["e2e-all"])
     route_ch = uniq("l17-route-ch").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_ch, agent=_AGENT, execution_key=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_ch, agent=_AGENT, runs_as=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     link_inbound = bridge.twilio_inbound(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text="/link", port=port
@@ -108,7 +108,7 @@ async def test_a_pair_url_invite_redeems_on_the_first_and_only_submit(
     exec_web = uniq("l17-exec-web")
     await bridge.mint_key(user_id=exec_web, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_web, agent=_AGENT, execution_key=exec_web, channel="web", our_identity=identity
+        route_name=route_web, agent=_AGENT, runs_as=exec_web, channel="web", our_identity=identity
     )
 
     # Open the chat page at ?tai_pair=<code>. The server ignores the query, so the shell it serves
@@ -152,7 +152,7 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
     await bridge.create_channel_route(
         route_name=uniq("l17w-route-ch").replace("_", "-"),
         agent=_AGENT,
-        execution_key=exec_ch,
+        runs_as=exec_ch,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         reply_texts={"pairing_code": "Code {pairing_code}, good until {expires_at}."},
@@ -175,7 +175,7 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
     await bridge.create_channel_route(
         route_name=uniq("l17w-route-web").replace("_", "-"),
         agent=_AGENT,
-        execution_key=exec_web,
+        runs_as=exec_web,
         channel="web",
         our_identity=identity,
         reply_texts={"pairing_code_invalid": invalid_reply},

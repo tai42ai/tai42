@@ -27,6 +27,7 @@ from tai42_skeleton.access_control.role_audit import role_audit
 from tai42_skeleton.access_control.roles import (
     RESERVED_ADMIN_ROLE,
     ROLE_POINTER_KEY,
+    assert_role_condition_shared,
     editor_jq,
     grantable_feature_tags,
     role_store,
@@ -38,9 +39,6 @@ from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVersionsView
-from tai42_skeleton.operations.storage_provider import storage_provider
-from tai42_skeleton.template.references import assert_templates_stored
-from tai42_skeleton.template.stored_refs import condition_template_refs
 
 # The base-tier jq a NEW role inherits from its ``base_tier`` — resolved SERVER-SIDE from
 # the seeded builders, NEVER accepted as raw jq from the operator. ``admin`` is reserved
@@ -356,8 +354,8 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
     """Re-point a role's active version to a prior one (LIVE — holders follow on their next request).
 
     Admin-only; the reserved ``admin`` role has no editable history. A target version whose
-    ``condition`` names a stored template id the store lacks is refused (400) and nothing is
-    re-pointed. Bumps the version and audits.
+    ``condition`` names a stored template id the store lacks, or a stored file not shared with
+    everyone, is refused (400) and nothing is re-pointed. Bumps the version and audits.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -377,9 +375,7 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
             after = (await role_store().get_version(name, version, tx=tx)).body
         except DocumentVersionNotFoundError as exc:
             raise NotFoundError(f"role {name!r} has no version {version}") from exc
-        await assert_templates_stored(
-            storage_provider(), condition_template_refs(after.get("condition")), BadRequestError
-        )
+        await assert_role_condition_shared(name, after.get("condition"), BadRequestError)
         await role_store().rollback(name, version, tx=tx)
         await role_audit().record(name, "rollback", caller.caller_id, before, after, tx=tx)
     return after

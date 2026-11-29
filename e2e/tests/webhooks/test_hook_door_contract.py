@@ -1,6 +1,6 @@
 """The hook door of the parkable-door contract: a webhook fire evaluates the hook's four door jqs
 (``start_expr`` / ``cancel_expr`` / ``resume_expr`` / ``extras_expr``) over the event payload with
-the run's parked interactions bound as ``$parked``, under the hook's bound execution key and its
+the run's parked interactions bound as ``$parked``, under the hook's runs_as key and its
 subject context.
 
 Over ``replicas_stack`` (the webhook home, backend on, access control off):
@@ -42,8 +42,8 @@ def _subject(key: str) -> dict[str, str]:
     return {"target_kind": _TARGET_KIND, "target_name": _TARGET_NAME, "kind": _SUBJECT_KIND, "key": key}
 
 
-async def _register_hook(api: ApiClient, *, topic: str, tool: str, execution_key: str, **contract: Any) -> None:
-    body: dict[str, Any] = {"name": f"{topic}-hook", "topic": topic, "tool": tool, "execution_key": execution_key}
+async def _register_hook(api: ApiClient, *, topic: str, tool: str, **contract: Any) -> None:
+    body: dict[str, Any] = {"name": f"{topic}-hook", "topic": topic, "tool": tool}
     body.update(contract)
     await api.post("/api/hooks", json=body)
 
@@ -82,7 +82,6 @@ async def test_hook_start_and_extras_expr_drive_the_fire(replicas_stack: TaiStac
         api,
         topic=topic,
         tool="e2e_extras_probe",
-        execution_key=uniq("hook-exec"),
         start_expr={"content": "{marker: .marker}"},
         extras_expr={"content": f'{{tag: "{tag}"}}'},
     )
@@ -118,7 +117,6 @@ async def test_hook_resume_of_a_caller_ask_waits_on_the_subject_and_a_later_run_
         api,
         topic=topic,
         tool="e2e_caller_hold",
-        execution_key=uniq("hook-exec"),
         subject={
             "target_kind": _TARGET_KIND,
             "target_name": _TARGET_NAME,
@@ -182,7 +180,6 @@ async def test_hook_cancel_expr_cancels_a_parked_interaction(
         api,
         topic=topic,
         tool="e2e_echo",
-        execution_key=uniq("hook-exec"),
         subject={
             "target_kind": _TARGET_KIND,
             "target_name": _TARGET_NAME,

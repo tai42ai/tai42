@@ -109,7 +109,7 @@ async def _ingest_and_serve(
     await bridge.create_tool_channel_route(
         route_name=uniq("ingest-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_RECORD_EXPR.format(probe=probe),
@@ -183,14 +183,19 @@ async def test_telegram_photo_ingests_to_served_image(media_bridge: BridgeHarnes
         document=False,
     )
 
-    # The ingested blob is stored under the unlisted, not-backed-up inbound-media prefix: the
-    # listings and a storage backup leave it out, and the entry door still reads it by id.
+    # The ingested blob is the conversations concern's own data, no stored file: the storage and
+    # template doors neither list nor reach it, and a storage backup leaves it out; the served-media
+    # door above served it.
     key = f"inbound-media/{media_id}"
     api = media_bridge.api()
-    assert key not in (await api.get("/api/storage/resources"))["resources"]
+    assert key not in [row["id"] for row in (await api.get("/api/storage/resources"))["resources"]]
     assert key not in await api.get("/api/templates")
-    entry = await api.get(f"/api/storage/entries/{key}")
-    assert (entry["kind"], entry["size"]) == ("binary", len(TINY_PNG))
+    out_of_reach = {"error": f"file {key} is not yours or does not exist"}
+    assert await api.get(f"/api/storage/entries/{key}", expect=404) == out_of_reach
+    assert await api.get(f"/api/storage/resources/{key}/stat", expect=404) == out_of_reach
+    assert (await api.request_raw("GET", f"/api/storage/resources/{key}/content")).status_code == 404
+    assert await api.post("/api/template", json={"template_id": key}, expect=404) == out_of_reach
+    assert await api.delete(f"/api/storage/resources/{key}", expect=404) == out_of_reach
     exported = await api.post("/api/backup/export", json={"sections": ["storage"]})
     assert exported["errors"] == {}, exported["errors"]
     assert not [path for path in exported["sections"]["storage"] if path.startswith("inbound-media/")]

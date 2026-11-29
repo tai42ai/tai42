@@ -27,13 +27,12 @@ import asyncio
 import logging
 import mimetypes
 import os
-import shutil
 from pathlib import Path
 from typing import BinaryIO
 
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
-from tai42_contract.storage import ObjectStat, Storage, StoredObject, assert_not_root, directory_prefix
+from tai42_contract.storage import ObjectStat, Storage, StoredObject, directory_prefix
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 logger = logging.getLogger(__name__)
@@ -163,15 +162,3 @@ class FixtureStorage(Storage):
 
         await asyncio.to_thread(_delete)
         logger.info("Deleted object from fixture storage: %s", path)
-
-    async def delete_dir(self, path: str) -> None:
-        assert_not_root(path)
-
-        def _delete_dir() -> None:
-            target = _resolve(path)
-            if not target.is_dir():
-                raise FileNotFoundError(f"Storage directory not found: {path}")
-            shutil.rmtree(target)
-
-        await asyncio.to_thread(_delete_dir)
-        logger.info("Deleted directory from fixture storage: %s", path)

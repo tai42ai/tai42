@@ -2,7 +2,7 @@
 
 ``POST /api/conversations/{route_name}/messages`` decides WHO may send from the
 PRESENTING CALLER's policy, before the handler runs and independent of the route's
-``execution_key``. The turn engine is stubbed; an admitted call must carry the CALLER's
+``runs_as``. The turn engine is stubbed; an admitted call must carry the CALLER's
 own principal into the turn.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
@@ -23,7 +24,7 @@ from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control import settings as ac_settings_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.projection import NO_AUTH_USER_ID
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.conversations.turn import ApiSubmitResult
 
@@ -163,25 +164,23 @@ def test_an_authorized_caller_is_admitted_and_invokes_the_turn_as_itself(client,
     assert response.status_code == 202
     assert response.json()["data"]["message_id"] == "m-1"
     # The turn carries the authorized CALLER — the principal the caller-scoped read door
-    # later matches on — not the route's execution key.
+    # later matches on — not the route's runs_as key.
     assert turns.calls == [("chat", "u-7", "sender")]
 
 
 @pytest.fixture
 def acoff_client(monkeypatch, bound_app) -> TestClient:
-    """The message door with access control OFF: no auth middleware binds a caller id, so the
-    door must supply the platform's synthetic no-auth principal, not refuse the turn."""
+    """The message door with access control OFF, behind the entry the server installs then: it
+    binds the ``deployment`` principal as the caller id for every request."""
     monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
-    return TestClient(Starlette(routes=routes))
+    return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 
 
-def test_ac_off_send_reaches_the_turn_as_the_synthetic_no_auth_principal(acoff_client, turns):
+def test_ac_off_send_reaches_the_turn_as_the_deployment_principal(acoff_client, turns):
     response = _send(acoff_client)
     assert response.status_code == 202
-    # No caller id is bound with the gate off, so the door acts AS the synthetic no-auth
-    # identity — a non-blank principal, so the turn seam admits it instead of raising 501.
-    assert turns.calls == [("chat", "u-7", NO_AUTH_USER_ID)]
+    assert turns.calls == [("chat", "u-7", "deployment")]
 
 
 # -- the event door: same write action, same caller-principal wiring -----------
@@ -281,20 +280,20 @@ def test_an_authorized_caller_reaches_the_event_engine_as_itself(event_client, e
     response = _send_event(event_client, _SENDER_KEY)
     assert response.status_code == 202
     # The event engine carries the authorized CALLER — the accountable principal recorded as
-    # the event's authorizer — never the route's execution key.
+    # the event's authorizer — never the route's runs_as key.
     assert event_turns.calls == [("chat", "evt-1", "sender")]
 
 
 @pytest.fixture
 def acoff_event_client(monkeypatch, bound_app) -> TestClient:
-    """The event door with access control OFF: no auth middleware binds a caller id, so the
-    door must supply the platform's synthetic no-auth principal, not refuse the event."""
+    """The event door with access control OFF, behind the entry the server installs then: it
+    binds the ``deployment`` principal as the caller id for every request."""
     monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]
-    return TestClient(Starlette(routes=routes))
+    return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 
 
-def test_ac_off_event_reaches_the_engine_as_the_synthetic_no_auth_principal(acoff_event_client, event_turns):
+def test_ac_off_event_reaches_the_engine_as_the_deployment_principal(acoff_event_client, event_turns):
     response = _send_event(acoff_event_client)
     assert response.status_code == 202
-    assert event_turns.calls == [("chat", "evt-1", NO_AUTH_USER_ID)]
+    assert event_turns.calls == [("chat", "evt-1", "deployment")]

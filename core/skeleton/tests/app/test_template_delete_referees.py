@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
-from tai42_contract.backend import CrontabCadence
+from tai42_contract.backend import CrontabCadence, ScheduleOwnership
 from tai42_contract.backend.scheduling import ScheduleRecord
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.conversations.targets import TargetConversationConfig
@@ -19,7 +19,6 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.states import StateAttach, StateBinding, StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
@@ -37,6 +36,7 @@ from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.holder_kinds import HolderKind
 
 from .._fakes.caller_reach import bound_caller
+from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
 from ..template._manager_fixtures import _manager
 
 GATE = frozenset({"jq/gate"})
@@ -91,7 +91,7 @@ def test_the_platform_referees_are_the_ten_stored_shapes_in_order() -> None:
         "_state_template_referee",
         "_access_control_referee",
         "_role_referee",
-        "_summary_prompt_referee",
+        "_settings_referee",
     ]
 
 
@@ -155,11 +155,12 @@ async def test_the_preset_referee_propagates_a_store_fault(presets, monkeypatch:
 
 def _hook(name: str, expr: TemplatedText) -> HookParams:
     return HookParams(
+        owner="k-fire",
         name=name,
         topic="events",
         tool="echo",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         condition=expr,
     )
 
@@ -181,11 +182,12 @@ async def test_the_hook_referee_propagates_a_store_fault(monkeypatch: pytest.Mon
 def test_the_hook_referee_reads_the_tool_arguments_at_the_site_the_walk_names(monkeypatch) -> None:
     async def body() -> None:
         hook = HookParams(
+            owner="k-fire",
             name="h",
             topic="events",
             tool="echo_jqpass",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             tool_kwargs={"jq_expression": {"id": "jq/gate"}},
         )
         manager = SimpleNamespace(list_hooks=lambda: _answer({"h": hook}))
@@ -203,7 +205,14 @@ async def _answer(value: Any) -> Any:
 
 
 def _schedule(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
-    return ScheduleRecord(name=name, tool="echo", kwargs=kwargs, cadence=CrontabCadence(minute="0"), enabled=True)
+    return ScheduleRecord(
+        name=name,
+        tool="echo",
+        kwargs=kwargs,
+        cadence=CrontabCadence(minute="0"),
+        paused=False,
+        ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+    )
 
 
 async def test_the_schedule_referee_answers_the_schedule_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,13 +248,14 @@ async def test_the_schedule_referee_propagates_a_store_fault(monkeypatch: pytest
 
 def _route(name: str, expr: TemplatedText) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="k-fire",
         route_name=name,
         door="api:conversations-messages",
         target_kind="tool",
         target_name="echo",
-        execution_key="k-fire",
+        runs_as="k-fire",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-fire",
+        runs_as_fingerprint="fp-fire",
         reply_expr=expr,
     )
 
@@ -400,7 +410,7 @@ async def _refused_template_delete(monkeypatch: pytest.MonkeyPatch) -> ConflictE
     manager, _store = _manager({"jq/gate": "x"}, held_by=template_delete_referees._access_control_referee)
     with pytest.raises(ConflictError) as refused:
         async with template_door():
-            await manager.delete_object("jq/gate")
+            await manager.delete_object("jq/gate", standing=nullcontext())
     return refused.value
 
 
@@ -453,33 +463,30 @@ async def test_the_role_referee_propagates_a_store_fault(monkeypatch: pytest.Mon
 
 # -- setting -----------------------------------------------------------------------------------
 
-_PROMPT_ENV = "SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT"
-_SETTING = _holder(holder_kinds.SETTING, _PROMPT_ENV, "summary_prompt")
-
 
 @pytest.mark.parametrize(
-    ("value", "methods", "expected"),
+    ("value", "expected"),
     [
-        ({"id": "jq/gate"}, None, [_SETTING]),
-        ({"id": "jq/gate"}, ["context_editing"], [_SETTING]),
-        ({"id": "other"}, None, []),
-        (None, None, []),
-        ({"content": "Summarize."}, None, []),
+        ({"id": "jq/gate"}, [_holder(holder_kinds.SETTING, PROMPT_ENV, "prompt")]),
+        ({"content": "{% include 'jq/gate' %}"}, [_holder(holder_kinds.SETTING, PROMPT_ENV, "prompt")]),
+        ({"id": "other"}, []),
+        (None, []),
+        ({"content": "Summarize."}, []),
     ],
 )
-async def test_the_setting_referee_reads_the_summary_prompt(
-    monkeypatch: pytest.MonkeyPatch, value: Any, methods: Any, expected: list[ReferenceHolder]
+async def test_the_setting_referee_reads_every_templated_text_setting_from_the_process_env(
+    monkeypatch: pytest.MonkeyPatch, value: Any, expected: list[ReferenceHolder]
 ) -> None:
+    register_prompted_settings(monkeypatch)
     if value is not None:
-        monkeypatch.setenv(_PROMPT_ENV, json.dumps(value))
-    if methods is not None:
-        monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", json.dumps(methods))
-    reset_all_settings()
-    assert await template_delete_referees._summary_prompt_referee(GATE) == expected
+        monkeypatch.setenv(PROMPT_ENV, json.dumps(value))
+    assert await template_delete_referees._settings_referee(GATE) == expected
 
 
-async def test_the_setting_referee_propagates_a_malformed_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_PROMPT_ENV, json.dumps({"id": "jq/gate", "content": ".a"}))
-    reset_all_settings()
-    with pytest.raises(ValidationError):
-        await template_delete_referees._summary_prompt_referee(GATE)
+async def test_the_setting_referee_propagates_a_malformed_value_naming_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_prompted_settings(monkeypatch)
+    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "jq/gate", "content": ".a"}))
+    with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
+        await template_delete_referees._settings_referee(GATE)

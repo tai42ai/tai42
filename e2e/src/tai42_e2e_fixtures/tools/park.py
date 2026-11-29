@@ -17,10 +17,9 @@ from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
-# The synthetic execution identity the park driver binds before ``ask`` and the
-# async park stores as its ``continuation_identity``. A value nothing else on the stack
-# produces, so a continuation that fires under it proves the stored-identity rebind (the
-# auth-off default execution identity is ``None``, never this).
+# The synthetic execution identity the chained-park and multi-park drivers bind before ``ask``
+# whatever is bound, which the async park stores as its ``continuation_identity``. A value no
+# door of the stack binds, so a continuation that fires under it proves the stored-identity rebind.
 _ASYNC_PARK_IDENTITY = "e2e-async-driver"
 
 
@@ -49,10 +48,8 @@ async def e2e_async_park_driver(
     """Drive an async ``ask`` park exactly as a resuming driver would.
 
     Binds ``e2e_async_resume`` as the current driver's resume continuation tool and drives under
-    the caller's bound execution identity, binding the synthetic stand-in
-    (``_ASYNC_PARK_IDENTITY``) only on an auth-off stack that binds none — the stored identity is
-    what the resume rebinds as, and on an access-controlled stack only a real key still carries
-    authority then. It then calls
+    the execution identity the caller's door bound — the stored identity the resume rebinds as:
+    the key's with access control on, the ``deployment`` principal with it off. It then calls
     ``ask(mode="async", expiry_at=now+expiry_seconds, on_expiry=_on_expiry_policy(on_expiry))``,
     which PARKS and returns a ``SuspendedInteraction`` at once, never blocking, and unbinds both.
     Returns the parked ``interaction_id`` and the STORED identity so a spec can answer
@@ -65,17 +62,10 @@ async def e2e_async_park_driver(
     from datetime import UTC, datetime, timedelta
 
     from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
     bound = get_execution_identity()
-    identity = (
-        None
-        if bound is not None
-        else CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, execution_key_fingerprint="e2e-async-fp")
-    )
-    stored_identity = bound.user_id if bound is not None else _ASYNC_PARK_IDENTITY
-    with driving_as(continuation="e2e_async_resume", identity=identity):
+    with driving_as(continuation="e2e_async_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(
             await ask(
@@ -88,11 +78,12 @@ async def e2e_async_park_driver(
             )
         )
     assert suspended.expiry_at is not None  # async park always carries its deadline
+    assert bound is not None  # the async park refuses a run with no bound identity
     return {
         "interaction_id": suspended.interaction_id,
         "expiry_at": suspended.expiry_at.isoformat(),
         "pid": os.getpid(),
-        "stored_identity": stored_identity,
+        "stored_identity": bound.user_id,
     }
 
 
@@ -109,7 +100,7 @@ async def e2e_chained_park(question: str, expiry_seconds: float) -> object:
     from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity = CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, execution_key_fingerprint="e2e-async-fp")
+    identity = CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, key_fingerprint="e2e-async-fp")
     with driving_as(continuation="e2e_async_resume", identity=identity):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         return await ask(question, mode="async", expiry_at=expiry_at)
@@ -130,7 +121,7 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any) -> dict:
     ``e2e:rec:async_resume:{interaction_id}`` so the spec reads which branch this park resumed
     through, the quoted message and the params the answer carried, in which process, AND under
     which identity — proving the fire rebound the STORED park identity, not the answerer's
-    or reaper's default (``None`` when the rebind is dropped)."""
+    or reaper's (``None`` when the rebind is dropped)."""
     from collections.abc import Awaitable
     from typing import cast
 
@@ -207,7 +198,7 @@ async def e2e_async_multipark_driver(
     from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity = CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, execution_key_fingerprint="e2e-async-fp")
+    identity = CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, key_fingerprint="e2e-async-fp")
     n = len(expiry_seconds)
     interaction_ids: list[str] = []
     async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
@@ -297,23 +288,16 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any) -> di
 
 # The AGENT async-park leg. Unlike the consumer-driver probes above, the AGENT is the
 # consumer: its own park machinery binds the ``agent_resume`` continuation around the
-# drive, so these tools bind NO continuation. ``e2e_agent_async_ask`` supplies only the
-# execution identity ``ask`` needs, and only when the stack has not already bound one
-# (see its docstring), then returns the ``SuspendedInteraction`` the in-process tool seam
+# drive, so these tools bind NO continuation. ``e2e_agent_async_ask`` asks under the identity
+# the turn's door bound, then returns the ``SuspendedInteraction`` the in-process tool seam
 # stamps into the park marker the agent's park middleware interrupts on.
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
 async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: str = "kill") -> object:
     """Async ``ask`` an agent tool call reaches, parking the agent run.
 
-    INHERIT OR BIND. ``ask`` stores the CURRENTLY bound execution identity as the
-    parked interaction's ``continuation_identity``, and the resolution door rebinds exactly
-    that identity to fire the resume. So this probe binds its synthetic stand-in
-    (:data:`_ASYNC_PARK_IDENTITY`) ONLY when nothing is bound — the auth-off stacks, which
-    carry no caller identity and where ``ask`` would otherwise refuse the ask. Where the
-    stack HAS bound one (an access-controlled profile running the turn as a conversation
-    route's execution key), that real key is inherited untouched: it is the only identity
-    that still carries authority at resume time, and overriding it with a policy-less
-    synthetic would make the rebind refuse and the resume never run.
+    ``ask`` stores the execution identity the turn's door bound as the parked interaction's
+    ``continuation_identity``, and the resolution door rebinds exactly that identity to fire
+    the resume.
 
     RPUSHes ``{pid}`` onto ``e2e:rec:agent_async_ask:{interaction_id}`` so a spec reads that
     the ask ran EXACTLY ONCE (a resume substitutes the answer, never re-runs this tool).
@@ -325,29 +309,10 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
 
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
-    from tai42_skeleton.authz.execution_identity import (
-        get_execution_identity,
-        reset_execution_identity,
-        set_execution_identity,
-    )
-    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity_token = (
-        None
-        if get_execution_identity() is not None
-        else set_execution_identity(
-            CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, execution_key_fingerprint="e2e-agent-fp")
-        )
-    )
-    try:
-        expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
-        suspended = parked(
-            await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry))
-        )
-    finally:
-        if identity_token is not None:
-            reset_execution_identity(identity_token)
+    expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
+    suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry)))
     record = json.dumps({"pid": os.getpid()})
     async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_async_ask:{suspended.interaction_id}", record))
@@ -358,38 +323,25 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
 async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     """An async ``ask`` from a tool that does NOT declare ``tai42/pauses``: every door refuses its park.
 
-    Drives the ask under whatever resume continuation and execution identity the caller already
-    bound (an agent turn binds its own), binding ``e2e_async_resume`` and the synthetic identity
-    only where none is bound (a direct run-tool or MCP call), so the ask parks on every door.
+    Drives the ask under the execution identity the caller's door bound and whatever resume
+    continuation it bound (an agent turn binds its own), binding ``e2e_async_resume`` only where
+    none is bound (a direct run-tool or MCP call), so the ask parks on every door.
     RPUSHes ``{pid}`` onto ``e2e:rec:undeclared_park:{question}`` so a spec reads that the ask
     fired exactly once, and returns the ``SuspendedInteraction`` the platform refuses by name."""
     from collections.abc import Awaitable
-    from contextlib import ExitStack
+    from contextlib import AbstractContextManager, nullcontext
     from datetime import UTC, datetime, timedelta
     from typing import cast
 
     from tai42_contract.interactions import get_resume_continuation_tool
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
-    from tai42_skeleton.authz.execution_identity import (
-        get_execution_identity,
-        reset_execution_identity,
-        set_execution_identity,
-    )
-    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity = (
-        None
-        if get_execution_identity() is not None
-        else CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, execution_key_fingerprint="e2e-undeclared-fp")
+    binding: AbstractContextManager[None] = (
+        driving_as(continuation="e2e_async_resume") if get_resume_continuation_tool() is None else nullcontext()
     )
-    with ExitStack() as binding:
-        if get_resume_continuation_tool() is None:
-            binding.enter_context(driving_as(continuation="e2e_async_resume", identity=identity))
-        elif identity is not None:
-            identity_token = set_execution_identity(identity)
-            binding.callback(reset_execution_identity, identity_token)
+    with binding:
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(await ask(question, mode="async", expiry_at=expiry_at))
     async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
@@ -419,8 +371,8 @@ async def e2e_record_identity(thread_id: str) -> dict:
     ``e2e:rec:agent_resume:{thread_id}``.
 
     The agent's scripted model calls it on the RESUMED turn, so the record proves the
-    resume drove REBOUND to the STORED park identity (never the answerer's or reaper's
-    default ``None``) and that the run advanced past the park. The resuming pid is recorded
+    resume drove REBOUND to the STORED park identity (never the answerer's or reaper's)
+    and that the run advanced past the park. The resuming pid is recorded
     too, for the cross-worker read."""
     from collections.abc import Awaitable
     from typing import cast

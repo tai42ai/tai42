@@ -55,7 +55,7 @@ async def test_provider_replay_starts_no_second_turn(bridge: BridgeHarness, uniq
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("l8-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 
@@ -90,7 +90,7 @@ async def test_terminal_record_survives_a_serve_restart_and_is_not_re_driven(
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("l8r-route").replace("_", "-")
     await bridge.create_api_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, callback_url=_UNREACHABLE_CALLBACK
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, callback_url=_UNREACHABLE_CALLBACK
     )
 
     answer = uniq("l8r")

@@ -19,13 +19,14 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     NO_REPLY_WINDOW,
     FakeChannel,
@@ -651,12 +652,13 @@ async def test_tool_target_denied_dispatch_is_an_error(env, monkeypatch):
     _wire_tool(monkeypatch, lambda kw: "unreachable")
 
     @asynccontextmanager
-    async def _deny_bind(execution_key, *, bound_fingerprint):
-        raise PermissionDeniedError("the execution key carries no authority")
+    async def _deny_bind(runs_as, *, bound_fingerprint, door, owner=None):
+        raise PermissionDeniedError("the key carries no authority")
         yield  # pragma: no cover - makes this an async generator
 
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _deny_bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _deny_bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _deny_bind)
+
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
     message_id = await turn_module.accept(
         "twilio",

@@ -30,6 +30,7 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -564,8 +565,8 @@ async def test_a_completion_refuses_a_reply_on_a_non_failed_status(
 
 
 @asynccontextmanager
-async def _deny_bind(execution_key, *, bound_fingerprint):
-    raise PermissionDeniedError("the execution key carries no authority")
+async def _deny_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    raise PermissionDeniedError("the key carries no authority")
     yield  # pragma: no cover - makes this an async generator
 
 
@@ -598,7 +599,9 @@ async def test_a_platform_owned_tool_turn_failure_keeps_the_route_text(env, monk
     )
     _wire_tool(monkeypatch, tool_fn)
     if patch is not None:
-        monkeypatch.setattr(tool_turn_module, *patch)
+        monkeypatch.setattr(
+            route_identity_module if patch[0] == "bind_execution_identity" else tool_turn_module, *patch
+        )
 
     message_id = await _accept_turn()
 

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.extensions import ExtensionRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+    from tai42_skeleton.ownership.registry import OwnershipRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
-    from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -359,7 +359,7 @@ class LifecycleState(ABC):
     _http_surface: "HttpSurface"
     _webhook_verifier_registry: "WebhookVerifierRegistry"
     _channel_registry: "ChannelRegistry"
-    _prefix_mark_registry: "PrefixMarkRegistry"
+    _ownership_registry: "OwnershipRegistry"
     _write_validator_registry: "PresetWriteValidatorRegistry"
     _target_validator_registry: "TargetBindValidatorRegistry"
     _input_schema_support_registry: "PresetInputSchemaSupportRegistry"

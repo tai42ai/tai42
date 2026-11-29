@@ -1,16 +1,36 @@
-"""What every schedule write door shares: the cadence check and the stored job kwargs.
+"""What every schedule write door shares: the cadence check, the stored job kwargs and the stored ownership.
 
-Each door that writes a schedule (the schedule branch tool, update, import) checks the cadence
-against the backend's :class:`~tai42_contract.backend.schedule_store.ScheduleWriter` before it
-writes; the writer stores the record's tool inside the job kwargs it fires with.
+Each door that writes a schedule (the schedule branch tool, update, and the import the platform's
+restore enters) checks the cadence against the backend's
+:class:`~tai42_contract.backend.schedule_store.ScheduleWriter` before it writes; the writer stores
+the record's tool and the schedule door's signal inside the job kwargs it fires with, and the
+record's ownership fields beside them, which every backend reads back through
+:func:`read_stored_ownership`.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from tai42_contract.backend.schedule_store import ScheduleWriter
-from tai42_contract.backend.scheduling import CrontabCadence, IntervalCadence, ScheduleRecord
+from pydantic import ValidationError
+from tai42_contract.app import tai42_app
+from tai42_contract.backend.schedule_store import ScheduleStore, ScheduleWriter, StoredSchedule
+from tai42_contract.backend.scheduling import (
+    CrontabCadence,
+    IntervalCadence,
+    OwnedSchedule,
+    ScheduleOwnership,
+    ScheduleRecord,
+)
+from tai42_contract.ownership import OwnershipAct
+
+from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_OWNERSHIP_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+)
 
 
 def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | CrontabCadence, label: str) -> None:
@@ -20,5 +40,47 @@ def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | C
 
 
 def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:
-    """The job kwargs ``record`` fires with: its kwargs plus its tool under ``tool_name_arg``."""
-    return {**record.kwargs, tool_name_arg: record.tool}
+    """The job kwargs ``record`` fires with: its kwargs, its tool under ``tool_name_arg``, its name as door signal."""
+    return {**record.kwargs, SCHEDULE_DOOR_ARG: record.name, tool_name_arg: record.tool}
+
+
+def read_stored_ownership(name: str, raw: bytes | str | None, location: str) -> ScheduleOwnership:
+    """The ownership fields a store holds for the schedule ``name`` as ``raw`` JSON, read at ``location``.
+
+    A schedule stored without them, or with ones that do not validate, is in a format no backend
+    reads, and raises ``ValueError`` naming the schedule and where it is stored.
+    """
+    if raw is None:
+        raise ValueError(f"schedule {name!r} at {location} holds no ownership fields")
+    try:
+        return ScheduleOwnership.model_validate_json(raw)
+    except ValidationError as exc:
+        raise ValueError(f"schedule {name!r} at {location} holds malformed ownership fields: {exc}") from exc
+
+
+def owned_schedule(schedule: StoredSchedule | ScheduleRecord) -> OwnedSchedule:
+    """``schedule`` as the one ownership check reads it: its ownership, its kwargs' ``runs_as`` pair."""
+    return OwnedSchedule.model_validate(
+        {
+            **schedule.ownership.model_dump(),
+            "runs_as": schedule.kwargs.get(SCHEDULE_RUNS_AS_ARG),
+            "runs_as_fingerprint": schedule.kwargs.get(SCHEDULE_RUNS_AS_FINGERPRINT_ARG),
+        }
+    )
+
+
+async def written_ownership(store: ScheduleStore, name: str, stamped: Any) -> ScheduleOwnership:
+    """The ownership a write of the schedule ``name`` stores: a new schedule's ``stamped`` fields, or the stored ones.
+
+    A name already stored is its owner's edit, asked of the one ownership check, and keeps its
+    ownership; a new one takes the ownership the create door stamped, which it must carry.
+    """
+    existing = await store.read(name)
+    if existing is not None:
+        await tai42_app.ownership.check(
+            owned_schedule(existing), OwnershipAct.EDIT, name=name, feature=SCHEDULE_FEATURE
+        )
+        return existing.ownership
+    if stamped is None:
+        raise ValueError(f"{SCHEDULE_OWNERSHIP_ARG} is required")
+    return ScheduleOwnership.model_validate(stamped)

@@ -29,6 +29,11 @@ The doors:
   or delete gate would refuse on (the gate's own gather).
 * ``POST /api/presets/validate`` — dry-run a create/version draft (200 verdict).
 * ``PUT /api/presets/{name}/versions/{version}/tags`` — relabel a version.
+* ``POST /api/presets/{name}/share`` / ``.../unshare`` — the owner shares the preset (every
+  version) with named principals or ``*``, or returns it to private.
+
+Every list row and read carries the preset's ownership fields; the list answers the caller's
+reach, a read of one preset is a read act and every write the owner's.
 
 Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 """
@@ -43,7 +48,18 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields
+from tai42_skeleton.operations.presets import (
+    PresetCreate,
+    PresetVersionSave,
+    read_create_extensions,
+    read_edit_extensions,
+    read_input_map,
+    read_input_schema,
+    read_output_map,
+    read_output_schema,
+    read_state_binding,
+)
 from tai42_skeleton.operations.presets import (
     create_preset as _create_preset_op,
 )
@@ -66,15 +82,6 @@ from tai42_skeleton.operations.presets import (
     preset_referees as _preset_referees_op,
 )
 from tai42_skeleton.operations.presets import (
-    read_create_extensions,
-    read_edit_extensions,
-    read_input_map,
-    read_input_schema,
-    read_output_map,
-    read_output_schema,
-    read_state_binding,
-)
-from tai42_skeleton.operations.presets import (
     rename_preset as _rename_preset_op,
 )
 from tai42_skeleton.operations.presets import (
@@ -85,6 +92,12 @@ from tai42_skeleton.operations.presets import (
 )
 from tai42_skeleton.operations.presets import (
     set_preset_version_tags as _set_preset_version_tags_op,
+)
+from tai42_skeleton.operations.presets import (
+    share_preset as _share_preset_op,
+)
+from tai42_skeleton.operations.presets import (
+    unshare_preset as _unshare_preset_op,
 )
 from tai42_skeleton.operations.presets import (
     validate_preset as _validate_preset_op,
@@ -130,6 +143,7 @@ def _optional_dict(body: dict[str, Any], field: str) -> dict[str, Any]:
 
 async def _extract_create(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    refuse_unknown_fields(body, PresetCreate.model_fields, "preset create")
     return {
         "name": _require_str(body, "name"),
         "base_tool": _require_str(body, "base_tool"),
@@ -146,6 +160,7 @@ async def _extract_create(request: Request) -> dict[str, Any]:
 
 async def _extract_save_version(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    refuse_unknown_fields(body, PresetVersionSave.model_fields, "preset version")
     fields = (
         "fixed_kwargs",
         "extensions",
@@ -370,5 +385,23 @@ set_preset_version_tags = register_operation_route(
     path="/api/presets/{name}/versions/{version}/tags",
     method="PUT",
     context_extractor=_extract_version_tags,
+    action="write",
+)
+
+share_preset = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_preset_op),
+    door=API_PRESETS_DOOR.name,
+    path="/api/presets/{name}/share",
+    method="POST",
+    action="write",
+)
+
+unshare_preset = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_preset_op),
+    door=API_PRESETS_DOOR.name,
+    path="/api/presets/{name}/unshare",
+    method="POST",
     action="write",
 )

@@ -22,6 +22,7 @@ from tai42_cli.commands._common import (
     parse_json_object,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="presets",
@@ -175,7 +176,7 @@ def _cleared_fields(options: _BodyFieldOptions, clears: dict[str, bool]) -> dict
 @app.command("list")
 @covers(("GET", "/api/presets"))
 def list_presets(ctx: typer.Context) -> None:
-    """List the store-backed (versioned) presets.
+    """List the store-backed (versioned) presets in your reach, each with its owner, visibility and enabled flag.
 
     Example: ``tai presets list``
     """
@@ -552,3 +553,6 @@ def set_version_tags(
     with ctx_obj.client() as client:
         data = client.put(f"/api/presets/{seg(name)}/versions/{seg(version)}/tags", json={"tags": list(tags or [])})
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(app, group="presets", noun="preset", path="/api/presets/{name}", argument_help="Preset name.")

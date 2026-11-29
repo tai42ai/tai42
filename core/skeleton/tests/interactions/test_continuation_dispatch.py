@@ -25,11 +25,14 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 
+from .._fakes.caller_identity import gate_on_with_built_keys
+from .._fakes.ownership_check import set_ownership_gate
 from ._continuation_support import (
     EvalBarrierRedis,
     RecordingHooks,
@@ -268,6 +271,8 @@ async def test_an_expired_resume_park_hands_the_continuation_the_ask_answer_of_t
 
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
+    set_ownership_gate(monkeypatch, enable=False)
+
     seen: list[dict] = []
 
     async def _fake_run_tool(tool, arguments, *, continues_chain=None):
@@ -311,11 +316,9 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     # must see the stored identity, never the answerer's, and its result path works.
     # Local imports: pulling the access_control package at module top reorders the
     # import graph into a circular init.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    gate_on_with_built_keys(monkeypatch)
 
     seen: list[dict] = []
 
@@ -351,11 +354,9 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
 async def test_detached_continuation_drive_runs_in_a_fresh_root_context(wired, monkeypatch):
     # The detached drive is a root: a ContextVar set by the answerer does not leak into it,
     # while the STORED continuation identity is still rebound (never the answerer's).
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    gate_on_with_built_keys(monkeypatch)
 
     probe: contextvars.ContextVar[str] = contextvars.ContextVar("continuation_probe", default="default")
     seen: dict = {}
@@ -395,6 +396,8 @@ async def test_run_continuation_deposits_resume_origin_for_lifecycle_correlation
     from tai42_skeleton.runs.chokepoint import get_resume_origin
 
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+
+    set_ownership_gate(monkeypatch, enable=False)
 
     seen: list[str | None] = []
 
@@ -476,7 +479,9 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
     # The detached fire clears its durable due-record through the continuation seam.
     monkeypatch.setattr(continuation_module, "client_ctx", _ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", _ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
 
     idle_ttl = 100

@@ -41,7 +41,6 @@ async def test_a_dead_collector_is_counted_and_alerted(
             "topic": _TOPIC,
             "tool": "e2e_record",
             "start_expr": {"content": f'{{key: "{probe_key}", value: (. | tojson)}}'},
-            "execution_key": uniq("exec"),
         },
     )
 

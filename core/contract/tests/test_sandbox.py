@@ -582,6 +582,7 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "cancel_parked",
         "current_fire_identity",
         "bound_execution_identity_for_fire",
+        "continuation_job_frame",
         "assert_resume_authorized",
         "assert_delivery_authorized",
         "redelivery_horizon_seconds",
@@ -683,7 +684,10 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def current_fire_identity(self) -> tuple[str, str] | None:
             return None
 
-        def bound_execution_identity_for_fire(self, execution_key: str, fingerprint: str) -> object:
+        def bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None) -> object:
+            return None
+
+        def continuation_job_frame(self, runs_as: str | None, fingerprint: str | None, context: object) -> object:
             return None
 
         async def assert_resume_authorized(self, interaction_id: str) -> None:

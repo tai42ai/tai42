@@ -59,12 +59,12 @@ async def test_two_numbers_each_reply_from_their_own_identity(
     route_a = uniq("l6-route-a").replace("_", "-")
     route_b = uniq("l6-route-b").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_a, agent="tools_agent", execution_key=exec_a, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_a, agent="tools_agent", runs_as=exec_a, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     await bridge.create_channel_route(
         route_name=route_b,
         agent="tools_agent",
-        execution_key=exec_b,
+        runs_as=exec_b,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
     )

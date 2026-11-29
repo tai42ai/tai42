@@ -20,6 +20,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
+from .._fakes.ownership_check import set_ownership_gate
 from .conftest import _channel_route, past_deadline, pause_call
 from .linked_erase import (
     _TARGET_KEY,
@@ -53,6 +54,11 @@ operator_send_module = importlib.import_module("tai42_skeleton.conversations.tur
 _P, _Q = "p0000001", "q0000001"
 _P1, _P2 = "+15550001001", "+15550001002"
 _Q1, _Q2 = "+15550002001", "+15550002002"
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture

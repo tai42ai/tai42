@@ -476,7 +476,7 @@ async def test_extract_route_create_injects_the_path_route_name():
     fields = await router._extract_route_create(
         _create_request(
             b'{"door": "api:conversations-messages", "target_kind": "agent", "target_name": "relay", '
-            b'"execution_key": "svc", "callback_url": "https://cb.example/x"}'
+            b'"runs_as": "svc", "callback_url": "https://cb.example/x"}'
         )
     )
     assert fields["route_name"] == "chat"
@@ -501,7 +501,7 @@ async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_t
         await router._extract_route_create(
             _create_request(
                 b'{"route_name": "other", "door": "api:conversations-messages", "target_kind": "agent", '
-                b'"target_name": "relay", "execution_key": "svc"}'
+                b'"target_name": "relay", "runs_as": "svc"}'
             )
         )
 
@@ -570,7 +570,7 @@ def test_the_door_rule_texts_cover_every_door_rule_refusal():
 @pytest.mark.parametrize(("overrides", "rule"), _DOOR_RULE_TEXTS)
 async def test_extract_route_create_refuses_each_door_rule(overrides: dict, rule: str):
     router = _router()
-    body = {"target_kind": "agent", "target_name": "relay", "execution_key": "svc", **overrides}
+    body = {"target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}
     with pytest.raises(BadRequestError, match=r"^invalid conversation route: ") as caught:
         await router._extract_route_create(_create_request(json.dumps(body).encode()))
     assert rule in caught.value.message

@@ -24,7 +24,7 @@ from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.execution import assert_key_carries_authority, bind_execution_identity
-from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_execution_key_evaluable
+from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.operations import OperationRegistry, operation
@@ -32,6 +32,8 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.caller_identity import caller_identity
+from .._fakes.ownership_check import set_ownership_gate
 from ..access_control.conftest import FakeRedis, make_client_ctx
 from ..access_control.test_policy_store import _MemStore
 
@@ -102,6 +104,8 @@ def _execution_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
 
+    set_ownership_gate(monkeypatch, enable=True)
+
 
 def _bind_enforcer() -> PolicyEnforcer:
     """A fresh enforcer, the way each bind door builds one for the whole gate it runs."""
@@ -111,13 +115,13 @@ def _bind_enforcer() -> PolicyEnforcer:
 async def _bind_scan(key: str) -> None:
     """The bind door's two record-level questions: the key stands, then its conditions are evaluable."""
     standing = await assert_key_carries_authority(_bind_enforcer(), key, bound_fingerprint=f"fp-{key}")
-    await assert_execution_key_evaluable(standing)
+    await assert_runs_as_evaluable(standing)
 
 
 async def _fire(key: str, meta, settings: AccessControlSettings) -> None:
     """Authorize one dispatch AS ``key``: bind the execution identity, then run the same
     ``check`` the tool edge runs."""
-    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}") as identity:
+    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}", door="schedule", owner=None) as identity:
         await check(identity, meta, {}, settings=settings)
 
 
@@ -300,7 +304,8 @@ def _wire_edit_door(monkeypatch: pytest.MonkeyPatch, ac_env) -> None:
     Redis the key lifecycle and the version bump write to, and a versioned store for the history."""
     ac_env.add_policy("root", scopes=["*"])
     monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    monkeypatch.setattr(authority, "get_current_user_id", lambda: "root")
+    set_ownership_gate(monkeypatch, enable=True)
+    monkeypatch.setattr(authority, "get_execution_identity", lambda: caller_identity("root"))
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(FakeRedis(strings={})))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(FakeRedis(strings={})))
     store = _MemStore()

@@ -89,20 +89,13 @@ def _client_connected(request: Request) -> Callable[[], Awaitable[bool]]:
 def _door_caller_principal() -> str | None:
     """The accountable principal for an api/event-door turn — the id the turn keys its thread and bucket on.
 
-    With access control ON the auth gate binds the caller's id before the door runs. With
-    it OFF no id is bound, so the door acts AS the platform's synthetic no-auth identity
-    (the same principal the gate-off projection names), keyed exactly as a real caller's id
-    would be. ``None`` is returned only with the gate ON and no id bound — a state the auth
-    gate makes unreachable — which the turn seam refuses.
+    The caller id the request's entry bound before the door ran: the authenticated caller's
+    with access control on, the ``deployment`` principal with it off. ``None`` (or a blank id)
+    only when no entry bound one, which the turn seam refuses.
     """
     principal = _pkg.get_current_user_id()
     if principal is not None and principal.strip():
         return principal
-    from tai42_skeleton.access_control.projection import NO_AUTH_USER_ID
-    from tai42_skeleton.access_control.settings import access_control_settings
-
-    if not access_control_settings().enable:
-        return NO_AUTH_USER_ID
     return None
 
 
@@ -165,10 +158,10 @@ class ConversationTurnAck(BaseModel):
     action="write",
 )
 async def send_conversation_message(request: Request) -> Response:
-    """Accept one authed message for ``route_name`` and run its turn AS the route's execution key.
+    """Accept one authed message for ``route_name`` and run its turn AS the route's runs_as key.
 
     The auth gate authorizes who may SEND; the turn's own authority is the route's
-    execution key, not the caller. Default answer is ``202 {message_id, thread_id}``; the
+    runs_as key, not the caller. Default answer is ``202 {message_id, thread_id}``; the
     answer is then delivered later by signed callback when the route declares a
     ``callback_url``, and otherwise read back from the poll door
     (``GET .../messages/{message_id}``). With a ``wait_seconds`` body field (clamped to
@@ -237,7 +230,7 @@ async def send_conversation_event(request: Request) -> Response:
 
     The thread must already exist: an event enters a conversation as a turn and never mints a
     thread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly
-    one). The turn runs the route's TOOL target AS the route's execution key — an
+    one). The turn runs the route's TOOL target AS the route's runs_as key — an
     agent-target route is refused (``409``) since an event carries no rendered text. The
     event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's
     ``message_id`` (``202``) and runs no second turn.

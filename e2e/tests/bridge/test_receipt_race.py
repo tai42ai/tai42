@@ -96,7 +96,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("rr-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 

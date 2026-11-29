@@ -32,7 +32,7 @@ def test_create_carries_the_initial_mode(monkeypatch: pytest.MonkeyPatch) -> Non
             "api:conversations-messages",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--callback-url",
             "https://cb.example/x",
@@ -147,7 +147,7 @@ def test_conversations_create_builds_full_body(monkeypatch: pytest.MonkeyPatch) 
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -178,7 +178,7 @@ def test_conversations_create_with_tool_target_maps_exprs(monkeypatch: pytest.Mo
             "api:conversations-messages",
             "--target-name",
             "echo",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--target-kind",
             "tool",
@@ -216,7 +216,7 @@ def test_conversations_create_sets_turns_per_hour_override(monkeypatch: pytest.M
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -244,7 +244,7 @@ def test_conversations_create_omits_turns_per_hour_override_when_unset(monkeypat
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -261,7 +261,7 @@ _CHANNEL_ROUTE_ARGS = [
     "channel:twilio",
     "--target-name",
     "relay",
-    "--execution-key",
+    "--runs-as",
     "svc",
     "--identity",
     "+15550001111",
@@ -351,7 +351,7 @@ def test_conversations_create_sets_locale(monkeypatch: pytest.MonkeyPatch) -> No
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -379,7 +379,7 @@ def test_conversations_create_omits_locale_when_unset(monkeypatch: pytest.Monkey
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -405,7 +405,7 @@ def test_conversations_create_packs_full_overlap_policy(monkeypatch: pytest.Monk
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -437,7 +437,7 @@ def test_conversations_create_packs_only_given_overlap_keys(monkeypatch: pytest.
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -465,7 +465,7 @@ def test_conversations_create_omits_overlap_when_no_knob_given(monkeypatch: pyte
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -490,7 +490,7 @@ def test_conversations_create_forwards_a_server_overlap_rejection(monkeypatch: p
             "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--identity",
             "+15550001111",
@@ -504,12 +504,12 @@ def test_conversations_create_forwards_a_server_overlap_rejection(monkeypatch: p
 
 def test_conversations_create_prints_the_account_refusal_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     refusal = (
-        "execution key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
-        "api key, so bind an api key instead"
+        "runs_as key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
+        "api key, so set runs_as to an api key instead"
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content)["execution_key"] == "alice"
+        assert json.loads(request.content)["runs_as"] == "alice"
         return error_response(refusal, 400)
 
     result = run_cli(
@@ -523,7 +523,7 @@ def test_conversations_create_prints_the_account_refusal_and_exits_1(monkeypatch
             "api:conversations-messages",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "alice",
         ],
     )

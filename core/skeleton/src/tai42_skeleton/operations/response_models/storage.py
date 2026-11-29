@@ -10,6 +10,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, RootModel
 
+from tai42_skeleton.storage.ownership import StoredFileOwnership
+
 
 class StoredTextEntry(BaseModel):
     """A stored object the classifier reads as text, with its UTF-8 content."""
@@ -59,10 +61,16 @@ class StorageInfo(BaseModel):
     surfaces: list[Literal["storage", "templates"]]
 
 
-class ResourceList(BaseModel):
-    """The sorted storage resource ids under a keyed envelope (the wire shape as-is)."""
+class StoredFileRow(StoredFileOwnership):
+    """One stored file of a listing: its id and its ownership fields."""
 
-    resources: list[str]
+    id: str
+
+
+class ResourceList(BaseModel):
+    """The stored files in the caller's reach, sorted by id, under a keyed envelope."""
+
+    resources: list[StoredFileRow]
 
 
 class ResourceStat(BaseModel):

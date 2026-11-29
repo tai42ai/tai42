@@ -1,11 +1,12 @@
-"""The ``storage`` backup section carries every object of the content store byte for byte.
+"""The ``storage`` backup section carries every stored file byte for byte, with its ownership record.
 
-An object whose bytes are UTF-8 text travels as ``content_text``, any other object as
-``content_base64``, each with the ``content_type`` the store reports. The restore writes
-every entry back as bytes with that content type. A malformed entry, an entry a text-only
-store cannot hold, and a path colliding with a directory are per-path rejections recorded
-in the report; the rest of the section still restores. A prefix marked not backed up is
-neither exported nor restored; the unlisted mark plays no part.
+The section reads the stored files from their records: an object with no record (another
+concern's data) is not exported. A file whose bytes are UTF-8 text travels as ``content_text``,
+any other as ``content_base64``, each with the ``content_type`` the store reports and its
+``ownership``. The restore writes each row's record and its bytes with that content type. A
+malformed entry (a row without its record among them), an entry a text-only store cannot hold,
+and a path colliding with a directory are per-path rejections recorded in the report, leaving
+the live stored file as it was; the rest of the section still restores.
 """
 
 from __future__ import annotations
@@ -13,19 +14,30 @@ from __future__ import annotations
 import base64
 import builtins
 import mimetypes
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Protocol
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError
 from tai42_contract.template import TemplateEviction
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
-from tai42_skeleton.backup.registry import import_mode
+from tai42_skeleton.backup.registry import BackupMode, import_mode
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import (
+    HeldMemoryRecords,
+    MemoryStoredFileOwnership,
+    install_stored_file_ownership,
+)
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -69,10 +81,6 @@ class _MemoryStorage(Storage):
         del self.objects[path]
         del self.types[path]
 
-    async def delete_dir(self, path: str) -> None:
-        for key in [k for k in self.objects if k.startswith(path + "/")]:
-            await self.delete(key)
-
 
 class _TextOnlyStorage(Storage):
     """A store holding text only: it implements the text methods and inherits the contract's bytes bridges."""
@@ -95,10 +103,6 @@ class _TextOnlyStorage(Storage):
     async def delete(self, path: str) -> None:
         del self.texts[path]
 
-    async def delete_dir(self, path: str) -> None:
-        for key in [k for k in self.texts if k.startswith(path + "/")]:
-            del self.texts[key]
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -114,71 +118,126 @@ class _FailingStorage(_MemoryStorage):
         raise ConnectionError(f"store unreachable reading {path!r}")
 
 
-def _bound(manager: object, *, not_backed_up: frozenset[str] = frozenset(), unlisted: frozenset[str] = frozenset()):
-    storage = SimpleNamespace(
-        resource_manager=manager,
-        not_backed_up_prefixes=lambda: not_backed_up,
-        unlisted_prefixes=lambda: unlisted,
-    )
-    return tai42_app.bound(SimpleNamespace(storage=storage))
+def _bound(manager: object):
+    return tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
 
 def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) -> ResourceManager:
     sink = evictions if evictions is not None else []
-    return ResourceManager(store, on_evicted=sink.append, held_by=app_held_by)
+    return ResourceManager(store, on_evicted=sink.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
 
 
-async def test_export_reads_each_object_with_its_type_in_one_provider_read() -> None:
+@pytest.fixture
+def records(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+class _InstallProvider(Protocol):
+    def __call__[S: Storage](self, store: S) -> S: ...
+
+
+@pytest.fixture
+def app_provider(monkeypatch: pytest.MonkeyPatch) -> _InstallProvider:
+    """Make a store the app's storage provider, the one a restore's create asks whether a key holds an object."""
+
+    def install[S: Storage](store: S) -> S:
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
+        return store
+
+    return install
+
+
+def _row(**content: object) -> dict[str, object]:
+    return {**content, "ownership": StoredFileOwnership(owner="deployment").model_dump(mode="json")}
+
+
+async def test_export_reads_each_stored_file_with_its_type_in_one_provider_read(
+    records: MemoryStoredFileOwnership,
+) -> None:
     store = RecordingStorage({"greeting.j2": (b"hello", "text/plain"), "assets/logo": (_PNG, "image/png")})
+    records.own("greeting.j2")
+    records.own("assets/logo")
 
     with _bound(_manager(store)):
         await sections._export_storage()
 
-    reads = [call for call in store.calls if call[0] != "list"]
-    assert sorted(reads) == [("load_object", "assets/logo"), ("load_object", "greeting.j2")]
+    assert sorted(store.calls) == [("load_object", "assets/logo"), ("load_object", "greeting.j2")]
 
 
-async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_stored_type() -> None:
+async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_stored_type_and_record(
+    records: MemoryStoredFileOwnership,
+) -> None:
     store = _MemoryStorage()
     await store.upload_bytes("greeting.j2", b"hello {{ name }}", "text/plain; charset=utf-8")
     # No suffix to infer a type from: the exported type is the one the store reports.
     await store.upload_bytes("assets/logo", _PNG, "image/png")
+    records.own("greeting.j2")
+    records.own("assets/logo")
 
     with _bound(_manager(store)):
         payload = await sections._export_storage()
 
     assert payload == {
-        "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"},
-        "assets/logo": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
+        "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8"),
+        "assets/logo": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
     }
 
 
-async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored_object() -> None:
-    store = _MemoryStorage()
-    await store.upload_bytes("notes:2026.txt", b"plain", "text/plain")
+async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
+    records: MemoryStoredFileOwnership,
+) -> None:
+    store = RecordingStorage({"inbound-media/a": (_PNG, "image/png"), "notes/b.txt": (b"kept", "text/plain")})
+    records.own("notes/b.txt")
 
     with _bound(_manager(store)):
         payload = await sections._export_storage()
 
-    assert payload == {"notes:2026.txt": {"content_text": "plain", "content_type": "text/plain"}}
+    assert payload == {"notes/b.txt": _row(content_text="kept", content_type="text/plain")}
+    assert store.calls == [("load_object", "notes/b.txt")]
 
 
-async def test_export_storage_failure_propagates() -> None:
+async def test_export_of_a_record_whose_object_is_gone_raises_naming_it(records: MemoryStoredFileOwnership) -> None:
+    records.own("gone.txt")
+    with _bound(_manager(_MemoryStorage())), pytest.raises(RuntimeError, match=r"stored file 'gone.txt' has"):
+        await sections._export_storage()
+
+
+async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored_object(
+    records: MemoryStoredFileOwnership,
+) -> None:
+    store = _MemoryStorage()
+    await store.upload_bytes("notes:2026.txt", b"plain", "text/plain")
+    records.own("notes:2026.txt")
+
+    with _bound(_manager(store)):
+        payload = await sections._export_storage()
+
+    assert payload == {"notes:2026.txt": _row(content_text="plain", content_type="text/plain")}
+
+
+async def test_export_storage_failure_propagates(records: MemoryStoredFileOwnership) -> None:
     store = _FailingStorage()
     await store.upload_bytes("greeting.j2", b"hello", "text/plain")
+    records.own("greeting.j2")
 
     with _bound(_manager(store)), pytest.raises(ConnectionError, match="store unreachable"):
         await sections._export_storage()
 
 
-async def test_export_then_restore_reproduces_every_object_byte_equal_with_its_type() -> None:
+async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_its_type_and_record(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
     source = _MemoryStorage()
     await source.upload_bytes("greeting.j2", "hëllo {{ name }}".encode(), "text/x-jinja")
     await source.upload_bytes("assets/logo", _PNG, "image/png")
+    records.own("greeting.j2", "alice", visibility="shared", shared_with=["bob"])
+    records.own("assets/logo")
     with _bound(_manager(source)):
         payload = await sections._export_storage()
 
-    target = _MemoryStorage()
+    before = dict(records.records)
+    records.records.clear()
+    target = app_provider(_MemoryStorage())
     evictions: list[TemplateEviction] = []
     with _bound(_manager(target, evictions)), import_mode("overwrite"):
         report = await sections._import_storage(payload)
@@ -186,27 +245,217 @@ async def test_export_then_restore_reproduces_every_object_byte_equal_with_its_t
     assert (report.created, report.updated, report.skipped, report.errors) == (2, 0, 0, [])
     assert target.objects == source.objects
     assert target.types == source.types
+    assert records.records == before
     # Every write evicts that path's compiled entry.
     assert [e.path for e in evictions] == ["assets/logo", "greeting.j2"]
+
+
+async def test_a_restore_in_skip_mode_leaves_an_existing_stored_file_untouched(
+    records: MemoryStoredFileOwnership,
+) -> None:
+    target = _MemoryStorage()
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    live = records.own("a.txt", "alice")
+    with _bound(_manager(target)), import_mode("skip"):
+        report = await sections._import_storage({"a.txt": _row(content_text="old", content_type=None)})
+
+    assert report.details["skipped_existing"] == 1
+    assert target.objects == {"a.txt": b"live"}
+    assert records.records == {"a.txt": live}
+
+
+async def test_a_row_without_its_ownership_record_is_refused_and_the_rest_restores(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    payload = {
+        "old.txt": {"content_text": "old shape", "content_type": None},
+        "clean.j2": _row(content_text="fine", content_type="text/plain"),
+    }
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage(payload)
+
+    assert (report.created, report.skipped) == (1, 1)
+    assert report.errors == ["template 'old.txt': ownership: Field required"]
+    assert target.objects == {"clean.j2": b"fine"}
+    assert sorted(records.records) == ["clean.j2"]
+
+
+async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused_and_the_rest_restores(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("loose.bin", b"another's", "application/octet-stream")
+    payload = {
+        "loose.bin": _row(content_text="from the backup", content_type=None),
+        "clean.j2": _row(content_text="fine", content_type="text/plain"),
+    }
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage(payload)
+
+    assert (report.created, report.skipped) == (1, 1)
+    assert report.errors == [
+        "template 'loose.bin': cannot store 'loose.bin': an object that is no stored file holds that key"
+    ]
+    assert target.objects == {"loose.bin": b"another's", "clean.j2": b"fine"}
+    assert sorted(records.records) == ["clean.j2"]
+
+
+async def test_a_restore_in_overwrite_mode_writes_the_backup_s_record_and_object_over_an_existing_stored_file(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records.own("a.txt", "alice")
+    backed_up = StoredFileOwnership(owner="bob", visibility="shared", shared_with=["carol"])
+    row = {"content_text": "from the backup", "content_type": None, "ownership": backed_up.model_dump(mode="json")}
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage({"a.txt": row})
+
+    assert (report.created, report.updated, report.errors) == (0, 1, [])
+    assert target.objects == {"a.txt": b"from the backup"}
+    assert records.records == {"a.txt": backed_up}
+
+
+class _DeletedBeforeItsRow(MemoryStoredFileOwnership):
+    """The records, with a delete of ``deleted``'s record and object landing at the first claim of it."""
+
+    def __init__(self, store: Storage, deleted: str) -> None:
+        super().__init__()
+        self._store = store
+        self._deleted: str | None = deleted
+
+    @asynccontextmanager
+    async def claim_or_hold(self, resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
+        if resource_id == self._deleted:
+            self._deleted = None
+            self.records.pop(resource_id)
+            await self._store.delete(resource_id)
+        async with super().claim_or_hold(resource_id, ownership) as claim:
+            yield claim
+
+
+async def test_an_overwrite_row_whose_stored_file_was_deleted_before_its_row_is_restored_as_a_create(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records = install_stored_file_ownership(monkeypatch, _DeletedBeforeItsRow(target, "a.txt"))
+    records.own("a.txt", "alice")
+    backed_up = StoredFileOwnership(owner="bob", visibility="shared", shared_with=["carol"])
+    row = {"content_text": "from the backup", "content_type": None, "ownership": backed_up.model_dump(mode="json")}
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage({"a.txt": row})
+
+    assert (report.created, report.updated, report.errors) == (1, 0, [])
+    assert target.objects == {"a.txt": b"from the backup"}
+    assert records.records == {"a.txt": backed_up}
+
+
+class _ClaimedBeforeItsRow(MemoryStoredFileOwnership):
+    """The records, with bob's create of ``claimed`` (its record and object) landing at the first claim of it."""
+
+    def __init__(self, store: Storage, claimed: str) -> None:
+        super().__init__()
+        self._store = store
+        self._claimed: str | None = claimed
+
+    @asynccontextmanager
+    async def claim_or_hold(self, resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
+        if resource_id == self._claimed:
+            self._claimed = None
+            await self._store.upload_bytes(resource_id, b"bob's", "text/plain")
+            self.own(resource_id, "bob")
+        async with super().claim_or_hold(resource_id, ownership) as claim:
+            yield claim
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "skip"])
+async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritten_or_skipped_per_mode(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(_MemoryStorage())
+    records = install_stored_file_ownership(monkeypatch, _ClaimedBeforeItsRow(target, "a.txt"))
+    backed_up = StoredFileOwnership(owner="deployment")
+    payload = {
+        "a.txt": _row(content_text="from the backup", content_type=None),
+        "b.txt": _row(content_text="b", content_type=None),
+    }
+
+    with _bound(_manager(target)), import_mode(mode):
+        report = await sections._import_storage(payload)
+
+    if mode == "overwrite":
+        assert (report.created, report.updated, report.errors) == (1, 1, [])
+        assert target.objects == {"a.txt": b"from the backup", "b.txt": b"b"}
+        assert records.records == {"a.txt": backed_up, "b.txt": backed_up}
+    else:
+        assert (report.details["skipped_existing"], report.created, report.errors) == (1, 1, [])
+        assert target.objects == {"a.txt": b"bob's", "b.txt": b"b"}
+        assert records.records == {"a.txt": StoredFileOwnership(owner="bob"), "b.txt": backed_up}
+
+
+def _shared_row(**content: object) -> dict[str, object]:
+    backed_up = StoredFileOwnership(owner="bob", visibility="shared", shared_with=["*"])
+    return {**content, "ownership": backed_up.model_dump(mode="json")}
+
+
+async def test_an_overwrite_row_a_text_only_store_cannot_hold_leaves_the_live_record_and_object_as_they_were(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_TextOnlyStorage())
+    await target.upload("a.bin", "live")
+    live = records.own("a.bin", "alice")
+    row = _shared_row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png")
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage({"a.bin": row})
+
+    assert (report.updated, report.skipped) == (0, 1)
+    assert report.errors == ["template 'a.bin': the storage provider holds text only and cannot store this object"]
+    assert target.texts == {"a.bin": "live"}
+    assert records.records == {"a.bin": live}
+
+
+async def test_an_overwrite_row_colliding_with_a_directory_leaves_the_live_record_as_it_was(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    app_provider(_MemoryStorage())
+    renderer = _ConflictingRenderer("a/b")
+    live = records.own("a/b", "alice")
+
+    with _bound(renderer), import_mode("overwrite"):
+        report = await sections._import_storage({"a/b": _shared_row(content_text="from the backup", content_type=None)})
+
+    assert (report.updated, report.skipped) == (0, 1)
+    assert report.errors == ["template 'a/b': " + str(StoragePathConflictError("a/b", ["a/b/child.j2"]))]
+    assert renderer.stored == {}
+    assert records.records == {"a/b": live}
 
 
 @pytest.mark.parametrize(
     ("entry", "reason"),
     [
         ("plain text", "entry must be an object carrying content_text or content_base64"),
-        ({"content_type": "text/plain"}, "entry must carry exactly one of content_text or content_base64"),
+        (_row(content_type="text/plain"), "entry must carry exactly one of content_text or content_base64"),
         (
-            {"content_text": "a", "content_base64": "YQ==", "content_type": None},
+            _row(content_text="a", content_base64="YQ==", content_type=None),
             "entry must carry exactly one of content_text or content_base64",
         ),
-        ({"content_text": "a", "stray": 1}, "stray: Extra inputs are not permitted"),
-        ({"content_text": 3}, "content_text: Input should be a valid string"),
-        ({"content_base64": "not base64!", "content_type": None}, "content_base64 is not valid base64"),
+        (_row(content_text="a", stray=1), "stray: Extra inputs are not permitted"),
+        (_row(content_text=3), "content_text: Input should be a valid string"),
+        (_row(content_base64="not base64!", content_type=None), "content_base64 is not valid base64"),
     ],
 )
-async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(entry: object, reason: str) -> None:
-    target = _MemoryStorage()
-    payload = {"broken.bin": entry, "clean.j2": {"content_text": "fine", "content_type": "text/plain"}}
+async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider, entry: object, reason: str
+) -> None:
+    target = app_provider(_MemoryStorage())
+    payload = {"broken.bin": entry, "clean.j2": _row(content_text="fine", content_type="text/plain")}
 
     with _bound(_manager(target)), import_mode("overwrite"):
         report = await sections._import_storage(payload)
@@ -216,13 +465,16 @@ async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(ent
     assert report.errors[0].startswith("template 'broken.bin': ")
     assert reason in report.errors[0]
     assert target.objects == {"clean.j2": b"fine"}
+    assert sorted(records.records) == ["clean.j2"]
 
 
-async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection() -> None:
-    target = _TextOnlyStorage()
+async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection_leaving_no_record(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_TextOnlyStorage())
     payload = {
-        "assets/logo": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
-        "greeting.j2": {"content_text": "hello", "content_type": "text/plain"},
+        "assets/logo": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
+        "greeting.j2": _row(content_text="hello", content_type="text/plain"),
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
@@ -233,6 +485,7 @@ async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection() -> 
         "template 'assets/logo': the storage provider holds text only and cannot store this object"
     ]
     assert target.texts == {"greeting.j2": "hello"}
+    assert sorted(records.records) == ["greeting.j2"]
 
 
 class _ConflictingRenderer:
@@ -243,20 +496,20 @@ class _ConflictingRenderer:
         self.conflict_id = conflict_id
         self.stored: dict[str, bytes] = {}
 
-    async def list_resources(self) -> list[str]:
-        return []
-
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         if path == self.conflict_id:
             raise StoragePathConflictError(path, [f"{path}/child.j2"])
         self.stored[path] = data
 
 
-async def test_restore_conflict_is_recorded_and_restore_continues() -> None:
+async def test_restore_conflict_is_recorded_and_restore_continues(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    app_provider(_MemoryStorage())
     renderer = _ConflictingRenderer("a/b")
     payload = {
-        "a/b": {"content_text": "would clobber a directory", "content_type": None},
-        "clean.j2": {"content_text": "fine", "content_type": None},
+        "a/b": _row(content_text="would clobber a directory", content_type=None),
+        "clean.j2": _row(content_text="fine", content_type=None),
     }
 
     with _bound(renderer), import_mode("overwrite"):
@@ -267,108 +520,19 @@ async def test_restore_conflict_is_recorded_and_restore_continues() -> None:
     assert report.created == 1
     assert any("a/b" in e and "a/b/child.j2" in e for e in report.errors)
     assert renderer.stored == {"clean.j2": b"fine"}
+    assert sorted(records.records) == ["clean.j2"]
 
 
-class _CountingStorage(_MemoryStorage):
-    """A memory store counting every read of each object."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.reads: list[str] = []
-
-    async def load_bytes(self, path: str) -> bytes:
-        self.reads.append(path)
-        return await super().load_bytes(path)
-
-
-_MEDIA = frozenset({"inbound-media/"})
-
-
-def _marked_refusal(path: str, prefix: str) -> str:
-    return f"template {path!r}: path is under {prefix!r}, which is marked not backed up"
-
-
-async def test_export_skips_a_not_backed_up_prefix_without_reading_it() -> None:
-    store = _CountingStorage()
-    await store.upload_bytes("inbound-media/a", _PNG, "image/png")
-    await store.upload_bytes("notes/b.txt", b"kept", "text/plain")
-    store.reads.clear()
-
-    with _bound(_manager(store), not_backed_up=_MEDIA):
-        payload = await sections._export_storage()
-
-    assert payload == {"notes/b.txt": {"content_text": "kept", "content_type": "text/plain"}}
-    assert "inbound-media/a" not in store.reads
-
-
-async def test_restore_refuses_a_row_under_a_not_backed_up_prefix_and_restores_the_rest() -> None:
+@pytest.mark.parametrize("path", ["./notes/x", "a/../notes/x"])
+async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemoryStoredFileOwnership, path: str) -> None:
     target = _MemoryStorage()
-    await target.upload_bytes("inbound-media/old", b"untouched", "image/png")
-    payload = {
-        "inbound-media/x": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
-        "notes/b.txt": {"content_text": "fine", "content_type": "text/plain"},
-    }
+    payload = {path: _row(content_text="sneaky", content_type=None)}
 
-    with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
-
-    assert report.skipped == 1
-    assert report.created == 1
-    assert report.errors == [_marked_refusal("inbound-media/x", "inbound-media/")]
-    assert target.objects == {"inbound-media/old": b"untouched", "notes/b.txt": b"fine"}
-
-
-async def test_restore_refuses_a_marked_row_before_reading_its_value() -> None:
-    target = _MemoryStorage()
-    with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
-        report = await sections._import_storage({"inbound-media/x": "not an entry"})
-
-    assert report.errors == [_marked_refusal("inbound-media/x", "inbound-media/")]
-    assert target.objects == {}
-
-
-@pytest.mark.parametrize("path", ["./inbound-media/x", "a/../inbound-media/x"])
-async def test_a_non_canonical_row_naming_a_marked_prefix_is_refused_by_the_key_guard(path: str) -> None:
-    target = _MemoryStorage()
-    payload = {path: {"content_text": "sneaky", "content_type": None}}
-
-    with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
+    with _bound(_manager(target)), import_mode("overwrite"):
         report = await sections._import_storage(payload)
 
     message = f"non-canonical store key {path!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     assert report.errors == [f"template {path!r}: {message}"]
     assert report.skipped == 1
     assert target.objects == {}
-
-
-async def test_a_plugin_declared_prefix_is_left_out_of_export_and_restore() -> None:
-    source = _MemoryStorage()
-    await source.upload_bytes("plugin-cache/blob", b"volatile", "text/plain")
-    await source.upload_bytes("notes/b.txt", b"kept", "text/plain")
-    marks = frozenset({"plugin-cache/"})
-
-    with _bound(_manager(source), not_backed_up=marks):
-        payload = await sections._export_storage()
-    assert list(payload) == ["notes/b.txt"]
-
-    target = _MemoryStorage()
-    rows = {**payload, "plugin-cache/blob": {"content_text": "volatile", "content_type": None}}
-    with _bound(_manager(target), not_backed_up=marks), import_mode("overwrite"):
-        report = await sections._import_storage(rows)
-    assert report.errors == [_marked_refusal("plugin-cache/blob", "plugin-cache/")]
-    assert target.objects == {"notes/b.txt": b"kept"}
-
-
-async def test_a_prefix_marked_only_unlisted_is_exported_and_restored() -> None:
-    source = _MemoryStorage()
-    await source.upload_bytes("hidden/a.txt", b"hidden", "text/plain")
-
-    with _bound(_manager(source), unlisted=frozenset({"hidden/"})):
-        payload = await sections._export_storage()
-    assert payload == {"hidden/a.txt": {"content_text": "hidden", "content_type": "text/plain"}}
-
-    target = _MemoryStorage()
-    with _bound(_manager(target), unlisted=frozenset({"hidden/"})), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
-    assert (report.created, report.errors) == (1, [])
-    assert target.objects == {"hidden/a.txt": b"hidden"}
+    assert records.records == {}

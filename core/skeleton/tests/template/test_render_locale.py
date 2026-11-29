@@ -14,6 +14,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 
@@ -36,11 +37,6 @@ class _InMemoryStorage(Storage):
     async def delete(self, path: str) -> None:
         self.items.pop(path, None)
 
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -57,7 +53,9 @@ def _manager(items: dict[str, str]) -> ResourceManager:
         def __init__(self) -> None:
             super().__init__(items)
 
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
 
 
 async def test_locale_variant_chain_prefers_specific_then_language_then_default() -> None:

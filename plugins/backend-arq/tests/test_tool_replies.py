@@ -11,8 +11,10 @@ from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 
 from tai42_backend_arq.settings import arq_settings
 
+from .conftest import SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW
 
-def _seed(redis: Any, name: str = "s1", *, enabled: bool = True) -> str:
+
+def _seed(redis: Any, name: str = "s1", *, paused: bool = False) -> str:
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
@@ -20,23 +22,24 @@ def _seed(redis: Any, name: str = "s1", *, enabled: bool = True) -> str:
         b"kwargs": orjson.dumps({arq_settings().tool_name_arg: "t"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
-        b"enabled": b"true" if enabled else b"false",
+        b"paused": b"true" if paused else b"false",
+        b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
         b"last_scheduled_ts": b"0.0",
     }
     return key
 
 
 @pytest.mark.parametrize(
-    ("tool", "status", "enabled"),
+    ("tool", "status", "paused"),
     [
-        ("backend_enable_schedule", "enabled", False),
-        ("backend_disable_schedule", "disabled", True),
-        ("backend_run_schedule_now", "queued", True),
+        ("backend_resume_schedule", "resumed", True),
+        ("backend_pause_schedule", "paused", False),
+        ("backend_run_schedule_now", "queued", False),
     ],
 )
-async def test_a_status_reply_carries_the_name(stub_app, fake_redis, bind_pool, tool, status, enabled) -> None:
+async def test_a_status_reply_carries_the_name(stub_app, fake_redis, bind_pool, tool, status, paused) -> None:
     bind_pool(fake_redis)
-    _seed(fake_redis, enabled=enabled)
+    _seed(fake_redis, paused=paused)
     assert await stub_app.tools.registered[tool]("s1") == {"status": status, "name": "s1"}
     assert await stub_app.tools.registered[tool]("nope") == {"status": "not_found", "name": "nope"}
 
@@ -60,7 +63,8 @@ async def test_get_replies_the_schedule_detail_with_a_zero_next_run(stub_app, fa
         "args": [],
         "kwargs": {},
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-        "enabled": True,
+        "paused": False,
+        **SCHEDULE_OWNERSHIP_ROW,
         "next_run_at_ts": 0.0,
         "next_run_at_iso": "1970-01-01T00:00:00+00:00",
         "error": None,

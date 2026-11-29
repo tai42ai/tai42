@@ -454,13 +454,14 @@ async def _lease_held_by_a(thread_id: str):
 
 async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
     route = ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",  # pyright: ignore[reportArgumentType]
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
     async with _lease_held_by_a(_THREAD):
         send = _aio.create_task(

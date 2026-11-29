@@ -80,12 +80,12 @@ async def test_a_fact_on_one_channel_is_known_on_the_other_only_after_pairing(
     route_a = uniq("l16-route-a").replace("_", "-")
     route_b = uniq("l16-route-b").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_a, agent=_AGENT, execution_key=exec_a, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_a, agent=_AGENT, runs_as=exec_a, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     await bridge.create_channel_route(
         route_name=route_b,
         agent=_AGENT,
-        execution_key=exec_b,
+        runs_as=exec_b,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )

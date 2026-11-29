@@ -24,10 +24,10 @@ async def test_revoke_writes_tombstone_and_resolve_of_tombstoned_hash_404(store)
         name="rev",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     token_hash = hash_api_key(result["token"])
     await revoke_trigger_link("rev")
@@ -54,10 +54,10 @@ async def test_no_orphan_revoke_vs_recreate_both_orderings(store) -> None:
         name="x",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     await revoke_trigger_link("x")
     b = await create_trigger_link(
@@ -65,10 +65,10 @@ async def test_no_orphan_revoke_vs_recreate_both_orderings(store) -> None:
         name="x",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     # Exactly one live name key + one live record key for the surviving link.
     assert len(name_keys(store)) == 1

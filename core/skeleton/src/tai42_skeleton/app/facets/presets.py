@@ -95,6 +95,7 @@ class PresetsFacet(_Facet):
         every content check stays on.
         """
         from tai42_skeleton.operations.presets import _create_preset_core, _create_response
+        from tai42_skeleton.presets.store import stored_preset_ownership
 
         combos = extensions or []
         record, report, cross = await _create_preset_core(
@@ -121,6 +122,7 @@ class PresetsFacet(_Facet):
             input_map=input_map,
             output_map=output_map,
             active_version=record.active_version,
+            ownership=stored_preset_ownership(record),
             report=report,
             cross=cross,
         )

@@ -21,6 +21,8 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import schedules as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._fakes.access_control_gate import set_access_control
+
 _MARKERS = {"backend_list_schedules", "backend_delete_schedule"}
 
 
@@ -89,6 +91,12 @@ class _FakeScheduleInteractions:
         )
 
 
+@pytest.fixture(autouse=True)
+def _access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control OFF: a recurring create names no key."""
+    set_access_control(monkeypatch, enable=False)
+
+
 @pytest.fixture
 def install(monkeypatch, serve_tools):
     def _install(fake_tools: _FakeTools):
@@ -121,7 +129,13 @@ _ROW = {
         "month_of_year": "*",
         "day_of_week": "*",
     },
+    "paused": False,
     "enabled": True,
+    "owner": "deployment",
+    "visibility": "private",
+    "shared_with": None,
+    "transferred_by": None,
+    "transferred_at": None,
     "next_run_at_ts": None,
     "next_run_at_iso": None,
     "error": None,
@@ -178,7 +192,17 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
     assert fake.run_calls == [
         (
             "send_report_schedule_task",
-            {"to": "a", "backend_schedule_name": "nightly", "backend_schedule": _ROW["cadence"]},
+            {
+                "to": "a",
+                "backend_schedule_name": "nightly",
+                "backend_schedule": _ROW["cadence"],
+                "backend_schedule_ownership": {
+                    "owner": "deployment",
+                    "visibility": "private",
+                    "shared_with": None,
+                    "enabled": True,
+                },
+            },
         )
     ]
 
@@ -352,17 +376,17 @@ async def test_create_unknown_cadence_kind_400(install):
     assert _json(resp)["error"].startswith("invalid schedule create params: ")
 
 
-async def test_extract_create_forwards_execution_key_and_contract():
-    # The HTTP edge must carry the execution key and every door-contract jq to the operation;
+async def test_extract_create_forwards_runs_as_and_contract():
+    # The HTTP edge must carry the runs_as key and every door-contract jq to the operation;
     # the extractor's returned dict is exactly what ``create_schedule`` is called with.
     body = (
         b'{"tool_name": "send_report", "tool_kwargs": {"to": "a"},'
-        b' "cadence": {"kind": "crontab", "minute": "0", "hour": "9"}, "execution_key": "k-42",'
+        b' "cadence": {"kind": "crontab", "minute": "0", "hour": "9"}, "runs_as": "k-42",'
         b' "start_expr": {"content": "start"}, "cancel_expr": {"content": "cancel"},'
         b' "resume_expr": {"content": "resume"}, "extras_expr": {"content": "extras"}}'
     )
     kwargs = await router._extract_create(_body_req(body))
-    assert kwargs["execution_key"] == "k-42"
+    assert kwargs["runs_as"] == "k-42"
     assert kwargs["start_expr"].content == "start"
     assert kwargs["cancel_expr"].content == "cancel"
     assert kwargs["resume_expr"].content == "resume"
@@ -374,19 +398,13 @@ async def test_extract_create_forwards_execution_key_and_contract():
 
 async def test_extract_create_absent_contract_fields_are_none():
     kwargs = await router._extract_create(_body_req(b'{"tool_name": "send_report"}'))
-    assert kwargs["execution_key"] is None
+    assert kwargs["runs_as"] is None
     assert kwargs["state_binding"] is None
     for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr"):
         assert kwargs[field] is None
     assert kwargs["tool_kwargs"] == {}
     assert kwargs["cadence"] is None
     assert kwargs["schedule_name"] is None
-
-
-async def test_extract_create_contract_jq_without_execution_key_400():
-    # ``ScheduleCreate`` refuses a contract jq with no execution key; the edge surfaces it as a 400.
-    with pytest.raises(BadRequestError):
-        await router._extract_create(_body_req(b'{"tool_name": "t", "start_expr": {"content": "x"}}'))
 
 
 async def test_extract_create_bad_state_binding_400():

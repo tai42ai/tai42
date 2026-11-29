@@ -157,6 +157,8 @@ _EXPECTED_503_LEAVING_ONLY: set[tuple[str, str]] = {
 
 _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
     ("DELETE", "/api/schedules/{schedule_name}"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
+    ("POST", "/api/schedules/{schedule_name}/unshare"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/schedules"),
@@ -343,6 +345,8 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/runs/prune"),
     ("POST", "/api/schedules"),
     ("DELETE", "/api/schedules/{schedule_name}"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
+    ("POST", "/api/schedules/{schedule_name}/unshare"),
     ("POST", "/api/sub-mcp"),
     ("DELETE", "/api/sub-mcp/{slug}"),
     ("POST", "/api/tool-runs"),
@@ -392,6 +396,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/connectors/providers/discover"),
     ("PUT", "/api/connectors/providers/{provider_id}/client"),
     ("POST", "/api/conversations/{route_name}"),
+    ("POST", "/api/conversations/{route_name}/share"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
@@ -400,6 +405,8 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/delete-template"),
     ("POST", "/api/delete-template-dir"),
     ("POST", "/api/hooks"),
+    ("POST", "/api/hooks/{name}/share"),
+    ("POST", "/api/hooks/trigger-links/{name}/share"),
     ("POST", "/api/hooks/trigger-links"),
     ("PUT", "/api/hooks/topics/{topic}/verifier"),
     ("POST", "/api/interactions/{interaction_id}/answer"),
@@ -425,13 +432,16 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/presets/validate"),
     ("POST", "/api/presets/{name}/rename"),
     ("POST", "/api/presets/{name}/rollback"),
+    ("POST", "/api/presets/{name}/share"),
     ("POST", "/api/presets/{name}/versions"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
     ("POST", "/api/render-template"),
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),
     ("POST", "/api/schedules"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
     ("POST", "/api/storage/resources"),
+    ("POST", "/api/storage/resources/{resource_id:path}/share"),
     ("POST", "/api/sub-mcp"),
     ("POST", "/api/template"),
     ("PATCH", "/api/tool-meta/tools/{tool_name}"),
@@ -568,10 +578,10 @@ def test_the_interactions_stream_documents_its_resume_refusals(spec: dict, api_r
 
 
 _STORED_OBJECT_DELETE_DOORS: dict[tuple[str, str], set[int]] = {
-    ("POST", "/api/delete-template"): {400, 401, 409, 500},
-    ("POST", "/api/delete-template-dir"): {400, 401, 404, 409, 500},
-    ("DELETE", "/api/storage/resources/{resource_id:path}"): {400, 401, 404, 409, 500, 501},
-    ("DELETE", "/api/storage/dirs/{dir_path:path}"): {400, 401, 404, 409, 500, 501},
+    ("POST", "/api/delete-template"): {400, 401, 403, 404, 409, 500, 501},
+    ("POST", "/api/delete-template-dir"): {400, 401, 403, 404, 409, 500, 501},
+    ("DELETE", "/api/storage/resources/{resource_id:path}"): {400, 401, 403, 404, 409, 500, 501},
+    ("DELETE", "/api/storage/dirs/{dir_path:path}"): {400, 401, 403, 404, 409, 500, 501},
 }
 
 
@@ -648,9 +658,10 @@ _EXPECTED_TOOL_DISPATCH_DOOR_STATUSES: dict[tuple[str, str], set[int]] = {
     # schedule's state binding names an occupied attach path), OperationFailedError,
     # NotSupportedError, UnavailableError (503) — and the reload gate's own 503 beside it.
     ("POST", "/api/schedules"): {400, 401, 403, 404, 409, 500, 501, 503},
-    # 401 authed, PermissionDeniedError, OperationFailedError, NotSupportedError, UnavailableError
-    # (503) — and the reload gate's own 503 beside it.
-    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 500, 501, 503},
+    # 401 authed, PermissionDeniedError and OwnerUnboundError (403), OwnerEndedError (409 — the
+    # owner has ended), OperationFailedError, NotSupportedError, UnavailableError (503) — and the
+    # reload gate's own 503 beside it.
+    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 409, 500, 501, 503},
 }
 
 
@@ -676,27 +687,30 @@ def test_tool_dispatch_doors_declare_their_exact_status_sets(
     )
 
 
-def test_hook_registration_documents_the_required_execution_key(spec: dict) -> None:
-    # ``execution_key`` is REQUIRED on the register body, with the non-empty constraint
-    # the model enforces.
-    schema = spec["components"]["schemas"]["HookRegister"]
-    assert "execution_key" in schema["required"]
-    assert schema["properties"]["execution_key"]["type"] == "string"
-    assert schema["properties"]["execution_key"]["minLength"] == 1
+def _assert_optional_non_empty_runs_as(schema: dict) -> None:
+    # ``runs_as`` is optional in the body — the write rule requires it with access control on
+    # and refuses it with it off — and non-empty where given.
+    assert "runs_as" not in schema.get("required", [])
+    (string_variant,) = [v for v in schema["properties"]["runs_as"]["anyOf"] if v.get("type") == "string"]
+    assert string_variant["minLength"] == 1
+    assert {"type": "null"} in schema["properties"]["runs_as"]["anyOf"]
+
+
+def test_hook_registration_documents_the_optional_runs_as(spec: dict) -> None:
+    _assert_optional_non_empty_runs_as(spec["components"]["schemas"]["HookRegister"])
 
 
 def test_hook_registration_omits_the_server_derived_fingerprint(spec: dict) -> None:
-    # ``execution_key_fingerprint`` is server-derived at bind, never a client field, so
+    # ``runs_as_fingerprint`` is server-derived at bind, never a client field, so
     # the published request contract must not list it.
     reg = spec["paths"]["/api/hooks"]["post"]["requestBody"]["content"]["application/json"]["schema"]
     assert reg["$ref"].endswith("/HookRegister")
     schema = spec["components"]["schemas"]["HookRegister"]
-    assert "execution_key_fingerprint" not in schema.get("properties", {})
-    assert "execution_key_fingerprint" not in schema.get("required", [])
-    assert "execution_key" in schema["required"]
+    assert "runs_as_fingerprint" not in schema.get("properties", {})
+    assert "runs_as_fingerprint" not in schema.get("required", [])
 
 
-@pytest.mark.parametrize("field", ["name", "topic", "tool", "execution_key"])
+@pytest.mark.parametrize("field", ["name", "topic", "tool"])
 def test_hook_registration_documents_every_identifier_as_non_empty(spec: dict, field: str) -> None:
     # An empty name, topic or tool is a record no door can reach; the trigger-link mint
     # refuses the empty topic too, so both writers of a topic agree.
@@ -705,20 +719,17 @@ def test_hook_registration_documents_every_identifier_as_non_empty(spec: dict, f
     assert schema["properties"][field]["minLength"] == 1
 
 
-def test_trigger_link_mint_documents_the_execution_key_and_the_door_requirement(spec: dict) -> None:
+def test_trigger_link_mint_documents_the_optional_runs_as_and_the_door_requirement(spec: dict) -> None:
     # Same for a trigger link, plus the door's own authentication requirement, which
     # defaults to token-only (the QR-on-a-wall case).
     schema = spec["components"]["schemas"]["TriggerLinkCreate"]
-    assert "execution_key" in schema["required"]
-    assert schema["properties"]["execution_key"]["minLength"] == 1
+    _assert_optional_non_empty_runs_as(schema)
     assert "require_api_key" not in schema["required"]
     assert schema["properties"]["require_api_key"]["default"] is False
 
 
 @pytest.mark.parametrize("path", ["/api/hooks", "/api/hooks/trigger-links"])
-def test_the_execution_key_bind_doors_document_their_refusals(
-    spec: dict, api_routes: list[RouteMetadata], path: str
-) -> None:
+def test_the_runs_as_bind_doors_document_their_refusals(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
     # The bind gate answers 403 (not owned, or absent — identical, so the door is no
     # existence oracle) and 404 (unknown key, for an admin); both doors document both.
     (meta,) = [m for m in api_routes if m.path == path and "POST" in m.methods]
@@ -776,24 +787,24 @@ def test_conversation_message_body_documents_the_optional_wait_seconds(spec: dic
 
 
 @pytest.mark.parametrize("variant", ["ApiConversationRouteCreate", "ChannelConversationRouteCreate"])
-def test_conversation_route_create_requires_the_target_and_execution_key(spec: dict, variant: str) -> None:
-    # Target kind/name and execution key are all required: a route naming no target or no
-    # identity cannot be stored.
+def test_conversation_route_create_requires_the_target_and_documents_the_optional_runs_as(
+    spec: dict, variant: str
+) -> None:
+    # Target kind/name are required: a route naming no target cannot be stored.
     schema = spec["components"]["schemas"][variant]
-    assert {"route_name", "door", "target_kind", "target_name", "execution_key"} <= set(schema["required"])
-    for field in ("target_name", "execution_key"):
-        assert schema["properties"][field]["minLength"] == 1
+    assert {"route_name", "door", "target_kind", "target_name"} <= set(schema["required"])
+    assert schema["properties"]["target_name"]["minLength"] == 1
+    _assert_optional_non_empty_runs_as(schema)
 
 
 @pytest.mark.parametrize("variant", ["ApiConversationRouteCreate", "ChannelConversationRouteCreate"])
 def test_conversation_route_create_omits_the_server_minted_fields(spec: dict, variant: str) -> None:
-    # ``callback_secret`` and ``execution_key_fingerprint`` are both server-derived, so
+    # ``callback_secret`` and ``runs_as_fingerprint`` are both server-derived, so
     # the create request contract lists neither.
     schema = spec["components"]["schemas"][variant]
-    for field in ("callback_secret", "execution_key_fingerprint"):
+    for field in ("callback_secret", "runs_as_fingerprint"):
         assert field not in schema.get("properties", {})
         assert field not in schema.get("required", [])
-    assert "execution_key" in schema["required"]
 
 
 @pytest.mark.parametrize(

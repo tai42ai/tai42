@@ -70,18 +70,6 @@ async def test_delete_missing_raises_file_not_found(storage):
         await storage.delete("nope.txt")
 
 
-async def test_delete_dir(storage, storage_root):
-    await storage.upload("dir/a.txt", "a")
-    await storage.delete_dir("dir")
-    assert not (storage_root / "dir").exists()
-
-
-@pytest.mark.parametrize("root", ["", ".", "/", "..", "../x", "/.."])
-async def test_delete_dir_root_escape_refused(storage, root):
-    with pytest.raises(ValueError, match="storage root"):
-        await storage.delete_dir(root)
-
-
 # --- traversal guard on read/write -----------------------------------------
 
 
@@ -255,7 +243,6 @@ def unconfigured(monkeypatch: pytest.MonkeyPatch, tmp_path):
         ("list", ()),
         ("upload", ("a.txt", "text")),
         ("delete", ("a.txt",)),
-        ("delete_dir", ("dir",)),
         ("list", ("dir",)),
         ("load_bytes", ("a.txt",)),
         ("load_object", ("a.txt",)),

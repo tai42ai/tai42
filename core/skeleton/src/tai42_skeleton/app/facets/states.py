@@ -166,14 +166,12 @@ class StatesFacet(_Facet):
         """List template attachments, optionally filtered by ``state`` and/or ``template``."""
         return await self._app._states_service.list_attachments(state, template=template)
 
-    async def attach(
-        self, state: str, template: str, body: AttachBody, *, skip_reconcilers: bool = False
-    ) -> list[HeldPendingSave]:
-        """Attach ``template`` to ``state`` with ``body``; ``skip_reconcilers`` bypasses reconcilers.
+    async def attach(self, state: str, template: str, body: AttachBody) -> list[HeldPendingSave]:
+        """Attach ``template`` to ``state`` with ``body``.
 
         Returns the saves held by a failed save the validators and reconcilers read past.
         """
-        return await self._app._states_service.attach(state, template, body, skip_reconcilers=skip_reconcilers)
+        return await self._app._states_service.attach(state, template, body)
 
     async def update_attachment_declarations(
         self,
@@ -182,14 +180,13 @@ class StatesFacet(_Facet):
         declarations: dict[str, Any],
         *,
         options: dict[str, Any] | None = None,
-        skip_reconcilers: bool = False,
     ) -> list[HeldPendingSave]:
         """Update the per-template ``declarations`` of ``template``'s attachment on ``state``.
 
         Returns the saves held by a failed save the validators and reconcilers read past.
         """
         return await self._app._states_service.update_attachment_declarations(
-            state, template, declarations, options=options, skip_reconcilers=skip_reconcilers
+            state, template, declarations, options=options
         )
 
     async def detach(self, state: str, template: str) -> None:
@@ -240,6 +237,15 @@ class StatesFacet(_Facet):
     async def discard_pending_save(self, row_id: int, *, principal: str | None) -> OutboxRow | None:
         """Drop the failed save ``row_id`` for good; ``None`` when it is not failed."""
         return await self._app._states_service.discard_pending_save(row_id, principal=principal)
+
+    async def restore_configuration(self, payload: dict[str, Any], report: dict[str, Any]) -> None:
+        """The backup section's restore of its configuration rows; off the ``AppStates`` protocol.
+
+        :func:`~tai42_skeleton.states.configuration_restore.restore_configuration`, tallying ``report``.
+        """
+        from tai42_skeleton.states.configuration_restore import restore_configuration
+
+        await restore_configuration(self._app._states_service, payload, report)
 
     async def restore_aliases(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
         """The backup section's alias-restore path; off the ``AppStates`` protocol.
@@ -414,7 +420,8 @@ class StatesFacet(_Facet):
 
 def _served_resolution(program: ResolvedProgram, purpose: Literal["input", "update"]) -> ResolvedTemplateJq:
     """The served model of a resolved ``template_jq`` program."""
-    template, _version, path, _parameters, _declarations, name = program
+    document, _version, _body, path, _parameters, _declarations, name = program
+    programs = dict(document.template_jq or {})
     return ResolvedTemplateJq(
-        template=template.name, program=name, purpose=purpose, params=list(template.template_jq[name].params), path=path
+        template=document.name, program=name, purpose=purpose, params=list(programs[name].params), path=path
     )

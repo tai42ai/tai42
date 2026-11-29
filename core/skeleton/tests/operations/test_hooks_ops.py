@@ -14,6 +14,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
@@ -22,11 +23,11 @@ from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy import policy_is_empty
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution
+from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import (
     BadRequestError,
-    ForbiddenError,
     NotFoundError,
     OperationFailedError,
     OperationRegistry,
@@ -34,17 +35,18 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
+from tai42_skeleton.operations import trigger_links as trigger_link_ops
 from tai42_skeleton.operations.projection import project_operations
+
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import caller_identity
+from .._fakes.live_principals import every_owner_live
 
 
 @pytest.fixture(autouse=True)
 def bind_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control OFF by default here, so each test exercises the operation itself.
-
-    The gate lives at two seams (``operations._authority`` and ``authz.execution``);
-    both must be flipped together or a record write sees a half-open gate."""
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    monkeypatch.setattr(execution, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    """Access control OFF by default here, so each test exercises the operation itself."""
+    set_access_control(monkeypatch, enable=False)
 
 
 @pytest.fixture(autouse=True)
@@ -68,9 +70,17 @@ def _gate_on(
     policy an unknown key has. Every half of the gate reads that one store. The ids in
     ``accounts`` are accounts: their policy rows stay unstamped and the principal store
     answers a row for each."""
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    monkeypatch.setattr(execution, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    monkeypatch.setattr(authority, "get_current_user_id", lambda: caller_id)
+    set_access_control(monkeypatch, enable=True)
+    # The guard binds ``caller_id``'s identity for the request; a fire's own bind shadows it.
+    bound = authority.get_execution_identity
+    owner = (
+        None if caller_id is None else authority.owner_of(policies.get(caller_id, AccessPolicy(scopes=[])).policy_data)
+    )
+    guarded = lambda: bound() or (caller_identity(caller_id, owner=owner) if caller_id is not None else None)  # noqa: E731
+    monkeypatch.setattr(authority, "get_execution_identity", guarded)
+    monkeypatch.setattr("tai42_skeleton.authz.execution_identity.get_execution_identity", guarded)
+
+    every_owner_live(monkeypatch)
 
     # Stamp the per-mint ``KEY_FINGERPRINT_CLAIM`` a real mint writes; an EMPTY policy is
     # left bare — it stands for an absent key, refused before any fingerprint is read.
@@ -164,7 +174,7 @@ async def test_register_then_list_and_unregister(manager: InMemoryHooksManager) 
         name="h1",
         topic="events",
         tool="forward",
-        execution_key="k-fire",
+        runs_as=None,
         condition=TemplatedText(content='.status == "ready"'),
     ) == {
         "registered": True,
@@ -193,7 +203,7 @@ async def test_register_rejects_invalid_jq_condition(manager: InMemoryHooksManag
             name="bad",
             topic="t",
             tool="noop",
-            execution_key="k-fire",
+            runs_as=None,
             condition=TemplatedText(content="this is ( not jq"),
         )
 
@@ -202,14 +212,14 @@ async def test_register_rejects_invalid_flat_params(manager: InMemoryHooksManage
     # A flat-field validation failure reaching the op from the MCP/CLI edge (no HTTP
     # extractor) is a loud BadRequestError, never an escaped ValidationError.
     with pytest.raises(BadRequestError, match="invalid hook params"):
-        await hooks_ops.register_hook(name="x", topic="t", tool="noop", execution_key="k-fire", condition=5)  # type: ignore[arg-type]
+        await hooks_ops.register_hook(name="x", topic="t", tool="noop", runs_as=None, condition=5)  # type: ignore[arg-type]
 
 
 async def test_register_rejects_a_topic_that_is_not_a_url_segment(manager: InMemoryHooksManager) -> None:
     # The HookParams construction runs inside the door's definition mapping, so a model refusal is
     # the same 400 with the hook-params prefix and the model's own text.
     with pytest.raises(BadRequestError, match=r"(?s)^invalid hook params: .*topic 'Bad Topic' must match"):
-        await hooks_ops.register_hook(name="x", topic="Bad Topic", tool="noop", execution_key="k-fire")
+        await hooks_ops.register_hook(name="x", topic="Bad Topic", tool="noop", runs_as=None)
     assert await manager.list_hooks() == {}
 
 
@@ -237,7 +247,7 @@ async def test_register_with_a_binding_naming_an_undeclared_state_is_not_found(
     _patch_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid hook params: state 'ghost' is not declared$"):
         await hooks_ops.register_hook(
-            name="h1", topic="events", tool="forward", execution_key="k-fire", state_binding=_STATE_BINDING
+            name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
         )
     assert await manager.list_hooks() == {}
 
@@ -250,7 +260,7 @@ async def test_register_with_a_store_fault_during_the_binding_check_propagates(
     _patch_binding_validation(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await hooks_ops.register_hook(
-            name="h1", topic="events", tool="forward", execution_key="k-fire", state_binding=_STATE_BINDING
+            name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
         )
     assert caught.value is fault
     assert await manager.list_hooks() == {}
@@ -260,16 +270,14 @@ async def test_register_validates_and_attaches_the_binding_before_storing(
     manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _patch_binding_validation(monkeypatch, None)
-    await hooks_ops.register_hook(
-        name="h1", topic="events", tool="forward", execution_key="k-fire", state_binding=_STATE_BINDING
-    )
+    await hooks_ops.register_hook(name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING)
     assert calls == [_STATE_BINDING]
     assert set(await manager.list_hooks()) == {"h1"}
 
 
 async def test_unregister_missing_is_not_found(manager: InMemoryHooksManager) -> None:
     # A miss is a loud 404, not a False return.
-    with pytest.raises(NotFoundError, match="hook not found"):
+    with pytest.raises(RecordOutOfReachError, match=r"^hook nope is not yours or does not exist$"):
         await hooks_ops.unregister_hook(name="nope")
 
 
@@ -293,7 +301,7 @@ async def test_listed_trigger_auth_is_derived_from_the_live_verifier_bindings(
     # ``public`` until a verifier is bound, then ``verifier`` — derived at every read
     # from the bindings just fetched, never stored (the binding mutates independently).
     registry.register("prov", _FakeVerifier())
-    await hooks_ops.register_hook(name="h", topic="events", tool="forward", execution_key="k-fire")
+    await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as=None)
     assert (await hooks_ops.list_hooks())["trigger_auth"] == {"events": "public"}
 
     await hooks_ops.set_topic_verifier(topic="events", verifier="prov")
@@ -386,31 +394,38 @@ def capture_create(monkeypatch: pytest.MonkeyPatch):
             "expires_at": None,
         }
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "create_trigger_link", _create)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "create_trigger_link", _create)
     return seen
 
 
-async def test_create_trigger_link_ambient_created_by_gate_on(monkeypatch, capture_create) -> None:
+async def test_create_trigger_link_is_owned_by_the_acting_principal_gate_on(monkeypatch, capture_create) -> None:
     _gate_on(
         monkeypatch,
         caller_id="alice",
-        policies={"alice": _ADMIN_POLICY, "k-fire": _ADMIN_POLICY},
+        policies={"alice": _ADMIN_POLICY, "k-fire": _owned_by("alice")},
     )
-    await hooks_ops.create_trigger_link(topic="t", execution_key="k-fire", name="n", ttl_seconds=None, tool_kwargs=None)
-    assert capture_create["created_by"] == "alice"
+    await trigger_link_ops.create_trigger_link(
+        topic="t", runs_as="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
+    )
+    assert capture_create["ownership"] == {
+        "owner": "alice",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
+    }
 
 
-async def test_create_trigger_link_identity_less_created_by_null(capture_create) -> None:
-    await hooks_ops.create_trigger_link(topic="t", execution_key="k-fire", name="n", ttl_seconds=None, tool_kwargs=None)
-    assert capture_create["created_by"] is None
+async def test_create_trigger_link_with_access_control_off_is_owned_by_the_deployment(capture_create) -> None:
+    await trigger_link_ops.create_trigger_link(topic="t", runs_as=None, name="n", ttl_seconds=None, tool_kwargs=None)
+    assert capture_create["ownership"]["owner"] == "deployment"
 
 
 async def test_create_trigger_link_gate_on_unset_identity_raises(monkeypatch) -> None:
     _gate_on(monkeypatch, caller_id=None, policies={})
     # A refactor must not quietly return None under gate-on — it RAISES (a typed 500).
     with pytest.raises(OperationFailedError, match="internal authority-resolution failure"):
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
         )
 
 
@@ -426,38 +441,50 @@ async def test_create_trigger_link_status_mapping(monkeypatch, status, error_nam
 
     from tai42_contract.errors import OperationError
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "create_trigger_link", _raise)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "create_trigger_link", _raise)
     with pytest.raises(OperationError) as ei:
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as=None, name="n", ttl_seconds=None, tool_kwargs=None
         )
     assert type(ei.value).__name__ == error_name
     assert ei.value.status == status
 
 
-async def test_delete_trigger_link_404_and_501(monkeypatch) -> None:
-    from tai42_skeleton.hooks.trigger_links import TriggerLinkError
+async def test_delete_trigger_link_unknown_is_404_and_known_is_removed(monkeypatch) -> None:
+    from tai42_skeleton.hooks.trigger_links import TriggerLinkError, TriggerLinkRecord
 
     async def _raise404(name):
         raise TriggerLinkError(404, "unknown trigger link")
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "revoke_trigger_link", _raise404)
+    async def _stored(name):
+        return TriggerLinkRecord(
+            owner="deployment",
+            name=name,
+            topic="t",
+            require_api_key=False,
+            created_at="2026-01-01T00:00:00+00:00",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
+
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "get_trigger_link", _stored)
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "revoke_trigger_link", _raise404)
     with pytest.raises(NotFoundError):
-        await hooks_ops.delete_trigger_link(name="x")
+        await trigger_link_ops.delete_trigger_link(name="x")
 
     async def _ok(name):
         return None
 
-    monkeypatch.setattr(hooks_ops.trigger_links, "revoke_trigger_link", _ok)
-    assert await hooks_ops.delete_trigger_link(name="x") == {"removed": True, "name": "x"}
+    monkeypatch.setattr(trigger_link_ops.trigger_links, "revoke_trigger_link", _ok)
+    assert await trigger_link_ops.delete_trigger_link(name="x") == {"removed": True, "name": "x"}
 
 
 def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projection() -> None:
     from tai42_skeleton.operations.projection import is_tier2
 
-    create_meta = operation_metadata_of(hooks_ops.create_trigger_link)
-    delete_meta = operation_metadata_of(hooks_ops.delete_trigger_link)
-    list_meta = operation_metadata_of(hooks_ops.list_trigger_links)
+    create_meta = operation_metadata_of(trigger_link_ops.create_trigger_link)
+    delete_meta = operation_metadata_of(trigger_link_ops.delete_trigger_link)
+    list_meta = operation_metadata_of(trigger_link_ops.list_trigger_links)
     # Direct flag pin (survives any future projection-tier reshuffle).
     assert create_meta.authority_changing is True
     assert delete_meta.authority_changing is True
@@ -490,7 +517,7 @@ def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projectio
     assert "list_trigger_links" in names  # an ordinary read tool
 
 
-# -- the execution-key bind gate ---------------------------------------------
+# -- the runs_as bind gate ---------------------------------------------
 #
 # Pass-role (caller owns the key, or is admin) plus a token-free-evaluable scan of the
 # key's and its owner's condition. Both run BEFORE the write, so every refusal below
@@ -535,7 +562,7 @@ async def test_register_hook_non_admin_binding_an_owned_key_is_allowed(
         caller_id="alice",
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-fire": _owned_by("alice")},
     )
-    assert await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire") == {
+    assert await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire") == {
         "registered": True,
         "name": "h",
     }
@@ -549,8 +576,8 @@ async def test_register_hook_non_admin_binding_a_key_it_does_not_own_is_forbidde
         caller_id="alice",
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-bob": _owned_by("bob")},
     )
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-bob")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
     # Refused before the upsert: nothing was stored.
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -561,14 +588,14 @@ async def test_register_hook_non_admin_binding_an_unknown_key_is_the_same_refusa
     # Absent key and someone else's key answer the SAME 403 with the SAME message: this
     # door must not be an existence oracle for api keys.
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": AccessPolicy(scopes=["hooks"])})
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="ghost")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="ghost")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
 _ACCOUNT_LINE = (
-    "execution key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
-    "api key, so bind an api key instead"
+    "runs_as key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
+    "api key, so set runs_as to an api key instead"
 )
 
 
@@ -582,7 +609,7 @@ async def test_register_hook_binding_an_account_is_a_400_and_stores_nothing(
         accounts=frozenset({"alice"}),
     )
     with pytest.raises(BadRequestError) as refused:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="alice")
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
     assert str(refused.value) == _ACCOUNT_LINE
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -597,24 +624,25 @@ async def test_create_trigger_link_binding_an_account_is_a_400_and_stores_nothin
         accounts=frozenset({"alice"}),
     )
     with pytest.raises(BadRequestError) as refused:
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="alice", name="n", ttl_seconds=None, tool_kwargs=None
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="alice", name="n", ttl_seconds=None, tool_kwargs=None
         )
     assert str(refused.value) == _ACCOUNT_LINE
     assert capture_create == {}
 
 
-async def test_register_hook_admin_binds_a_key_it_does_not_own(
+async def test_register_hook_admin_binding_a_key_it_does_not_own_is_refused(
     monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
 ) -> None:
-    # Admin passes pass-role without owning the key; the key still has to be one a fire
-    # could run under (exists, enabled, owner enabled).
+    # An administrator's hook is the administrator's: it runs as a key of its own, never another's.
     _gate_on(
         monkeypatch,
         caller_id="root",
         policies={"root": _ADMIN_POLICY, "k-bob": _owned_by("bob"), "bob": AccessPolicy(scopes=["hooks"])},
     )
-    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-bob"))["registered"]
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
+    assert (await hooks_ops.list_hooks())["items"] == []
 
 
 async def test_register_hook_non_admin_binding_its_own_identity_is_allowed(
@@ -623,7 +651,7 @@ async def test_register_hook_non_admin_binding_its_own_identity_is_allowed(
     # Self-bind is a branch of its own: a top-level key carries no owner claim pointing
     # at itself, so the ownership comparison never admits it.
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": AccessPolicy(scopes=["hooks"])})
-    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="alice"))["registered"]
+    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice"))["registered"]
 
 
 async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
@@ -632,19 +660,18 @@ async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
     # An empty policy row grants nothing, so every fire under it dies in the identity
     # build; the bind door asks the same question and refuses rather than store it.
     _gate_on(monkeypatch, caller_id="root", policies={"root": _ADMIN_POLICY, "k-empty": AccessPolicy(scopes=[])})
-    with pytest.raises(NotFoundError, match="user not found"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-empty")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-empty")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
-async def test_register_hook_admin_binding_an_unknown_key_is_not_found(
+async def test_register_hook_admin_binding_an_unknown_key_is_the_one_400(
     monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
 ) -> None:
-    # Refused for an admin too, as a 404 — an admin may already enumerate keys, so the
-    # existence disclosure costs nothing.
+    # Refused for an admin too, the same 400 as a key of another principal.
     _gate_on(monkeypatch, caller_id="root", policies={"root": _ADMIN_POLICY})
-    with pytest.raises(NotFoundError, match="user not found"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="ghost")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="ghost")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -656,29 +683,13 @@ async def test_register_hook_binding_a_disabled_key_is_refused(
     _gate_on(
         monkeypatch,
         caller_id="root",
-        policies={"root": _ADMIN_POLICY, "k-off": AccessPolicy(scopes=["hooks"], policy_data={"disabled": True})},
-    )
-    with pytest.raises(BadRequestError, match="execution key 'k-off' is disabled"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-off")
-    assert (await hooks_ops.list_hooks())["items"] == []
-
-
-async def test_register_hook_binding_a_key_whose_owner_is_disabled_is_refused(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
-) -> None:
-    # An owned key's fire is attenuated by its OWNER's policy, so a disabled owner is the
-    # same dead record. The owner is named only because the caller is an admin.
-    _gate_on(
-        monkeypatch,
-        caller_id="root",
         policies={
             "root": _ADMIN_POLICY,
-            "k-bob": _owned_by("bob"),
-            "bob": AccessPolicy(scopes=["hooks"], policy_data={"disabled": True}),
+            "k-off": AccessPolicy(scopes=["hooks"], policy_data={"disabled": True, OWNER_USER_ID_CLAIM: "root"}),
         },
     )
-    with pytest.raises(BadRequestError, match="owner 'bob' of execution key 'k-bob' is disabled"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-bob")
+    with pytest.raises(BadRequestError, match="runs_as key 'k-off' is disabled"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-off")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -699,8 +710,8 @@ async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
         return admitted
 
     monkeypatch.setattr(hooks_ops, "resolve_caller", _admitted_caller)
-    with pytest.raises(BadRequestError, match="the owner of execution key 'alice' has no policy") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="alice")
+    with pytest.raises(BadRequestError, match="the owner of runs_as key 'alice' has no policy") as raised:
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
     assert "carol" not in str(raised.value)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -722,11 +733,13 @@ async def test_register_hook_refuses_a_key_whose_condition_needs_absent_claims(
         caller_id="root",
         policies={
             "root": _ADMIN_POLICY,
-            "k-fire": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content=condition)),
+            "k-fire": AccessPolicy(
+                scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "root"}, condition=TemplatedText(content=condition)
+            ),
         },
     )
     with pytest.raises(BadRequestError, match="unusable at a fire"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -742,10 +755,12 @@ async def test_register_hook_accepts_a_key_evaluable_without_a_token(
         caller_id="root",
         policies={
             "root": _ADMIN_POLICY,
-            "k-fire": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content=condition)),
+            "k-fire": AccessPolicy(
+                scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "root"}, condition=TemplatedText(content=condition)
+            ),
         },
     )
-    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire"))["registered"]
+    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire"))["registered"]
 
 
 async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_claims(
@@ -755,15 +770,15 @@ async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_cl
     owned = AccessPolicy(scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "alice"})
     _gate_on(
         monkeypatch,
-        caller_id="root",
+        caller_id="k-fire",
         policies={
             "root": _ADMIN_POLICY,
             "k-fire": owned,
             "alice": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content='.identity.mfa == "yes"')),
         },
     )
-    with pytest.raises(BadRequestError, match="'alice' is unusable at a fire"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire")
+    with pytest.raises(BadRequestError, match="the policy condition of 'alice' is not evaluable by a background"):
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -777,11 +792,13 @@ async def test_register_hook_refuses_a_key_whose_condition_does_not_render(
         caller_id="root",
         policies={
             "root": _ADMIN_POLICY,
-            "k-fire": AccessPolicy(scopes=["hooks"], condition=TemplatedText(id="missing")),
+            "k-fire": AccessPolicy(
+                scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "root"}, condition=TemplatedText(id="missing")
+            ),
         },
     )
     with pytest.raises(BadRequestError, match="does not render"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -808,8 +825,8 @@ async def test_register_hook_pass_role_is_decided_before_the_condition_scan(
             "k-bob": _owned_by("bob", condition=_SECRET_CONDITION),
         },
     )
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-bob")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$") as raised:
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -825,9 +842,9 @@ async def test_create_trigger_link_pass_role_is_decided_before_the_condition_sca
             "k-bob": _owned_by("bob", condition=_SECRET_CONDITION),
         },
     )
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own") as raised:
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="k-bob", name="n", ttl_seconds=None, tool_kwargs=None
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$") as raised:
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="k-bob", name="n", ttl_seconds=None, tool_kwargs=None
         )
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
     assert capture_create == {}
@@ -847,9 +864,9 @@ async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_a
         },
     )
     with pytest.raises(BadRequestError, match="policy condition of 'boss' is not evaluable") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="alice")
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
-    assert "'alice' can be bound" in str(raised.value)
+    assert "'alice' can be set as runs_as" in str(raised.value)
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -867,27 +884,7 @@ async def test_register_hook_carries_the_diagnostic_for_a_key_the_caller_owns(
         },
     )
     with pytest.raises(BadRequestError, match="'k-fire' is unusable at a fire") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire")
-    assert all(word in str(raised.value) for word in _SECRET_WORDS)
-    assert (await hooks_ops.list_hooks())["items"] == []
-
-
-async def test_register_hook_carries_the_diagnostic_to_an_admin(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
-) -> None:
-    # An admin reads every stored condition, so the diagnostic is never withheld from
-    # one — including for a third principal's condition (the owner's here).
-    _gate_on(
-        monkeypatch,
-        caller_id="root",
-        policies={
-            "root": _ADMIN_POLICY,
-            "k-fire": _owned_by("boss"),
-            "boss": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content=_SECRET_CONDITION)),
-        },
-    )
-    with pytest.raises(BadRequestError, match="'boss' is unusable at a fire") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
     assert all(word in str(raised.value) for word in _SECRET_WORDS)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -900,33 +897,33 @@ async def test_create_trigger_link_refused_bind_never_reaches_the_store(
         caller_id="alice",
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-bob": _owned_by("bob")},
     )
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own"):
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="k-bob", name="n", ttl_seconds=None, tool_kwargs=None
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="k-bob", name="n", ttl_seconds=None, tool_kwargs=None
         )
     # No link minted: the gate runs before the store is touched at all.
     assert capture_create == {}
 
 
-async def test_create_trigger_link_forwards_the_bound_execution_key(
-    monkeypatch: pytest.MonkeyPatch, capture_create
-) -> None:
+async def test_create_trigger_link_forwards_the_bound_runs_as(monkeypatch: pytest.MonkeyPatch, capture_create) -> None:
     _gate_on(
         monkeypatch,
         caller_id="alice",
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-fire": _owned_by("alice")},
     )
-    await hooks_ops.create_trigger_link(topic="t", execution_key="k-fire", name="n", ttl_seconds=None, tool_kwargs=None)
-    assert capture_create["execution_key"] == "k-fire"
+    await trigger_link_ops.create_trigger_link(
+        topic="t", runs_as="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
+    )
+    assert capture_create["runs_as"] == "k-fire"
 
 
 # -- the pass-role gate under a background fire ------------------------------
 #
-# A record writer reached from a fire is decided against the EXECUTION key, never
+# A record writer reached from a fire is decided against the runs_as key, never
 # against the principal of whichever request happened to trigger the fire.
 
 
-async def test_register_hook_under_a_fire_binds_a_key_the_execution_key_owns(
+async def test_register_hook_under_a_fire_binds_a_key_the_runs_as_key_owns(
     monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
 ) -> None:
     # ``mallory`` rang the door and owns nothing here; the bind is decided against
@@ -940,12 +937,12 @@ async def test_register_hook_under_a_fire_binds_a_key_the_execution_key_owns(
             "k-owned": _owned_by("k-exec"),
         },
     )
-    async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp"):
-        registered = await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-owned")
+    async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp", door="schedule", owner=None):
+        registered = await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-owned")
     assert registered == {"registered": True, "name": "h"}
 
 
-async def test_register_hook_under_a_fire_refuses_a_key_the_execution_key_does_not_own(
+async def test_register_hook_under_a_fire_refuses_a_key_the_runs_as_key_does_not_own(
     monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
 ) -> None:
     # The triggering request's principal is an ADMIN; the fire must not inherit that
@@ -959,24 +956,75 @@ async def test_register_hook_under_a_fire_refuses_a_key_the_execution_key_does_n
             "k-bob": _owned_by("bob"),
         },
     )
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own"):
-        async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp"):
-            await hooks_ops.register_hook(name="h", topic="t", tool="noop", execution_key="k-bob")
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp", door="schedule", owner=None):
+            await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
-async def test_create_trigger_link_under_a_fire_is_created_by_the_execution_key(
+async def test_create_trigger_link_under_a_fire_is_owned_by_the_runs_as_key_s_principal(
     monkeypatch: pytest.MonkeyPatch, capture_create
 ) -> None:
     # No request-scope caller at all (the ordinary fire): the acting principal is the
-    # execution key, so the mint is both decided and stamped against it.
+    # runs_as key, so the mint is both decided and stamped against it.
     _gate_on(
         monkeypatch,
         caller_id=None,
         policies={"k-exec": AccessPolicy(scopes=["hooks"]), "k-owned": _owned_by("k-exec")},
     )
-    async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp"):
-        await hooks_ops.create_trigger_link(
-            topic="t", execution_key="k-owned", name="n", ttl_seconds=None, tool_kwargs=None
+    async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp", door="schedule", owner=None):
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="k-owned", name="n", ttl_seconds=None, tool_kwargs=None
         )
-    assert capture_create["created_by"] == "k-exec"
+    assert capture_create["ownership"]["owner"] == "k-exec"
+
+
+# -- the runs_as write rule ----------------------------------------------------------
+
+
+async def test_register_without_runs_as_with_access_control_on_is_refused(
+    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+) -> None:
+    _gate_on(monkeypatch, caller_id="alice", policies={"alice": _ADMIN_POLICY})
+    with pytest.raises(BadRequestError) as refused:
+        await hooks_ops.register_hook(name="h", topic="events", tool="forward")
+    assert str(refused.value) == "a hook needs a key to run as: set runs_as"
+    assert await manager.list_hooks() == {}
+
+
+async def test_register_naming_runs_as_with_access_control_off_is_refused(manager: InMemoryHooksManager) -> None:
+    with pytest.raises(BadRequestError) as refused:
+        await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as="k-fire")
+    assert str(refused.value) == "runs_as names a key the owner does not hold"
+    assert await manager.list_hooks() == {}
+
+
+async def test_register_naming_no_key_with_access_control_off_stores_none(manager: InMemoryHooksManager) -> None:
+    await hooks_ops.register_hook(name="h", topic="events", tool="forward")
+    stored = (await manager.list_hooks())["h"]
+    assert stored.runs_as is None
+    assert stored.runs_as_fingerprint is None
+
+
+async def test_mint_without_runs_as_with_access_control_on_is_refused(monkeypatch, capture_create) -> None:
+    _gate_on(monkeypatch, caller_id="alice", policies={"alice": _ADMIN_POLICY})
+    with pytest.raises(BadRequestError) as refused:
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as=None, name="n", ttl_seconds=None, tool_kwargs=None
+        )
+    assert str(refused.value) == "a trigger link needs a key to run as: set runs_as"
+    assert capture_create == {}
+
+
+async def test_mint_naming_runs_as_with_access_control_off_is_refused(capture_create) -> None:
+    with pytest.raises(BadRequestError) as refused:
+        await trigger_link_ops.create_trigger_link(
+            topic="t", runs_as="k-fire", name="n", ttl_seconds=None, tool_kwargs=None
+        )
+    assert str(refused.value) == "runs_as names a key the owner does not hold"
+    assert capture_create == {}
+
+
+async def test_mint_naming_no_key_with_access_control_off_stores_none(capture_create) -> None:
+    await trigger_link_ops.create_trigger_link(topic="t", runs_as=None, name="n", ttl_seconds=None, tool_kwargs=None)
+    assert (capture_create["runs_as"], capture_create["runs_as_fingerprint"]) == (None, None)

@@ -26,7 +26,7 @@ from ._overlap_support import (
 )
 
 # The web channel has no vendor, so it is always real — no mock-leg skip. The tool target runs
-# directly under the route's execution key (no scripted LLM), so no 'llm' leg is involved either.
+# directly under the route's runs_as key (no scripted LLM), so no 'llm' leg is involved either.
 
 _HOLD_SECONDS = 3.0
 

@@ -3,29 +3,37 @@ known), popped and re-established as the ``schedule`` state context at the fire.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from types import SimpleNamespace
+
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_NAME_KEY
 from tai42_contract.states import StateBinding, StateSubject
 
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.utils.schedule_subject import (
+    FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG,
-    SCHEDULE_EXECUTION_KEY_ARG,
+    SCHEDULE_OWNERSHIP_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
     SCHEDULE_STATE_BINDING_ARG,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
     SCHEDULE_SUBJECT_ARG,
     ReservedScheduleKeyError,
     assert_no_reserved_schedule_keys,
+    platform_schedule_write,
     pop_schedule_door,
     pop_schedule_state_binding,
     pop_schedule_subject,
-    schedule_create_fire,
     schedule_subject_context,
 )
 from tai42_kit.utils.state_context import current_state_context
+
+from .job_fakes import FakeJobInteractions
 
 _BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".subject.key"}, "templates": ["summary"]}]}
 
@@ -37,12 +45,19 @@ def _func(subject=None, backend_tool_name=None, **_: object) -> None:
 _SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
 
 
+@pytest.fixture
+def job_app() -> Iterator[None]:
+    """The app a task's enqueue reads its submitter's identity from: none bound."""
+    with tai42_app.bound(SimpleNamespace(interactions=FakeJobInteractions())):
+        yield
+
+
 async def test_scheduled_prepare_forwards_a_plain_subject_kwarg_untouched() -> None:
     # ``subject`` is never a door signal the kit reads out of a tool's kwargs: a tool whose OWN
     # argument is named ``subject`` carries it like any argument and the scheduled preparer forwards
     # it untouched. The door's subject rides the reserved :data:`SCHEDULE_SUBJECT_ARG`, stamped by the
     # create door, not derived here.
-    with schedule_create_fire():
+    with platform_schedule_write():
         kwargs = await prepare_backend_kwargs(
             _func, "backend_tool_name", "greet", {"subject": "a plain string", "message": "hi"}, scheduled=True
         )
@@ -50,29 +65,30 @@ async def test_scheduled_prepare_forwards_a_plain_subject_kwarg_untouched() -> N
     assert kwargs["message"] == "hi"
 
 
-async def test_scheduled_prepare_outside_the_create_fire_is_refused() -> None:
+async def test_scheduled_prepare_outside_the_platform_s_schedule_write_is_refused() -> None:
     # A ``<tool>_schedule_task`` branch named directly at the run-tool/MCP edge reaches the scheduled
-    # preparer with no create fire on the stack — refused loudly so its reserved keys never reach a fire.
-    with pytest.raises(ReservedScheduleKeyError, match="schedule-create door"):
+    # preparer outside the platform's schedule write — refused loudly so its reserved keys never reach a fire.
+    with pytest.raises(ReservedScheduleKeyError, match="not the platform's own schedule write"):
         await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"message": "hi"}, scheduled=True)
 
 
-async def test_scheduled_prepare_stamps_the_schedule_door_signal_on_a_plain_job() -> None:
-    # A plain schedule carries no subject, identity or contract; the schedule door's signal rides it
-    # anyway, so its fire deposits the ``schedule`` door.
-    with schedule_create_fire():
+async def test_scheduled_prepare_stamps_no_absent_door_option_on_a_plain_job() -> None:
+    with platform_schedule_write():
         kwargs = await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"message": "hi"}, scheduled=True)
-    assert kwargs[SCHEDULE_DOOR_ARG] is True
     assert not set(SCHEDULE_STAMPED_DOOR_OPTS) & set(kwargs)
 
 
-def test_pop_schedule_door_strips_the_signal() -> None:
-    kwargs = {SCHEDULE_DOOR_ARG: True, "message": "hi"}
-    assert pop_schedule_door(kwargs) is True
+def test_pop_schedule_door_strips_the_signal_and_answers_the_schedule_s_name() -> None:
+    kwargs = {SCHEDULE_DOOR_ARG: "nightly", "message": "hi"}
+    assert pop_schedule_door(kwargs) == "nightly"
     assert kwargs == {"message": "hi"}
-    assert pop_schedule_door(kwargs) is False
+    assert pop_schedule_door(kwargs) is None
+
+
+@pytest.mark.parametrize("stamped", [True, "", 7])
+def test_pop_schedule_door_refuses_a_signal_that_is_not_a_name(stamped: object) -> None:
     with pytest.raises(TypeError, match=SCHEDULE_DOOR_ARG):
-        pop_schedule_door({SCHEDULE_DOOR_ARG: "yes"})
+        pop_schedule_door({SCHEDULE_DOOR_ARG: stamped})
 
 
 async def test_unscheduled_prepare_refuses_a_forged_schedule_door_signal() -> None:
@@ -87,10 +103,12 @@ def test_schedule_subject_context_with_no_subject_deposits_the_door_with_none() 
     assert (context.door, context.candidates, context.thread, context.actor) == ("schedule", None, None, None)
 
 
-async def test_unscheduled_prepare_stamps_nothing() -> None:
+async def test_unscheduled_prepare_stamps_nothing(job_app: None) -> None:
     kwargs = await prepare_backend_kwargs(_func, "backend_tool_name", "greet", {"subject": _SUBJECT})
     assert SCHEDULE_SUBJECT_ARG not in kwargs
     assert SCHEDULE_DOOR_ARG not in kwargs
+    assert FORWARDED_STATE_CONTEXT_ARG not in kwargs
+    assert SCHEDULE_RUNS_AS_ARG not in kwargs
     # A plain ``subject`` tool kwarg is the tool's own argument, forwarded untouched.
     assert kwargs["subject"] == _SUBJECT
 
@@ -114,7 +132,7 @@ def test_pop_schedule_subject_raises_on_a_malformed_value() -> None:
 
 # -- the door-layer state binding rides the SAME kit seam --------------------
 async def test_scheduled_prepare_stamps_the_binding_and_pops_the_raw_key() -> None:
-    with schedule_create_fire():
+    with platform_schedule_write():
         kwargs = await prepare_backend_kwargs(
             _func, "backend_tool_name", "greet", {"state_binding": _BINDING, "message": "hi"}, scheduled=True
         )
@@ -138,8 +156,8 @@ async def test_unscheduled_prepare_refuses_a_reserved_state_binding_key() -> Non
     [
         SCHEDULE_SUBJECT_ARG,
         SCHEDULE_STATE_BINDING_ARG,
-        SCHEDULE_EXECUTION_KEY_ARG,
-        SCHEDULE_EXECUTION_FINGERPRINT_ARG,
+        SCHEDULE_RUNS_AS_ARG,
+        SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
         SCHEDULE_CONTRACT_ARG,
         SCHEDULE_STATE_BINDING_REQUEST_KEY,
     ],
@@ -153,7 +171,7 @@ async def test_unscheduled_prepare_refuses_each_forged_reserved_key(reserved_key
         )
 
 
-async def test_unscheduled_prepare_allows_the_exempt_cadence_name() -> None:
+async def test_unscheduled_prepare_allows_the_exempt_cadence_name(job_app: None) -> None:
     # The cadence name is the caller's own key (its revocation handle), the single exemption; a task job
     # carrying it is not refused.
     kwargs = await prepare_backend_kwargs(
@@ -163,21 +181,22 @@ async def test_unscheduled_prepare_allows_the_exempt_cadence_name() -> None:
 
 
 def test_assert_no_reserved_schedule_keys_names_the_offending_key() -> None:
-    with pytest.raises(ReservedScheduleKeyError, match=SCHEDULE_EXECUTION_KEY_ARG):
-        assert_no_reserved_schedule_keys({SCHEDULE_EXECUTION_KEY_ARG: "victim", "message": "hi"})
+    with pytest.raises(ReservedScheduleKeyError, match=SCHEDULE_RUNS_AS_ARG):
+        assert_no_reserved_schedule_keys({SCHEDULE_RUNS_AS_ARG: "victim", "message": "hi"})
     # A clean mapping and the exempt cadence name both pass without raising.
     assert_no_reserved_schedule_keys({"message": "hi", SCHEDULE_NAME_KEY: "nightly"})
 
 
 def test_stamped_door_opts_are_the_create_stamped_reserved_keys() -> None:
     # The opts a schedule branch widens its signature with are exactly the reserved keys the create
-    # door stamps (the subject, the firing identity pair + the door contract) and the worker's
-    # ``backend_fire`` pop reads back — never the binding, which the branch re-stamps after validation.
+    # door stamps (the subject, the firing identity pair, the door contract and the new record's
+    # ownership) — never the binding, which the branch re-stamps after validation.
     assert set(SCHEDULE_STAMPED_DOOR_OPTS) == {
         SCHEDULE_SUBJECT_ARG,
-        SCHEDULE_EXECUTION_KEY_ARG,
-        SCHEDULE_EXECUTION_FINGERPRINT_ARG,
+        SCHEDULE_RUNS_AS_ARG,
+        SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
         SCHEDULE_CONTRACT_ARG,
+        SCHEDULE_OWNERSHIP_ARG,
     }
 
 
@@ -186,23 +205,23 @@ async def test_scheduled_prepare_preserves_the_create_stamped_keys() -> None:
     # leaves them untouched (unlike the binding it re-stamps) so they ride the stored job to the worker
     # fire, where ``backend_fire`` pops them into the subject, firing identity and door contract.
     contract = {"resume_expr": {"content": "."}}
-    with schedule_create_fire():
+    with platform_schedule_write():
         kwargs = await prepare_backend_kwargs(
             _func,
             "backend_tool_name",
             "greet",
             {
                 SCHEDULE_SUBJECT_ARG: _SUBJECT,
-                SCHEDULE_EXECUTION_KEY_ARG: "svc-key",
-                SCHEDULE_EXECUTION_FINGERPRINT_ARG: "fp-1",
+                SCHEDULE_RUNS_AS_ARG: "svc-key",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
                 SCHEDULE_CONTRACT_ARG: contract,
                 "message": "hi",
             },
             scheduled=True,
         )
     assert kwargs[SCHEDULE_SUBJECT_ARG] == _SUBJECT
-    assert kwargs[SCHEDULE_EXECUTION_KEY_ARG] == "svc-key"
-    assert kwargs[SCHEDULE_EXECUTION_FINGERPRINT_ARG] == "fp-1"
+    assert kwargs[SCHEDULE_RUNS_AS_ARG] == "svc-key"
+    assert kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] == "fp-1"
     assert kwargs[SCHEDULE_CONTRACT_ARG] == contract
 
 

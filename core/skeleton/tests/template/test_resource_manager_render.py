@@ -14,6 +14,7 @@ from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.render_locale import with_locale
 
+from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import _manager
 
 # --- sandboxed engine (SSTI is blocked) -------------------------------------
@@ -75,7 +76,8 @@ async def _reference_render(manager: ResourceManager, text: TemplatedText, local
     loop = asyncio.get_running_loop()
 
     def _render() -> str:
-        with manager._render_scope(loop, DependencyPreload(manager._render_cache, manager._load_by_id)):
+        preload = DependencyPreload(manager._render_cache, manager._load_by_id)
+        with manager._render_scope(loop, preload, EveryStoredIdUsable()):
             return manager._render_cache.inline(content).template.render(**context)
 
     return await asyncio.to_thread(_render)

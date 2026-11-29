@@ -3,7 +3,7 @@
 An in-process agent engine drives a bound tool through its handle: the handle carries the full
 registered name, the description and the argument schema the MCP edge advertises, and its
 ``invoke`` runs the tool directly (never the ``run_tool`` seam) with the platform's work done
-here — the tier fence, the execution-identity gate, argument validation, the undeclared-park
+here — the dispatch gate, the execution-identity gate, argument validation, the undeclared-park
 refusal, the encoding refusal and secret masking. A transformed tool runs its own transform,
 which validates its arguments. The adaptation to any one engine's tool type
 lives with that engine.
@@ -38,7 +38,7 @@ from tai42_skeleton.tools.binding.result import UnencodableLeafError, _serialize
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.tier import enforce_run_tier
+from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +184,7 @@ class _ClientToolsMixin(_ResolutionMixin, _BranchBindingMixin):
         one validator of its arguments. Anything else raises loudly.
 
         The call opens this tool's own call frame (a PUSH of its name, so an ask it raises records
-        it in ``asked_by``), enforces the run-time tier fence through the SAME ``enforce_run_tier``
+        it in ``asked_by``), enforces the dispatch gate through the SAME ``enforce_dispatch_gate``
         the ``run_tool`` seam uses, and gates on the execution identity under the tool's registered
         name. Under a bound identity the tool is re-resolved from the name LIVE, so the registration
         decided about is the one that runs — a handle outlives an agent turn, and a preset re-based
@@ -201,7 +201,7 @@ class _ClientToolsMixin(_ResolutionMixin, _BranchBindingMixin):
         async def call(arguments: Mapping[str, Any]) -> Any:
             supplied = without_unset(arguments)
             with tool_call_frame(name=name):
-                await enforce_run_tier(self._app, name)
+                await enforce_dispatch_gate(self._app, name)
                 body = bound_body
                 execution_identity = self._bound_execution_identity()
                 if execution_identity is not None:

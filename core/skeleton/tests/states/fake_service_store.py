@@ -151,8 +151,19 @@ class FakeStatesStore:
         effective_schema,
         decide,
         held_saves=(),
+        conn=None,
     ):
-        existing = self.declarations.get(name)
+        stored = self.declarations.get(name)
+        existing = (
+            None
+            if stored is None
+            else {
+                "schema": stored["schema"],
+                "effective_schema": stored["effective_schema"],
+                "subject_kinds": list(stored["subject_kinds"]),
+                "default_subject_kind": stored["default_subject_kind"],
+            }
+        )
         per_kind: dict[str, int] = {}
         for state, _tk, _tn, sk, _key in self.records:
             if state == name:

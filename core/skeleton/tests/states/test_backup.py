@@ -1,9 +1,10 @@
 """The ``states`` backup section's export and import loops, driven with an in-memory fake
 store and fake facet doors — no live database.
 
-Export reads the store directly; import writes through the facet doors
-(``put_template``/``put_declaration``/``attach``) plus the section's own
-``restore_aliases``/``restore_records`` paths, reporting per-entity outcomes. The feature
+Export reads the store directly, each declaration with its ``effective_schema``; import hands the
+configuration rows to the section's own ``restore_configuration`` path (its rules:
+``tests/states/test_configuration_restore.py``), then its ``restore_aliases``/``restore_records``
+paths, reporting per-entity outcomes. The feature
 gate, version guard and registration seam are covered in ``tests/backup/
 test_states_section.py``; the full real-store round-trip in
 ``tests/backup/test_states_section_integration.py``.
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.states.errors import StatePendingSaveFailedError, StatesError
+from tai42_contract.states.errors import StatesError
 
 import tai42_skeleton.app.instance as instance_mod
 from tai42_skeleton.states import backup as backup_mod
@@ -35,6 +36,7 @@ class _FakeExportStore:
                 "subject_kinds": ["thread"],
                 "default_subject_kind": "thread",
                 "retention_days": 30,
+                "effective_schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
             }
         ]
 
@@ -74,14 +76,18 @@ async def test_export_states_reads_the_whole_store(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
     monkeypatch.setattr(backup_mod, "PostgresStatesStore", _FakeExportStore)
     facet = _FakeStatesFacet()
-    monkeypatch.setattr(instance_mod, "app", SimpleNamespace(states=facet))
+    monkeypatch.setattr(instance_mod, "_app", SimpleNamespace(states=facet))
     payload = await export_states()
     # Each state's pending saves land before its records are read; a held save raises.
     assert facet.drained == [("alerts", "raise", "backup export")]
-    assert payload["version"] == 1
+    assert payload["version"] == 2
     assert payload["templates"] == [{"kind": "state-template", "name": "m"}]
     assert payload["declarations"][0]["name"] == "alerts"
     assert payload["declarations"][0]["retention_days"] == 30
+    assert payload["declarations"][0]["effective_schema"] == {
+        "type": "object",
+        "properties": {"n": {"type": "integer"}},
+    }
     assert payload["attachments"] == [
         {"state": "alerts", "template": "m", "path": ["a"], "parameters": {"k": 1}, "declarations": {"d": 2}}
     ]
@@ -98,68 +104,22 @@ async def test_export_states_reads_the_whole_store(monkeypatch: pytest.MonkeyPat
 
 
 class _FakeStatesFacet:
-    """A facet stand-in recording import calls; names in ``existing`` read back as present,
-    names in ``fail`` raise a :class:`StatesError` from the corresponding door."""
+    """A facet stand-in recording import calls; states in ``fail`` refuse their alias and record restores."""
 
-    def __init__(
-        self,
-        *,
-        existing: set[str] | None = None,
-        fail: set[str] | None = None,
-        existing_attachments: set[tuple[str, str]] | None = None,
-    ) -> None:
-        self.existing = existing or set()
+    def __init__(self, *, fail: set[str] | None = None) -> None:
         self.fail = fail or set()
-        self.existing_attachments = existing_attachments or set()
-        self.put_templates: list[str] = []
-        self.put_declarations: list[str] = []
-        self.attached: list[tuple[str, str]] = []
-        self.updated_attachments: list[tuple[str, str]] = []
-        self.skip_reconcilers_seen: list[bool] = []
+        self.configurations: list[dict[str, Any]] = []
         self.restored_aliases: list[tuple[str, int]] = []
         self.restored_records: list[tuple[str, int]] = []
         self.drained: list[tuple[str, str, str]] = []
-        self.held: set[str] = set()
 
     async def drain_pending_saves(self, state, *, held, scan):
         self.drained.append((state, held, scan))
-        if state in self.held:
-            raise StatePendingSaveFailedError(
-                f"subject x of state {state!r} has a failed pending save 7; an operator must retry or discard it",
-                save_id="7",
-            )
         return []
 
-    async def get_template(self, name):
-        return object() if name in self.existing else None
-
-    async def put_template(self, doc, *, replace):
-        if doc.name in self.fail:
-            raise StatesError(f"template {doc.name} refused")
-        self.put_templates.append(doc.name)
-
-    async def get_declaration(self, name):
-        return object() if name in self.existing else None
-
-    async def put_declaration(self, decl):
-        if decl.name in self.fail:
-            raise StatesError(f"declaration {decl.name} refused")
-        self.put_declarations.append(decl.name)
-
-    async def list_attachments(self, state, *, template):
-        return [{"state": state, "template": template}] if (state, template) in self.existing_attachments else []
-
-    async def update_attachment_declarations(
-        self, state, template, declarations, *, options=None, skip_reconcilers=False
-    ):
-        self.updated_attachments.append((state, template))
-        self.skip_reconcilers_seen.append(skip_reconcilers)
-
-    async def attach(self, state, template, body, *, skip_reconcilers=False):
-        if template in self.fail:
-            raise StatesError(f"attach {template} refused")
-        self.attached.append((state, template))
-        self.skip_reconcilers_seen.append(skip_reconcilers)
+    async def restore_configuration(self, payload, report):
+        self.configurations.append(payload)
+        report["templates"]["created"] += len(payload.get("templates") or [])
 
     async def restore_aliases(self, state, rows, *, origin):
         if state in self.fail:
@@ -174,13 +134,12 @@ class _FakeStatesFacet:
 
 def _wire(monkeypatch: pytest.MonkeyPatch, facet: _FakeStatesFacet) -> None:
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
-    monkeypatch.setattr(backup_mod, "tai42_app", SimpleNamespace(states=facet))
-    monkeypatch.setattr(instance_mod, "app", SimpleNamespace(states=facet))
+    monkeypatch.setattr(instance_mod, "_app", SimpleNamespace(states=facet))
 
 
 def _payload(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "version": 1,
+        "version": 2,
         "templates": [{"name": "m"}],
         "declarations": [{"name": "alerts", "subject_kinds": ["thread"], "default_subject_kind": "thread"}],
         "attachments": [{"state": "alerts", "template": "m", "path": ["a"], "parameters": {}, "declarations": {}}],
@@ -209,46 +168,30 @@ def _payload(**over: Any) -> dict[str, Any]:
     return base
 
 
-async def test_import_creates_all_entities(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_import_restores_the_configuration_rows_then_the_aliases_and_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     facet = _FakeStatesFacet()
     _wire(monkeypatch, facet)
-    report = await import_states(_payload())
+    payload = _payload()
+    report = await import_states(payload)
+    assert facet.configurations == [payload]
     assert report.details["templates"] == {"created": 1, "updated": 0, "failed": 0}
-    assert report.details["declarations"] == {"created": 1, "updated": 0, "failed": 0}
-    assert report.details["attachments"] == {"created": 1, "updated": 0, "failed": 0}
     assert report.details["aliases"] == {"restored": 1, "failed": 0}
     assert report.details["records"] == {"restored": 1, "failed": 0}
     assert report.errors == []
-    assert facet.attached == [("alerts", "m")]
-    # A restored attach is a snapshot, not a re-attach — it must NOT fire the reconcilers.
-    assert facet.skip_reconcilers_seen == [True]
     assert facet.restored_records == [("alerts", 1)]
 
 
-async def test_import_updates_present_entities(monkeypatch: pytest.MonkeyPatch) -> None:
-    facet = _FakeStatesFacet(existing={"m", "alerts"}, existing_attachments={("alerts", "m")})
+async def test_import_reports_a_refused_alias_and_record_restore_and_skips_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    facet = _FakeStatesFacet(fail={"alerts"})
     _wire(monkeypatch, facet)
     report = await import_states(_payload())
-    assert report.details["templates"] == {"created": 0, "updated": 1, "failed": 0}
-    assert report.details["declarations"] == {"created": 0, "updated": 1, "failed": 0}
-    assert report.details["attachments"] == {"created": 0, "updated": 1, "failed": 0}
-    assert facet.updated_attachments == [("alerts", "m")]
-    assert facet.skip_reconcilers_seen == [True]
-    assert facet.attached == []
-
-
-async def test_import_reports_each_failed_entity_and_skips_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    facet = _FakeStatesFacet(fail={"m", "alerts"})
-    _wire(monkeypatch, facet)
-    report = await import_states(_payload())
-    # the template and declaration doors both refuse; the attach refuses (its template failed);
-    # the alias and record restores refuse (state "alerts"). Each is reported, none aborts.
-    assert report.details["templates"]["failed"] == 1
-    assert report.details["declarations"]["failed"] == 1
-    assert report.details["attachments"]["failed"] == 1
     assert report.details["aliases"]["failed"] == 1
     assert report.details["records"]["failed"] == 1
-    assert len(report.errors) == 5
+    assert len(report.errors) == 2
 
 
 async def test_import_groups_alias_and_record_rows_by_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,18 +256,6 @@ async def test_import_groups_alias_and_record_rows_by_state(monkeypatch: pytest.
 async def test_import_tolerates_absent_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     facet = _FakeStatesFacet()
     _wire(monkeypatch, facet)
-    report = await import_states({"version": 1})
+    report = await import_states({"version": 2})
     assert report.details["templates"] == {"created": 0, "updated": 0, "failed": 0}
     assert report.errors == []
-
-
-async def test_restoring_a_declaration_over_a_held_state_fails_that_entry_naming_the_save(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    facet = _FakeStatesFacet(existing={"alerts"})
-    facet.held = {"alerts"}
-    _wire(monkeypatch, facet)
-    report = await import_states(_payload())
-    assert ("alerts", "raise", "restore") in facet.drained
-    assert facet.put_declarations == []
-    assert any("has a failed pending save 7" in error for error in report.errors)

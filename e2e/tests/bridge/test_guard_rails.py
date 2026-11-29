@@ -79,7 +79,7 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     await bridge.create_tool_channel_route(
         route_name=route_off,
         tool=_OFF_TOOL,
-        execution_key=exec_off,
+        runs_as=exec_off,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr="{payload: .message}",
@@ -111,7 +111,7 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     await bridge.create_channel_route(
         route_name=route_err,
         agent=_ON_AGENT,
-        execution_key=exec_err,
+        runs_as=exec_err,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
@@ -130,7 +130,7 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     await bridge.create_channel_route(
         route_name=route_re,
         agent=_ON_AGENT,
-        execution_key=exec_re,
+        runs_as=exec_re,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID_B,
     )

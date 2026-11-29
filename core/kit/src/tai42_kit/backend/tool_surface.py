@@ -1,6 +1,6 @@
 """The ``backend_*`` tool surface every backend offers: its names, its refusal and its not-ready text.
 
-The kit registers the surface once over a backend's seams: the ten schedule tools over its
+The kit registers the surface once over a backend's seams: the twelve schedule tools over its
 :class:`~tai42_contract.backend.schedule_store.ScheduleStore`
 (:mod:`tai42_kit.backend.schedule_tools`) and the twelve task and worker tools over its
 :class:`~tai42_contract.backend.inspection.WorkerInspection`
@@ -22,6 +22,8 @@ from tai42_contract.backend.scheduling import (
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
     SCHEDULE_LIST_TOOL,
+    SCHEDULE_SHARE_TOOL,
+    SCHEDULE_UNSHARE_TOOL,
 )
 
 #: The tag every ``backend_*`` tool is registered under.
@@ -32,11 +34,13 @@ SCHEDULE_TOOLS: Final = (
     SCHEDULE_LIST_TOOL,
     "backend_get_schedule",
     "backend_update_schedule",
-    "backend_enable_schedule",
-    "backend_disable_schedule",
+    "backend_pause_schedule",
+    "backend_resume_schedule",
     "backend_run_schedule_now",
     "backend_schedule_exists",
     SCHEDULE_DELETE_TOOL,
+    SCHEDULE_SHARE_TOOL,
+    SCHEDULE_UNSHARE_TOOL,
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
 )

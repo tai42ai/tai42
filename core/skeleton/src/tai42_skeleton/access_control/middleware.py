@@ -6,12 +6,7 @@ from datetime import UTC, datetime
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
-from tai42_contract.access_control.context import (
-    reset_request_secret_capability,
-    reset_request_user_id,
-    set_request_secret_capability,
-    set_request_user_id,
-)
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
@@ -25,7 +20,10 @@ from tai42_skeleton.access_control.request_scopes import (
     set_request_is_admin,
 )
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, refusal_route
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
@@ -112,10 +110,10 @@ class ResourceGuardMiddleware:
                 "access_control: malformed request path (NUL/control/backslash or non-ASCII) — denying; %s",
                 _DISABLE_HINT,
             )
-            await self._deny(scope, receive, send, 403, "Forbidden: malformed path", _REASON_RESOLVE_ERROR)
+            await deny_request(scope, receive, send, 403, "Forbidden: malformed path", _REASON_RESOLVE_ERROR)
             return
 
-        # Prepare User/Auth info from Scope (Populated by AuthenticationMiddleware).
+        # Prepare User/Auth info from Scope (populated by the access decision middleware).
         user = scope.get("user", UnauthenticatedUser())
         auth = scope.get("auth", AuthCredentials())
 
@@ -133,7 +131,7 @@ class ResourceGuardMiddleware:
                     canonical_path,
                     _DISABLE_HINT,
                 )
-                await self._deny(scope, receive, send, 401, "Authentication required")
+                await deny_request(scope, receive, send, 401, "Authentication required")
                 return
             await self._run_app_with_context(scope, receive, send, user)
             return
@@ -152,7 +150,7 @@ class ResourceGuardMiddleware:
                 canonical_path,
                 _DISABLE_HINT,
             )
-            await self._deny(scope, receive, send, 403, "Forbidden: Route not configured", _REASON_RESOLVE_ERROR)
+            await deny_request(scope, receive, send, 403, "Forbidden: Route not configured", _REASON_RESOLVE_ERROR)
             return
 
         await self._authorize_resolved(scope, receive, send, resource_ids, user, auth, canonical_path)
@@ -192,7 +190,7 @@ class ResourceGuardMiddleware:
                 canonical_path,
                 _DISABLE_HINT,
             )
-            await self._deny(scope, receive, send, 403, "Forbidden: Route not configured", _REASON_ROUTE_UNCONFIGURED)
+            await deny_request(scope, receive, send, 403, "Forbidden: Route not configured", _REASON_ROUTE_UNCONFIGURED)
             return
 
         # CASE B: Public Route — deny wins: a path is public only when public
@@ -214,7 +212,7 @@ class ResourceGuardMiddleware:
                 canonical_path,
                 _DISABLE_HINT,
             )
-            await self._deny(scope, receive, send, 401, "Authentication required")
+            await deny_request(scope, receive, send, 401, "Authentication required")
             return
 
         # CASE D: Check Permissions — deny wins, mirroring the public decision
@@ -234,83 +232,37 @@ class ResourceGuardMiddleware:
                 canonical_path,
                 _DISABLE_HINT,
             )
-            await self._deny(scope, receive, send, 403, "Forbidden", _REASON_SCOPE_MISS)
+            await deny_request(scope, receive, send, 403, "Forbidden", _REASON_SCOPE_MISS)
             return
 
         # Success: Run App with Context
         await self._run_app_with_context(scope, receive, send, user)
 
-    @staticmethod
-    async def _deny(
-        scope: Scope, receive: Receive, send: Send, status_code: int, message: str, reason: str | None = None
-    ):
-        """Emit a deny shaped for the scope type, and — for http — the refusal audit line.
-
-        This is the route-authorization refusal site; the accept trail covers only ADMITTED requests.
-        A websocket scope cannot receive an ``http.response.start`` (it would be a
-        malformed close); it is closed with a websocket close frame and writes no
-        audit line (the trail is http-shaped, as AuditLogMiddleware is). An http scope
-        gets the JSON error body plus one refusal line (gated on the audit switch): the
-        REAL caller id when the denial is authenticated-but-unauthorized, else the
-        ``unauthenticated`` marker; the clean route TEMPLATE (never a path-borne
-        secret); the deny ``reason``; duration 0 (refused at the door).
-        """
-        if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": _WS_POLICY_VIOLATION})
-            return
-        if audit_log_settings().enable:
-            user = scope.get("user")
-            principal = user.token.client_id if (user and user.is_authenticated) else UNAUTHENTICATED
-            try:
-                refusal_path = request_canonical_path(scope)
-            except MalformedPathError:
-                refusal_path = scope["path"]
-            emit_audit_line(
-                principal,
-                scope["method"],
-                refusal_route(refusal_path, scope.get("method")),
-                status_code,
-                0,
-                datetime.now(UTC).isoformat(),
-                reason=reason,
-            )
-        response = JSONResponse({"error": message}, status_code=status_code)
-        await response(scope, receive, send)
-
     async def _run_app_with_context(self, scope, receive, send, user):
-        """Runs the app within the context variable scope.
+        """Run the app with the request's caller facts bound.
 
-        Pure ASGI implementation avoids 'call_next' overhead.
+        The caller's execution identity is already bound, by the decision middleware, over the
+        policy decision, this guard and the route. Pure ASGI implementation avoids 'call_next'
+        overhead.
         """
-        context_token = None
-        scopes_token = None
-        claims_token = None
-        is_admin_token = None
-        secret_capability_token = None
-        if user.is_authenticated:
-            user_id = user.token.client_id
-            context_token = set_request_user_id(user_id)
-            # Carry the auth backend's already-decided effective scopes (owner-attenuated
-            # for an owned key) so the tool-edge authorization consumes the SAME scope set
-            # this edge enforces, never an owned key's unattenuated policy scopes. Bound
-            # as a set with the caller id, so a bound caller always carries them.
-            scopes_token = set_request_effective_scopes(tuple(user.token.scopes))
-            # Carry the caller's verified token claims too, so the tool-edge check reads
-            # the SAME identity the backend does: the ``.identity.*`` a policy condition
-            # references, and the owner reference that drives the owner second-pass enforce.
-            claims_token = set_request_identity_claims(user.token.claims)
-            # Carry the backend's admin verdict for the isolation seam, bound as a set with
-            # the claims: under identity-first every api key carries an owner claim, so the
-            # owner's own ADMIN key would otherwise be confined to its slice. The isolation
-            # rule reads this rather than the secret-read capability so the two stay
-            # decoupled, both deriving from the one admin discriminator on the user.
-            is_admin_token = set_request_is_admin(bool(getattr(user, "is_admin", False)))
-            # Carry whether the caller clears the ``action=secret`` admin fence, computed
-            # once by the auth backend as the admin discriminator and stamped on the user.
-            # A plugin gates a host-secret-exposing primitive on it so that primitive's
-            # reach is identical to the secret fence's; fail-closed (default False) when
-            # the flag is absent.
-            secret_capability_token = set_request_secret_capability(bool(getattr(user, "is_admin", False)))
+        if not user.is_authenticated:
+            close_policy_version_scope()
+            await self.app(scope, receive, send)
+            return
+        user_id = user.token.client_id
+        context_token = set_request_user_id(user_id)
+        # Carry the auth backend's already-decided effective scopes (owner-attenuated
+        # for an owned key) so the tool-edge authorization consumes the SAME scope set
+        # this edge enforces, never an owned key's unattenuated policy scopes. Bound
+        # as a set with the caller id, so a bound caller always carries them.
+        scopes_token = set_request_effective_scopes(tuple(user.token.scopes))
+        # Carry the caller's verified token claims too, so the tool-edge check reads
+        # the SAME identity the backend does: the ``.identity.*`` a policy condition
+        # references, and the owner reference that drives the owner second-pass enforce.
+        claims_token = set_request_identity_claims(user.token.claims)
+        # Carry the backend's admin verdict for the tool-edge check, bound as a set with the
+        # claims.
+        is_admin_token = set_request_is_admin(bool(getattr(user, "is_admin", False)))
 
         # The access-control decision is made: the app and everything it starts read the
         # policy version live, so a bump during a long-lived request is seen.
@@ -318,54 +270,74 @@ class ResourceGuardMiddleware:
         try:
             await self.app(scope, receive, send)
         finally:
-            if context_token:
-                reset_request_user_id(context_token)
-            if scopes_token is not None:
-                reset_request_effective_scopes(scopes_token)
-            if claims_token is not None:
-                reset_request_identity_claims(claims_token)
-            if is_admin_token is not None:
-                reset_request_is_admin(is_admin_token)
-            if secret_capability_token is not None:
-                reset_request_secret_capability(secret_capability_token)
+            reset_request_user_id(context_token)
+            reset_request_effective_scopes(scopes_token)
+            reset_request_identity_claims(claims_token)
+            reset_request_is_admin(is_admin_token)
 
 
-class DisabledAccessControlSecretCapabilityMiddleware:
-    """Bind the secret-read capability TRUE for every request when access control is OFF.
+async def deny_request(
+    scope: Scope, receive: Receive, send: Send, status_code: int, message: str, reason: str | None = None
+) -> None:
+    """Emit a deny shaped for the scope type, and — for http — the refusal audit line.
 
-    With ``ACCESS_CONTROL_ENABLE=false`` no ``AuthAdapter`` is built, so ResourceGuard —
-    and its per-request capability bind — never runs. But gate-off makes every caller the
-    synthetic admin (see ``resolve_caller``), and a host-secret-exposing primitive gated on
-    :func:`~tai42_contract.access_control.context.caller_may_read_secrets` would otherwise
-    read the fail-closed default ``False`` and refuse a caller the gate-off surfaces admit.
+    The refusal site of the resource guard and of the request's identity bind; the accept
+    trail covers only ADMITTED requests. A websocket scope cannot receive an ``http.response.start`` (it would be a
+    malformed close); it is closed with a websocket close frame and writes no
+    audit line (the trail is http-shaped, as AuditLogMiddleware is). An http scope
+    gets the JSON error body plus one refusal line (gated on the audit switch): the
+    REAL caller id when the denial is authenticated-but-unauthorized, else the
+    ``unauthenticated`` marker; the clean route TEMPLATE (never a path-borne
+    secret); the deny ``reason``; duration 0 (refused at the door).
+    """
+    if scope["type"] == "websocket":
+        await send({"type": "websocket.close", "code": _WS_POLICY_VIOLATION})
+        return
+    if audit_log_settings().enable:
+        user = scope.get("user")
+        principal = user.token.client_id if (user and user.is_authenticated) else UNAUTHENTICATED
+        try:
+            refusal_path = request_canonical_path(scope)
+        except MalformedPathError:
+            refusal_path = scope["path"]
+        emit_audit_line(
+            principal,
+            scope["method"],
+            refusal_route(refusal_path, scope.get("method")),
+            status_code,
+            0,
+            datetime.now(UTC).isoformat(),
+            reason=reason,
+        )
+    response = JSONResponse({"error": message}, status_code=status_code)
+    await response(scope, receive, send)
 
-    This is the app-wide gate-off analogue of ResourceGuard's bind: installed only when
-    access control is disabled, sitting at the same seam every HTTP door (REST + MCP
-    transport) flows through, it binds ``True`` for the request span and restores the
-    default in the ``finally``. It covers the HTTP seam ALONE; on every other execution
-    seam the capability follows the identity the run acts AS, bound by that seam's own
-    code, so a run reaching neither an HTTP request nor one of them reads the fail-closed
-    default: an in-process fire rebinds it to the firing execution KEY's admin status at
-    the execution-identity switch
-    (:func:`~tai42_skeleton.authz.execution.bind_execution_identity`), and a backend-worker
-    run — a dequeued job in a process with no HTTP request — binds the capability the job
-    carried at its worker seam
-    (:func:`~tai42_kit.utils.worker_secret_capability.bind_worker_secret_capability`): a
-    task carries the SUBMITTER's own capability, a callback the gate state decided where it
-    was enqueued.
+
+class DeploymentPrincipalMiddleware:
+    """Bind the ``deployment`` principal for every request when access control is OFF.
+
+    With ``ACCESS_CONTROL_ENABLE=false`` no ``AuthAdapter`` is built, so ResourceGuard — and
+    its per-request bind — never runs; the deployment's own account is then the one principal
+    every request acts as. Installed only when access control is disabled, at the seam every
+    HTTP door (REST + MCP transport) flows through and outside the audit entry, it binds for
+    the request span the caller id (:func:`~tai42_contract.access_control.context.set_request_user_id`)
+    and the execution identity — both the deployment's own, the identity the execution-identity
+    builder builds with access control off, which also opens the secret-read capability — and
+    restores both in the ``finally``.
     """
 
     def __init__(self, app: ASGIApp):
-        """Wrap the ASGI ``app`` whose request span the capability is bound over."""
+        """Wrap the ASGI ``app`` whose request span the deployment principal is bound over."""
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        """Bind the secret-read capability TRUE for the request span, then run the wrapped app."""
+        """Bind the deployment principal for the request span, then run the wrapped app."""
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        token = set_request_secret_capability(True)
+        token = set_request_user_id(DEPLOYMENT_PRINCIPAL)
         try:
-            await self.app(scope, receive, send)
+            with execution_identity_scope(DEPLOYMENT_IDENTITY):
+                await self.app(scope, receive, send)
         finally:
-            reset_request_secret_capability(token)
+            reset_request_user_id(token)

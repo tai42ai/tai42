@@ -12,17 +12,20 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp.types import TextContent
-from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.manifest import Manifest
 
 from .conftest import _budget_flag, _LogCapture, _ManualClock, _plain_tools_manifest
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 # The longest a test waits on a worker-thread signal before failing.
 _THREAD_SIGNAL_TIMEOUT = 30.0
@@ -182,8 +185,8 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
 
 
 def test_mcp_call_run_row_is_born_with_the_callers_user_id(monkeypatch):
-    # An MCP-edge run row is born carrying the door's caller user_id (never NULL): the
-    # edge deposits the run attribution from ``request_identity()`` before the scope, so
+    # An MCP-edge run row is born carrying the caller's user_id (never NULL): the edge
+    # deposits the run attribution from the identity the guard bound before the scope, so
     # the START row records the caller rather than an unattributed row.
     import tai42_skeleton.runs.chokepoint as chokepoint
 
@@ -212,12 +215,12 @@ def test_mcp_call_run_row_is_born_with_the_callers_user_id(monkeypatch):
                 return {"value": value}
 
             await app.preset_manager.register("echo_preset", "echo", {"value": "x"}, [], "Echo preset")
-            token = set_request_user_id("caller-9")
+            caller = CallerIdentity(user_id="caller-9", principal="caller-9", key_fingerprint="")
             try:
-                async with Client(app._fast_mcp) as client:
-                    await client.call_tool("echo_preset", {})
+                with execution_identity_scope(caller):
+                    async with Client(app._fast_mcp) as client:
+                        await client.call_tool("echo_preset", {})
             finally:
-                reset_request_user_id(token)
                 await app.preset_manager.remove("echo_preset")
 
     asyncio.run(run())

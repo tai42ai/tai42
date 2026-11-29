@@ -565,6 +565,7 @@
         "type": "object"
       },
       "ApiConversationRouteCreate": {
+        "additionalProperties": false,
         "description": "An ``api`` route: answers by signed callback to ``callback_url`` when set, else by the poll door.",
         "properties": {
           "callback_url": {
@@ -621,12 +622,6 @@
             "title": "Door",
             "type": "string"
           },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
           "extras_expr": {
             "anyOf": [
               {
@@ -819,6 +814,20 @@
             "title": "Route Name",
             "type": "string"
           },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+            "title": "Runs As"
+          },
           "start_expr": {
             "anyOf": [
               {
@@ -961,14 +970,14 @@
           "route_name",
           "target_kind",
           "target_name",
-          "execution_key",
           "door"
         ],
         "title": "ApiConversationRouteCreate",
         "type": "object"
       },
       "ApiConversationRouteView": {
-        "description": "A stored ``api`` conversation route as every read serves it.\n\nThe client-supplied fields plus the server-derived ``execution_key_fingerprint``, with\n``callback_secret`` OMITTED — reads always strip it, so the view never advertises a field the wire\nwithholds. The one-time ``callback_secret`` is returned separately by the create door.",
+        "additionalProperties": false,
+        "description": "A stored ``api`` conversation route as every read serves it.\n\nThe client-supplied fields plus the ownership fields and the server-derived\n``runs_as_fingerprint``, with ``callback_secret`` OMITTED — reads always strip it, so the view\nnever advertises a field the wire withholds. The one-time ``callback_secret`` is returned\nseparately by the create door.",
         "properties": {
           "callback_url": {
             "anyOf": [
@@ -1024,15 +1033,10 @@
             "title": "Door",
             "type": "string"
           },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
-          "execution_key_fingerprint": {
-            "title": "Execution Key Fingerprint",
-            "type": "string"
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "extras_expr": {
             "anyOf": [
@@ -1103,6 +1107,11 @@
               "running": "continue",
               "settle_seconds": 0
             }
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
           },
           "reply_expr": {
             "anyOf": [
@@ -1225,6 +1234,53 @@
             "pattern": "^[a-z0-9-]+$",
             "title": "Route Name",
             "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
           },
           "start_expr": {
             "anyOf": [
@@ -1350,6 +1406,32 @@
             "title": "Target Name",
             "type": "string"
           },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
           "turns_per_hour_override": {
             "anyOf": [
               {
@@ -1362,15 +1444,23 @@
             ],
             "default": null,
             "title": "Turns Per Hour Override"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "route_name",
           "target_kind",
           "target_name",
-          "execution_key",
-          "door",
-          "execution_key_fingerprint"
+          "door"
         ],
         "title": "ApiConversationRouteView",
         "type": "object"
@@ -2276,6 +2366,7 @@
         "type": "object"
       },
       "ChannelConversationRouteCreate": {
+        "additionalProperties": false,
         "description": "A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address.",
         "properties": {
           "callback_url": {
@@ -2324,12 +2415,6 @@
             "title": "Door",
             "type": "string"
           },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
           "extras_expr": {
             "anyOf": [
               {
@@ -2522,6 +2607,20 @@
             "title": "Route Name",
             "type": "string"
           },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+            "title": "Runs As"
+          },
           "start_expr": {
             "anyOf": [
               {
@@ -2664,7 +2763,6 @@
           "route_name",
           "target_kind",
           "target_name",
-          "execution_key",
           "door",
           "our_identity"
         ],
@@ -2672,7 +2770,8 @@
         "type": "object"
       },
       "ChannelConversationRouteView": {
-        "description": "A stored ``channel`` conversation route as every read serves it, plus ``execution_key_fingerprint``.",
+        "additionalProperties": false,
+        "description": "A stored ``channel`` conversation route as every read serves it: plus its ownership fields.",
         "properties": {
           "callback_url": {
             "default": null,
@@ -2720,15 +2819,10 @@
             "title": "Door",
             "type": "string"
           },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
-          "execution_key_fingerprint": {
-            "title": "Execution Key Fingerprint",
-            "type": "string"
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "extras_expr": {
             "anyOf": [
@@ -2799,6 +2893,11 @@
               "running": "continue",
               "settle_seconds": 0
             }
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
           },
           "reply_expr": {
             "anyOf": [
@@ -2921,6 +3020,53 @@
             "pattern": "^[a-z0-9-]+$",
             "title": "Route Name",
             "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the turn runs AS; its live stored grants authorize the agent run or tool dispatch and every tool call the turn makes. Required with access control on, refused with it off, where the turn runs as the deployment.",
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
           },
           "start_expr": {
             "anyOf": [
@@ -3046,6 +3192,32 @@
             "title": "Target Name",
             "type": "string"
           },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
           "turns_per_hour_override": {
             "anyOf": [
               {
@@ -3058,16 +3230,24 @@
             ],
             "default": null,
             "title": "Turns Per Hour Override"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "route_name",
           "target_kind",
           "target_name",
-          "execution_key",
           "door",
-          "our_identity",
-          "execution_key_fingerprint"
+          "our_identity"
         ],
         "title": "ChannelConversationRouteView",
         "type": "object"
@@ -6794,7 +6974,8 @@
         "type": "object"
       },
       "HookParams": {
-        "description": "The stored hook record: :class:`HookRegister` plus the server-derived ``execution_key_fingerprint``.\n\nManagers persist this shape, never the request body.",
+        "additionalProperties": false,
+        "description": "The stored hook record: :class:`HookRegister` plus its ownership fields.\n\n``owner`` and the sharing fields are the platform's, never a request body's;\n``runs_as_fingerprint`` is server-derived at bind. Managers persist this shape, never\nthe request body.",
         "properties": {
           "cancel_expr": {
             "anyOf": [
@@ -6849,17 +7030,10 @@
               "returns": "truthy to proceed; a falsy result gates the surface's action off"
             }
           },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the hook fires as; its live stored grants authorize every tool call the fire makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
-          "execution_key_fingerprint": {
-            "description": "The bound key's per-mint identity, derived server-side at bind and never client-supplied. The fire matches it against the live key, so a revoke+remint of the same ``user_id`` fails closed.",
-            "minLength": 1,
-            "title": "Execution Key Fingerprint",
-            "type": "string"
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "extras_expr": {
             "anyOf": [
@@ -6902,6 +7076,11 @@
             "title": "Name",
             "type": "string"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
           "resume_expr": {
             "anyOf": [
               {
@@ -6937,6 +7116,55 @@
                 }
               ]
             }
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the hook fires as; its live stored grants authorize every tool call the fire makes. Required with access control on, refused with it off, where the hook fires as the deployment.",
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The bound key's per-mint identity, derived server-side at bind and never client-supplied, present where ``runs_as`` is. The fire matches it against the live key, so a revoke+remint of the same key fails closed.",
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
           },
           "start_expr": {
             "anyOf": [
@@ -7010,20 +7238,55 @@
             "minLength": 1,
             "title": "Topic",
             "type": "string"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "name",
           "topic",
-          "tool",
-          "execution_key",
-          "execution_key_fingerprint"
+          "tool"
         ],
         "title": "HookParams",
         "type": "object"
       },
       "HookRegister": {
-        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``execution_key_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field.",
+        "additionalProperties": false,
+        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
         "properties": {
           "cancel_expr": {
             "anyOf": [
@@ -7077,12 +7340,6 @@
               "language": "jq",
               "returns": "truthy to proceed; a falsy result gates the surface's action off"
             }
-          },
-          "execution_key": {
-            "description": "The api-key ``user_id`` the hook fires as; its live stored grants authorize every tool call the fire makes.",
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
           },
           "extras_expr": {
             "anyOf": [
@@ -7160,6 +7417,20 @@
                 }
               ]
             }
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key the hook fires as; its live stored grants authorize every tool call the fire makes. Required with access control on, refused with it off, where the hook fires as the deployment.",
+            "title": "Runs As"
           },
           "start_expr": {
             "anyOf": [
@@ -7238,8 +7509,7 @@
         "required": [
           "name",
           "topic",
-          "tool",
-          "execution_key"
+          "tool"
         ],
         "title": "HookRegister",
         "type": "object"
@@ -11506,7 +11776,8 @@
         "type": "object"
       },
       "PresetCreate": {
-        "description": "A preset-creation request.\n\n``description`` is the bound tool's LLM-facing docstring — REQUIRED non-empty on every\ncreate. ``extensions`` is the list of extension combos (each element an extension name or a\n``{\"name\", \"config\"}`` mapping binding author config). ``output_schema`` is the optional\nauthor-set OUTPUT JSON Schema (an object schema). ``input_map`` is an optional jq program\nturning the caller's input (described by ``input_schema``, which it needs) into the base\ntool's arguments, with ``$fixed`` holding ``fixed_kwargs``; ``output_map`` is an optional jq\nprogram reshaping the base tool's result before ``output_schema`` is checked. Each map is the\nprogram text or a stored-body reference.",
+        "additionalProperties": false,
+        "description": "A preset-creation request.\n\n``description`` is the bound tool's LLM-facing docstring — REQUIRED non-empty on every\ncreate. ``extensions`` is the list of extension combos (each element an extension name or a\n``{\"name\", \"config\"}`` mapping binding author config). ``output_schema`` is the optional\nauthor-set OUTPUT JSON Schema (an object schema). ``input_map`` is an optional jq program\nturning the caller's input (described by ``input_schema``, which it needs) into the base\ntool's arguments, with ``$fixed`` holding ``fixed_kwargs``; ``output_map`` is an optional jq\nprogram reshaping the base tool's result before ``output_schema`` is checked. Each map is the\nprogram text or a stored-body reference. A key it does not declare — an ownership field the\nplatform writes among them — is refused.",
         "properties": {
           "base_tool": {
             "title": "Base Tool",
@@ -11694,6 +11965,11 @@
             "title": "Description",
             "type": "string"
           },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "extensions": {
             "items": {
               "items": {
@@ -11814,6 +12090,82 @@
             ],
             "title": "Output Schema"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
           "used_by": {
             "items": {
               "type": "string"
@@ -11827,9 +12179,19 @@
             },
             "title": "Uses",
             "type": "array"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "name",
           "base_tool",
           "description",
@@ -11900,6 +12262,11 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "extensions": {
             "items": {
@@ -12023,6 +12390,82 @@
             ],
             "title": "Output Schema"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
           "used_by": {
             "items": {
               "type": "string"
@@ -12036,9 +12479,19 @@
             },
             "title": "Uses",
             "type": "array"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "name",
           "base_tool",
           "description",
@@ -12066,7 +12519,7 @@
         "type": "array"
       },
       "PresetRecordView": {
-        "description": "A preset's record row.\n\n``extensions`` is the ordered extension combos; ``conflicted`` marks a quarantined record with its\n``conflicted_reason`` (``null`` when clean); ``uses`` / ``used_by`` are the sorted other presets this\nbody composes and that compose it. ``input_map`` / ``output_map`` are the stored jq programs (inline\ntext or a stored-body reference), ``null`` when unset.",
+        "description": "A preset's record row: its ownership fields, its identity and its active body.\n\n``extensions`` is the ordered extension combos; ``conflicted`` marks a quarantined record with its\n``conflicted_reason`` (``null`` when clean); ``uses`` / ``used_by`` are the sorted other presets in the\ncaller's reach that this body composes and that compose it. ``input_map`` / ``output_map`` are the\nstored jq programs (inline text or a stored-body reference), ``null`` when unset.",
         "properties": {
           "active_version": {
             "title": "Active Version",
@@ -12094,6 +12547,11 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "extensions": {
             "items": {
@@ -12212,6 +12670,82 @@
             ],
             "title": "Output Schema"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
           "used_by": {
             "items": {
               "type": "string"
@@ -12225,9 +12759,19 @@
             },
             "title": "Uses",
             "type": "array"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "name",
           "base_tool",
           "description",
@@ -12538,7 +13082,8 @@
         "type": "object"
       },
       "PresetVersionSave": {
-        "description": "A new-preset-version request.\n\nAt least one field must be present; an omitted field carries forward, an explicit ``[]``\nclears (the store sentinel rule). ``output_schema`` carries forward when omitted, clears on\nan explicit ``null``, and wins on an explicit object schema; ``input_schema`` follows the\nSAME carry-forward rule (omitted carries, ``null`` clears, an object schema wins), and so do\n``input_map`` and ``output_map`` (omitted carries, ``null`` clears, a program wins).\n``description`` carries forward when omitted and is SET by an explicit non-empty string (an\nexplicit ``\"\"`` is rejected — the resulting description is validated non-empty on every save).",
+        "additionalProperties": false,
+        "description": "A new-preset-version request.\n\nAt least one field must be present; an omitted field carries forward, an explicit ``[]``\nclears (the store sentinel rule). ``output_schema`` carries forward when omitted, clears on\nan explicit ``null``, and wins on an explicit object schema; ``input_schema`` follows the\nSAME carry-forward rule (omitted carries, ``null`` clears, an object schema wins), and so do\n``input_map`` and ``output_map`` (omitted carries, ``null`` clears, a program wins).\n``description`` carries forward when omitted and is SET by an explicit non-empty string (an\nexplicit ``\"\"`` is rejected — the resulting description is validated non-empty on every save).\nA key it does not declare — an ownership field the platform writes among them — is refused.",
         "properties": {
           "description": {
             "anyOf": [
@@ -13949,7 +14494,7 @@
       },
       "ReferenceHolder": {
         "additionalProperties": false,
-        "description": "One live holder of a name: what it is, which one, where inside it, and a one-line description.\n\n``kind`` is the holder's kind (``\"hook\"``, ``\"preset version\"``; a plugin declares its own),\n``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant\nmap names), ``name`` the holder's own name, ``locator`` the fields that place the reference\ninside the holder (a version, a node id), and ``summary`` the line a person reads. A caller\nwhose role may not read ``tag`` reads the holders of one kind as a single count holder:\n``kind`` and ``tag`` as above, ``name`` the tag, ``locator`` only ``count``, and a ``summary``\nthat names no holder.",
+        "description": "One live holder of a name: what it is, which one, where inside it, and a one-line description.\n\n``kind`` is the holder's kind (``\"hook\"``, ``\"preset version\"``; a plugin declares its own),\n``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant\nmap names), ``name`` the holder's own name, ``locator`` the fields that place the reference\ninside the holder (a version, a position in it), ``summary`` the line a person reads, and\n``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).\nA caller whose role may not read ``tag``, or who may not read the record a holder is, reads\nthose holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``\nthe tag, ``locator`` only ``count``, a ``summary`` that names no holder, and no ``owned_kind``.",
         "properties": {
           "kind": {
             "minLength": 1,
@@ -13974,6 +14519,19 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "owned_kind": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owned Kind"
           },
           "summary": {
             "minLength": 1,
@@ -14572,11 +15130,11 @@
         "type": "object"
       },
       "ResourceList": {
-        "description": "The sorted storage resource ids under a keyed envelope (the wire shape as-is).",
+        "description": "The stored files in the caller's reach, sorted by id, under a keyed envelope.",
         "properties": {
           "resources": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/StoredFileRow"
             },
             "title": "Resources",
             "type": "array"
@@ -15663,7 +16221,7 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``. Any contract jq\nneeds an ``execution_key`` (the api-key ``user_id`` the recurring fire runs as, so a park it\nraises can be rebound and resumed under that authority).",
+        "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``.",
         "properties": {
           "cadence": {
             "anyOf": [
@@ -15727,20 +16285,6 @@
                 }
               ]
             }
-          },
-          "execution_key": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "The api-key user_id a contract-bearing recurring fire runs as (required with any contract jq).",
-            "title": "Execution Key"
           },
           "extras_expr": {
             "anyOf": [
@@ -15813,6 +16357,20 @@
                 }
               ]
             }
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The api key every fire of a recurring schedule runs as: required with access control on, refused with it off, where the schedule runs as the deployment. A run-once schedule carries none and runs as its caller.",
+            "title": "Runs As"
           },
           "schedule_name": {
             "anyOf": [
@@ -15913,7 +16471,7 @@
       },
       "ScheduleListRow": {
         "additionalProperties": false,
-        "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
+        "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,\n``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
         "properties": {
           "cadence": {
             "discriminator": {
@@ -15976,8 +16534,70 @@
             "default": null,
             "title": "Next Run At Ts"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared With"
+          },
           "tool": {
             "title": "Tool",
+            "type": "string"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
             "type": "string"
           }
         },
@@ -15985,7 +16605,11 @@
           "name",
           "tool",
           "cadence",
-          "enabled"
+          "paused",
+          "enabled",
+          "owner",
+          "visibility",
+          "shared_with"
         ],
         "title": "ScheduleListRow",
         "type": "object"
@@ -16443,6 +17067,11 @@
             "title": "Secret",
             "type": "boolean"
           },
+          "templated_text": {
+            "default": false,
+            "title": "Templated Text",
+            "type": "boolean"
+          },
           "type": {
             "title": "Type",
             "type": "string"
@@ -16710,6 +17339,77 @@
           "login_attached"
         ],
         "title": "SetupResult",
+        "type": "object"
+      },
+      "ShareRequest": {
+        "additionalProperties": false,
+        "description": "The share act's body: ``{\"with\": [<principal id>, ...] | \"*\"}``.",
+        "properties": {
+          "with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              }
+            ],
+            "description": "The principals the record is shared with, or '*' for the whole deployment.",
+            "title": "With"
+          }
+        },
+        "required": [
+          "with"
+        ],
+        "title": "ShareRequest",
+        "type": "object"
+      },
+      "SharedRecordView": {
+        "description": "A record's sharing after a share or an unshare.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared With"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "visibility",
+          "shared_with"
+        ],
+        "title": "SharedRecordView",
         "type": "object"
       },
       "SpanOutlineView": {
@@ -19044,7 +19744,7 @@
         "type": "object"
       },
       "StorageUpload": {
-        "description": "A storage upload: exactly one of ``content_text`` or ``content_base64`` supplies the content for ``id``.\n\n``content_text`` is stored verbatim; ``content_base64`` is decoded to bytes.\nAn existing id is overwritten — provider passthrough semantics.",
+        "description": "A storage upload: exactly one of ``content_text`` or ``content_base64`` supplies the content for ``id``.\n\n``content_text`` is stored verbatim; ``content_base64`` is decoded to bytes.\nAn id already a stored file is its owner's edit; an id held by an object that is no stored\nfile is refused. A key it does not declare — an ownership field the platform writes among\nthem — is refused.",
         "properties": {
           "content_base64": {
             "anyOf": [
@@ -19182,6 +19882,111 @@
           }
         ],
         "title": "StoredEntry"
+      },
+      "StoredFileRow": {
+        "description": "One stored file of a listing: its id and its ownership fields.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "id"
+        ],
+        "title": "StoredFileRow",
+        "type": "object"
       },
       "StoredTextEntry": {
         "description": "A stored object the classifier reads as text, with its UTF-8 content.",
@@ -20052,7 +20857,7 @@
         "type": "object"
       },
       "TemplateUpload": {
-        "description": "Upload (create or overwrite) a template at ``path``.",
+        "description": "Upload a template at ``path``: a create, or the owner's edit.",
         "properties": {
           "content": {
             "title": "Content",
@@ -21491,13 +22296,9 @@
         "type": "object"
       },
       "TriggerLinkCreate": {
-        "description": "Mint a trigger link for a hook ``topic``.\n\n``ttl_seconds`` is REQUIRED (no default ⇒ the key must be present) and STRICT\n(``\"3600\"``, ``3600.0``, ``3600.5`` and bools all reject under one regime): a\npositive int is a timed link, ``null`` is a permanent link, and ``0``/negative\nis a loud 400 — expiry is the creator's explicit choice with no default and no\nproduct ceiling. ``execution_key`` is the api-key identity the link's dispatch is\ngated on — the link dies with the key — and the creator must be allowed to\ndelegate it; each hook the dispatch reaches still fires as its OWN bound key.\n``require_api_key`` makes the link's door demand an authenticated principal ON TOP\nof the token — one the authentication backend admits, and, when that principal is\ngoverned by a ROLE, one the ordinary ``hooks``-tag level pass admits at the request's\nmethod (``read`` for GET, ``write`` for POST); the governing policy is the OWNER's for\nan owned key, so a key escapes that pass exactly when its governing policy is admin or\ncarries no role pointer. The\ndefault is token-only — the QR-on-a-wall case. ``topic`` must be non-empty, the same\nrule the stored record enforces, so the mint door never writes a link its own restore\nwould refuse. ``tool_kwargs`` (optional) is stored on the link and merged into every\nfired hook's input BELOW that hook's own static ``tool_kwargs``, so it supplies only\nthe arguments the hook's author left unpinned — a colliding key stays the author's.",
+        "additionalProperties": false,
+        "description": "Mint a trigger link for a hook ``topic``.\n\n``ttl_seconds`` is REQUIRED (no default ⇒ the key must be present) and STRICT\n(``\"3600\"``, ``3600.0``, ``3600.5`` and bools all reject under one regime): a\npositive int is a timed link, ``null`` is a permanent link, and ``0``/negative\nis a loud 400 — expiry is the creator's explicit choice with no default and no\nproduct ceiling. ``runs_as`` is the key the link's dispatch runs as — the link dies\nwith the key — and the creator must be allowed to delegate it; each hook the dispatch\nreaches still fires as its OWN bound key. It takes the write rule: required with\naccess control on, refused with it off.\n``require_api_key`` makes the link's door demand an authenticated principal ON TOP\nof the token — one the authentication backend admits, and, when that principal is\ngoverned by a ROLE, one the ordinary ``hooks``-tag level pass admits at the request's\nmethod (``read`` for GET, ``write`` for POST); the governing policy is the OWNER's for\nan owned key, so a key escapes that pass exactly when its governing policy is admin or\ncarries no role pointer. The\ndefault is token-only — the QR-on-a-wall case. ``topic`` must be non-empty, the same\nrule the stored record enforces, so the mint door never writes a link its own restore\nwould refuse. ``tool_kwargs`` (optional) is stored on the link and merged into every\nfired hook's input BELOW that hook's own static ``tool_kwargs``, so it supplies only\nthe arguments the hook's author left unpinned — a colliding key stays the author's. A key\nit does not declare — an ownership field the platform writes among them — is refused.",
         "properties": {
-          "execution_key": {
-            "minLength": 1,
-            "title": "Execution Key",
-            "type": "string"
-          },
           "name": {
             "anyOf": [
               {
@@ -21514,6 +22315,19 @@
             "default": false,
             "title": "Require Api Key",
             "type": "boolean"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
           },
           "tool_kwargs": {
             "anyOf": [
@@ -21547,7 +22361,6 @@
         },
         "required": [
           "topic",
-          "execution_key",
           "ttl_seconds"
         ],
         "title": "TriggerLinkCreate",
@@ -21617,30 +22430,17 @@
         "type": "object"
       },
       "TriggerLinkView": {
+        "additionalProperties": false,
         "description": "One listed trigger link: the stored record plus its token-hash PREFIX and derived ``trigger_auth`` axis.\n\nNever a raw token — none is stored. ``created_at`` is an ISO-8601 timestamp string; ``expires_at`` is one\nor ``null`` for a permanent link.",
         "properties": {
           "created_at": {
             "title": "Created At",
             "type": "string"
           },
-          "created_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created By"
-          },
-          "execution_key": {
-            "title": "Execution Key",
-            "type": "string"
-          },
-          "execution_key_fingerprint": {
-            "title": "Execution Key Fingerprint",
-            "type": "string"
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
           },
           "expires_at": {
             "anyOf": [
@@ -21651,15 +22451,68 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Expires At"
           },
           "name": {
             "title": "Name",
             "type": "string"
           },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
           "require_api_key": {
             "title": "Require Api Key",
             "type": "boolean"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
           },
           "token_hash_prefix": {
             "title": "Token Hash Prefix",
@@ -21668,20 +22521,45 @@
           "tool_kwargs": {
             "anyOf": [
               {
-                "additionalProperties": {
-                  "$ref": "#/components/schemas/JsonValue"
-                },
+                "additionalProperties": true,
                 "type": "object"
               },
               {
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Tool Kwargs"
           },
           "topic": {
             "title": "Topic",
             "type": "string"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
           },
           "trigger_auth": {
             "enum": [
@@ -21693,18 +22571,23 @@
             ],
             "title": "Trigger Auth",
             "type": "string"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
+          "owner",
           "name",
           "topic",
-          "execution_key",
-          "execution_key_fingerprint",
           "require_api_key",
-          "tool_kwargs",
-          "created_by",
           "created_at",
-          "expires_at",
           "token_hash_prefix",
           "trigger_auth"
         ],
@@ -23886,7 +24769,7 @@
         ]
       },
       "post": {
-        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id is a 409; an unknown role is a\n400. ``created_by`` records the admin who created it.",
+        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id, and the deployment's own id, is a\n409; an unknown role is a 400. ``created_by`` records the admin who created it.",
         "operationId": "post_api_auth_principals",
         "requestBody": {
           "content": {
@@ -24775,7 +25658,7 @@
     },
     "/api/auth/roles/{name}/rollback": {
       "post": {
-        "description": "Re-point a role's active version to a prior one (LIVE — holders follow on their next request).\n\nAdmin-only; the reserved ``admin`` role has no editable history. A target version whose\n``condition`` names a stored template id the store lacks is refused (400) and nothing is\nre-pointed. Bumps the version and audits.",
+        "description": "Re-point a role's active version to a prior one (LIVE — holders follow on their next request).\n\nAdmin-only; the reserved ``admin`` role has no editable history. A target version whose\n``condition`` names a stored template id the store lacks, or a stored file not shared with\neveryone, is refused (400) and nothing is re-pointed. Bumps the version and audits.",
         "operationId": "post_api_auth_roles_name_rollback",
         "parameters": [
           {
@@ -28319,7 +29202,7 @@
     },
     "/api/conversations": {
       "get": {
-        "description": "Every stored conversation route, each with its ``callback_secret`` withheld.\n\nReturns ``{\"items\", \"total\", \"unreadable\"}``, where ``unreadable`` counts the indexed routes\nwhose row was gone or unparseable.",
+        "description": "Every stored conversation route in the caller's reach, each with its ``callback_secret`` withheld.\n\nReturns ``{\"items\", \"total\", \"unreadable\"}``, where ``unreadable`` counts the indexed routes\nwhose row was gone or unparseable.",
         "operationId": "get_api_conversations",
         "responses": {
           "200": {
@@ -28713,7 +29596,7 @@
     },
     "/api/conversations/{route_name}": {
       "delete": {
-        "description": "Delete a conversation route by name, along with the thread indexes it owned.\n\nThose indexes carry no TTL and the prune pass only walks LIVE routes, so a delete that\nleft them behind would strand them unreachable forever; the answer records they name\nkeep their own retention TTL and are not touched.\n\nThe reclamation is RETRYABLE, because it can be interrupted (a socket timeout, a\nSIGTERM, a Redis blip) after the routing row is already gone: a name whose route index\nsurvives is one whose reclamation is still owed, so this door re-runs it and answers\n``removed=false`` rather than the 404 that would leave those keys unnameable forever.\nOnly a name that neither routes nor owes reclamation is the loud 404. A name that is not\na valid slug is a 400. Returns ``{\"removed\", \"route_name\"}``, where ``removed`` says\nwhether THIS call removed the routing row.",
+        "description": "Delete a conversation route by name, its owner's act, along with the thread indexes it owned.\n\nThose indexes carry no TTL and the prune pass only walks LIVE routes, so a delete that\nleft them behind would strand them unreachable forever; the answer records they name\nkeep their own retention TTL and are not touched.\n\nThe reclamation is RETRYABLE, because it can be interrupted (a socket timeout, a\nSIGTERM, a Redis blip) after the routing row is already gone: a name whose route index\nsurvives is one whose reclamation is still owed, so this door re-runs it and answers\n``removed=false`` rather than the 404 that would leave those keys unnameable forever.\nOnly a name that neither routes nor owes reclamation is the loud 404. A name that is not\na valid slug is a 400. A standing route is its owner's to delete; a name whose row is gone\nand whose reclamation is owed is retried by any caller. Returns ``{\"removed\",\n\"route_name\"}``, where ``removed`` says whether THIS call removed the routing row.",
         "operationId": "delete_api_conversations_route_name",
         "parameters": [
           {
@@ -28764,6 +29647,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -28773,6 +29666,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
@@ -28797,7 +29700,7 @@
         "x-destructive": true
       },
       "get": {
-        "description": "One conversation route by name, with its ``callback_secret`` withheld.\n\nAn unknown name is a loud 404; a name that is not a valid slug is a 400.",
+        "description": "One conversation route by name, with its ``callback_secret`` withheld, read through the one check.\n\nA route not in the caller's reach is a loud 404, a disabled one a sharee reads a 409; a\nname that is not a valid slug is a 400.",
         "operationId": "get_api_conversations_route_name",
         "parameters": [
           {
@@ -28858,6 +29761,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -28880,7 +29793,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent (``target_kind=agent``) or tool\n(``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``execution_key`` is\nthe api-key identity the turn runs AS; the caller must be allowed to delegate it and it must\nbe usable by a tokenless fire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and\n``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message. A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the slow-down line, the pairing replies, the inbound\nrefusal notices), in the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent (``target_kind=agent``) or tool\n(``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and\n``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message. A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the slow-down line, the pairing replies, the inbound\nrefusal notices), in the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {
@@ -28961,6 +29874,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -28996,7 +29919,7 @@
     },
     "/api/conversations/{route_name}/events": {
       "post": {
-        "description": "Run a structured event as a turn on an EXISTING thread of ``route_name``.\n\nThe thread must already exist: an event enters a conversation as a turn and never mints a\nthread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly\none). The turn runs the route's TOOL target AS the route's execution key — an\nagent-target route is refused (``409``) since an event carries no rendered text. The\nevent is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's\n``message_id`` (``202``) and runs no second turn.\n\nThe answer is delivered by the TARGET route's door — a channel route texts the thread's\naddress, an api route POSTs the route's signed callback (a ``wait_seconds`` body field,\nclamped to ``sync_wait_max_seconds``, returns a finished turn's answer inline in the\n``200`` and suppresses the callback, but only while the client is still connected — a\nhung-up caller's answer falls to the callback or its terminal poll record). Default is\n``202 {message_id, thread_id}``.\n\nThis is a TRUSTED-integration door: an authorized writer may address ANY existing thread\nof the route by ``thread_id`` (a channel participant's included), so a deployment grants its\nwrite action to service principals, not to low-trust API keys.",
+        "description": "Run a structured event as a turn on an EXISTING thread of ``route_name``.\n\nThe thread must already exist: an event enters a conversation as a turn and never mints a\nthread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly\none). The turn runs the route's TOOL target AS the route's runs_as key — an\nagent-target route is refused (``409``) since an event carries no rendered text. The\nevent is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's\n``message_id`` (``202``) and runs no second turn.\n\nThe answer is delivered by the TARGET route's door — a channel route texts the thread's\naddress, an api route POSTs the route's signed callback (a ``wait_seconds`` body field,\nclamped to ``sync_wait_max_seconds``, returns a finished turn's answer inline in the\n``200`` and suppresses the callback, but only while the client is still connected — a\nhung-up caller's answer falls to the callback or its terminal poll record). Default is\n``202 {message_id, thread_id}``.\n\nThis is a TRUSTED-integration door: an authorized writer may address ANY existing thread\nof the route by ``thread_id`` (a channel participant's included), so a deployment grants its\nwrite action to service principals, not to low-trust API keys.",
         "operationId": "post_api_conversations_route_name_events",
         "parameters": [
           {
@@ -29154,7 +30077,7 @@
     },
     "/api/conversations/{route_name}/messages": {
       "post": {
-        "description": "Accept one authed message for ``route_name`` and run its turn AS the route's execution key.\n\nThe auth gate authorizes who may SEND; the turn's own authority is the route's\nexecution key, not the caller. Default answer is ``202 {message_id, thread_id}``; the\nanswer is then delivered later by signed callback when the route declares a\n``callback_url``, and otherwise read back from the poll door\n(``GET .../messages/{message_id}``). With a ``wait_seconds`` body field (clamped to\n``sync_wait_max_seconds``) a turn finishing in time answers ``200`` inline — an\nanswered/error turn with the answer, a silent turn with the silent marker (status\n``silent``, no answer text) — and any callback (which otherwise carries\nanswered/error/silent) is suppressed the same way, so it never double-fires; a turn\nstill running when the wait elapses falls back to ``202``. The inline ``200`` is taken\nonly while the client is still connected — a caller that hung up during the wait gets its\nanswer by the route's signed callback (or its terminal poll record), never a write to a\nclosed socket.",
+        "description": "Accept one authed message for ``route_name`` and run its turn AS the route's runs_as key.\n\nThe auth gate authorizes who may SEND; the turn's own authority is the route's\nruns_as key, not the caller. Default answer is ``202 {message_id, thread_id}``; the\nanswer is then delivered later by signed callback when the route declares a\n``callback_url``, and otherwise read back from the poll door\n(``GET .../messages/{message_id}``). With a ``wait_seconds`` body field (clamped to\n``sync_wait_max_seconds``) a turn finishing in time answers ``200`` inline — an\nanswered/error turn with the answer, a silent turn with the silent marker (status\n``silent``, no answer text) — and any callback (which otherwise carries\nanswered/error/silent) is suppressed the same way, so it never double-fires; a turn\nstill running when the wait elapses falls back to ``202``. The inline ``200`` is taken\nonly while the client is still connected — a caller that hung up during the wait gets its\nanswer by the route's signed callback (or its terminal poll record), never a write to a\nclosed socket.",
         "operationId": "post_api_conversations_route_name_messages",
         "parameters": [
           {
@@ -29520,6 +30443,121 @@
           }
         ],
         "summary": "Read one conversation answer record",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
+    "/api/conversations/{route_name}/share": {
+      "post": {
+        "description": "Share the route ``route_name`` with the principals named, or with ``*``, its owner's act.",
+        "operationId": "post_api_conversations_route_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "route_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a conversation route",
         "tags": [
           "conversations"
         ]
@@ -30225,9 +31263,114 @@
         ]
       }
     },
+    "/api/conversations/{route_name}/unshare": {
+      "post": {
+        "description": "Return the route ``route_name`` to private, its owner's act.",
+        "operationId": "post_api_conversations_route_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "route_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a conversation route",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
     "/api/delete-template": {
       "post": {
-        "description": "Delete the stored template at ``path``.\n\nIdempotent: an already-absent path is a no-op success (the store treats a\nmissing template as a no-op rather than raising), so this returns ``200``. A\ntemplate a stored object still names is refused with a ``409`` naming its holders;\na holder that cannot be read fails the delete with a ``500``.\n\nThe store delete is followed by a fleet ``evict_template`` broadcast so every\nworker drops the stale compilation, not only the one that served this call; the\nresponse embeds the per-worker fleet report.",
+        "description": "Delete the stored template at ``path``, its owner's act; its ownership record goes with it.\n\nA path that is no stored file in the caller's reach is a ``404``; a stored file whose object\nis already absent is deleted with its record. A template a stored object still names is\nrefused with a ``409`` naming its holders; a holder that cannot be read fails the delete with\na ``500``.\n\nThe store delete evicts this process's compiled entry with it, then a fleet\n``evict_template`` broadcast makes every sibling drop its stale compilation; the\nresponse embeds the per-worker fleet report. A file whose record is not as this delete read\nit when it acts — gone, or changed since — refuses the delete with a ``409`` naming it,\nnothing deleted. A delete whose object is gone but whose record's removal failed still fans\nthe eviction out, then answers a ``500`` whose body is the masked error envelope; the record\nstays and a retry deletes it.",
         "operationId": "post_api_delete_template",
         "requestBody": {
           "content": {
@@ -30278,6 +31421,26 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
           "409": {
             "content": {
               "application/json": {
@@ -30297,6 +31460,16 @@
               }
             },
             "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -30313,7 +31486,7 @@
     },
     "/api/delete-template-dir": {
       "post": {
-        "description": "Delete every stored template under the directory ``path``.\n\nUnlike the idempotent single-template delete, a directory matching nothing is a loud\n``404`` (the provider's ``FileNotFoundError``). The key guard refuses every spelling\nof the template root (``.``, ``a/..``); a provider reporting a root violation as\n``ValueError`` maps to ``400`` too. A directory holding a template a stored object\nnames is refused with a ``409`` naming every holder, deleting nothing.",
+        "description": "Delete the caller's stored templates under the directory ``path``, each its owner's act.\n\nThe directory's templates are the caller's stored files under it, read from the records; a\nfile under it the caller may not delete is left as it is, and a directory holding none of the\ncaller's files is a loud ``404``. The key guard refuses every spelling of the template root\n(``.``, ``a/..``); a provider reporting a root violation as ``ValueError`` maps to ``400`` too.\nA directory holding a template a stored object names is refused with a ``409`` naming every\nholder, deleting nothing. A file whose record is not as this delete read it when it acts —\ngone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted. A\nfailure once deletion may have begun still fans the eviction out, then the delete answers a\n``500`` whose body is the masked error envelope; the records stay and a retry deletes what is\nleft.",
         "operationId": "post_api_delete_template_dir",
         "requestBody": {
           "content": {
@@ -30364,6 +31537,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -30393,6 +31576,16 @@
               }
             },
             "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -30826,7 +32019,7 @@
     },
     "/api/hooks": {
       "get": {
-        "description": "List registered hooks plus the per-topic verifier bindings.\n\nWith a topic, lists only the hooks registered for that topic; without one,\nlists every registered hook. The response carries the hooks under ``items``\n(with ``total``), the per-topic verifier bindings under ``topic_verifiers``, and\nunder ``trigger_auth`` how a topic's webhook ingress door authenticates its caller —\nDERIVED from the live verifier bindings just read, never stored. ``trigger_auth`` is\nkeyed by every topic among the LISTED hooks plus every topic currently carrying a\nverifier binding (one may be bound before any hook exists on it), so under a\n``topic`` filter it is neither a subset nor a superset of the listed topics.",
+        "description": "List registered hooks plus the per-topic verifier bindings.\n\nWith a topic, lists only the hooks registered for that topic; without one,\nlists every registered hook — of either, those in the caller's reach. The response carries the hooks under ``items``\n(with ``total``), the per-topic verifier bindings under ``topic_verifiers``, and\nunder ``trigger_auth`` how a topic's webhook ingress door authenticates its caller —\nDERIVED from the live verifier bindings just read, never stored. ``trigger_auth`` is\nkeyed by every topic among the LISTED hooks plus every topic currently carrying a\nverifier binding (one may be bound before any hook exists on it), so under a\n``topic`` filter it is neither a subset nor a superset of the listed topics.",
         "operationId": "get_api_hooks",
         "parameters": [
           {
@@ -30881,7 +32074,7 @@
         ]
       },
       "post": {
-        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras) — each a templated\ntext carrying its jq inline or by stored id — plus dynamic tool arguments.\n``execution_key`` is the api-key identity every fire runs as; the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);\nwhat ``start_expr`` builds at fire is judged at fire.",
+        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras) — each a templated\ntext carrying its jq inline or by stored id — plus dynamic tool arguments.\nA new name is a create, owned by the acting principal and private; an existing name is\nits owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as\n(the write rule: required with access control on, refused with it off; a key of the\nhook's owner); the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);\nwhat ``start_expr`` builds at fire is judged at fire.",
         "operationId": "post_api_hooks",
         "requestBody": {
           "content": {
@@ -31127,7 +32320,7 @@
     },
     "/api/hooks/trigger-links": {
       "get": {
-        "description": "Every live trigger link's record plus its hash PREFIX and its derived ``trigger_auth``.\n\nNever a raw token (none is stored; a listed link's QR is unrecoverable by design).\nReturns ``{\"items\", \"total\"}``.",
+        "description": "Every live trigger link in the caller's reach: its record plus its hash PREFIX and its derived ``trigger_auth``.\n\nNever a raw token (none is stored; a listed link's QR is unrecoverable by design).\nReturns ``{\"items\", \"total\"}``.",
         "operationId": "get_api_hooks_trigger_links",
         "responses": {
           "200": {
@@ -31180,7 +32373,7 @@
         ]
       },
       "post": {
-        "description": "Mint a trigger link for ``topic``.\n\n``ttl_seconds`` is the creator's explicit choice (``null`` permanent, positive\ntimed; ``0``/negative → 400); a unique name is generated when omitted; a\nverifier-bound topic is refused (400); ``tool_kwargs`` rides every fire, filling\nonly the arguments each fired hook's author left\nunpinned. ``execution_key`` is the api-key identity the link's dispatch is gated on,\ndecided BEFORE the mint so a refusal leaves no live URL. ``require_api_key`` makes\nthe link's door demand an authenticated caller beside the token. Returns\n``{\"name\", \"trigger_path\", \"token\", \"topic\", \"expires_at\"}``\n— the token appears ONLY here (nothing else stores or lists it).\n\n``created_by`` is stamped from the AMBIENT caller identity, never a request field\n(which would be caller-spoofable); with the gate off there is no principal and it\nis stored ``null``.",
+        "description": "Mint a trigger link for ``topic``.\n\n``ttl_seconds`` is the creator's explicit choice (``null`` permanent, positive\ntimed; ``0``/negative → 400); a unique name is generated when omitted; a\nverifier-bound topic is refused (400); ``tool_kwargs`` rides every fire, filling\nonly the arguments each fired hook's author left\nunpinned. ``runs_as`` is the key the link's dispatch runs as (the write rule: required\nwith access control on, refused with it off), decided BEFORE the mint so a refusal\nleaves no live URL; the key must be one of the link's owner's. ``require_api_key`` makes\nthe link's door demand an authenticated caller beside the token. Returns\n``{\"name\", \"trigger_path\", \"token\", \"topic\", \"expires_at\"}``\n— the token appears ONLY here (nothing else stores or lists it).\n\nThe link is owned by the acting principal, never a request field, and private.",
         "operationId": "post_api_hooks_trigger_links",
         "requestBody": {
           "content": {
@@ -31286,7 +32479,7 @@
     },
     "/api/hooks/trigger-links/{name}": {
       "delete": {
-        "description": "Revoke a trigger link by name — immediate and DURABLE.\n\nA permanent tombstone keeps a restored backup from re-arming it. An unknown name is a\nloud 404. Returns ``{\"removed\", \"name\"}``.",
+        "description": "Revoke a trigger link by name, its owner's act — immediate and DURABLE.\n\nA permanent tombstone keeps a restored backup from re-arming it. A link not in the\ncaller's reach is a loud 404. Returns ``{\"removed\", \"name\"}``.",
         "operationId": "delete_api_hooks_trigger_links_name",
         "parameters": [
           {
@@ -31327,6 +32520,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -31336,6 +32539,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
@@ -31358,6 +32571,216 @@
           "hooks"
         ],
         "x-destructive": true
+      }
+    },
+    "/api/hooks/trigger-links/{name}/share": {
+      "post": {
+        "description": "Share the trigger link ``name`` with the principals named, or with ``*``, its owner's act.",
+        "operationId": "post_api_hooks_trigger_links_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a trigger link",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/api/hooks/trigger-links/{name}/unshare": {
+      "post": {
+        "description": "Return the trigger link ``name`` to private, its owner's act.",
+        "operationId": "post_api_hooks_trigger_links_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a trigger link",
+        "tags": [
+          "hooks"
+        ]
       }
     },
     "/api/hooks/verifiers": {
@@ -31407,7 +32830,7 @@
     },
     "/api/hooks/{name}": {
       "delete": {
-        "description": "Unregister a hook by name. An unknown hook name is a loud 404.\n\nReturns ``{\"removed\", \"name\"}``.",
+        "description": "Unregister a hook by name, its owner's act. A hook not in the caller's reach is a loud 404.\n\nReturns ``{\"removed\", \"name\"}``.",
         "operationId": "delete_api_hooks_name",
         "parameters": [
           {
@@ -31448,6 +32871,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -31457,6 +32890,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -31469,6 +32912,196 @@
           "hooks"
         ],
         "x-destructive": true
+      }
+    },
+    "/api/hooks/{name}/share": {
+      "post": {
+        "description": "Share the hook ``name`` with the principals named, or with ``*`` (the whole deployment), its owner's act.",
+        "operationId": "post_api_hooks_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a hook",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/api/hooks/{name}/unshare": {
+      "post": {
+        "description": "Return the hook ``name`` to private, its owner's act.",
+        "operationId": "post_api_hooks_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a hook",
+        "tags": [
+          "hooks"
+        ]
       }
     },
     "/api/interactions": {
@@ -36188,7 +37821,7 @@
     },
     "/api/presets": {
       "get": {
-        "description": "One row per store-backed record (the presets plus the ``conflicted`` quarantined ones).\n\nThe population the presets management table shows.",
+        "description": "One row per store-backed record in the caller's reach (the presets plus the ``conflicted`` quarantined ones).\n\nThe population the presets management table shows: the caller's own presets, and the\nenabled ones shared with it while its role reads presets. A row's cross-references name\npresets of that population alone.",
         "operationId": "get_api_presets",
         "responses": {
           "200": {
@@ -36292,6 +37925,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -36365,7 +38008,7 @@
     },
     "/api/presets/validate": {
       "post": {
-        "description": "Report whether a preset draft would be accepted, running the SAME pre-store verdict the write route would.\n\nCREATE mode when no preset named ``name`` exists, VERSION mode when one does\n(mode-resolved by a store lookup). Both verdicts return 200; only a malformed body is a\n400.",
+        "description": "Report whether a preset draft would be accepted, running the SAME pre-store verdict the write route would.\n\nCREATE mode when no preset named ``name`` exists, VERSION mode when one does\n(mode-resolved by a store lookup). Both verdicts return 200; only a malformed body is a\n400. VERSION mode is a dry run of the owner's new version: a preset out of the caller's\nreach is a 404.",
         "operationId": "post_api_presets_validate",
         "requestBody": {
           "content": {
@@ -36416,6 +38059,36 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -36450,7 +38123,7 @@
     },
     "/api/presets/{name}": {
       "delete": {
-        "description": "Delete a preset.\n\nOrder: existence → refuse with a 409 listing every holder of the preset or one of its\nextension branch tools → every delete cascade for each of those names → removal → the\noverlay rows of those names cleared. A cascade that raises fails the delete before anything is\nremoved: its typed operation error as it is, any other raise as a ``500`` naming the cascade's\nreason; the cascades already run are not undone. A non-conflicted record is soft-deleted and its base + branch\ntools torn down (one ``list_changed``); a conflicted record is removed store-side ONLY (HARD delete +\ndrop the quarantine entry), touching no registration and firing no emit. Both branches fan the\nremoval out on the bus and embed the per-worker fleet report under ``fanout``.",
+        "description": "Delete a preset.\n\nThe owner's act. Order: the owner's reach (a ``404`` for a name out of it) → refuse with a\n409 listing every holder of the preset or one of its extension branch tools → every delete\ncascade for each of those names → removal → the overlay rows of those names cleared. A\ncascade that raises fails the delete before anything is removed: its typed operation error\nas it is, any other raise as a ``500`` naming the cascade's reason; the cascades already run\nare not undone. A non-conflicted record is soft-deleted and its base + branch tools torn\ndown (one ``list_changed``); a conflicted record is removed store-side ONLY (HARD delete +\ndrop the quarantine entry), touching no registration and firing no emit. Both branches fan\nthe removal out on the bus and embed the per-worker fleet report under ``fanout``.",
         "operationId": "delete_api_presets_name",
         "parameters": [
           {
@@ -36490,6 +38163,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -36552,7 +38235,7 @@
         "x-destructive": true
       },
       "get": {
-        "description": "The store record + the active ``fixed_kwargs`` + the ``uses`` / ``used_by`` cross-references.\n\n404 for an absent name.",
+        "description": "The store record + the active ``fixed_kwargs`` + the ``uses`` / ``used_by`` cross-references.\n\nA read of the preset: 404 for a name out of the caller's reach, 409 for a sharee's read\nof a disabled one. The cross-references name presets in the caller's reach alone, as the\nlist's rows do.",
         "operationId": "get_api_presets_name",
         "parameters": [
           {
@@ -36603,6 +38286,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -36627,7 +38320,7 @@
     },
     "/api/presets/{name}/referees": {
       "get": {
-        "description": "Every live holder a rename or delete of this preset would be refused on — the gate's own gather.\n\n``action`` picks the gather: ``rename`` answers what the rename door blocks on, ``delete``\nwhat the delete door blocks on, each over the preset and every extension branch tool bound\noff it. 404 for an unknown preset; a referee raising propagates loudly, exactly as at the gate.",
+        "description": "Every live holder a rename or delete of this preset would be refused on — the gate's own gather.\n\n``action`` picks the gather: ``rename`` answers what the rename door blocks on, ``delete``\nwhat the delete door blocks on, each over the preset and every extension branch tool bound\noff it. A read of the preset: 404 for a name out of the caller's reach; a referee raising\npropagates loudly, exactly as at the gate.",
         "operationId": "get_api_presets_name_referees",
         "parameters": [
           {
@@ -36690,6 +38383,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "422": {
             "content": {
@@ -36786,6 +38489,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -36849,7 +38562,7 @@
     },
     "/api/presets/{name}/rollback": {
       "post": {
-        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout``.",
+        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout``. The owner's act: the\nre-point is a new active version, made under the owner's standing read.",
         "operationId": "post_api_presets_name_rollback",
         "parameters": [
           {
@@ -36909,6 +38622,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -36971,9 +38694,199 @@
         "x-destructive": true
       }
     },
+    "/api/presets/{name}/share": {
+      "post": {
+        "description": "Share the preset ``name`` — every version — with the principals named, or with ``*``, its owner's act.",
+        "operationId": "post_api_presets_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a preset",
+        "tags": [
+          "presets"
+        ]
+      }
+    },
+    "/api/presets/{name}/unshare": {
+      "post": {
+        "description": "Return the preset ``name`` to private, its owner's act.",
+        "operationId": "post_api_presets_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a preset",
+        "tags": [
+          "presets"
+        ]
+      }
+    },
     "/api/presets/{name}/versions": {
       "get": {
-        "description": "The full version history for a preset; 404 for an absent name.",
+        "description": "The full version history for a preset, a read of it; 404 for a name out of the caller's reach.",
         "operationId": "get_api_presets_name_versions",
         "parameters": [
           {
@@ -37023,6 +38936,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -37096,6 +39019,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -37228,6 +39161,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -37243,7 +39186,7 @@
     },
     "/api/presets/{name}/versions/{version}/tags": {
       "put": {
-        "description": "Replace one version's ``tags`` annotation.\n\nTags are labels on an immutable version body, so this edits only the\nannotation and never rebinds the live tool (no reload / no fan-out). 404 for\nan unknown preset or version; a 501 ``NotSupportedError``\n(versioning-not-configured) on a store-less deploy, exactly as the create\nroute refuses.",
+        "description": "Replace one version's ``tags`` annotation.\n\nTags are labels on an immutable version body, so this edits only the\nannotation and never rebinds the live tool (no reload / no fan-out). 404 for\nan unknown preset or version; a 501 ``NotSupportedError``\n(versioning-not-configured) on a store-less deploy, exactly as the create\nroute refuses. The owner's edit, made under the owner's standing read.",
         "operationId": "put_api_presets_name_versions_version_tags",
         "parameters": [
           {
@@ -37312,6 +39255,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -37321,6 +39274,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
@@ -37347,7 +39310,7 @@
     },
     "/api/render-template": {
       "post": {
-        "description": "Render the one authored ``text`` — inline ``content`` OR a stored ``id`` — with its ``kwargs``.\n\n``text`` carries EXACTLY ONE source: its own type refuses neither and both, so a\ncaller supplying the wrong shape is a loud ``400`` at the edge. A stored ``id``, or an id\nthe body includes, that names no stored template is a ``404`` naming it; any other text\nthat cannot be rendered as authored (a body that does not parse or render — a syntax\nerror, a construct the sandbox refuses, an undefined access — or a stored object that is\nnot UTF-8 text) is author error → ``400``. Genuine storage failures raise other types\n(``500``).",
+        "description": "Render the one authored ``text`` — inline ``content`` OR a stored ``id`` — with its ``kwargs``.\n\n``text`` carries EXACTLY ONE source: its own type refuses neither and both, so a\ncaller supplying the wrong shape is a loud ``400`` at the edge. A stored ``id``, or an id\nthe body includes, that names no stored template is a ``404`` naming it; any other text\nthat cannot be rendered as authored (a body that does not parse or render — a syntax\nerror, a construct the sandbox refuses, an undefined access — or a stored object that is\nnot UTF-8 text) is author error → ``400``. The render is a use of each stored file it loads,\nas the caller: one out of the caller's reach answers as one not stored, a disabled one\n``409 file <id> is disabled``. Genuine storage failures raise other types (``500``).",
         "operationId": "post_api_render_template",
         "requestBody": {
           "content": {
@@ -37407,6 +39370,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -37593,7 +39566,7 @@
     },
     "/api/run-tool": {
       "post": {
-        "description": "Execute an arbitrary registered tool with REAL side effects.\n\nReaching this route is full-execution privilege — the Studio key runs any\nregistered tool. Per-tool scoped keys are not supported.\n\nWith the caller's own execution identity bound below, the dispatch ALSO takes\nthe per-call execution decision the fire seam runs (an AND-gate over this\nroute's own authz — it can only deny more, never less), and a connector-backed\ntool resolves its managed credential exactly as a fire would. Both are\nfire-parity, not new privilege; when the bind degrades to unbound the dispatch\nruns with no subject context.\n\nThe tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under\nthe :class:`StateContext` the caller's named ``subject`` deposits under the door the request\nentered through: a tool\nwhose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather\nthan raising. A tool that never parks answers ``result`` carrying its value.",
+        "description": "Execute an arbitrary registered tool with REAL side effects.\n\nReaching this route is full-execution privilege — the Studio key runs any\nregistered tool. Per-tool scoped keys are not supported.\n\nUnder the execution identity the HTTP guard bound for the request, the dispatch ALSO\ntakes the per-call execution decision the fire seam runs (an AND-gate over this\nroute's own authz — it can only deny more, never less), and a connector-backed\ntool resolves its managed credential exactly as a fire would. Both are\nfire-parity, not new privilege.\n\nThe tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under\nthe :class:`StateContext` the caller's named ``subject`` deposits under the door the request\nentered through: a tool\nwhose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather\nthan raising. A tool that never parks answers ``result`` carrying its value.\n\nA dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one\nownership check before anything runs: a disabled preset answers\n``409 preset <name> is disabled``, one out of the caller's reach a ``404``.",
         "operationId": "post_api_run_tool",
         "requestBody": {
           "content": {
@@ -38100,7 +40073,7 @@
         ]
       },
       "post": {
-        "description": "Schedule a caller-named tool to run on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nThe caller supplies ``tool_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. A contract jq\nrequires ``execution_key`` — the identity a receiver-less recurring fire binds to rebind/resume a\npark it raises.",
+        "description": "Schedule a caller-named tool to run on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nThe caller supplies ``tool_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. A recurring\ncreate takes the write rule on ``runs_as`` (required with access control on, refused with it\noff; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request\nmodel refuses one), stores nothing and fires now as its caller's bound identity. A recurring\nschedule of a new name is owned by the acting principal and private; one of a name already\nstored is its owner's edit, its ownership kept.",
         "operationId": "post_api_schedules",
         "requestBody": {
           "content": {
@@ -38286,7 +40259,7 @@
     },
     "/api/schedules/{schedule_name}": {
       "delete": {
-        "description": "Delete the schedule named ``schedule_name``; raises 501 when no scheduling backend is present.",
+        "description": "Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present.",
         "operationId": "delete_api_schedules_schedule_name",
         "parameters": [
           {
@@ -38336,6 +40309,16 @@
               }
             },
             "description": "Forbidden."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "500": {
             "content": {
@@ -38395,9 +40378,259 @@
         "x-destructive": true
       }
     },
+    "/api/schedules/{schedule_name}/share": {
+      "post": {
+        "description": "Share the schedule ``schedule_name`` with the principals named, or with ``*``, its owner's act.",
+        "operationId": "post_api_schedules_schedule_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/OpaqueJson"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReloadingError"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now, or the server is applying a config reload; retry shortly.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying; carried by the reloading answer.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a schedule",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/api/schedules/{schedule_name}/unshare": {
+      "post": {
+        "description": "Return the schedule ``schedule_name`` to private, its owner's act.",
+        "operationId": "post_api_schedules_schedule_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/OpaqueJson"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReloadingError"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now, or the server is applying a config reload; retry shortly.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying; carried by the reloading answer.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a schedule",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
     "/api/setup": {
       "post": {
-        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state). Under one mint mutex: 409 \"Already initialized\" when ANY principal\nexists; else the owner principal (``kind=human``) is created, granted the admin role,\nits first key (owned by the owner) is minted and returned ONCE, and — when a configured\naccounts provider can attach a login and the request carries one — the owner's login is\nattached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated so setup stays retriable; a correctable login\ncredential is compensated then mapped to the caller (a too-short password → 400, a\nlogin/email collision → 409) rather than surfaced as a 500.",
+        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state). Under one mint mutex: 409 \"Already initialized\" when ANY principal\nexists, and 409 for an owner id that is the deployment's own; else the owner principal\n(``kind=human``) is created, granted the admin role,\nits first key (owned by the owner) is minted and returned ONCE, and — when a configured\naccounts provider can attach a login and the request carries one — the owner's login is\nattached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated so setup stays retriable; a correctable login\ncredential is compensated then mapped to the caller (a too-short password → 400, a\nlogin/email collision → 409) rather than surfaced as a 500.",
         "operationId": "post_api_setup",
         "requestBody": {
           "content": {
@@ -41785,7 +44018,7 @@
     },
     "/api/storage/dirs/{dir_path}": {
       "delete": {
-        "description": "Remove a directory subtree from the store; the render state under it is evicted fleet-wide.\n\nThis worker evicts whatever the outcome once deletion begins. A failure before deletion\nbegins — a missing directory (``404``), a rejected path (``400``), an object under it a\nstored object names (``409``), a holder that cannot be read (``500``) or a referee's own\nerror, with its own status — broadcasts nothing. A failure once deletion may have begun\nleaves the store partially changed, so the eviction still fans out before the error\npropagates (a ``FleetBroadcastError`` carrying the fleet report).",
+        "description": "Remove a directory subtree from the store; the render state under it is evicted fleet-wide.\n\nThis worker evicts whatever the outcome once deletion begins. A failure before deletion\nbegins — a missing directory (``404``), a rejected path (``400``), an object under it a\nstored object names (``409``), a holder that cannot be read (``500``) or a referee's own\nerror, with its own status — broadcasts nothing. A failure once deletion may have begun\nleaves the store partially changed, so the eviction still fans out, then the delete answers a\n``500`` whose body is the masked error envelope; the records stay and a retry deletes what is\nleft.\n\nThe directory's stored files are the caller's own under it, read from the records, each\ndeleted as its owner's act; a file under it the caller may not delete is left as it is, and a\ndirectory holding none of the caller's files is a ``404``. Exactly those objects and their\nownership records are deleted, on the records the listing read. A file whose record is not as\nthis delete read it when it acts — gone, or changed since — refuses the delete with a ``409``\nnaming it, nothing deleted.",
         "operationId": "delete_api_storage_dirs_dir_path",
         "parameters": [
           {
@@ -41836,6 +44069,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -41892,7 +44135,7 @@
     },
     "/api/storage/entries/{resource_id}": {
       "get": {
-        "description": "Read one stored object as an entry: ``text`` or ``document`` with its ``content``, else ``binary``.\n\nThe kind and the content are the shared content classifier's. A binary object is\nclassified from its size and at most two detection windows, never read whole. A\nrefused text or document (over the size cap, not UTF-8, an extractor's failure) is\na ``400``; a missing object a ``404``; no provider, or no ``files`` extra, a ``501``.",
+        "description": "Read one stored object as an entry: ``text`` or ``document`` with its ``content``, else ``binary``.\n\nThe kind and the content are the shared content classifier's. A binary object is\nclassified from its size and at most two detection windows, never read whole. A\nrefused text or document (over the size cap, not UTF-8, an extractor's failure) is\na ``400``; a missing object a ``404``; no provider, or no ``files`` extra, a ``501``. A read\nof the stored file: served to its owner while it is disabled, refused to a sharee\n(``409 file <id> is disabled``), a ``404`` out of the caller's reach.",
         "operationId": "get_api_storage_entries_resource_id",
         "parameters": [
           {
@@ -41954,6 +44197,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -41978,7 +44231,7 @@
     },
     "/api/storage/resources": {
       "get": {
-        "description": "List the sorted resource ids from the active storage provider, without unlisted prefixes.",
+        "description": "List the stored files in the caller's reach, sorted by id.\n\nEach row is the file's id and its ownership fields. The caller's reach is its own files,\nand the enabled ones shared with it while its role reads storage.",
         "operationId": "get_api_storage_resources",
         "responses": {
           "200": {
@@ -42031,7 +44284,7 @@
         ]
       },
       "post": {
-        "description": "Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide.",
+        "description": "Store text OR base64-decoded bytes under ``resource_id``: a create, or the owner's edit.\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide. A new id is a\ncreate, owned by the acting principal and private; an id already a stored file is its\nowner's edit, which writes the object and leaves the record as it is; an id held by an object\nthat is no stored file is a ``409``, writing nothing. The write runs under the owner's standing\nread; a create claims the record before its object and leaves none when the object write fails.",
         "operationId": "post_api_storage_resources",
         "requestBody": {
           "content": {
@@ -42082,6 +44335,26 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
           "409": {
             "content": {
               "application/json": {
@@ -42117,7 +44390,7 @@
     },
     "/api/storage/resources/{resource_id}": {
       "delete": {
-        "description": "Remove one object from the store; its render state is evicted fleet-wide.\n\nAn object a stored object still names is refused with a ``409`` naming its holders.",
+        "description": "Remove one stored file, its owner's act; its render state is evicted fleet-wide.\n\nAn object a stored object still names is refused with a ``409`` naming its holders. The\nfile's ownership record goes with it; an object already absent is deleted with it. A file\nwhose record is not as this delete read it when it acts — gone, or changed since — refuses\nthe delete with a ``409`` naming it, nothing deleted. A delete whose object is gone but whose\nrecord's removal failed still fans the eviction out, then answers a ``500`` whose body is the\nmasked error envelope; the record stays and a retry deletes it.",
         "operationId": "delete_api_storage_resources_resource_id",
         "parameters": [
           {
@@ -42168,6 +44441,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -42224,7 +44507,7 @@
     },
     "/api/storage/resources/{resource_id}/content": {
       "get": {
-        "description": "Serve the raw object bytes as a file download.\n\nA content server (raw bytes + a Content-Disposition attachment header, not the\n``{\"data\": ...}`` envelope), so it stays a native handler rather than an\noperation adapter.",
+        "description": "Serve the raw object bytes as a file download.\n\nA content server (raw bytes + a Content-Disposition attachment header, not the\n``{\"data\": ...}`` envelope), so it stays a native handler rather than an\noperation adapter. A download is a read of the stored file: served to its owner while it is\ndisabled, refused to a sharee, a ``404`` out of the caller's reach.",
         "operationId": "get_api_storage_resources_resource_id_content",
         "parameters": [
           {
@@ -42269,6 +44552,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -42278,6 +44571,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "500": {
             "content": {
@@ -42311,9 +44614,125 @@
         ]
       }
     },
+    "/api/storage/resources/{resource_id}/share": {
+      "post": {
+        "description": "Share the stored file ``resource_id`` with the principals named, or with ``*``, its owner's act.\n\nA file whose record is not as this share read it when it writes — gone, or changed since — is a\n``409`` naming it, nothing written.",
+        "operationId": "post_api_storage_resources_resource_id_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-tai42-converter": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a stored file",
+        "tags": [
+          "storage"
+        ]
+      }
+    },
     "/api/storage/resources/{resource_id}/stat": {
       "get": {
-        "description": "Return the resource's inferred content type; a missing object is a ``404``.",
+        "description": "Return the stored file's inferred content type, a read of the file; a missing object is a ``404``.",
         "operationId": "get_api_storage_resources_resource_id_stat",
         "parameters": [
           {
@@ -42375,6 +44794,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -42392,6 +44821,112 @@
           }
         ],
         "summary": "Stat a storage resource",
+        "tags": [
+          "storage"
+        ]
+      }
+    },
+    "/api/storage/resources/{resource_id}/unshare": {
+      "post": {
+        "description": "Return the stored file ``resource_id`` to private, its owner's act.\n\nA file whose record is not as this unshare read it when it writes — gone, or changed since — is\na ``409`` naming it, nothing written.",
+        "operationId": "post_api_storage_resources_resource_id_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-tai42-converter": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare a stored file",
         "tags": [
           "storage"
         ]
@@ -42655,7 +45190,7 @@
     },
     "/api/template": {
       "post": {
-        "description": "Return one stored object as a template entry: the stored entry plus its inferred input schema.\n\nThe entry is the shared stored-entry reader's (``text``, ``document`` or ``binary``).\nA text entry carries the schema inferred from its content; when the inference meets\nbroken Jinja the entry is still served (``200``) with ``schema: null`` and the\n``schema_error`` beside it. A document's extracted text and a binary object are not\ntemplates: their ``schema`` is ``null``.\n\nA missing object is a ``404``; a non-canonical key or a refused text or document\n(over the size cap, not UTF-8, an extractor's failure) a ``400``; no provider, or no\n``files`` extra, a ``501``. When type inference cannot describe a template, the schema\ndegrades to variable names carrying an ``x-tai42-inference: partial`` marker.",
+        "description": "Return one stored object as a template entry: the stored entry plus its inferred input schema.\n\nThe entry is the shared stored-entry reader's (``text``, ``document`` or ``binary``), a read\nof the stored file.\nA text entry carries the schema inferred from its content; when the inference meets\nbroken Jinja the entry is still served (``200``) with ``schema: null`` and the\n``schema_error`` beside it. A document's extracted text and a binary object are not\ntemplates: their ``schema`` is ``null``.\n\nA missing object is a ``404``; a non-canonical key or a refused text or document\n(over the size cap, not UTF-8, an extractor's failure) a ``400``; no provider, or no\n``files`` extra, a ``501``. When type inference cannot describe a template, the schema\ndegrades to variable names carrying an ``x-tai42-inference: partial`` marker.",
         "operationId": "post_api_template",
         "requestBody": {
           "content": {
@@ -42716,6 +45251,16 @@
             },
             "description": "Resource not found."
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -42740,7 +45285,7 @@
     },
     "/api/templates": {
       "get": {
-        "description": "List the stored template ids/paths from the active storage provider, without unlisted prefixes.",
+        "description": "List the ids of the stored files in the caller's reach, sorted.",
         "operationId": "get_api_templates",
         "responses": {
           "200": {
@@ -42770,6 +45315,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -44411,7 +46966,7 @@
     },
     "/api/upload-template": {
       "post": {
-        "description": "Write ``content`` to the template store under ``path`` (create or overwrite).\n\nThe write target is guarded against a root escape before it reaches the store.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:\nthis worker's local apply persists and evicts, and every sibling drops the stale\ncompilation on dispatch. The response embeds the per-worker fleet report so a\ncaller has deterministic proof the eviction propagated; an unconfirmed worker is\nlogged loudly, matching the reload broadcast.",
+        "description": "Write ``content`` to the template store under ``path``: a create, or the owner's edit.\n\nThe write target is guarded against a root escape before it reaches the store. A new path is\na create, owned by the acting principal and private, its record claimed before its object; a\npath already a stored file is its owner's edit, which leaves the record as it is; a path held\nby an object that is no stored file is a ``409``, writing nothing.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache: the write evicts this process's compiled entry with it, then a fleet\n``evict_template`` broadcast makes every sibling drop its stale compilation. The response\nembeds the per-worker fleet report so a caller has deterministic proof the eviction\npropagated; an unconfirmed worker is logged loudly, matching the reload broadcast.",
         "operationId": "post_api_upload_template",
         "requestBody": {
           "content": {
@@ -44462,6 +47017,26 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
           "409": {
             "content": {
               "application/json": {
@@ -44471,6 +47046,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [

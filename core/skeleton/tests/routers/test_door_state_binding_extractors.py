@@ -46,7 +46,7 @@ async def test_schedule_create_extractor_binding_absent_is_none() -> None:
 
 
 async def test_hook_register_extractor_threads_the_binding() -> None:
-    body = {"name": "h", "topic": "t", "tool": "x", "execution_key": "k", "state_binding": _BINDING}
+    body = {"name": "h", "topic": "t", "tool": "x", "runs_as": "k", "state_binding": _BINDING}
     flat = await hooks_router._extract_hook_params(_request(body))
     assert isinstance(flat["state_binding"], StateBinding)
     assert flat["state_binding"] == StateBinding.model_validate(_BINDING)

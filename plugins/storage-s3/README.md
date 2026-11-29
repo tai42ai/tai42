@@ -4,8 +4,8 @@
 
 An S3 `Storage` backend for the TAI ecosystem. It stores text, binary, and media
 content in an S3 bucket, implementing the full `tai42_contract.storage.Storage`
-surface — the five text methods (`load` / `list` / `upload` / `delete` /
-`delete_dir`) plus the metadata read `stat`, the bounded read `load_range` and the
+surface — the four text methods (`load` / `list` / `upload` / `delete`) and the set
+delete `delete_objects`, plus the metadata read `stat`, the bounded read `load_range` and the
 binary/media methods (`load_bytes` / `upload_bytes` / `load_object`). S3 stores bytes
 natively, so the binary methods are true reads/writes rather than the text bridge.
 
@@ -89,8 +89,10 @@ Settings are read from the `STORAGE_S3_` environment group (see
 - `load_object` is one `get_object`: it answers the bytes with the object's stored
   `ContentType`, so a caller wanting both makes no `head_object` call.
 - `list(directory)` lists only the keys under `<directory>/` (a `Prefix` on
-  `list_objects_v2`); `delete_dir` and the upload path-conflict check list the same
-  way.
+  `list_objects_v2`); the upload path-conflict check lists the same way.
+- `delete_objects(paths)` sends one `delete_objects` request per 1000 keys, with no
+  listing and no per-key `head_object`; S3 answers an absent key as deleted, and a
+  response naming `Errors` raises `RuntimeError`.
 - `load_range` is one `get_object` with a `Range: bytes=start-end` header: it
   answers fewer bytes at the object's end and `b""` at or past it (S3's
   `InvalidRange`), raises `FileNotFoundError` for a missing object, and sends no

@@ -1,6 +1,6 @@
 """The HTTP doors' deposit: a request matching a registered route runs under that route's door.
 
-The deposit carries the route's door, no subject, no thread and the request's principal as actor;
+The deposit carries the route's door, no subject, no thread and the request's acting principal as actor;
 a tool operation that resolves a body subject deposits again under the same door with that subject.
 A request no registered route covers deposits nothing.
 """
@@ -11,9 +11,10 @@ from collections.abc import Iterator
 
 import pytest
 from starlette.types import Receive, Scope, Send
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.states import StateContext, StateSubject
 
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware, door_for_request
 from tai42_skeleton.states.api_context import api_state_context, entered_door
 from tai42_skeleton.states.context import current_state_context
@@ -33,9 +34,10 @@ async def _send(_message: object) -> None:
 
 @pytest.fixture
 def principal() -> Iterator[str]:
-    token = set_request_user_id("alice")
-    yield "alice"
-    reset_request_user_id(token)
+    """Bind the identity the request's entry binds: a key acting as its owner ``alice``."""
+    identity = CallerIdentity(user_id="key-1", principal="alice", key_fingerprint="fp-1")
+    with execution_identity_scope(identity):
+        yield "alice"
 
 
 async def _deposited(path: str, method: str = "GET") -> StateContext | None:

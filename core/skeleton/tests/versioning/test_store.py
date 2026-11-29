@@ -166,7 +166,9 @@ async def test_rollback_locks_active_row_for_update(pg, store):
     await store.create("preset", "rlock", {"n": 1})
     await store.save_version("preset", "rlock", {"n": 2})
     await store.rollback("preset", "rlock", 1)
-    id_selects = [sql for sql in pg.executed if sql.startswith("SELECT id, created_at FROM versioned_documents")]
+    id_selects = [
+        sql for sql in pg.executed if sql.startswith("SELECT id, created_at, ownership FROM versioned_documents")
+    ]
     assert id_selects
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in id_selects)
 
@@ -503,3 +505,36 @@ async def test_create_old_name_succeeds_after_rename(pg, store):
     assert rec.active_version == 1
     assert await store.get_active_body("preset", "old") == {"n": 2}
     assert await store.get_active_body("preset", "new") == {"n": 1}
+
+
+_OWNERSHIP = {"owner": "alice", "visibility": "private", "shared_with": None, "enabled": True}
+
+
+async def test_a_document_s_ownership_is_stored_at_create_and_read_back_by_every_record_read(pg, store):
+    created = await store.create("preset", "owned", {"n": 1}, ownership=_OWNERSHIP)
+    assert created.ownership == _OWNERSHIP
+    assert (await store.get("preset", "owned")).ownership == _OWNERSHIP
+    assert [record.ownership for record in await store.list("preset")] == [_OWNERSHIP]
+    await store.save_version("preset", "owned", {"n": 2})
+    assert (await store.rollback("preset", "owned", 1)).ownership == _OWNERSHIP
+    assert (await store.rename("preset", "owned", "renamed")).ownership == _OWNERSHIP
+
+
+async def test_a_document_created_with_no_ownership_reads_none(pg, store):
+    await store.create("role", "editor", {"n": 1})
+    assert (await store.get("role", "editor")).ownership is None
+
+
+async def test_set_ownership_replaces_the_record_and_writes_no_version(pg, store):
+    await store.create("preset", "owned", {"n": 1}, ownership=_OWNERSHIP)
+    shared = {**_OWNERSHIP, "visibility": "shared", "shared_with": "*"}
+    await store.set_ownership("preset", "owned", shared)
+    record = await store.get("preset", "owned")
+    assert record.ownership == shared
+    assert record.active_version == 1
+    assert [version.version for version in await store.list_versions("preset", "owned")] == [1]
+
+
+async def test_set_ownership_of_an_absent_document_raises(pg, store):
+    with pytest.raises(DocumentNotFoundError):
+        await store.set_ownership("preset", "absent", _OWNERSHIP)

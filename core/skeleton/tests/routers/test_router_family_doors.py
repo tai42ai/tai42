@@ -77,6 +77,8 @@ _SPLIT_FAMILIES: dict[str, tuple[str, dict[str, str]]] = {
             "/trigger/{token}": "trigger-link",
             "/api/hooks/trigger-links": "api:trigger-links",
             "/api/hooks/trigger-links/{name}": "api:trigger-links",
+            "/api/hooks/trigger-links/{name}/share": "api:trigger-links",
+            "/api/hooks/trigger-links/{name}/unshare": "api:trigger-links",
         },
     ),
     "login": ("api:auth", {"/api/login/methods": "api:login", "/api/login/claim": "api:login"}),

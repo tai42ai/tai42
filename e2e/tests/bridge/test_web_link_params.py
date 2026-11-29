@@ -55,7 +55,7 @@ async def _web_tool_route(bridge: BridgeHarness, uniq: Callable[[str], str], tag
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=start_expr,
@@ -275,7 +275,7 @@ async def test_api_door_carries_params_and_refuses_an_invalid_value_without_echo
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=_record_expr(json.dumps(probe), '(.params.x // "none")'),
         reply_expr="null",

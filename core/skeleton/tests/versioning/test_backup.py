@@ -22,6 +22,7 @@ from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 
 _T0 = datetime(2024, 1, 1, tzinfo=UTC)
+_PRESET_OWNERSHIP = {"owner": "alice", "visibility": "shared", "shared_with": ["bob"], "enabled": False}
 
 
 def _unwrap(value: Any) -> Any:
@@ -46,9 +47,11 @@ class _FakeCursor:
         self._one = None
         self._all = []
 
-        if norm.startswith("SELECT id, kind, name, active_version, is_active, created_at FROM versioned_documents"):
+        if norm.startswith(
+            "SELECT id, kind, name, active_version, is_active, created_at, ownership FROM versioned_documents"
+        ):
             self._all = [
-                (d["id"], d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"])
+                (d["id"], d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"], d["ownership"])
                 for d in sorted(pg.documents, key=lambda d: d["id"])
             ]
         elif norm.startswith(
@@ -63,7 +66,7 @@ class _FakeCursor:
         elif norm.startswith("SELECT id FROM versioned_documents"):
             self._all = [(d["id"],) for d in pg.documents]
         elif norm.startswith("INSERT INTO versioned_documents"):
-            doc_id, kind, name, active_version, is_active, created_at = params
+            doc_id, kind, name, active_version, is_active, created_at, ownership = params
             existing = next((d for d in pg.documents if d["id"] == doc_id), None)
             row = {
                 "id": doc_id,
@@ -72,6 +75,7 @@ class _FakeCursor:
                 "active_version": active_version,
                 "is_active": is_active,
                 "created_at": created_at,
+                "ownership": None if ownership is None else ownership.obj,
             }
             if existing is not None:
                 existing.update(row)
@@ -156,7 +160,15 @@ def _seed(pg: _FakeVersioningBackupPg) -> None:
     # kind=record "wv": v1,v2,v3 with active pointer rolled back to 2. A kind that registers
     # no restore check, so the round-trip is about the SQL alone.
     pg.documents.append(
-        {"id": 1, "kind": "record", "name": "wv", "active_version": 2, "is_active": True, "created_at": _T0}
+        {
+            "id": 1,
+            "kind": "record",
+            "name": "wv",
+            "active_version": 2,
+            "is_active": True,
+            "created_at": _T0,
+            "ownership": None,
+        }
     )
     for n, units in ((1, "a"), (2, "b"), (3, "c")):
         pg.versions.append(
@@ -164,13 +176,29 @@ def _seed(pg: _FakeVersioningBackupPg) -> None:
         )
     # kind=ac_policy "guard": v1,v2 active at 2 — proves kind-agnostic coverage.
     pg.documents.append(
-        {"id": 2, "kind": "ac_policy", "name": "guard", "active_version": 2, "is_active": True, "created_at": _T0}
+        {
+            "id": 2,
+            "kind": "ac_policy",
+            "name": "guard",
+            "active_version": 2,
+            "is_active": True,
+            "created_at": _T0,
+            "ownership": None,
+        }
     )
     pg.versions.append({"id": 4, "document_id": 2, "version": 1, "body": {"rule": "x"}, "tags": [], "created_at": _T0})
     pg.versions.append({"id": 5, "document_id": 2, "version": 2, "body": {"rule": "y"}, "tags": [], "created_at": _T0})
     # A soft-deleted ghost of "wv" with its own history — audit rows survive too.
     pg.documents.append(
-        {"id": 3, "kind": "record", "name": "wv", "active_version": 1, "is_active": False, "created_at": _T0}
+        {
+            "id": 3,
+            "kind": "record",
+            "name": "wv",
+            "active_version": 1,
+            "is_active": False,
+            "created_at": _T0,
+            "ownership": None,
+        }
     )
     pg.versions.append(
         {"id": 6, "document_id": 3, "version": 1, "body": {"units": "old"}, "tags": [], "created_at": _T0}
@@ -238,7 +266,15 @@ async def test_backup_round_trip_preserves_a_preset_secret_reference(pg: _FakeVe
     # export → import unchanged (the store never held a resolved credential to leak).
     marker = "!ENV ${BACKUP_PRESET_SECRET}"
     pg.documents.append(
-        {"id": 1, "kind": "preset", "name": "ref", "active_version": 1, "is_active": True, "created_at": _T0}
+        {
+            "id": 1,
+            "kind": "preset",
+            "name": "ref",
+            "active_version": 1,
+            "is_active": True,
+            "created_at": _T0,
+            "ownership": _PRESET_OWNERSHIP,
+        }
     )
     pg.versions.append(
         {
@@ -261,6 +297,8 @@ async def test_backup_round_trip_preserves_a_preset_secret_reference(pg: _FakeVe
 
     restored = next(v for v in pg.versions if v["document_id"] == 1 and v["version"] == 1)
     assert restored["body"]["fixed_kwargs"] == {"token": marker}
+    # The preset's ownership record travels with its document row.
+    assert next(d for d in pg.documents if d["id"] == 1)["ownership"] == _PRESET_OWNERSHIP
 
 
 def test_versioned_documents_section_registered_secret():

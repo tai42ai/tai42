@@ -91,14 +91,15 @@ async def test_tool_start_expr_by_id_renders_then_maps(env, monkeypatch):
     # A by-id start_expr is rendered through the bound resource manager to its jq program
     # IMMEDIATELY before the map runs, so the tool receives the mapped kwargs.
     route = ChannelConversationRoute(
+        owner="svc",
         route_name="tool-line",
         door="channel:twilio",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(id="route-payload"),
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
     monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp({"route-payload": "{echoed: .message}"}))

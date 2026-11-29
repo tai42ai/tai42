@@ -81,7 +81,7 @@ async def test_reaper_deletes_expired_media_and_keeps_live_media(
     await media_bridge.create_tool_channel_route(
         route_name=uniq("reap-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="telegram",
         our_identity=media_bridge.telegram_our_identity,
         start_expr=f'{{key: "{probe}", value: (.attachments[0].url // "")}}',

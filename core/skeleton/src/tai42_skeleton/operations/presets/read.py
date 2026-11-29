@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from tai42_contract.presets.errors import PresetNotFoundError, PresetVersionNotFoundError
+from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
+from tai42_contract.presets import PRESET_KIND, PresetOwnership
+from tai42_contract.presets.errors import PresetVersionNotFoundError
 from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.db import component_store_configured
 
@@ -14,7 +16,10 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import bound_branches, delete_holders, holders_preview, rename_holders
+from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.presets.models import PresetRefereesQuery
+from tai42_skeleton.operations.presets.ownership import reached_preset
+from tai42_skeleton.operations.presets.reach import presets_read_in_reach, reached_bodies
 from tai42_skeleton.operations.presets.views import _store_record_view
 from tai42_skeleton.operations.reference_graph import StoredPresets, _reference_maps
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
@@ -68,62 +73,69 @@ async def _redact_version_body(preset_name: str, body: dict[str, Any]) -> dict[s
 
 @operation(summary="List presets", tags=["presets"], errors=[OperationFailedError], response_model=PresetRecordList)
 async def list_presets() -> list[dict[str, Any]]:
-    """One row per store-backed record (the presets plus the ``conflicted`` quarantined ones).
+    """One row per store-backed record in the caller's reach (the presets plus the ``conflicted`` quarantined ones).
 
-    The population the presets management table shows.
+    The population the presets management table shows: the caller's own presets, and the
+    enabled ones shared with it while its role reads presets. A row's cross-references name
+    presets of that population alone.
     """
-    # One batched read of the population (its store gate answers no presets on a
-    # deployment with no skeleton database); rows come in name order.
-    versioned = await instance.app.presets.list_active_versioned_bodies()
-    bodies = {name: body for name, (_version, body) in versioned.items()}
-    # Both cross-reference maps in one pass over the population.
-    uses_map, used_by_map = await _reference_maps(bodies)
+    reached = await presets_read_in_reach()
+    uses_map, used_by_map = await _reference_maps(reached_bodies(reached))
     return [
-        _store_record_view(name, version, body, uses=uses_map[name], used_by=used_by_map[name])
-        for name, (version, body) in versioned.items()
+        _store_record_view(
+            name,
+            preset.active_version,
+            preset.body,
+            ownership=preset.ownership,
+            uses=uses_map[name],
+            used_by=used_by_map[name],
+        )
+        for name, preset in reached.items()
     ]
 
 
 @operation(
     summary="Get a preset",
     tags=["presets"],
-    errors=[NotFoundError, OperationFailedError],
+    errors=[NotFoundError, OperationFailedError, *USE_ERRORS],
     response_model=PresetDetailView,
 )
 async def get_preset(name: str) -> dict[str, Any]:
     """The store record + the active ``fixed_kwargs`` + the ``uses`` / ``used_by`` cross-references.
 
-    404 for an absent name.
+    A read of the preset: 404 for a name out of the caller's reach, 409 for a sharee's read
+    of a disabled one. The cross-references name presets in the caller's reach alone, as the
+    list's rows do.
     """
-    try:
-        record = await instance.app.presets.store.get_preset(name)
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
-    # Read the active-body population so this row's references compute identically to
-    # the list route. A name gone between the record read and here was deleted
-    # concurrently — a genuine 404, never a silent KeyError.
-    bodies = await instance.app.presets.list_active_bodies()
-    if name not in bodies:
+    await reached_preset(name, OwnershipAct.READ)
+    reached = await presets_read_in_reach()
+    # A name gone between the reach check and here was deleted concurrently — a genuine 404.
+    preset = reached.get(name)
+    if preset is None:
         raise NotFoundError(f"preset {name!r} not found")
-    body = bodies[name]
-    uses_map, used_by_map = await _reference_maps(bodies)
-    view = _store_record_view(name, record.active_version, body, uses=uses_map[name], used_by=used_by_map[name])
-    view["fixed_kwargs"] = await _redacted_fixed_kwargs(name, body.base_tool, body.fixed_kwargs)
+    uses_map, used_by_map = await _reference_maps(reached_bodies(reached))
+    view = _store_record_view(
+        name,
+        preset.active_version,
+        preset.body,
+        ownership=preset.ownership,
+        uses=uses_map[name],
+        used_by=used_by_map[name],
+    )
+    view["fixed_kwargs"] = await _redacted_fixed_kwargs(name, preset.body.base_tool, preset.body.fixed_kwargs)
     return view
 
 
 @operation(
     summary="List a preset's versions",
     tags=["presets"],
-    errors=[NotFoundError],
+    errors=[*USE_ERRORS],
     response_model=DocumentVersionList,
 )
 async def list_versions(name: str) -> list[dict[str, Any]]:
-    """The full version history for a preset; 404 for an absent name."""
-    try:
-        versions = await instance.app.presets.store.list_versions(name)
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
+    """The full version history for a preset, a read of it; 404 for a name out of the caller's reach."""
+    await reached_preset(name, OwnershipAct.READ)
+    versions = await instance.app.presets.store.list_versions(name)
     dumped: list[dict[str, Any]] = []
     for version in versions:
         row = version.model_dump()
@@ -135,7 +147,7 @@ async def list_versions(name: str) -> list[dict[str, Any]]:
 @operation(
     summary="Get a specific preset version",
     tags=["presets"],
-    errors=[BadRequestError, NotFoundError],
+    errors=[BadRequestError, NotFoundError, *USE_ERRORS],
     response_model=DocumentVersion,
 )
 async def get_version(name: str, version: str) -> dict[str, Any]:
@@ -147,6 +159,7 @@ async def get_version(name: str, version: str) -> dict[str, Any]:
         version_num = int(version)
     except ValueError as exc:
         raise BadRequestError("version must be an integer") from exc
+    await reached_preset(name, OwnershipAct.READ)
     try:
         row = await instance.app.presets.store.get_version(name, version_num)
     except PresetVersionNotFoundError as exc:
@@ -156,26 +169,21 @@ async def get_version(name: str, version: str) -> dict[str, Any]:
     return result
 
 
-async def require_preset(name: str) -> None:
-    """Raise the 404 for a name that is neither a quarantined record nor a stored preset.
+async def require_preset(name: str, act: OwnershipAct) -> PresetOwnership:
+    """Preset ``name``'s ownership record once the acting principal may do ``act`` on it.
 
-    A store-less deploy holds no preset, so an unquarantined name is a genuine 404 without a
-    Postgres open.
+    A conflicted record is a stored preset too. A store-less deploy holds no preset, so every
+    name is out of reach there without a Postgres open.
     """
-    if instance.app.preset_manager.is_quarantined(name):
-        return
     if not component_store_configured(SKELETON_COMPONENT):
-        raise NotFoundError(f"preset {name!r} not found")
-    try:
-        await instance.app.presets.store.get_preset(name)
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
+        raise RecordOutOfReachError(PRESET_KIND, name)
+    return await reached_preset(name, act)
 
 
 @operation(
     summary="List live holders of this preset",
     tags=["presets"],
-    errors=[NotFoundError, OperationFailedError, ValidationRejectedError],
+    errors=[OperationFailedError, ValidationRejectedError, *USE_ERRORS],
     request_model=PresetRefereesQuery,
     response_model=HoldersPreview,
 )
@@ -184,11 +192,12 @@ async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dic
 
     ``action`` picks the gather: ``rename`` answers what the rename door blocks on, ``delete``
     what the delete door blocks on, each over the preset and every extension branch tool bound
-    off it. 404 for an unknown preset; a referee raising propagates loudly, exactly as at the gate.
+    off it. A read of the preset: 404 for a name out of the caller's reach; a referee raising
+    propagates loudly, exactly as at the gate.
     """
     if action not in ("rename", "delete"):
         raise ValidationRejectedError(f"action is 'rename' or 'delete', got {action!r}")
-    await require_preset(name)
+    await require_preset(name, OwnershipAct.READ)
     branches = bound_branches(name)
     if action == "rename":
         holders = await rename_holders(name, branches, await StoredPresets.read())

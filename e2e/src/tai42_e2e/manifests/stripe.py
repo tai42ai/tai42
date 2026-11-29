@@ -48,7 +48,7 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module, "tai42_skeleton.webhooks.builtin.shared_secret"],
         "webhook_verifier_modules": ["tai42_webhook_verifier_stripe"],
-        # The api_keys router mounts POST /api/auth/api-keys: the hook's execution key must be
+        # The api_keys router mounts POST /api/auth/api-keys: the hook's runs_as key must be
         # a minted key's user_id (every mint stamps the fingerprint the bind resolves), so the
         # payments leg mints one and binds it. _CORE_ROUTERS carries hooks/interactions/presets.
         "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.api_keys"],

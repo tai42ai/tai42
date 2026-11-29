@@ -1,12 +1,12 @@
 """The per-kind save rules the versioned-document restore runs before it writes a document.
 
 The versioned-document store is body-opaque and kind-agnostic, so a kind that has save rules
-registers them here, keyed by its ``kind``; the restore runs the kind's check over the ACTIVE
-version body of each document it is about to write. A kind with no registered check restores
+registers them here, keyed by its ``kind``; the restore runs the kind's check over the row and the
+ACTIVE version body of each document it is about to write. A kind with no registered check restores
 unchecked.
 
-A registered check runs only the rules whose verdict depends on the document itself (its body,
-and the stores the sections restored before it fill): the restore's import loop registers
+A registered check runs only the rules whose verdict depends on the document itself (its row, its
+body, and the stores the sections restored before it fill): the restore's import loop registers
 nothing in the live process registries, so a rule judging the body against them would restore
 the same document differently on a fresh and on a live deployment.
 
@@ -20,8 +20,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-#: A restore check: called with the document row's ``name`` and its active version body.
-RestoreCheck = Callable[[str, dict[str, Any]], Awaitable[None]]
+from tai42_contract.versioning.models import DocumentRecord
+
+#: A restore check: called with the document row and its active version body.
+RestoreCheck = Callable[[DocumentRecord, dict[str, Any]], Awaitable[None]]
 
 _checks: dict[str, RestoreCheck] = {}
 

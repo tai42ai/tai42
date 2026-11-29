@@ -2,8 +2,11 @@
 
 A schedule is the scheduled job whose id is its name, plus its member in the scheduler's zset,
 scored with the next run's timestamp. The job ``meta`` mirrors the cadence (the interval seconds
-or the cron string), so a read rebuilds it. The scheduler holds no disabled job: every stored
-schedule is enabled. The scheduler API and the ``Job`` accessors are blocking, so every call runs
+or the cron string), so a read rebuilds it, and holds the schedule's ownership fields under
+``ownership`` (a ``ScheduleOwnership`` dump). The scheduler holds no paused job: no stored
+schedule is paused. The job hash's ``fire_error`` field holds the refusal of the schedule's last
+fire, a ``ScheduleRowError`` dump; RQ rewrites a job hash field by field, so the field outlives
+the job's own saves and goes with the hash. The scheduler API and the ``Job`` accessors are blocking, so every call runs
 on a thread over the pooled sync Redis client.
 """
 
@@ -15,8 +18,15 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from rq.exceptions import NoSuchJobError
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
-from tai42_kit.backend import UnsupportedBackendTool, fired_kwargs
+from tai42_contract.backend import (
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRecord,
+    ScheduleRowError,
+    StoredSchedule,
+)
+from tai42_kit.backend import UnsupportedBackendTool, fired_kwargs, read_stored_ownership
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import SyncRedisClient
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
@@ -25,6 +35,12 @@ from tai42_backend_rq.backend import RqBackend
 from tai42_backend_rq.schedules import apply_normalized_schedule, interval_seconds, scheduler_for
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 from tai42_backend_rq.tasks import tool_execution
+
+#: The job-hash field holding the refusal of the schedule's last fire.
+_FIRE_ERROR_FIELD = "fire_error"
+
+#: The job-meta key holding the schedule's ownership fields.
+_OWNERSHIP_META = "ownership"
 
 
 def _sync_redis() -> AbstractAsyncContextManager[Any]:
@@ -47,14 +63,17 @@ def _cadence_from_meta(name: str, meta: dict[str, Any]) -> IntervalCadence | Cro
     )
 
 
-def _stored(name: str, job: Any, next_run_at_ts: float | None) -> StoredSchedule:
+def _stored(name: str, job: Any, next_run_at_ts: float | None, fire_error: bytes | None) -> StoredSchedule:
+    meta = dict(job.meta or {})
     return StoredSchedule(
         name=name,
         args=list(job.args),
         kwargs=dict(job.kwargs),
-        cadence=_cadence_from_meta(name, dict(job.meta or {})),
-        enabled=True,
+        cadence=_cadence_from_meta(name, meta),
+        paused=False,
+        ownership=read_stored_ownership(name, meta.get(_OWNERSHIP_META), f"job {name!r} meta"),
         next_run_at_ts=next_run_at_ts,
+        error=None if fire_error is None else ScheduleRowError.model_validate_json(fire_error),
     )
 
 
@@ -77,22 +96,28 @@ class RqScheduleStore:
         return False
 
     @property
-    def holds_disabled(self) -> bool:
-        """``False``: the rq scheduler holds no disabled job."""
+    def holds_paused(self) -> bool:
+        """``False``: the rq scheduler holds no paused job."""
         return False
 
     async def write(self, record: ScheduleRecord) -> None:
         """Create or replace the scheduled job of ``record``'s name.
 
-        The rq scheduler holds no disabled schedule, so a record with ``enabled=False`` raises
+        The rq scheduler holds no paused schedule, so a record with ``paused=True`` raises
         ``ValueError`` rather than being written as an active one.
         """
-        if not record.enabled:
-            raise ValueError(f"schedule {record.name!r} has enabled=False; the rq backend holds no disabled schedule")
+        if record.paused:
+            raise ValueError(f"schedule {record.name!r} has paused=True; the rq backend holds no paused schedule")
         kwargs = fired_kwargs(record, rq_settings().tool_name_arg)
         async with _sync_redis() as r:
             await apply_normalized_schedule(
-                scheduler_for(r), record.cadence, tool_execution, record.args, kwargs, record.name
+                scheduler_for(r),
+                record.cadence,
+                tool_execution,
+                record.args,
+                kwargs,
+                record.name,
+                extra_meta={_OWNERSHIP_META: record.ownership.model_dump_json()},
             )
 
     async def exists(self, name: str) -> bool:
@@ -109,8 +134,10 @@ class RqScheduleStore:
                 job = _fetch(scheduler, r, name)
                 if job is None:
                     return None
-                score = r.zscore(rq_settings().rq_scheduler_zset, name)
-                return _stored(name, job, None if score is None else float(score))
+                settings = rq_settings()
+                score = r.zscore(settings.rq_scheduler_zset, name)
+                fire_error = r.hget(settings.rq_job_key(name), _FIRE_ERROR_FIELD)
+                return _stored(name, job, None if score is None else float(score), fire_error)
 
             return await asyncio.to_thread(_read)
 
@@ -120,11 +147,16 @@ class RqScheduleStore:
             scheduler = scheduler_for(r)
 
             def _read() -> list[StoredSchedule]:
-                stored: list[StoredSchedule] = []
+                settings = rq_settings()
                 pairs = cast("list[tuple[Any, datetime]]", scheduler.get_jobs(with_times=True))
-                for job, next_run in pairs:
+                pipe = r.pipeline(transaction=False)
+                for job, _ in pairs:
+                    pipe.hget(settings.rq_job_key(job.id), _FIRE_ERROR_FIELD)
+                fire_errors = pipe.execute()
+                stored: list[StoredSchedule] = []
+                for (job, next_run), fire_error in zip(pairs, fire_errors, strict=True):
                     run_at = next_run.replace(tzinfo=UTC) if next_run.tzinfo is None else next_run
-                    stored.append(_stored(job.id, job, run_at.timestamp()))
+                    stored.append(_stored(job.id, job, run_at.timestamp(), fire_error))
                 return stored
 
             return await asyncio.to_thread(_read)
@@ -142,9 +174,41 @@ class RqScheduleStore:
 
             return await asyncio.to_thread(_delete)
 
-    async def set_enabled(self, name: str, enabled: bool) -> bool:
-        """Never called: the store holds no disabled schedule (:attr:`holds_disabled`), so it raises."""
-        raise UnsupportedBackendTool(RqBackend.label, "a disabled schedule")
+    async def set_paused(self, name: str, paused: bool) -> bool:
+        """Never called: the store holds no paused schedule (:attr:`holds_paused`), so it raises."""
+        raise UnsupportedBackendTool(RqBackend.label, "a paused schedule")
+
+    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
+        """Write the scheduled job's ``ownership`` meta where the scheduler holds the job."""
+        async with _sync_redis() as r:
+            scheduler = scheduler_for(r)
+
+            def _set() -> bool:
+                job = _fetch(scheduler, r, name)
+                if job is None:
+                    return False
+                job.meta[_OWNERSHIP_META] = ownership.model_dump_json()
+                job.save_meta()
+                return True
+
+            return await asyncio.to_thread(_set)
+
+    async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
+        """Write the job hash's ``fire_error`` where the scheduler holds the job, or remove the field."""
+        settings = rq_settings()
+        key = settings.rq_job_key(name)
+        async with _sync_redis() as r:
+
+            def _set() -> bool:
+                if r.zscore(settings.rq_scheduler_zset, name) is None or not r.exists(key):
+                    return False
+                if error is None:
+                    r.hdel(key, _FIRE_ERROR_FIELD)
+                else:
+                    r.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
+                return True
+
+            return await asyncio.to_thread(_set)
 
     async def run_now(self, name: str) -> bool:
         """Enqueue the scheduled job at once; ``Scheduler.enqueue_job`` re-arms its recurrence itself."""

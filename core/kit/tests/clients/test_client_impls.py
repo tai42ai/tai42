@@ -14,7 +14,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.errors import ClientConnectError, ClientDisconnectedError
+from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ErrorKind, error_kind, is_transport_error
 
 # httpx/fastmcp ride on base deps and import unconditionally; redis/curl/postgres
 # are loaded lazily in their sections via importorskip.
@@ -768,6 +768,66 @@ def test_pg_disconnection_exceptions():
     import psycopg
 
     assert pg_mod.PostgresClient()._disconnection_exceptions() == (psycopg.OperationalError,)
+
+
+def _pg_fake_pool(monkeypatch, pg_mod):
+    """Make ``PostgresClient`` pool a fake whose ``closed`` flag records its close."""
+
+    class _FakePool:
+        closed = False
+
+    async def _create(self, **kwargs):
+        return _FakePool()
+
+    async def _close(self, client):
+        client.closed = True
+
+    monkeypatch.setattr(pg_mod.PostgresClient, "_create", _create)
+    monkeypatch.setattr(pg_mod.PostgresClient, "_close", _close)
+
+
+async def test_pg_pool_timeout_in_a_lease_keeps_the_pool(monkeypatch):
+    # A saturated pool is not a lost connection: the caller sees the timeout itself and
+    # the pooled client stays cached and open for every other lease.
+    pg_mod = _pg_mod()
+    from psycopg_pool import PoolTimeout
+
+    from tai42_kit.loop_bound import release_loop_bound_resources
+
+    _pg_fake_pool(monkeypatch, pg_mod)
+    client = pg_mod.PostgresClient()
+    try:
+        timeout = PoolTimeout("couldn't get a connection after 30.00 sec")
+        with pytest.raises(PoolTimeout) as excinfo:
+            async with client.current(dsn="postgresql://u@h/db") as pool:
+                raise timeout
+        assert excinfo.value is timeout
+        assert error_kind(timeout) is ErrorKind.UNAVAILABLE
+        assert is_transport_error(timeout) is True
+        assert pool.closed is False
+        async with client.current(dsn="postgresql://u@h/db") as again:
+            assert again is pool
+    finally:
+        await release_loop_bound_resources()
+
+
+async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch):
+    pg_mod = _pg_mod()
+    import psycopg
+
+    from tai42_kit.loop_bound import release_loop_bound_resources
+
+    _pg_fake_pool(monkeypatch, pg_mod)
+    client = pg_mod.PostgresClient()
+    try:
+        with pytest.raises(ClientDisconnectedError):
+            async with client.current(dsn="postgresql://u@h/db") as pool:
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+        assert pool.closed is True
+        async with client.current(dsn="postgresql://u@h/db") as fresh:
+            assert fresh is not pool
+    finally:
+        await release_loop_bound_resources()
 
 
 def test_pg_pool_key_from_settings():

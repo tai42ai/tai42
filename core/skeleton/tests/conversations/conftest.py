@@ -59,11 +59,15 @@ from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.operations import conversations as ops
 
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.ownership_check import admit_every_use
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 
@@ -195,6 +199,12 @@ class _DictManager(BaseConversationsManager):
         super().__init__(ConversationsSettings())
         self.rows: dict[str, ConversationRoute] = {}
         self._redis = redis
+
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        if route.route_name not in self.rows:
+            return False
+        self.rows[route.route_name] = route
+        return True
 
     async def put_route(self, route: ConversationRoute) -> bool:
         existing = self.rows.get(route.route_name)
@@ -425,14 +435,16 @@ def wired(monkeypatch, record_redis):
     manager = _DictManager(record_redis)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
-    async def _bindable(caller, execution_key):
+    async def _bindable(caller, kind, runs_as, *, owner):
         return "fp-derived"
 
     async def _caller():
         return object()
 
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", _bindable)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", _bindable)
     monkeypatch.setattr(ops, "resolve_caller", _caller)
+    # The deployment's own principal owns every route these tests write: access control off for the ownership rule.
+    set_access_control(monkeypatch, enable=False)
 
     from tai42_contract.app import tai42_app
 
@@ -455,7 +467,9 @@ def wired(monkeypatch, record_redis):
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
     )
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
+    # Every object the fake app's provider holds is a stored file a write may name.
+    install_stored_file_ownership(monkeypatch, HeldStoredFiles(app.storage.provider))
     # The create door renders a tool route's payload/reply jq slots through the bound
     # resource manager before compiling them, so bind the same fake as ``tai42_app``.
     with tai42_app.bound(app):
@@ -571,6 +585,12 @@ class FakeManager(BaseConversationsManager):
     def durable(self) -> bool:
         return True
 
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        if route.route_name not in self._routes:
+            return False
+        self._routes[route.route_name] = route
+        return True
+
     async def put_route(self, route: ConversationRoute) -> bool:
         created = route.route_name not in self._routes
         self._routes[route.route_name] = route
@@ -656,13 +676,14 @@ def _channel_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
     )
@@ -675,14 +696,15 @@ def _api_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
     )
@@ -692,14 +714,15 @@ def _api_route_no_callback(route_name: str = "chat") -> ConversationRoute:
     """A poll-only api route: no callback declared, so it carries no signing secret and its
     answer is read back from the poll door."""
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=None,
         callback_secret=None,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -736,23 +759,25 @@ def route_of(record: ConversationRecord) -> ConversationRoute:
     """The route a writer holds for ``record``: its route name, door and identity."""
     if record.door.startswith("channel:"):
         return ChannelConversationRoute(
+            owner="svc",
             route_name=record.route_name,
             door=record.door,
             target_kind="agent",
             target_name="echo",
-            execution_key="svc",
+            runs_as="svc",
             our_identity=record.our_identity or "+15550001111",
-            execution_key_fingerprint="fp-1",
+            runs_as_fingerprint="fp-1",
         )
     return ApiConversationRoute(
+        owner="svc",
         route_name=record.route_name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=None,
         callback_secret=None,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -782,15 +807,16 @@ def _tool_channel_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
         reply_expr=_expr(reply_expr),
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 
@@ -804,16 +830,17 @@ def _tool_api_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
         reply_expr=_expr(reply_expr),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 
@@ -841,8 +868,8 @@ def _wire_tool(monkeypatch, fn) -> _FakeTools:
 
 
 @asynccontextmanager
-async def _fake_bind(execution_key, *, bound_fingerprint):
-    yield CallerIdentity(user_id=execution_key)
+async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    yield CallerIdentity(user_id=runs_as)
 
 
 @dataclass
@@ -1073,8 +1100,8 @@ def env(monkeypatch):
     monkeypatch.setattr(overlap_module, "client_ctx", make_record_client_ctx(fake))
     # Stub the execution-identity authorization seam so the bridge is tested in isolation.
     # ``bind_execution_identity`` is read at call time by both the agent and tool turn modules.
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _fake_bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
     async def _allow(identity, agent_name, **kwargs):
         return None

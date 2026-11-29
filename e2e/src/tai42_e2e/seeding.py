@@ -14,11 +14,13 @@ import hashlib
 import secrets
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import psycopg
 from psycopg.types.json import Json
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.topology import Infra, StackResources
 
 
@@ -136,6 +138,37 @@ def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, k
             )
         conn.commit()
     return raw
+
+
+@dataclass(frozen=True)
+class SeededKey:
+    """A seeded key of an account: ``key_id`` acts as its principal ``owner_id``, authenticating with ``token``."""
+
+    owner_id: str
+    key_id: str
+    token: str
+
+    def api(self, base_url: str) -> ApiClient:
+        """A client of the app at ``base_url`` authenticated as this key."""
+        return ApiClient(base_url, auth_token=self.token)
+
+
+def seed_editor_principal(infra: Infra, resources: StackResources, *, owner_id: str, key_id: str) -> SeededKey:
+    """Seed an editor-role account ``owner_id`` and its first key ``key_id`` (:func:`seed_editor_key`)."""
+    token = seed_editor_key(infra, resources, owner_id=owner_id, key_id=key_id)
+    return SeededKey(owner_id=owner_id, key_id=key_id, token=token)
+
+
+def seed_another_key(infra: Infra, resources: StackResources, key: SeededKey, *, key_id: str) -> SeededKey:
+    """Seed the key ``key_id``, another key of ``key``'s account."""
+    token = seed_owner_and_key(infra, resources, owner_id=key.owner_id, key_id=key_id, scopes=["*"])
+    return SeededKey(owner_id=key.owner_id, key_id=key_id, token=token)
+
+
+def remint_key(infra: Infra, resources: StackResources, key: SeededKey) -> SeededKey:
+    """Mint ``key`` again under its id: a new token and a new per-mint fingerprint, the old ones dead."""
+    token = seed_owner_and_key(infra, resources, owner_id=key.owner_id, key_id=key.key_id, scopes=["*"])
+    return SeededKey(owner_id=key.owner_id, key_id=key.key_id, token=token)
 
 
 def seed_route_rows(resources: StackResources, rows: Sequence[tuple[str, str, str | None]]) -> None:

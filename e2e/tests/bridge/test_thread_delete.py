@@ -76,11 +76,11 @@ async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
 ) -> None:
     port = bridge.stack.port_b
     route_name = uniq("l23-route").replace("_", "-")
-    execution_key = uniq("l23-exec")
+    runs_as = uniq("l23-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_name, agent=_AGENT, execution_key=execution_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent=_AGENT, runs_as=runs_as, channel="twilio", our_identity=identity
     )
 
     fact = uniq("l23-fact")
@@ -133,8 +133,8 @@ async def test_deleting_a_thread_forgets_every_key_that_names_its_sends(
 ) -> None:
     port = bridge.stack.port_b
     route_name = uniq("l23-sends-route").replace("_", "-")
-    execution_key = uniq("l23-sends-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l23-sends-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     notice = uniq("l23-notice")
     reply = uniq("l23-reply")
     # The route sits on the deployment's own number, the identity an ask goes from, so the ask
@@ -142,7 +142,7 @@ async def test_deleting_a_thread_forgets_every_key_that_names_its_sends(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="notify_user",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=f'{{message: "{notice}", channel: "twilio", recipient: .sender}}',

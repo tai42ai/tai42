@@ -764,7 +764,7 @@ async def test_a_caller_resume_writes_nothing_to_any_send_record(lua_env, intera
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
 
     @asynccontextmanager
-    async def _no_identity(identity, *, bound_fingerprint=""):
+    async def _no_identity(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _no_identity)

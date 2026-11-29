@@ -1,4 +1,4 @@
-"""Route create/edit binds the ``execution_key`` through the shared bind gate:
+"""Route create/edit binds the ``runs_as`` through the shared bind gate:
 pass-role plus the token-free-evaluable condition scan.
 
 The gate runs for real against a faked policy store (only acting-caller resolution is
@@ -19,12 +19,14 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
+from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError
+from tai42_skeleton.operations.errors import BadRequestError
 
+from .._fakes.live_principals import every_owner_live
 from .._helpers import inline_templated_text
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 
@@ -40,6 +42,12 @@ class _DictManager(BaseConversationsManager):
     def __init__(self) -> None:
         super().__init__(ConversationsSettings())
         self.rows: dict[str, object] = {}
+
+    async def rewrite_route(self, route) -> bool:
+        if route.route_name not in self.rows:
+            return False
+        self.rows[route.route_name] = route
+        return True
 
     async def put_route(self, route) -> bool:
         created = route.route_name not in self.rows
@@ -149,7 +157,7 @@ def env(monkeypatch):
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp(), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp())
 
     from tai42_contract.app import tai42_app
 
@@ -158,19 +166,26 @@ def env(monkeypatch):
 
 
 def _as_caller(monkeypatch, user_id: str) -> None:
-    from tai42_contract.access_control.context import set_request_user_id
+    """Make ``user_id``'s account the identity the authority seam reads as bound."""
+    from tai42_skeleton.operations import _authority
 
-    set_request_user_id(user_id)
-    monkeypatch.setattr(ops, "get_execution_identity", lambda: None, raising=False)
+    from .._fakes.caller_identity import caller_identity
+
+    monkeypatch.setattr(_authority, "get_execution_identity", lambda: caller_identity(user_id))
+    monkeypatch.setattr(
+        "tai42_skeleton.authz.execution_identity.get_execution_identity", lambda: caller_identity(user_id)
+    )
+
+    every_owner_live(monkeypatch)
 
 
-async def _create(execution_key: str) -> dict:
+async def _create(runs_as: str) -> dict:
     return await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key=execution_key,
+        runs_as=runs_as,
         callback_url="https://cb.example/x",
     )
 
@@ -187,16 +202,17 @@ async def test_binds_a_key_the_caller_owns(env, monkeypatch):
 
 async def test_rejects_a_key_the_caller_does_not_own(env, monkeypatch):
     _as_caller(monkeypatch, "alice")
-    with pytest.raises(ForbiddenError, match="only bind your own identity or an execution key you own"):
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
         await _create("k-other")
     # A refused bind leaves NO row behind.
     assert "chat" not in env.rows
 
 
-async def test_admin_may_bind_a_key_it_does_not_own(env, monkeypatch):
+async def test_an_admin_s_route_runs_as_a_key_of_its_own_never_another_s(env, monkeypatch):
     _as_caller(monkeypatch, "root")
-    result = await _create("k-other")
-    assert result["created"] is True
+    with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        await _create("k-other")
+    assert "chat" not in env.rows
 
 
 # -- the token-free-evaluable condition scan ----------------------------------

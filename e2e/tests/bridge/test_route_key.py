@@ -65,7 +65,7 @@ async def test_channel_route_start_expr_reads_its_own_route_name(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_record_expr(json.dumps(probe), ".route"),
@@ -96,7 +96,7 @@ async def test_api_routes_sharing_a_tool_are_told_apart_by_the_route_key(
         await bridge.create_tool_api_route(
             route_name=route_name,
             tool="e2e_record",
-            execution_key=exec_key,
+            runs_as=exec_key,
             callback_url=_UNREACHABLE_CALLBACK,
             start_expr=_record_expr(json.dumps(probe), ".route"),
             reply_expr="null",

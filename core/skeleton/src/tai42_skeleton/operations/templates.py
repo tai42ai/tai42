@@ -2,12 +2,19 @@
 
 A thin skin over the app's resource manager (``tai42_app.storage.resource_manager``):
 
-* ``list_templates`` — the stored template ids/paths, without unlisted prefixes.
-* ``get_template`` — one stored object as a template entry, with its inferred input schema.
-* ``upload_template`` — write (create or overwrite) a template.
+* ``list_templates`` — the ids of the stored files in the caller's reach.
+* ``get_template`` — one stored file as a template entry, with its inferred input schema.
+* ``upload_template`` — write a template: a create, or the owner's edit.
 * ``delete_template`` — remove a stored template.
 * ``render_template`` — render inline content OR a stored template with kwargs.
 * ``clear_templates_cache`` — drop the compiled-template cache.
+
+A template is a stored file (:mod:`tai42_skeleton.storage.ownership`), the same object the
+storage door reaches under the same key, with its one ownership record: an upload of a new path
+is a create owned by the acting principal and private, an upload over a stored file its owner's
+edit, a delete its owner's act; a read of its entry is a read of the file, and a render — its
+includes and the stored sources it loads among them — a use of each stored file it loads, as the
+acting principal. An object with no ownership record is no template to these doors.
 
 **Fleet eviction:** the compiled template is held in a per-worker cache, so a store
 write on one worker leaves every sibling rendering the old body. Each write op writes
@@ -39,7 +46,8 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     operation,
 )
-from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
+from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, USE_ERRORS
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.operations.response_models.templates import (
     CacheClearResult,
@@ -48,11 +56,17 @@ from tai42_skeleton.operations.response_models.templates import (
     TemplateEntry,
     TemplateUploadResult,
 )
+from tai42_skeleton.operations.storage import delete_stored_dir
+from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
-from tai42_skeleton.storage.listing import listed_keys
-from tai42_skeleton.template.errors import PartialDirectoryDeleteError
+from tai42_skeleton.storage.stored_files import (
+    StoredFileRecordKeptError,
+    delete_stored_file,
+    stored_files_in_reach,
+    write_stored_file,
+)
 
 
 class TemplateFetch(BaseModel):
@@ -62,7 +76,7 @@ class TemplateFetch(BaseModel):
 
 
 class TemplateUpload(BaseModel):
-    """Upload (create or overwrite) a template at ``path``."""
+    """Upload a template at ``path``: a create, or the owner's edit."""
 
     path: str
     content: str
@@ -89,23 +103,25 @@ class TemplateRender(BaseModel):
     text: TemplatedText
 
 
-@operation(summary="List templates", tags=["templates"], response_model=StringListResponse)
+@operation(summary="List templates", tags=["templates"], errors=[NotSupportedError], response_model=StringListResponse)
 async def list_templates() -> list[str]:
-    """List the stored template ids/paths from the active storage provider, without unlisted prefixes."""
-    return listed_keys(await tai42_app.storage.resource_manager.list_resources())
+    """List the ids of the stored files in the caller's reach, sorted."""
+    require_storage_provider()
+    return [resource_id for resource_id, _record in await stored_files_in_reach()]
 
 
 @operation(
     summary="Read a stored object as a template entry with its inferred input schema",
     tags=["templates"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *USE_ERRORS],
     request_model=TemplateFetch,
     response_model=TemplateEntry,
 )
 async def get_template(template_id: str) -> dict:
     """Return one stored object as a template entry: the stored entry plus its inferred input schema.
 
-    The entry is the shared stored-entry reader's (``text``, ``document`` or ``binary``).
+    The entry is the shared stored-entry reader's (``text``, ``document`` or ``binary``), a read
+    of the stored file.
     A text entry carries the schema inferred from its content; when the inference meets
     broken Jinja the entry is still served (``200``) with ``schema: null`` and the
     ``schema_error`` beside it. A document's extracted text and a binary object are not
@@ -134,122 +150,105 @@ async def get_template(template_id: str) -> dict:
     summary="Upload a template",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError],
+    errors=[BadRequestError, ConflictError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=TemplateUpload,
     response_model=TemplateUploadResult,
 )
 async def upload_template(path: str, content: str) -> dict:
-    """Write ``content`` to the template store under ``path`` (create or overwrite).
+    """Write ``content`` to the template store under ``path``: a create, or the owner's edit.
 
-    The write target is guarded against a root escape before it reaches the store.
+    The write target is guarded against a root escape before it reaches the store. A new path is
+    a create, owned by the acting principal and private, its record claimed before its object; a
+    path already a stored file is its owner's edit, which leaves the record as it is; a path held
+    by an object that is no stored file is a ``409``, writing nothing.
 
     A template id cannot also name a directory that still holds templates: an
     upload whose ``path`` collides with such a directory is refused with a ``409``
     naming the templates in the way, so the caller deletes them first.
 
     The store write is a single durable act, but the compiled template is held in a
-    per-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:
-    this worker's local apply persists and evicts, and every sibling drops the stale
-    compilation on dispatch. The response embeds the per-worker fleet report so a
-    caller has deterministic proof the eviction propagated; an unconfirmed worker is
-    logged loudly, matching the reload broadcast.
+    per-worker cache: the write evicts this process's compiled entry with it, then a fleet
+    ``evict_template`` broadcast makes every sibling drop its stale compilation. The response
+    embeds the per-worker fleet report so a caller has deterministic proof the eviction
+    propagated; an unconfirmed worker is logged loudly, matching the reload broadcast.
     """
     key = checked_store_key(path)
     if not isinstance(content, str):
         raise BadRequestError("content must be a string")
     manager = tai42_app.storage.resource_manager
     try:
-        fleet = FleetResult.model_validate(
-            await broadcast(
-                EvictTemplate(op="evict_template", path=key),
-                None,
-                lambda: manager.upload_template(path=key, content=content),
-            )
+        _, report = await broadcast_after_change(
+            EvictTemplate(op="evict_template", path=key),
+            lambda: write_stored_file(key, lambda: manager.upload_template(path=key, content=content)),
         )
     except StoragePathConflictError as exc:
         raise ConflictError(
             f"cannot upload template {key!r}: templates exist under that path: "
             f"{exc.conflicts_summary()}; delete them first"
         ) from exc
-    return {"path": key, "uploaded": True, "fanout": fleet_fanout(fleet)}
+    return {"path": key, "uploaded": True, "fanout": fleet_fanout(FleetResult.model_validate(report))}
 
 
 @operation(
     summary="Delete a template",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=TemplateDelete,
     response_model=TemplateDeleteResult,
 )
 async def delete_template(path: str) -> dict:
-    """Delete the stored template at ``path``.
+    """Delete the stored template at ``path``, its owner's act; its ownership record goes with it.
 
-    Idempotent: an already-absent path is a no-op success (the store treats a
-    missing template as a no-op rather than raising), so this returns ``200``. A
-    template a stored object still names is refused with a ``409`` naming its holders;
-    a holder that cannot be read fails the delete with a ``500``.
+    A path that is no stored file in the caller's reach is a ``404``; a stored file whose object
+    is already absent is deleted with its record. A template a stored object still names is
+    refused with a ``409`` naming its holders; a holder that cannot be read fails the delete with
+    a ``500``.
 
-    The store delete is followed by a fleet ``evict_template`` broadcast so every
-    worker drops the stale compilation, not only the one that served this call; the
-    response embeds the per-worker fleet report.
+    The store delete evicts this process's compiled entry with it, then a fleet
+    ``evict_template`` broadcast makes every sibling drop its stale compilation; the
+    response embeds the per-worker fleet report. A file whose record is not as this delete read
+    it when it acts — gone, or changed since — refuses the delete with a ``409`` naming it,
+    nothing deleted. A delete whose object is gone but whose record's removal failed still fans
+    the eviction out, then answers a ``500`` whose body is the masked error envelope; the record
+    stays and a retry deletes it.
     """
     key = checked_store_key(path)
     manager = tai42_app.storage.resource_manager
     async with template_door():
-        fleet = FleetResult.model_validate(
-            await broadcast(
-                EvictTemplate(op="evict_template", path=key),
-                None,
-                lambda: manager.delete_template(key),
-            )
+        _, report = await broadcast_after_change(
+            EvictTemplate(op="evict_template", path=key),
+            lambda: delete_stored_file(key, lambda standing: manager.delete_template(key, standing=standing)),
+            publish_on_failure=(StoredFileRecordKeptError,),
         )
-    return {"path": key, "deleted": True, "fanout": fleet_fanout(fleet)}
+    return {"path": key, "deleted": True, "fanout": fleet_fanout(FleetResult.model_validate(report))}
 
 
 @operation(
     summary="Delete a template directory",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=TemplateDirDelete,
     response_model=TemplateDeleteResult,
 )
 async def delete_template_dir(path: str) -> dict:
-    """Delete every stored template under the directory ``path``.
+    """Delete the caller's stored templates under the directory ``path``, each its owner's act.
 
-    Unlike the idempotent single-template delete, a directory matching nothing is a loud
-    ``404`` (the provider's ``FileNotFoundError``). The key guard refuses every spelling
-    of the template root (``.``, ``a/..``); a provider reporting a root violation as
-    ``ValueError`` maps to ``400`` too. A directory holding a template a stored object
-    names is refused with a ``409`` naming every holder, deleting nothing.
+    The directory's templates are the caller's stored files under it, read from the records; a
+    file under it the caller may not delete is left as it is, and a directory holding none of the
+    caller's files is a loud ``404``. The key guard refuses every spelling of the template root
+    (``.``, ``a/..``); a provider reporting a root violation as ``ValueError`` maps to ``400`` too.
+    A directory holding a template a stored object names is refused with a ``409`` naming every
+    holder, deleting nothing. A file whose record is not as this delete read it when it acts —
+    gone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted. A
+    failure once deletion may have begun still fans the eviction out, then the delete answers a
+    ``500`` whose body is the masked error envelope; the records stay and a retry deletes what is
+    left.
     """
     key = checked_store_key(path)
-    manager = tai42_app.storage.resource_manager
-    # The store delete is this worker's local apply; the fleet ``evict_template`` op
-    # carries the directory key (``prefix`` marks the prefix semantics) so every sibling
-    # drops every stale compilation under it.
-    #
-    # Failure splits by phase, and the phase is the store's statement. A failure before
-    # deletion begins propagates as it is and aborts before any broadcast — a missing
-    # directory (``FileNotFoundError`` → 404), a rejected path (``ValueError`` → 400), a
-    # held template (409), an unreadable holder (500), a referee's own error with its own
-    # status. The store raises ``PartialDirectoryDeleteError`` once destructive deletion may
-    # have begun: only then the eviction still fans out (idempotent — a spurious evict costs
-    # one re-render) before the error propagates as a ``FleetBroadcastError`` carrying the
-    # fleet report.
     try:
-        async with template_door():
-            fleet = FleetResult.model_validate(
-                await broadcast(
-                    EvictTemplate(op="evict_template", path=key, prefix=True),
-                    None,
-                    lambda: manager.delete_template_dir(key),
-                    publish_on_local_failure=(PartialDirectoryDeleteError,),
-                )
-            )
-    except FileNotFoundError as exc:
-        raise NotFoundError(f"template directory {key!r} not found") from exc
+        fleet = FleetResult.model_validate(await delete_stored_dir(key, tai42_app.storage.resource_manager))
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
     return {"path": key, "deleted": True, "fanout": fleet_fanout(fleet)}
@@ -258,7 +257,7 @@ async def delete_template_dir(path: str) -> dict:
 @operation(
     summary="Render a template",
     tags=["templates"],
-    errors=[BadRequestError, NotFoundError],
+    errors=[BadRequestError, NotFoundError, *USE_ERRORS],
     request_model=TemplateRender,
     response_model=RenderedTemplate,
 )
@@ -270,8 +269,9 @@ async def render_template(text: TemplatedText) -> dict:
     the body includes, that names no stored template is a ``404`` naming it; any other text
     that cannot be rendered as authored (a body that does not parse or render — a syntax
     error, a construct the sandbox refuses, an undefined access — or a stored object that is
-    not UTF-8 text) is author error → ``400``. Genuine storage failures raise other types
-    (``500``).
+    not UTF-8 text) is author error → ``400``. The render is a use of each stored file it loads,
+    as the caller: one out of the caller's reach answers as one not stored, a disabled one
+    ``409 file <id> is disabled``. Genuine storage failures raise other types (``500``).
     """
     # A stored id is a caller-supplied logical key: run it through the containment guard
     # (which maps an escape to a loud 400) before it reaches the store.

@@ -32,11 +32,6 @@ class _InMemoryStorage(Storage):
     async def delete(self, path: str) -> None:
         self.items.pop(path, None)
 
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -86,5 +81,5 @@ def test_incomplete_storage_cannot_instantiate() -> None:
     with pytest.raises(TypeError):
 
         @registry.register_storage
-        class Partial(Storage):  # missing load/list/upload/delete/delete_dir
+        class Partial(Storage):  # missing load/list/upload/delete
             pass

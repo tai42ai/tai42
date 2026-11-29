@@ -44,8 +44,16 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.presets.errors import PresetStoreReadError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
 from ..versioning.conftest import FakeVersioningPg
 from ._fixtures.reload import reload_with
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 class _FakeMcpTool:
@@ -120,7 +128,9 @@ async def _deregister_mcp(title: str) -> dict[str, Any]:
 
 async def _register_versioned(name: str, base_tool: str) -> None:
     await instance.app.presets.store.create_preset(
-        PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs={}), extensions=[]
+        PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs={}),
+        extensions=[],
+        ownership=DEPLOYMENT_PRESET,
     )
     body = await instance.app.presets.store.get_active_body(name)
     await instance.app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, [], body.description)
@@ -223,7 +233,7 @@ def test_reload_mcp_refuses_name_owned_by_registered_preset(pg, monkeypatch):
 async def _seed(name: str, base_tool: str) -> None:
     """Persist a preset through the store, the shape the create door writes."""
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 def _manifest_without_echo() -> Manifest:

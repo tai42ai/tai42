@@ -1,6 +1,6 @@
 """A hook that declares a ``subject`` fires inside a ``hook``-door state context, so a
-state write during the fire is keyed and attributed to the hook; a ``key_expr`` that does
-not yield a non-empty string fails the fire loudly, never a silent skip."""
+state write during the fire is keyed and attributed to the fire's acting principal; a
+``key_expr`` that does not yield a non-empty string fails the fire loudly, never a silent skip."""
 
 from __future__ import annotations
 
@@ -9,11 +9,15 @@ from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.hook_runs import MarkRecorder
+from .._fakes.ownership_check import set_ownership_gate
 
 
 def _capture_context(app) -> list[StateContext | None]:
@@ -30,18 +34,32 @@ def _capture_context(app) -> list[StateContext | None]:
     return seen
 
 
+def _gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None:
+    """Access control ``enable``; with it on each key is built acting as ``owner-alice``, no store read."""
+
+    async def _build(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
+        return CallerIdentity(user_id=runs_as, principal="owner-alice", key_fingerprint=bound_fingerprint)
+
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=enable))
+
+    set_ownership_gate(monkeypatch, enable=enable)
+    monkeypatch.setattr(execution_module, "build_execution_identity", _build)
+
+
 def _hook(subject: HookSubject | None) -> HookParams:
     return HookParams(
+        owner="owner-alice",
         name="h",
         topic="t",
         tool="noop",
-        execution_key="svc-key",
-        execution_key_fingerprint="fp",
+        runs_as="svc-key",
+        runs_as_fingerprint="fp",
         subject=subject,
     )
 
 
-async def test_declared_subject_establishes_the_hook_door_context(make_app) -> None:
+async def test_declared_subject_establishes_the_hook_door_context(make_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    _gate(monkeypatch, enable=True)
     app = make_app()
     seen = _capture_context(app)
     hook = _hook(
@@ -56,7 +74,8 @@ async def test_declared_subject_establishes_the_hook_door_context(make_app) -> N
     ctx = seen[0]
     assert ctx is not None
     assert ctx.door == "hook"
-    assert ctx.actor == "svc-key"
+    # The acting principal the fire's bind set: the key's owner, never the key itself.
+    assert ctx.actor == "owner-alice"
     assert ctx.turn_id is None
     assert ctx.candidates is not None
     assert ctx.candidates.target_kind == "tool"
@@ -66,11 +85,21 @@ async def test_declared_subject_establishes_the_hook_door_context(make_app) -> N
     assert current_state_context() is None
 
 
-async def test_no_subject_deposits_the_hook_door_with_no_subject(make_app) -> None:
+@pytest.mark.parametrize(
+    ("enable", "hook", "actor"),
+    [
+        (False, HookParams(owner="deployment", name="h", topic="t", tool="noop"), "deployment"),
+        (True, _hook(None), "owner-alice"),
+    ],
+)
+async def test_no_subject_deposits_the_hook_door_stamped_with_the_acting_principal(
+    make_app, monkeypatch: pytest.MonkeyPatch, enable: bool, hook: HookParams, actor: str
+) -> None:
+    _gate(monkeypatch, enable=enable)
     app = make_app()
     seen = _capture_context(app)
     await InMemoryHooksManager._run_hook(
-        _hook(None), {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
+        hook, {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
     )
     assert len(seen) == 1
     ctx = seen[0]
@@ -78,7 +107,7 @@ async def test_no_subject_deposits_the_hook_door_with_no_subject(make_app) -> No
     assert ctx.door == "hook"
     assert ctx.candidates is None
     assert ctx.thread is None
-    assert ctx.actor == "svc-key"
+    assert ctx.actor == actor
     assert current_state_context() is None
 
 
@@ -142,11 +171,12 @@ async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_ap
     seen = _capture_invocation(app)
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".actor"))])
     hook = HookParams(
+        owner="owner-alice",
         name="h",
         topic="t",
         tool="noop",
-        execution_key="svc-key",
-        execution_key_fingerprint="fp",
+        runs_as="svc-key",
+        runs_as_fingerprint="fp",
         state_binding=binding,
     )
     await InMemoryHooksManager._run_hook(

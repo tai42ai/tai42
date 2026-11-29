@@ -162,7 +162,6 @@ async def test_an_untaken_waiting_outcome_is_swept_and_fires_its_event(
             "topic": "interactions_outcome_dropped_untaken",
             "tool": "e2e_record",
             "start_expr": {"content": f'{{key: "{sweep_key}", value: .completion_id}}'},
-            "execution_key": uniq("sweep-exec"),
         },
     )
 

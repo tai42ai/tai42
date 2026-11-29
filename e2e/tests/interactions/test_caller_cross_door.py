@@ -29,7 +29,7 @@ pytestmark = [
 _RESUME_EXPR = '[$parked[] | select(.status == "asking" and .to == "caller") | {id: .id, payload: "hook-answer"}]'
 
 
-async def _register_resume_hook(api: Any, *, topic: str, execution_key: str) -> None:
+async def _register_resume_hook(api: Any, *, topic: str) -> None:
     """Register a hook that, on a fire keyed to the caller subject, resumes its caller ask."""
     await api.post(
         "/api/hooks",
@@ -39,7 +39,6 @@ async def _register_resume_hook(api: Any, *, topic: str, execution_key: str) -> 
             "tool": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _RESUME_EXPR},
-            "execution_key": execution_key,
             "subject": {
                 "target_kind": "tool",
                 "target_name": "held_run",
@@ -77,7 +76,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_hook(
     # A hook bound to the same subject resumes the ask when its webhook fires — a DIFFERENT door
     # than the one that parked it. The hook has no receiver, so the resumed outcome waits.
     topic = uniq("resume-topic").replace("_", "-")
-    await _register_resume_hook(api_a, topic=topic, execution_key=uniq("hook-exec"))
+    await _register_resume_hook(api_a, topic=topic)
     await api_b.request_raw("POST", f"/universal_webhook/{topic}", json={"key": subj["key"]})
 
     # A later run on the subject takes the outcome the hook left waiting, carrying the hook answer.

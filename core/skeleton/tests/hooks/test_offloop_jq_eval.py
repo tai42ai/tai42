@@ -30,11 +30,12 @@ async def test_condition_and_expr_evaluate_through_the_compute_worker_helper(hoo
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="c",
             topic="t",
             tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content='.status == "ready"'),
             start_expr=TemplatedText(content="{id: .id}"),
         )
@@ -56,11 +57,12 @@ async def test_fire_time_jq_error_is_not_swallowed(hook_runs, make_app, caplog):
     await manager.register(
         # Compiles at register time, raises at evaluation (string -> number).
         HookParams(
+            owner="k-fire",
             name="bad",
             topic="t",
             tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content=".x | tonumber"),
         )
     )

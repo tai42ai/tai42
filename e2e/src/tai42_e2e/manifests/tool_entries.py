@@ -141,6 +141,12 @@ _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleto
 _STATES_TOOLS_ENTRY = {"title": "builtin-states", "module": "tai42_skeleton.tools.builtin.states"}
 
 
+# The fixture plugin's two owned kinds (a team thing and a personal thing) and their tools: at
+# import it registers both kinds with the ownership registry. Its records live in the directory
+# ``E2E_FIXTURE_OWNED_KINDS_PATH`` names.
+_OWNED_KINDS_ENTRY = {"title": "e2e-owned-kinds", "module": "tai42_e2e_fixtures.owned_kinds"}
+
+
 # Projects the management operations onto the MCP tool surface with the default curation:
 # destructive ops exposed, the tier-1 ``run_tool`` blocked, tier-2 ``/api/auth/*`` ops
 # default-excluded. Which ops project is scoped by the profile's mounted routers.

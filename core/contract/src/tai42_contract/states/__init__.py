@@ -13,7 +13,6 @@ from tai42_contract.states.binding import (
     StateBinding,
     StateInjection,
     StateUpdate,
-    binding_template_refs,
 )
 from tai42_contract.states.consumer_seams import (
     AttachReconcileContext,
@@ -197,7 +196,6 @@ __all__ = [
     "WriteEntry",
     "WriteOrigin",
     "WritesPage",
-    "binding_template_refs",
     "json_equal",
     "keyed_op_match_counts",
     "path_overlaps",

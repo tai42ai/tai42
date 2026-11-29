@@ -61,7 +61,7 @@ def driver():
     # delivery identity a parkable run always carries (the persist raises without one).
     # All are reset after the test.
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     with tool_call_frame():
         yield
     reset_execution_identity(id_token)
@@ -313,7 +313,7 @@ def _bind_run(*, with_address: bool):
     callable to run in a ``finally``.
     """
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     completion = set_park_completion("deliver_tool") if with_address else None
 
     def _reset() -> None:

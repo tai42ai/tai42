@@ -94,7 +94,7 @@ def test_register_hook_projection_annotates_the_flat_jq_params() -> None:
 
 def test_annotation_stays_confined_to_the_jq_params() -> None:
     props = _projected_tool_properties()
-    for name in ("name", "topic", "tool", "execution_key", "tool_kwargs", "subject", "state_binding"):
+    for name in ("name", "topic", "tool", "runs_as", "tool_kwargs", "subject", "state_binding"):
         assert EXPRESSION_ANNOTATION_KEY not in props[name], name
 
 

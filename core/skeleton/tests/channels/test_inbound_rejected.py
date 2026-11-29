@@ -92,13 +92,14 @@ class _BrokenRoutesManager:
 
 def _line(reply_texts: ReplyTexts | None = None, our_identity: str = "op-1") -> ChannelConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line-a",
         door="channel:fakechan",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 

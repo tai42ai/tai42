@@ -24,6 +24,8 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 _MEDIA_MODULE = "tests.app._fixtures.media_tools"
 _PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
 _WAV_B64 = base64.b64encode(b"RIFF\x00\x00\x00\x00WAVE").decode()

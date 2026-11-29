@@ -1,7 +1,8 @@
 """The refusal and the preview over holders render the acting caller's view of them.
 
-A holder under a feature tag the caller's role may not read is shown as one count per kind,
-never by name; the refusal's last line says who can clear what the caller cannot.
+A holder under a feature tag the caller's role may not read, or a record of an owned kind
+outside the caller's reach, is shown as one count per kind, never by name; the refusal's last
+line says who can clear what the caller cannot.
 """
 
 from __future__ import annotations
@@ -9,10 +10,13 @@ from __future__ import annotations
 import pytest
 from tai42_contract.tools import ReferenceHolder
 
+from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations.holders import holders_preview, holders_refusal
+from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.tools import holder_kinds
 
-from .._fakes.caller_reach import bound_caller
+from .._fakes.caller_reach import CALLER, bound_caller
+from .._fakes.owned_records import FixtureRecord, registered_records
 
 _HEAD = "stored template 'jq/gate' cannot be deleted"
 _TAIL = "remove those references first"
@@ -25,14 +29,27 @@ _HOOK = holder_kinds.HOOK.holder(name="nightly", summary="hook 'nightly' names '
 _SCHEDULE = holder_kinds.SCHEDULE.holder(name="hourly", summary="schedule 'hourly' names 'jq/gate'")
 
 
-def _count(kind: holder_kinds.HolderKind, count: int) -> ReferenceHolder:
+_OWN = FixtureRecord(owner=CALLER)
+
+
+@pytest.fixture(autouse=True)
+def _the_caller_owns_the_hook_and_the_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered_records(monkeypatch, {"hooks": {"nightly": _OWN}, "schedules": {"hourly": _OWN}})
+
+
+@pytest.fixture
+def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(check_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+
+
+def _count(kind: holder_kinds.HolderKind, count: int, why: str = "not readable with your role") -> ReferenceHolder:
     return ReferenceHolder(
-        kind=kind.kind,
-        tag=kind.tag,
-        name=kind.tag,
-        locator={"count": count},
-        summary=f"{kind.kind}: {count} not readable with your role",
+        kind=kind.kind, tag=kind.tag, name=kind.tag, locator={"count": count}, summary=f"{kind.kind}: {count} {why}"
     )
+
+
+def _hidden(kind: holder_kinds.HolderKind, count: int) -> ReferenceHolder:
+    return _count(kind, count, "you may not read")
 
 
 async def test_every_holder_withheld_reads_who_can_remove_them(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,3 +130,97 @@ async def test_no_caller_bound_reads_every_holder_as_a_count() -> None:
         "- schedule: 1 not readable with your role\n"
         "ask someone with access to 'hooks' and 'schedules' to remove those references first"
     )
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_a_holder_whose_record_is_out_of_the_caller_s_reach_reads_as_a_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registered_records(monkeypatch, {"hooks": {"nightly": FixtureRecord(owner="someone-else")}})
+    with bound_caller(monkeypatch, {"hooks": "write"}):
+        refused = await holders_refusal(_HEAD, [_HOOK], _TAIL)
+    assert str(refused) == (
+        f"{_HEAD} — held by:\n- hook: 1 you may not read\nask their owners to remove those references first"
+    )
+    assert refused.extra == {"holders": [_hidden(holder_kinds.HOOK, 1).model_dump()]}
+    assert "nightly" not in str(refused) + repr(refused.extra)
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_a_holder_the_caller_owns_or_is_an_enabled_sharee_of_reads_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = FixtureRecord(owner="someone-else", visibility="shared", shared_with=[CALLER])
+    registered_records(monkeypatch, {"hooks": {"nightly": shared}, "schedules": {"hourly": _OWN}})
+    with bound_caller(monkeypatch, {"hooks": "read", "schedules": "read"}):
+        refused = await holders_refusal(_HEAD, [_HOOK, _SCHEDULE], _TAIL)
+    assert refused.extra == {"holders": [_HOOK.model_dump(), _SCHEDULE.model_dump()]}
+    assert str(refused).endswith("\nremove those references first")
+
+
+@pytest.mark.usefixtures("gate_on")
+@pytest.mark.parametrize(
+    "records",
+    [
+        {"nightly": FixtureRecord(owner="someone-else", visibility="shared", shared_with=[CALLER], enabled=False)},
+        {},
+    ],
+    ids=["a disabled shared record", "no record of the name"],
+)
+async def test_a_holder_with_no_record_the_caller_reads_reads_as_a_count(
+    monkeypatch: pytest.MonkeyPatch, records: dict[str, FixtureRecord]
+) -> None:
+    registered_records(monkeypatch, {"hooks": records})
+    with bound_caller(monkeypatch, {"hooks": "read"}):
+        preview = await holders_preview("delete", [_HOOK])
+    assert preview == {"action": "delete", "holders": [_hidden(holder_kinds.HOOK, 1).model_dump()]}
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_holders_withheld_by_the_role_and_by_reach_read_who_clears_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registered_records(
+        monkeypatch, {"hooks": {"nightly": FixtureRecord(owner="someone-else")}, "schedules": {"hourly": _OWN}}
+    )
+    holders = [_PRINCIPALS[0], _HOOK, _SCHEDULE]
+    with bound_caller(monkeypatch, {"hooks": "read", "schedules": "read"}):
+        refused = await holders_refusal(_HEAD, holders, _TAIL)
+        preview = await holders_preview("delete", holders)
+    assert str(refused) == (
+        f"{_HEAD} — held by:\n"
+        "- principal: 1 not readable with your role\n"
+        "- hook: 1 you may not read\n"
+        "- schedule 'hourly' names 'jq/gate'\n"
+        "remove those references first; the others need someone with access to 'access-control' or their owners"
+    )
+    assert preview == {"action": "delete", **refused.extra}
+    assert preview["holders"] == [
+        _count(holder_kinds.PRINCIPAL, 1).model_dump(),
+        _hidden(holder_kinds.HOOK, 1).model_dump(),
+        _SCHEDULE.model_dump(),
+    ]
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_every_holder_withheld_by_the_role_and_by_reach_asks_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered_records(monkeypatch, {"hooks": {"nightly": FixtureRecord(owner="someone-else")}})
+    with bound_caller(monkeypatch, {"hooks": "read"}):
+        refused = await holders_refusal(_HEAD, [_ROLE, _HOOK], _TAIL)
+    assert str(refused).endswith(
+        "\nask someone with access to 'access-control' or their owners to remove those references first"
+    )
+
+
+@pytest.mark.usefixtures("gate_on")
+async def test_an_admin_reads_a_record_out_of_its_reach_as_a_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered_records(monkeypatch, {"hooks": {"nightly": FixtureRecord(owner="someone-else")}})
+    with bound_caller(monkeypatch, admin=True):
+        preview = await holders_preview("delete", [_HOOK])
+    assert preview["holders"] == [_hidden(holder_kinds.HOOK, 1).model_dump()]
+
+
+async def test_a_holder_of_an_owned_kind_no_store_registered_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered_records(monkeypatch, {})
+    with bound_caller(monkeypatch, {"hooks": "read"}), pytest.raises(KeyError, match="unknown owned kind 'hooks'"):
+        await holders_preview("delete", [_HOOK])

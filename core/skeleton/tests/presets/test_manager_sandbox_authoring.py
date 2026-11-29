@@ -17,6 +17,8 @@ from tai42_skeleton.manifest import Manifest
 
 from ._manager_fixtures import FakeVersioningPg
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 # ``sandbox_exec`` is declared under ``from __future__ import annotations`` and returns the
 # custom ``ExecResult`` model, so its function annotations are STRING forward-refs. Authoring
 # ANY preset over it drives the full register/bind path, which must resolve those forward-refs

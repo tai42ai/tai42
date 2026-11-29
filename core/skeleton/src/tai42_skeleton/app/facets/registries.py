@@ -148,25 +148,6 @@ class StorageFacet(_Facet):
         """Record, into the yielded set, the id of every stored template a render in the block resolves or probes."""
         return template_reads()
 
-    # Marks are declared into the epoch being built and read from the live epoch, so a
-    # list or an export served while a reload builds the next epoch still sees them.
-
-    def mark_not_backed_up(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of backups (this epoch)."""
-        self._app._serving_core._prefix_mark_registry.not_backed_up.declare(prefix)
-
-    def not_backed_up_prefixes(self) -> frozenset[str]:
-        """The prefixes the live epoch marks not backed up."""
-        return self._app._live_serving_core._prefix_mark_registry.not_backed_up.prefixes()
-
-    def mark_unlisted(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of the storage and template listings (this epoch)."""
-        self._app._serving_core._prefix_mark_registry.unlisted.declare(prefix)
-
-    def unlisted_prefixes(self) -> frozenset[str]:
-        """The prefixes the live epoch marks unlisted."""
-        return self._app._live_serving_core._prefix_mark_registry.unlisted.prefixes()
-
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a referee consulted before a stored object is deleted; a double registration raises."""
         self._app._template_delete_referee_registry.register(referee)

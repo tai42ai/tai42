@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
+from tai42_contract.backend import (
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRecord,
+    ScheduleRowError,
+    StoredSchedule,
+)
+from tai42_contract.ownership import (
+    SHAREE_ACTS,
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnershipAct,
+    RecordDisabledError,
+    RecordOutOfReachError,
+)
 
 from tai42_kit.backend.settings import BackendDispatchSettings
 
@@ -15,6 +32,12 @@ TOOL_ARG = "backend_tool_name"
 
 #: The backend package the fake surface is registered as.
 OWNER = "tai42_backend_fake"
+
+#: The principal acting in a surface test, and the owner of every schedule it seeds by default.
+ACTING = "alice"
+
+#: A private, enabled schedule's ownership, owned by :data:`ACTING`.
+OWNERSHIP = ScheduleOwnership(owner=ACTING, visibility="private", enabled=True, shared_with=None)
 
 
 @dataclass
@@ -41,11 +64,52 @@ class SurfaceTools:
         return self.registered[name].func
 
 
+class SurfaceOwnership:
+    """The ``app.ownership`` a surface test binds: the one check's owner and sharee rows for :attr:`acting`.
+
+    Every owner-standing write is recorded in :attr:`writes` by the owner it names.
+    """
+
+    def __init__(self) -> None:
+        self.acting = ACTING
+        self.registered: list[OwnedKindRegistration] = []
+        self.writes: list[str | None] = []
+
+    def register(self, registration: OwnedKindRegistration) -> None:
+        self.registered.append(registration)
+
+    def _reaches_as_sharee(self, record: OwnedRecord, act: OwnershipAct) -> bool:
+        return act in SHAREE_ACTS and record.is_shared_with(self.acting)
+
+    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
+        if record.owner == self.acting:
+            if act is OwnershipAct.USE and not record.enabled:
+                raise RecordDisabledError(record.ownership_kind, name)
+            return
+        if not self._reaches_as_sharee(record, act):
+            raise RecordOutOfReachError(record.ownership_kind, name)
+        if not record.enabled:
+            raise RecordDisabledError(record.ownership_kind, name)
+
+    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+        return [
+            (key, record)
+            for key, record in keyed
+            if record.owner == self.acting or (record.enabled and record.is_shared_with(self.acting))
+        ]
+
+    @asynccontextmanager
+    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
+        self.writes.append(owner)
+        yield owner
+
+
 class SurfaceApp:
-    """The ``tai42_app`` target a surface test binds: a tool registry and nothing else."""
+    """The ``tai42_app`` target a surface test binds: a tool registry and the ownership facet."""
 
     def __init__(self) -> None:
         self.tools = SurfaceTools()
+        self.ownership = SurfaceOwnership()
 
 
 def surface_settings() -> BackendDispatchSettings:
@@ -57,11 +121,12 @@ def surface_settings() -> BackendDispatchSettings:
 class FakeStore:
     """An in-memory schedule store with the capabilities a test declares."""
 
-    holds_disabled: bool = True
+    holds_paused: bool = True
     relative_intervals: bool = False
     schedules: dict[str, StoredSchedule] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
     writes: list[ScheduleRecord] = field(default_factory=list)
+    fire_error_writes: list[str] = field(default_factory=list)
     fail_write: str | None = None
     vanish_on_update: bool = False
     vanish_after_update: bool = False
@@ -73,8 +138,9 @@ class FakeStore:
         tool: str = "sample_tool",
         args: list[Any] | None = None,
         cadence: IntervalCadence | CrontabCadence | None = None,
-        enabled: bool = True,
+        paused: bool = False,
         next_run_at_ts: float | None = 100.0,
+        ownership: ScheduleOwnership = OWNERSHIP,
         **kwargs: Any,
     ) -> StoredSchedule:
         stored = StoredSchedule(
@@ -82,7 +148,8 @@ class FakeStore:
             args=[1] if args is None else args,
             kwargs={TOOL_ARG: tool, **kwargs},
             cadence=cadence or IntervalCadence(every=60),
-            enabled=enabled,
+            paused=paused,
+            ownership=ownership,
             next_run_at_ts=next_run_at_ts,
         )
         self.schedules[name] = stored
@@ -97,8 +164,9 @@ class FakeStore:
             tool=record.tool,
             args=record.args,
             cadence=record.cadence,
-            enabled=record.enabled,
+            paused=record.paused,
             next_run_at_ts=None,
+            ownership=record.ownership,
             **record.kwargs,
         )
 
@@ -114,11 +182,26 @@ class FakeStore:
     async def delete(self, name: str) -> bool:
         return self.schedules.pop(name, None) is not None
 
-    async def set_enabled(self, name: str, enabled: bool) -> bool:
+    async def set_paused(self, name: str, paused: bool) -> bool:
         stored = self.schedules.get(name)
         if stored is None:
             return False
-        self.schedules[name] = stored.model_copy(update={"enabled": enabled})
+        self.schedules[name] = stored.model_copy(update={"paused": paused})
+        return True
+
+    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
+        stored = self.schedules.get(name)
+        if stored is None:
+            return False
+        self.schedules[name] = stored.model_copy(update={"ownership": ownership})
+        return True
+
+    async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
+        self.fire_error_writes.append(name)
+        stored = self.schedules.get(name)
+        if stored is None:
+            return False
+        self.schedules[name] = stored.model_copy(update={"error": error})
         return True
 
     async def run_now(self, name: str) -> bool:

@@ -74,15 +74,15 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     await bridge.mint_key(user_id=exec_ch, scopes=["e2e-all"])
     route_ch = uniq("l19-route-ch").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_ch, agent=_AGENT, execution_key=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_ch, agent=_AGENT, runs_as=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     # The api leg: an api route, plus the caller key whose principal IS the api conversation's
-    # identity (the turn runs as the route's execution key, not the caller).
+    # identity (the turn runs as the route's runs_as key, not the caller).
     exec_api = uniq("l19-exec-api")
     await bridge.mint_key(user_id=exec_api, scopes=["e2e-all"])
     route_api = uniq("l19-route-api").replace("_", "-")
     await bridge.create_api_route(
-        route_name=route_api, agent=_AGENT, execution_key=exec_api, callback_url=_UNREACHABLE_CALLBACK
+        route_name=route_api, agent=_AGENT, runs_as=exec_api, callback_url=_UNREACHABLE_CALLBACK
     )
     principal = uniq("l19-caller")
     caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))

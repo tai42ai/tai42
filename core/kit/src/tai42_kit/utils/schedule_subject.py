@@ -5,11 +5,10 @@ kwargs; the worker pop turns them back into a
 :class:`~tai42_contract.states.StateSubject` context and a deposited
 :class:`~tai42_contract.tools.ToolInvocation` state binding.
 
-A schedule fire is anonymous/system — the worker sees only the job kwargs, so "this is a
+A schedule fire runs on a worker that sees only the job kwargs, so "this is a
 schedule, keyed on this subject, applying this binding" is stamped where it is KNOWN (at
 creation, by the create door and the backend ``schedule_task`` wrapper) and read back where
-it is USED (at the fire, by the worker). Homed in kit beside
-:data:`tai42_kit.utils.worker_secret_capability.WORKER_SECRET_CAPABILITY_ARG` because the
+it is USED (at the fire, by the worker). Homed in kit because the
 execution backends below the skeleton stamp and pop these and never import tai42-skeleton;
 the skeleton's write chokepoint reads the deposited context, and its dispatch chokepoint
 reads the deposited binding, not these args.
@@ -42,9 +41,10 @@ SCHEDULE_STATE_BINDING_REQUEST_KEY = "state_binding"
 class ReservedScheduleKeyError(ValueError):
     """A caller supplied a reserved schedule-door key the platform alone may stamp.
 
-    Raised by :func:`assert_no_reserved_schedule_keys`; the skeleton's create door maps it to its
+    Raised by :func:`assert_no_reserved_schedule_keys`, whose message names the offending key, and by
+    :func:`assert_platform_schedule_write`; the skeleton's create door maps it to its
     ``BadRequestError`` (a 400) and a backend task preparer lets it propagate as the loud refusal a
-    forged deferred fire deserves. The message names the offending key.
+    forged deferred fire deserves.
     """
 
 
@@ -74,57 +74,56 @@ def assert_no_reserved_schedule_keys(kwargs: dict[str, Any]) -> None:
         )
 
 
-# The ambient marker the create door lays around the ONE ``run_tool`` that dispatches a
-# ``<tool>_schedule_task`` branch, AFTER it has refused caller-forged reserved keys and stamped the
-# validated door signals. It proves a scheduled preparer's reserved ``backend_schedule_*`` kwargs came
-# from the platform's own create fire — a caller who names the branch directly at the run-tool/MCP edge
-# reaches the preparer with no fire on the stack. ``False`` outside a create fire; a contextvar so it
-# flows through the in-process dispatch (and, if that dispatch is thread-offloaded, its copied context).
-_schedule_create_fire: ContextVar[bool] = ContextVar("tai42_schedule_create_fire", default=False)
+# The ambient marker of the platform's own schedule write: laid by a platform door around the ONE
+# ``run_tool`` that dispatches a backend's schedule write, after that door decided the reserved
+# ``backend_schedule_*`` kwargs and the ownership it carries — the create door around the
+# ``<tool>_schedule_task`` branch, the backup restore around ``backend_import_schedules``. A caller who
+# names either tool directly at the run-tool/MCP edge reaches it with no marker on the stack. ``False``
+# outside one; a contextvar so it flows through the in-process dispatch (and, if that dispatch is
+# thread-offloaded, its copied context).
+_platform_schedule_write: ContextVar[bool] = ContextVar("tai42_platform_schedule_write", default=False)
 
 
-def in_schedule_create_fire() -> bool:
-    """Whether the current dispatch is the platform's own schedule-create fire. A plain read, never raises."""
-    return _schedule_create_fire.get()
+def in_platform_schedule_write() -> bool:
+    """Whether the current dispatch is the platform's own schedule write. A plain read, never raises."""
+    return _platform_schedule_write.get()
 
 
 @contextmanager
-def schedule_create_fire() -> Iterator[None]:
-    """Mark the wrapped dispatch as the platform's own schedule-create fire.
+def platform_schedule_write() -> Iterator[None]:
+    """Mark the wrapped dispatch as the platform's own schedule write.
 
-    The create door enters this around the ``run_tool`` that dispatches the ``<tool>_schedule_task``
-    branch so the branch preparer can prove the reserved ``backend_schedule_*`` kwargs it carries came
-    from the platform, not a caller who named the branch directly. Resets in a ``finally`` (token
-    discipline).
+    A platform door enters this around the ``run_tool`` that dispatches a backend's schedule write once
+    it has decided the reserved ``backend_schedule_*`` kwargs and the ownership the write carries, so
+    the backend can trust them. Resets in a ``finally`` (token discipline).
     """
-    token = _schedule_create_fire.set(True)
+    token = _platform_schedule_write.set(True)
     try:
         yield
     finally:
-        _schedule_create_fire.reset(token)
+        _platform_schedule_write.reset(token)
 
 
-def assert_schedule_create_fire() -> None:
-    """Refuse a ``schedule_task`` branch preparer entered outside the platform's schedule-create fire.
+def assert_platform_schedule_write() -> None:
+    """Refuse a backend schedule write entered outside the platform's own schedule write.
 
-    The recurring branch preparer carries the reserved ``backend_schedule_*`` door kwargs the fire pops
-    and honours as identity/binding/contract; those are stamped ONLY by the create door, which enters
-    :func:`schedule_create_fire` around its dispatch. A caller who names ``<tool>_schedule_task``
-    directly at the run-tool/MCP edge reaches the preparer with no create fire on the stack — refused
-    loudly (the reserved-key error family) so a forged reserved key can never ride the job to the
-    worker's ``backend_fire`` pop, nor a schedule register while skipping the create door's validation.
+    The ``schedule_task`` branch preparer and ``backend_import_schedules`` write the reserved
+    ``backend_schedule_*`` kwargs the fire pops and honours as identity, binding and contract, and the
+    record's ownership, as they were handed; only a platform door that decided them enters
+    :func:`platform_schedule_write`. A caller who names either tool directly at the run-tool/MCP edge
+    is refused loudly (the reserved-key error family), so a forged reserved key or ownership never
+    reaches a stored schedule.
     """
-    if not in_schedule_create_fire():
+    if not in_platform_schedule_write():
         raise ReservedScheduleKeyError(
-            "a schedule_task branch may be registered only through the platform's schedule-create door; "
-            "it was dispatched directly, so its reserved schedule keys cannot be trusted"
+            "this dispatch is not the platform's own schedule write; it was dispatched directly, so its "
+            "reserved schedule keys and ownership cannot be trusted"
         )
 
 
 # The reserved job kwarg a scheduled fire carries its subject under. Stamped by the create door
-# from the top-level ``subject`` door field (a recurring job) or by the ambient-fire forwarder (a
-# background task that inherits its door's subject), so a caller can never forge it; namespaced under
-# the ``backend_`` dispatch-kwarg convention so it cannot collide with a tool parameter. The subject
+# from the top-level ``subject`` door field, so a caller can never forge it; namespaced under the
+# ``backend_`` dispatch-kwarg convention so it cannot collide with a tool parameter. The subject
 # never rides ``tool_kwargs`` — a tool's own ``subject`` argument is the tool's alone.
 SCHEDULE_SUBJECT_ARG = "backend_schedule_subject"
 
@@ -134,22 +133,33 @@ SCHEDULE_SUBJECT_ARG = "backend_schedule_subject"
 # at the stamp so the binding never reaches the base tool (tools stay pure).
 SCHEDULE_STATE_BINDING_ARG = "backend_schedule_state_binding"
 
-# The reserved job kwargs a CONTRACT-bearing scheduled fire carries its firing identity and door
-# contract under. The stored identity is the pair a park stores (the execution key's ``user_id`` and
-# its per-mint fingerprint), derived from the schedule's ``execution_key`` at CREATE — the raw key
-# never enters the queue in any other form. The contract is the four door jqs the fire evaluates.
-SCHEDULE_EXECUTION_KEY_ARG = "backend_schedule_execution_key"
-SCHEDULE_EXECUTION_FINGERPRINT_ARG = "backend_schedule_execution_fingerprint"
+# The reserved job kwargs a scheduled fire carries its firing identity and door contract under. The
+# identity is the schedule's ``runs_as`` key and its per-mint fingerprint, derived at CREATE — the raw
+# key never enters the queue in any other form — and absent on a schedule created with access control
+# off. The contract is the four door jqs the fire evaluates.
+SCHEDULE_RUNS_AS_ARG = "backend_schedule_runs_as"
+SCHEDULE_RUNS_AS_FINGERPRINT_ARG = "backend_schedule_runs_as_fingerprint"
 SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 
+# The reserved kwarg the create door stamps a recurring schedule's ownership fields under, for its
+# branch to store as the record's ownership; never stored in the job kwargs.
+SCHEDULE_OWNERSHIP_ARG = "backend_schedule_ownership"
+
 # The reserved job kwarg every scheduled job carries, the plain one's included: the schedule door's
-# signal. Stamped by the backend ``schedule_task`` preparer inside the branch (after validation, like
-# the state binding), so the worker's fire deposits the ``schedule`` door on a job that carries no
-# other door signal.
+# signal, the schedule's name. Stamped by the schedule writer from the record it stores
+# (:func:`~tai42_kit.backend.schedule_writes.fired_kwargs`), so the worker's fire deposits the
+# ``schedule`` door on a job that carries no other door signal and records a refused fire on the
+# schedule it names.
 SCHEDULE_DOOR_ARG = "backend_schedule_door"
 
+# The reserved job kwarg a background task's job, and the callback after it, carries its submitter's
+# deposited state context under, whole: the worker deposits it under the ``continuation`` door. Inside
+# the reserved namespace, so a caller's forged one is refused at enqueue.
+FORWARDED_STATE_CONTEXT_ARG = "backend_schedule_forwarded_context"
+
 # The reserved schedule-door kwargs the CREATE door stamps onto a recurring fire's arguments before
-# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair and the door contract).
+# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair, the door contract and
+# the ownership fields).
 # They reach the branch as validated dispatch kwargs, so every backend's schedule branch must widen its
 # signature to accept them (each optional, defaulting absent) or the tool binding refuses them as
 # unexpected — the worker's ``backend_fire`` pop reads them back off the stored job. One kit
@@ -158,33 +168,33 @@ SCHEDULE_DOOR_ARG = "backend_schedule_door"
 # request key and is re-stamped INSIDE the branch (after validation), so it is not listed here.
 SCHEDULE_STAMPED_DOOR_OPTS: dict[str, Any] = {
     SCHEDULE_SUBJECT_ARG: dict[str, Any] | None,
-    SCHEDULE_EXECUTION_KEY_ARG: str | None,
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG: str | None,
+    SCHEDULE_RUNS_AS_ARG: str | None,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG: str | None,
     SCHEDULE_CONTRACT_ARG: dict[str, Any] | None,
+    SCHEDULE_OWNERSHIP_ARG: dict[str, Any] | None,
 }
 
 
-def pop_schedule_door(kwargs: dict[str, Any]) -> bool:
-    """Strip :data:`SCHEDULE_DOOR_ARG` from ``kwargs``: whether the job is a scheduled fire.
+def pop_schedule_door(kwargs: dict[str, Any]) -> str | None:
+    """Strip :data:`SCHEDULE_DOOR_ARG` from ``kwargs``: the name of the schedule the job fires, ``None`` for no fire.
 
-    Mutates ``kwargs`` in place so the reserved kwarg never reaches the tool. A value other than
-    ``True`` raises loudly — the platform stamps nothing else.
+    Mutates ``kwargs`` in place so the reserved kwarg never reaches the tool. A value other than a
+    non-empty string raises loudly — the platform stamps nothing else.
     """
     raw = kwargs.pop(SCHEDULE_DOOR_ARG, None)
     if raw is None:
-        return False
-    if raw is not True:
-        raise TypeError(f"{SCHEDULE_DOOR_ARG!r} must be True when stamped, got {raw!r}")
-    return True
+        return None
+    if not isinstance(raw, str) or not raw:
+        raise TypeError(f"{SCHEDULE_DOOR_ARG!r} must be the schedule's name when stamped, got {raw!r}")
+    return raw
 
 
 def pop_schedule_subject(kwargs: dict[str, Any]) -> StateSubject | None:
     """Strip :data:`SCHEDULE_SUBJECT_ARG` from ``kwargs`` and parse it into a :class:`StateSubject`.
 
     Returns ``None`` when the job carries none. Mutates ``kwargs`` in place so the popped
-    dispatch kwarg never reaches the tool, the same shape the worker's secret-capability pop
-    uses. A malformed value raises loudly — a stamped-but-unparseable subject is a bug, never a
-    silent skip.
+    dispatch kwarg never reaches the tool. A malformed value raises loudly — a
+    stamped-but-unparseable subject is a bug, never a silent skip.
     """
     raw = kwargs.pop(SCHEDULE_SUBJECT_ARG, None)
     if raw is None:
@@ -210,22 +220,23 @@ def pop_schedule_state_binding(kwargs: dict[str, Any]) -> StateBinding | None:
 
 
 def pop_schedule_execution_identity(kwargs: dict[str, Any]) -> tuple[str, str] | None:
-    """Strip the reserved execution-key/fingerprint pair from ``kwargs``, or ``None`` when absent.
+    """Strip the reserved ``runs_as``/fingerprint pair from ``kwargs``, or ``None`` when absent.
 
-    Returns ``(user_id, fingerprint)`` — the identity a contract-bearing scheduled fire binds to
-    resume/rebind under. Both keys are stamped together or not at all; one present without the other
-    is a stamped-but-corrupt job and raises loudly, never a silent half-identity.
+    Returns ``(runs_as, fingerprint)`` — the key the scheduled fire binds and its per-mint identity;
+    ``None`` for a schedule created with access control off. Both keys are stamped together or not
+    at all; one present without the other is a stamped-but-corrupt job and raises loudly, never a
+    silent half-identity.
     """
-    user_id = kwargs.pop(SCHEDULE_EXECUTION_KEY_ARG, None)
-    fingerprint = kwargs.pop(SCHEDULE_EXECUTION_FINGERPRINT_ARG, None)
-    if user_id is None and fingerprint is None:
+    runs_as = kwargs.pop(SCHEDULE_RUNS_AS_ARG, None)
+    fingerprint = kwargs.pop(SCHEDULE_RUNS_AS_FINGERPRINT_ARG, None)
+    if runs_as is None and fingerprint is None:
         return None
-    if not isinstance(user_id, str) or not isinstance(fingerprint, str):
+    if not isinstance(runs_as, str) or not isinstance(fingerprint, str):
         raise TypeError(
-            f"a scheduled fire's execution identity needs both {SCHEDULE_EXECUTION_KEY_ARG!r} and "
-            f"{SCHEDULE_EXECUTION_FINGERPRINT_ARG!r} as strings, got {user_id!r} / {fingerprint!r}"
+            f"a scheduled fire's runs_as identity needs both {SCHEDULE_RUNS_AS_ARG!r} and "
+            f"{SCHEDULE_RUNS_AS_FINGERPRINT_ARG!r} as strings, got {runs_as!r} / {fingerprint!r}"
         )
-    return user_id, fingerprint
+    return runs_as, fingerprint
 
 
 def pop_schedule_contract(kwargs: dict[str, Any]) -> ParkableDoorMixin | None:
@@ -242,6 +253,20 @@ def pop_schedule_contract(kwargs: dict[str, Any]) -> ParkableDoorMixin | None:
     return ParkableDoorMixin.model_validate(raw)
 
 
+def pop_forwarded_state_context(kwargs: dict[str, Any]) -> StateContext | None:
+    """Strip :data:`FORWARDED_STATE_CONTEXT_ARG` from ``kwargs`` and parse it into a :class:`StateContext`.
+
+    Returns ``None`` when the job carries none. Mutates ``kwargs`` in place so the reserved kwarg never
+    reaches the tool. A malformed value raises loudly.
+    """
+    raw = kwargs.pop(FORWARDED_STATE_CONTEXT_ARG, None)
+    if raw is None:
+        return None
+    if isinstance(raw, StateContext):
+        return raw
+    return StateContext.model_validate(raw)
+
+
 #: The registry name of the schedule door.
 SCHEDULE_DOOR_NAME = "schedule"
 
@@ -250,8 +275,9 @@ SCHEDULE_DOOR_NAME = "schedule"
 def schedule_subject_context(subject: StateSubject | None) -> Iterator[None]:
     """Enter the ``schedule``-door :func:`state_context` keyed on ``subject`` (``None``: no subject resolved).
 
-    A schedule fire is anonymous/system, so ``actor`` is ``None``. This is the resolved-subject core
-    of the schedule door, shared by the worker wrapper and the door-firing seam.
+    The context names no ``actor``: the fire runs bound to the schedule's ``runs_as`` key, and its
+    context records the schedule door, not that key. The schedule door's deposit,
+    entered once per fire by :func:`tai42_kit.backend.schedule_fire.fire_schedule_door`.
     """
     candidates = (
         None

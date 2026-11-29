@@ -43,6 +43,7 @@ from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
+from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
@@ -57,7 +58,6 @@ class _Storage(Storage):
     async def list(self, directory: str | None = None) -> list[str]: ...
     async def upload(self, path: str, content: str) -> None: ...
     async def delete(self, path: str) -> None: ...
-    async def delete_dir(self, path: str) -> None: ...
     async def stat(self, path: str) -> ObjectStat: ...
     async def load_range(self, path: str, start: int, length: int) -> bytes: ...
 
@@ -770,8 +770,10 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_by"}
+    assert kwargs.keys() == {"on_evicted", "held_by", "stored_uses"}
     assert kwargs["on_evicted"] == b._fire_template_evicted
+    # Every stored id a render or a source load reads is the stored file kind's use check.
+    assert kwargs["stored_uses"] is StoredFileUses
 
     # The held-by gather reads the registry of the serving epoch current at delete time,
     # not the one present when the manager was built.

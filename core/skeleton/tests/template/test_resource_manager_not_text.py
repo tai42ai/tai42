@@ -21,6 +21,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 # A PNG signature: the 0x89 lead byte is not valid UTF-8.
@@ -51,9 +52,6 @@ class _BytesStorage(Storage):
     async def delete(self, path: str) -> None:
         self.items.pop(path, None)
 
-    async def delete_dir(self, path: str) -> None:
-        raise NotImplementedError
-
     async def stat(self, path: str) -> ObjectStat:
         content_type, _ = mimetypes.guess_type(path)
         return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
@@ -73,7 +71,9 @@ class _BrokenStorage(_BytesStorage):
 def _manager(storage: type[Storage]) -> ResourceManager:
     registry = StorageRegistry()
     registry.register_storage(storage)
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
 
 
 class _Store(_BytesStorage):

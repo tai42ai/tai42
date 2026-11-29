@@ -645,34 +645,3 @@ async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
     monkeypatch.setattr(role_gate, "resolve_route_meta", _fake_resolve)
     with pytest.raises(RuntimeError, match="do not resolve back to themselves"):
         await check_raw_path_routes_resolvable()
-
-
-# -- the gate state handed to the kit ------------------------------------------
-
-
-def test_the_gate_state_declaration_is_registered_first_at_construction() -> None:
-    # Every epoch build (boot and reload) re-declares the gate state before any other
-    # startup handler can enqueue a callback that carries it.
-    from tai42_skeleton.access_control.startup import declare_gate_state_to_kit
-    from tai42_skeleton.app.instance import app
-
-    assert next(iter(app._startup_handlers.values())) is declare_gate_state_to_kit
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_declare_gate_state_to_kit_hands_the_access_control_setting(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool
-) -> None:
-    from tai42_kit.registry import StagedSlot
-    from tai42_kit.utils import worker_secret_capability as capability_module
-
-    from tai42_skeleton.access_control.startup import declare_gate_state_to_kit
-
-    monkeypatch.setattr(capability_module, "_GATE_STATE", StagedSlot())
-    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "true" if enabled else "false")
-    reset_all_settings()
-    try:
-        declare_gate_state_to_kit()
-    finally:
-        reset_all_settings()
-    assert capability_module.access_control_gate_state() is enabled

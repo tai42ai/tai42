@@ -25,23 +25,21 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.template import TemplateNotFoundError
 from tai42_contract.tools import ReferenceHolder, TemplateRef
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance, template_delete_referees
-from tai42_skeleton.authz import execution
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, OperationFailedError
-from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.reference_graph import ExtractorFaultError, kwargs_references
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
+from ..._fakes.access_control_gate import set_access_control
 from ..._fakes.hook_runs import HookRunsHarness
-from ..._fakes.recording_storage import RecordingStorage
+from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 from ..._fakes.tool_runs_redis import FakeRedis
 from .conftest import _create
 
@@ -79,13 +77,13 @@ def _manifest() -> Manifest:
 
 @pytest.fixture(autouse=True)
 def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    monkeypatch.setattr(execution, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
-    provider = RecordingStorage({"schemas/out": (b'{"type": "object"}', "application/json")})
+def store(monkeypatch: pytest.MonkeyPatch) -> StoredFilesStorage:
+    provider = StoredFilesStorage(install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()))
+    provider.put("schemas/out", b'{"type": "object"}', "application/json")
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     return provider
 
@@ -227,9 +225,7 @@ def test_a_declared_extractor_names_its_ids_at_its_sites(pg, store) -> None:
 
 def test_the_hook_and_schedule_doors_read_a_declared_extractor(pg, store, hooks, scheduled) -> None:
     async def body() -> None:
-        hook = hooks_ops.register_hook(
-            name="h", topic="events", tool="plan_tool", execution_key="k", tool_kwargs=_COMPOSED
-        )
+        hook = hooks_ops.register_hook(name="h", topic="events", tool="plan_tool", runs_as=None, tool_kwargs=_COMPOSED)
         site = "tool_kwargs > step 'a' > tool_kwargs > node 'fetch' expr"
         chained = f"stored id 'jq/missing' at {site} is not a stored template"
         assert await _refused(hook) == chained
@@ -327,9 +323,7 @@ def test_a_prompt_stored_only_as_a_locale_variant_is_refused(pg, store) -> None:
 def test_the_hook_and_schedule_doors_read_an_agents_prompt(pg, store, hooks, scheduled) -> None:
     async def body() -> None:
         missing = {"system_prompt": {"id": "prompts/missing"}}
-        hook = hooks_ops.register_hook(
-            name="h", topic="events", tool="tools_agent", execution_key="k", tool_kwargs=missing
-        )
+        hook = hooks_ops.register_hook(name="h", topic="events", tool="tools_agent", runs_as=None, tool_kwargs=missing)
         line = "stored id 'prompts/missing' at tool_kwargs > system_prompt is not a stored template"
         assert await _refused(hook) == line
         assert await _refused(schedules_ops.create_schedule("tools_agent", missing)) == line
@@ -345,9 +339,7 @@ def test_the_hook_and_schedule_doors_read_an_agents_prompt(pg, store, hooks, sch
 def test_a_branch_tools_own_template_field_is_read_at_every_door(pg, store, hooks, scheduled) -> None:
     async def body() -> None:
         blob = {"jq_expression": {"id": "jq/missing"}}
-        hook = hooks_ops.register_hook(
-            name="h", topic="events", tool="echo_jqpass", execution_key="k", tool_kwargs=blob
-        )
+        hook = hooks_ops.register_hook(name="h", topic="events", tool="echo_jqpass", runs_as=None, tool_kwargs=blob)
         line = "stored id 'jq/missing' at tool_kwargs > jq_expression is not a stored template"
         assert await _refused(hook) == line
         assert await _refused(schedules_ops.create_schedule("echo_jqpass", blob)) == line
@@ -359,7 +351,7 @@ def test_a_branch_tools_own_template_field_is_read_at_every_door(pg, store, hook
         )
         assert verdict == {"valid": False, "error": _JQ_MISS}
         store.put("jq/missing", b".")
-        await hooks_ops.register_hook(name="h", topic="events", tool="echo_jqpass", execution_key="k", tool_kwargs=blob)
+        await hooks_ops.register_hook(name="h", topic="events", tool="echo_jqpass", runs_as=None, tool_kwargs=blob)
         await schedules_ops.create_schedule("echo_jqpass", blob)
         await _create("p", base_tool="echo_jqpass", fixed_kwargs=blob)
         assert scheduled != []
@@ -437,11 +429,12 @@ async def _hook_holders(
     """What the hook template-delete referee answers for one stored hook on ``tool``, seeded past the write door."""
     manager = InMemoryHooksManager(HooksSettings())
     params = HookParams(
+        owner="k",
         name="h",
         topic="events",
         tool=tool,
-        execution_key="k",
-        execution_key_fingerprint="fp",
+        runs_as="k",
+        runs_as_fingerprint="fp",
         tool_kwargs=tool_kwargs,
     )
     await manager._store_hook(params)
@@ -526,7 +519,7 @@ def test_a_preset_with_an_authored_input_has_its_blob_unread(pg, store, hooks) -
     async def body() -> None:
         await _agent_in(_AGENT_IN_SCHEMA, _AGENT_IN_MAP, [])
         blob = {"user_message": "hi", "tool_names": "a,b"}
-        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", execution_key="k", tool_kwargs=blob)
+        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", runs_as=None, tool_kwargs=blob)
         assert list(await hooks.list_hooks()) == ["h"]
         assert await schedules_ops.create_schedule("agent_in", blob) == "system="
         assert await instance.app.tools.kwargs_template_refs("agent_in", blob) == []
@@ -541,7 +534,7 @@ def test_a_template_id_the_map_places_is_judged_at_run(pg, store, hooks, recorde
     async def body() -> None:
         await _agent_in(_PROMPT_SCHEMA, _PROMPT_MAP, [["schedule_task"]])
         blob = {"user_message": "hi", "prompt": "prompts/missing"}
-        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", execution_key="k", tool_kwargs=blob)
+        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", runs_as=None, tool_kwargs=blob)
         await schedules_ops.create_schedule("agent_in", blob, cadence=_CRON, schedule_name="s")
         with caplog.at_level(logging.ERROR):
             [run_id] = (await hooks.on_event("events", {})).run_ids

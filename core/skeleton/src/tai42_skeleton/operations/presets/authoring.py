@@ -27,6 +27,7 @@ from tai42_skeleton.presets.definition import (
     preset_maps_body_error,
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
+from tai42_skeleton.tools import state_binding
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 from tai42_skeleton.tools.template_slots import tool_input_annotations
@@ -249,7 +250,7 @@ async def _check_body_at_door(body: PresetBody, *, name: str) -> None:
     """
     with definition_door("state_binding"):
         try:
-            await check_preset_body(body, name=name, attach=True)
+            await check_preset_body(body, name=name, check_binding=state_binding.validate_and_attach_binding)
         except PresetDefinitionError as exc:
             raise BadRequestError(str(exc)) from exc
 
@@ -262,7 +263,7 @@ async def _dry_run_body_error(body: PresetBody, *, name: str) -> str | None:
     or failing states store) is not a verdict on the draft and propagates.
     """
     try:
-        await check_preset_body(body, name=name, attach=False)
+        await check_preset_body(body, name=name, check_binding=state_binding.validate_binding)
     except PresetDefinitionError as exc:
         return str(exc)
     except ValueError as exc:

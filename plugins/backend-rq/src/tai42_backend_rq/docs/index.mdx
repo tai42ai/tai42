@@ -197,9 +197,9 @@ need a worker without a label.
   finds its predecessor failed or unfinished raises). `sync_task` and
   `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
-- RQ has no disabled-schedule state, so `backend_list_schedules` always reports a
-  schedule as enabled, `backend_enable_schedule` writes nothing, and
-  `backend_disable_schedule` raises `UnsupportedBackendTool`, leaving the
+- RQ has no paused-schedule state, so `backend_list_schedules` always reports a
+  schedule as not paused, `backend_resume_schedule` writes nothing, and
+  `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the
   schedule as it is.
 - `backend_registered_tasks` and `backend_list_failed_tasks` raise
   `UnsupportedBackendTool`.

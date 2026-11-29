@@ -40,6 +40,7 @@ from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery
 from tai42_skeleton.interactions import authorization, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue, serde
 from tai42_skeleton.runs.chokepoint import delivery_fire, resume_origin
@@ -106,7 +107,7 @@ class _Tools:
 
 
 @asynccontextmanager
-async def _fake_bind(identity, *, bound_fingerprint=""):
+async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
     yield
 
 
@@ -371,7 +372,7 @@ async def test_a_returned_run_failed_carrying_a_reply_fires_it_beside_the_result
 async def test_a_reply_on_a_non_failed_terminal_is_a_loud_platform_bug(wired, monkeypatch):
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     with pytest.raises(ValueError, match="only a failed terminal carries a reply"):
-        await continuation_module._deliver_terminal(
+        await delivery_ladder_module.deliver_terminal(
             wired.store,
             interaction_id="iid-1",
             outcome={"value": 1},
@@ -455,7 +456,7 @@ async def test_withdrawn_terminal_with_a_subject_writes_no_outcome_and_leaves_th
     parks_key = wired.store.subject_parks_key("tool", "tool-a", "person", "p1")
     await wired.fake.sadd(parks_key, "iid-w")
 
-    await continuation_module._deliver_terminal(
+    await delivery_ladder_module.deliver_terminal(
         wired.store,
         interaction_id="iid-w",
         outcome={"tai42:run_killed": "cancelled"},

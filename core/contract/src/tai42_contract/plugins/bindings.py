@@ -1,4 +1,4 @@
-"""Item-kind → manifest wiring: the kind enum, the binding model, and the binding tables."""
+"""Item-kind → manifest wiring: the kind enum, the binding model, the binding tables, and each kind's mark."""
 
 from __future__ import annotations
 
@@ -108,6 +108,47 @@ KIND_MANIFEST_BINDINGS: Mapping[PluginItemKind, ManifestBinding] = MappingProxyT
         PluginItemKind.MIDDLEWARE: ManifestBinding(field="middlewares_modules", mode="module_list", payload="module"),
         PluginItemKind.MCP_SERVER: ManifestBinding(field="mcp", mode="mcp_entry", payload="data"),
         PluginItemKind.SANDBOX: ManifestBinding(field="sandbox_module", mode="scalar_module", payload="module"),
+    }
+)
+
+
+class KindMark(StrEnum):
+    """The one mark every item kind carries.
+
+    ``INFRASTRUCTURE`` — installed and configured once, never personal. ``CAPABILITY`` — may
+    ship a connector or use one another item ships; its connections are personal by default.
+    """
+
+    INFRASTRUCTURE = "infrastructure"
+    CAPABILITY = "capability"
+
+
+def mark_table(marks: Mapping[PluginItemKind, KindMark]) -> Mapping[PluginItemKind, KindMark]:
+    """The kind table's marks, read-only; raises ``ValueError`` naming every kind ``marks`` leaves unmarked."""
+    unmarked = sorted(kind.value for kind in PluginItemKind if kind not in marks)
+    if unmarked:
+        raise ValueError(f"item kinds without a mark: {', '.join(unmarked)}")
+    return MappingProxyType(dict(marks))
+
+
+KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
+    {
+        PluginItemKind.TOOL: KindMark.CAPABILITY,
+        PluginItemKind.AGENT: KindMark.CAPABILITY,
+        PluginItemKind.EXTENSION: KindMark.INFRASTRUCTURE,
+        PluginItemKind.CONNECTOR: KindMark.CAPABILITY,
+        PluginItemKind.CHANNEL: KindMark.CAPABILITY,
+        PluginItemKind.BACKEND: KindMark.INFRASTRUCTURE,
+        PluginItemKind.STORAGE: KindMark.INFRASTRUCTURE,
+        PluginItemKind.MONITORING: KindMark.INFRASTRUCTURE,
+        PluginItemKind.WEBHOOK_VERIFIER: KindMark.INFRASTRUCTURE,
+        PluginItemKind.CONFIG: KindMark.INFRASTRUCTURE,
+        PluginItemKind.IDENTITY: KindMark.INFRASTRUCTURE,
+        PluginItemKind.STUDIO_PLUGIN: KindMark.INFRASTRUCTURE,
+        PluginItemKind.ROUTER: KindMark.INFRASTRUCTURE,
+        PluginItemKind.MIDDLEWARE: KindMark.INFRASTRUCTURE,
+        PluginItemKind.MCP_SERVER: KindMark.CAPABILITY,
+        PluginItemKind.SANDBOX: KindMark.INFRASTRUCTURE,
     }
 )
 

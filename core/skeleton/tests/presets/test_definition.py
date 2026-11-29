@@ -12,13 +12,25 @@ import pytest
 from tai42_contract.presets import PresetBody
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StateNotFoundError
+from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets import definition
 from tai42_skeleton.presets.definition import PresetDefinitionError, check_preset_body, output_schema_body_error
 from tai42_skeleton.tools import state_binding as state_binding_module
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+
 _BINDING = StateBinding.model_validate({"states": [{"state": "status", "subject_expr": {"content": ".x"}}]})
+
+
+_RECORD = DocumentRecord(
+    kind="preset",
+    name="p",
+    active_version=1,
+    created_at="2024-01-01T00:00:00+00:00",
+    ownership=DEPLOYMENT_PRESET_FIELDS,
+)
 
 
 def _body(**over: Any) -> PresetBody:
@@ -26,7 +38,7 @@ def _body(**over: Any) -> PresetBody:
 
 
 def _patch_seams(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> dict[str, list]:
-    calls: dict[str, list] = {"attach": [], "validate": []}
+    calls: dict[str, list] = {"attach": [], "validate": [], "restore": []}
 
     async def _attach(app, binding) -> None:
         calls["attach"].append(binding)
@@ -39,18 +51,29 @@ def _patch_seams(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None
             raise error
 
     monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _attach)
+
+    async def _restore(app, binding) -> None:
+        calls["restore"].append(binding)
+
     monkeypatch.setattr(state_binding_module, "validate_binding", _validate)
+    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _restore)
     return calls
 
 
 async def test_a_name_outside_the_tool_name_alphabet_is_refused() -> None:
     with pytest.raises(PresetDefinitionError, match=r"^invalid preset name 'bad/name': must match"):
-        await check_preset_body(_body(), name="bad/name", attach=True)
+        await check_preset_body(
+            _body(), name="bad/name", check_binding=state_binding_module.validate_and_attach_binding
+        )
 
 
 async def test_a_non_object_output_schema_is_refused_with_the_door_text() -> None:
     with pytest.raises(PresetDefinitionError) as caught:
-        await check_preset_body(_body(output_schema={"type": "string"}), name="p", attach=True)
+        await check_preset_body(
+            _body(output_schema={"type": "string"}),
+            name="p",
+            check_binding=state_binding_module.validate_and_attach_binding,
+        )
     assert str(caught.value) == 'output_schema must be an object schema ("type": "object")'
 
 
@@ -84,25 +107,76 @@ async def test_an_unresolvable_schema_body_is_refused_with_its_resolution_text(m
         "output_schema: its stored id 'gone' could not be rendered"
     )
     with pytest.raises(PresetDefinitionError, match=r"^preset 'p' input_schema: its stored id 'gone'"):
-        await check_preset_body(_body(input_schema={"type": "object"}), name="p", attach=True)
+        await check_preset_body(
+            _body(input_schema={"type": "object"}),
+            name="p",
+            check_binding=state_binding_module.validate_and_attach_binding,
+        )
 
 
 async def test_a_binding_attaches_on_a_write_and_is_only_validated_on_a_dry_run(monkeypatch) -> None:
     calls = _patch_seams(monkeypatch)
-    await check_preset_body(_body(state_binding=_BINDING.model_dump()), name="p", attach=True)
-    await check_preset_body(_body(state_binding=_BINDING.model_dump()), name="p", attach=False)
-    assert calls == {"attach": [_BINDING], "validate": [_BINDING]}
+    await check_preset_body(
+        _body(state_binding=_BINDING.model_dump()),
+        name="p",
+        check_binding=state_binding_module.validate_and_attach_binding,
+    )
+    await check_preset_body(
+        _body(state_binding=_BINDING.model_dump()), name="p", check_binding=state_binding_module.validate_binding
+    )
+    assert calls == {"attach": [_BINDING], "validate": [_BINDING], "restore": []}
 
 
 async def test_a_binding_error_propagates_unwrapped(monkeypatch) -> None:
     error = StateNotFoundError("state 'status' is not declared")
     _patch_seams(monkeypatch, error)
     with pytest.raises(StateNotFoundError) as caught:
-        await check_preset_body(_body(state_binding=_BINDING.model_dump()), name="p", attach=True)
+        await check_preset_body(
+            _body(state_binding=_BINDING.model_dump()),
+            name="p",
+            check_binding=state_binding_module.validate_and_attach_binding,
+        )
     assert caught.value is error
 
 
 async def test_a_body_with_no_binding_reaches_neither_seam(monkeypatch) -> None:
     calls = _patch_seams(monkeypatch)
-    await check_preset_body(_body(), name="p", attach=True)
-    assert calls == {"attach": [], "validate": []}
+    await check_preset_body(_body(), name="p", check_binding=state_binding_module.validate_and_attach_binding)
+    assert calls == {"attach": [], "validate": [], "restore": []}
+
+
+async def test_the_restore_check_passes_the_binding_to_the_records_only_check(monkeypatch) -> None:
+    calls = _patch_seams(monkeypatch)
+    await definition._restore_check(_RECORD, _body(state_binding=_BINDING.model_dump()).model_dump(mode="json"))
+    assert calls == {"attach": [], "validate": [], "restore": [_BINDING]}
+
+
+@pytest.fixture
+def gated(monkeypatch: pytest.MonkeyPatch):
+    """The app's real template manager and use check, access control on, records in memory."""
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+
+    with tai42_app.bound(instance.build_app()):
+        records = stage_gated_stored_files(monkeypatch)
+        stage_stored_file(records, "x/schema", '{"type": "object"}', owner="x")
+        stage_stored_file(records, "x/map", ".", owner="x")
+        yield records
+
+
+async def test_an_admin_s_restore_of_a_preset_naming_another_maker_s_private_schema_and_map_renders_neither(
+    gated,
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+
+    raw = _body(output_schema={"id": "x/schema"}, input_schema={"id": "x/schema"}, input_map={"id": "x/map"})
+    with bound_caller_identity("root", is_admin=True):
+        with pytest.raises(PresetDefinitionError, match="could not be fetched"):
+            await check_preset_body(raw, name="p", check_binding=state_binding_module.validate_and_attach_binding)
+        await definition._restore_check(_RECORD, raw.model_dump(mode="json"))
+        absent = _body(output_schema={"id": "x/absent"}).model_dump(mode="json")
+        with pytest.raises(PresetDefinitionError, match=r"^stored id 'x/absent' at output_schema is not a stored"):
+            await definition._restore_check(_RECORD, absent)

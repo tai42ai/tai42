@@ -11,21 +11,16 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, InteractionResponse, SuspendedInteraction
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
 from tai42_skeleton.access_control.user import CrossIdentityAudienceError
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.tools.builtin import interactions as builtin_interactions
 
+from ..._fakes.caller_identity import bound_caller_identity
 from ..._helpers import await_add_event
 
 
@@ -49,13 +44,8 @@ def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
     restricted, but the isolation identity is its own id — each key is its own island —
     so the write clamp scopes writes to ``own_id``, never the owner."""
     owner_claim = owner if owner is not None else f"owner-of-{own_id}"
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: owner_claim})
-    uid_token = set_request_user_id(own_id)
-    try:
+    with bound_caller_identity(own_id, owner=owner_claim):
         yield
-    finally:
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
 
 
 class _RecordingHelper:

@@ -52,7 +52,7 @@ def _reparking_driver(monkeypatch, reparks: list[SuspendedInteraction]) -> None:
     async def _drive(tool, interaction_id, answer, *args: Any, **kwargs: Any):
         identity, fingerprint = bound[-1]
         tool_token = set_resume_continuation_tool(tool)
-        id_token = set_execution_identity(CallerIdentity(user_id=identity, execution_key_fingerprint=fingerprint))
+        id_token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=fingerprint))
         try:
             with tool_call_frame(continues_chain=("probe_driver",)):
                 repark = await ask("and then?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))

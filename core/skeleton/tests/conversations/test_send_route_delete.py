@@ -25,6 +25,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.operations import conversations as ops
 
+from .._fakes.ownership_check import set_ownership_gate
 from .conftest import (
     FakeChannel,
     GatedChannel,
@@ -37,6 +38,11 @@ from .conftest import (
 
 _ADDRESS = "+15550002222"
 _THREAD = route_thread_id("line", _ADDRESS)
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture(autouse=True)

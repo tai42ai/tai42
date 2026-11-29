@@ -5,8 +5,12 @@ The management doors are the ones the Studio's hooks UI consumes.
 - ``POST|GET /universal_webhook/{topic}`` (PUBLIC ingress) — external systems
   deliver events here; the payload is parsed and kept as one hook run per
   registered hook on the topic before the door answers, so a 200 ``accepted``
-  means the runs are kept; they then run, and are retried, asynchronously. A store
-  fault keeping them is a loud 500 and keeps nothing. This is the most exposed door in the
+  means the runs are kept; they then run, and are retried, asynchronously. Before anything
+  is kept the topic's hooks are bound and their use checked, in name order, until one binds:
+  a topic none of whose hooks may fire (each key does not bind, or the hook is disabled) is a
+  503 ``rejected`` naming every refusal, keeping nothing; on a topic that fires a hook, a
+  refusing hook's run is kept and refused by its own attempt, held ``failed`` and
+  retriable. A store fault keeping them is a loud 500 and keeps nothing. This is the most exposed door in the
   system, so the ingress is bounded (body + query cap -> 413), parses hostile
   content types safely (entity-expansion off), and answers with ``nosniff`` +
   ``no-store``. Rate limiting lives in the app-level ``RateLimitMiddleware``.
@@ -21,15 +25,17 @@ The management doors are the ones the Studio's hooks UI consumes.
   ``already_seen`` 200, keeping nothing, so no bound hook re-fires. The claim is taken
   in the same store step that keeps the runs, so a delivery whose runs were not kept
   is never answered ``already_seen``. This ingress carries a discriminated status body
-  (413/401/405/500/accepted/already_seen) with custom headers, so it stays a native handler.
+  (413/401/405/400/503/500/accepted/already_seen) with custom headers, so it stays a native handler.
 - ``GET /api/hooks`` (AUTHED) — list registered hooks (``?topic=`` filters) plus
   the per-topic verifier bindings under ``data.topic_verifiers`` and, under
   ``data.trigger_auth``, how a topic's webhook ingress door authenticates its caller
   (derived from those live bindings, never stored) — keyed by every topic among the
   listed hooks plus every topic currently carrying a binding.
 - ``POST /api/hooks`` (AUTHED) — register a hook from a ``HookRegister`` body.
-- ``DELETE /api/hooks/{name}`` (AUTHED) — unregister a hook by name; a missing
-  name is a loud 404.
+- ``DELETE /api/hooks/{name}`` (AUTHED) — unregister a hook by name, its owner's act; a
+  hook not in the caller's reach is a loud 404.
+- ``POST /api/hooks/{name}/share`` / ``.../unshare`` (AUTHED) — share a hook with named
+  principals or ``*`` / return it to private, its owner's act.
 - ``PUT /api/hooks/topics/{topic}/verifier`` (AUTHED, ``fenced``) — set/replace a
   topic's verifier binding; an unknown verifier name is rejected at bind time (400).
 - ``DELETE /api/hooks/topics/{topic}/verifier`` (AUTHED, ``fenced``) — remove a
@@ -51,8 +57,9 @@ The management doors are the ones the Studio's hooks UI consumes.
   and a credential the authentication backend does not admit (invalid, disabled, or
   role-governed and refused at this door's method) never reaches this handler. The
   payload is kept as hook runs before the door answers (a store fault is a loud 500),
-  and every attempt of each run is gated on the link's bound execution key; each fired
-  hook's tool call is authorized against the HOOK's key.
+  once the link's key binds and its use passes and a hook of its topic may fire (else a 503
+  ``rejected``; the topic follows the ingress door's rule above), and every attempt of each
+  run is gated on the link's runs_as key; each fired hook's tool call is authorized against the HOOK's key.
 - ``GET /api/hook-runs`` (AUTHED, ``read``) — list the kept hook runs
   (``?status=outstanding|failed``, ``?limit=``, ``?cursor=``) with their totals, never their
   payloads.
@@ -61,6 +68,8 @@ The management doors are the ones the Studio's hooks UI consumes.
 - ``POST /api/hooks/trigger-links`` (AUTHED, ``write``) — mint a trigger link.
 - ``GET /api/hooks/trigger-links`` (AUTHED, ``read``) — list trigger links.
 - ``DELETE /api/hooks/trigger-links/{name}`` (AUTHED, ``write``) — revoke by name.
+- ``POST /api/hooks/trigger-links/{name}/share`` / ``.../unshare`` (AUTHED, ``write``) — share
+  a link / return it to private, its owner's act.
 
 The management doors are thin adapters over the operations in
 ``tai42_skeleton.operations.hooks`` (the same manager the MCP hook-management tools
@@ -80,16 +89,18 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.hooks import HookRegister, TopicVerifierBinding
+from tai42_contract.ownership import RecordDisabledError
 from tai42_contract.webhooks import FreshnessWindow, SeenSetClaim
 from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.hooks.cache import get_hooks_manager
-from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR, TopicFiresNoHookError
 from tai42_skeleton.hooks.payload_parser import parse_any_payload
 from tai42_skeleton.hooks.runs.models import DispatchKey, ReplayClaim
-from tai42_skeleton.hooks.trigger_links import TriggerLinkError, resolve_trigger_token
+from tai42_skeleton.hooks.trigger_links import TriggerLinkError, assert_link_dispatchable, resolve_trigger_token
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -97,19 +108,23 @@ from tai42_skeleton.operations import (
     register_operation_route,
 )
 from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
-from tai42_skeleton.operations.hooks import TriggerLinkCreate
-from tai42_skeleton.operations.hooks import create_trigger_link as _create_trigger_link_op
 from tai42_skeleton.operations.hooks import delete_topic_verifier as _delete_topic_verifier_op
-from tai42_skeleton.operations.hooks import delete_trigger_link as _delete_trigger_link_op
 from tai42_skeleton.operations.hooks import discard_hook_run as _discard_hook_run_op
 from tai42_skeleton.operations.hooks import list_hook_runs as _list_hook_runs_op
 from tai42_skeleton.operations.hooks import list_hooks as _list_hooks_op
-from tai42_skeleton.operations.hooks import list_trigger_links as _list_trigger_links_op
 from tai42_skeleton.operations.hooks import list_verifiers as _list_verifiers_op
 from tai42_skeleton.operations.hooks import register_hook as _register_hook_op
 from tai42_skeleton.operations.hooks import retry_hook_run as _retry_hook_run_op
 from tai42_skeleton.operations.hooks import set_topic_verifier as _set_topic_verifier_op
+from tai42_skeleton.operations.hooks import share_hook as _share_hook_op
 from tai42_skeleton.operations.hooks import unregister_hook as _unregister_hook_op
+from tai42_skeleton.operations.hooks import unshare_hook as _unshare_hook_op
+from tai42_skeleton.operations.trigger_links import TriggerLinkCreate
+from tai42_skeleton.operations.trigger_links import create_trigger_link as _create_trigger_link_op
+from tai42_skeleton.operations.trigger_links import delete_trigger_link as _delete_trigger_link_op
+from tai42_skeleton.operations.trigger_links import list_trigger_links as _list_trigger_links_op
+from tai42_skeleton.operations.trigger_links import share_trigger_link as _share_trigger_link_op
+from tai42_skeleton.operations.trigger_links import unshare_trigger_link as _unshare_trigger_link_op
 from tai42_skeleton.webhooks.settings import webhook_ingress_settings
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
@@ -205,7 +220,7 @@ class WebhookIngressResult(BaseModel):
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 405, 413, 500),
+        error_statuses=(400, 401, 405, 413, 500, 503),
         success_status=200,
         rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
@@ -248,7 +263,11 @@ async def universal_webhook(request: Request) -> Response:
 
     replay_claim = None if claim is None else ReplayClaim(claim.key, claim.ttl_seconds)
     try:
+        await manager.assert_topic_fires_a_hook(topic, door=HOOK_DOOR.name)
         result = await manager.on_event(topic=topic, payload=payload, replay_claim=replay_claim)
+    except TopicFiresNoHookError as exc:
+        logger.warning("hooks: webhook door refused topic %s: %s", _sanitize_topic_for_log(topic), exc)
+        return _ingress_json({"status": "rejected", "topic": topic, "error": str(exc)}, status_code=503)
     except Exception:
         # Nothing was kept and no delivery id was claimed, so the sender's redelivery is
         # processed fresh. Loud 500, logged.
@@ -284,7 +303,7 @@ class TriggerResult(BaseModel):
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 403, 404, 413, 500, 501),
+        error_statuses=(400, 403, 404, 413, 500, 501, 503),
         success_status=200,
         rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
@@ -309,10 +328,14 @@ async def trigger_link(request: Request) -> Response:
     holder); the payload rides query/body under the ingress byte cap; and the link's
     stored ``tool_kwargs`` merge into each fired hook's input BELOW that hook's own
     static ``tool_kwargs``, filling only the arguments its author left unpinned — a
-    link can never restate an argument the hook pinned. The accepted response means the
-    topic's hook runs are kept; a store fault keeping them is a loud 500. Every attempt of
-    each run binds the link's execution key, so a revoked link key fails the run, recorded
-    and notified. Every route-emitted response (accepted / 404 / 403 / 400 / 413 / 500)
+    link can never restate an argument the hook pinned. The link's ``runs_as`` key is bound and its use
+    asked of the one check before anything is kept, and then the topic's hooks in name order until
+    one binds: a link key that does not bind, a disabled link, or a topic none of whose hooks may
+    fire is a 503 ``rejected`` naming the refusal; a refusing hook beside one that fires has its
+    run kept and refused by its own attempt. The accepted response
+    means the topic's hook runs are kept; a store fault keeping them is a loud 500. Every
+    attempt of each run binds the link's ``runs_as`` key again, so a link key revoked since
+    fails the run, recorded and notified. Every route-emitted response (accepted / 404 / 403 / 400 / 413 / 500 / 503)
     carries ``nosniff`` + ``no-store`` — a capability-URL response must never be cached.
     """
     token = request.path_params["token"]
@@ -328,16 +351,16 @@ async def trigger_link(request: Request) -> Response:
     # Resolve first: an unknown/expired/revoked/verifier-bound/in-memory token is the
     # uniform 404 before any parse work.
     try:
-        resolved = await resolve_trigger_token(token)
+        link = await resolve_trigger_token(token)
     except TriggerLinkError as exc:
         return _error(exc.message, exc.status)
 
     # A principal ON TOP of the token. Only a token holder reaches this branch, so the 403
     # is actionable for them and invisible to everyone else (uniform 404 above).
-    if resolved.require_api_key and not _authenticated_caller(request):
+    if link.require_api_key and not _authenticated_caller(request):
         # Logged: the resolver's preceding line reports only that the token resolved,
         # which reads as a successful fire without this.
-        logger.warning("hooks: trigger door refused topic=%r cause=api-key-required", resolved.topic)
+        logger.warning("hooks: trigger door refused topic=%r cause=api-key-required", link.topic)
         return _error(_API_KEY_REQUIRED, 403)
 
     try:
@@ -346,17 +369,23 @@ async def trigger_link(request: Request) -> Response:
         # No topic echoed on the rejection — the link hides its topic.
         return _ingress_json({"status": "rejected", "error": str(e)}, status_code=400)
 
+    manager = get_hooks_manager()
     try:
-        await get_hooks_manager().on_event(
-            topic=resolved.topic,
+        await assert_link_dispatchable(link, door=TRIGGER_LINK_DOOR.name)
+        await manager.assert_topic_fires_a_hook(link.topic, door=TRIGGER_LINK_DOOR.name)
+        await manager.on_event(
+            topic=link.topic,
             payload=payload,
-            tool_kwargs_override=resolved.tool_kwargs,
-            dispatch_key=DispatchKey(resolved.execution_key, resolved.execution_key_fingerprint),
+            tool_kwargs_override=link.tool_kwargs,
+            dispatch_key=DispatchKey(link.runs_as, link.runs_as_fingerprint, link.owner),
             door=TRIGGER_LINK_DOOR.name,
         )
+    except (IdentityBindError, RecordDisabledError, TopicFiresNoHookError) as exc:
+        logger.warning("hooks: trigger door refused link=%r: %s", link.name, exc)
+        return _ingress_json({"status": "rejected", "error": str(exc)}, status_code=503)
     except Exception:
         # Nothing was kept. Loud 500, logged; the topic stays out of the body.
-        logger.error("trigger accept failed for topic %r", resolved.topic, exc_info=True)
+        logger.error("trigger accept failed for topic %r", link.topic, exc_info=True)
         return _error(_ACCEPT_FAILED, 500)
     return _ingress_json({"status": "accepted"})
 
@@ -444,7 +473,7 @@ async def _extract_hook_params(request: Request) -> dict:
 
     Rejects a malformed body before the operation runs (the adapter's plain parse would
     yield 422; this yields an explicit 400 surface).
-    Validated against ``HookRegister``, which carries no ``execution_key_fingerprint`` —
+    Validated against ``HookRegister``, which carries no ``runs_as_fingerprint`` —
     the operation derives that server-side; a client-set one would pin an authorization
     anchor the server never verified.
     """
@@ -514,6 +543,24 @@ unregister_hook = register_operation_route(
     action="write",
 )
 
+share_hook = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_hook_op),
+    door=API_HOOKS_DOOR.name,
+    path="/api/hooks/{name}/share",
+    method="POST",
+    action="write",
+)
+
+unshare_hook = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_hook_op),
+    door=API_HOOKS_DOOR.name,
+    path="/api/hooks/{name}/unshare",
+    method="POST",
+    action="write",
+)
+
 set_topic_verifier = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_topic_verifier_op),
@@ -558,6 +605,24 @@ delete_trigger_link = register_operation_route(
     door=API_TRIGGER_LINKS_DOOR.name,
     path="/api/hooks/trigger-links/{name}",
     method="DELETE",
+    action="write",
+)
+
+share_trigger_link = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_trigger_link_op),
+    door=API_TRIGGER_LINKS_DOOR.name,
+    path="/api/hooks/trigger-links/{name}/share",
+    method="POST",
+    action="write",
+)
+
+unshare_trigger_link = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_trigger_link_op),
+    door=API_TRIGGER_LINKS_DOOR.name,
+    path="/api/hooks/trigger-links/{name}/unshare",
+    method="POST",
     action="write",
 )
 

@@ -83,6 +83,13 @@ class InMemoryHooksManager(BaseHooksManager):
         self._name_topic_map[params.name] = params.topic
         return True
 
+    async def rewrite(self, params: HookParams) -> bool:
+        """Replace the hook ``params`` names on its own topic; ``False`` when none is stored there."""
+        if self._name_topic_map.get(params.name) != params.topic:
+            return False
+        self._hooks[self.settings.get_hook_key(params.topic)][params.name] = params
+        return True
+
     async def unregister(self, name: str) -> bool:
         """Remove the hook named ``name``; returns ``True`` when one was present."""
         topic = self._name_topic_map.pop(name, None)

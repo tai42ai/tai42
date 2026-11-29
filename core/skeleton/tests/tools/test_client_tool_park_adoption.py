@@ -97,7 +97,7 @@ def test_a_real_ask_park_carries_the_continuation_bound_around_it() -> None:
                 # The identity an async park records its continuation under, bound around the
                 # ask ONLY: bound any wider it would send the dispatch through the live-fire
                 # entitlement gate, which is not what this test exercises.
-                identity = set_execution_identity(CallerIdentity(user_id="svc", execution_key_fingerprint="fp"))
+                identity = set_execution_identity(CallerIdentity(user_id="svc", key_fingerprint="fp"))
                 try:
                     return await ask(q, mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
                 finally:

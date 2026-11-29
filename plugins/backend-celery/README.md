@@ -288,16 +288,18 @@ narrows the call to one worker. `backend_list_failed_tasks` raises
 `UnsupportedBackendTool` — Celery keeps no queryable failed-task index.
 
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
-`ScheduleListRow`: `name` / `tool` / `cadence` / `enabled` / `next_run_at_ts` /
+`ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
 `next_run_at_iso` / `error`, never the stored arguments), `backend_get_schedule`
 (the contract's `ScheduleDetail`: the row plus `args` and `kwargs`),
-`backend_schedule_exists`, `backend_enable_schedule`,
-`backend_disable_schedule`, `backend_run_schedule_now`,
+`backend_schedule_exists`, `backend_pause_schedule`,
+`backend_resume_schedule`, `backend_run_schedule_now`,
 `backend_update_schedule`, `backend_delete_schedule`, plus the backup round
 trip `backend_export_schedules` / `backend_import_schedules` (the contract's
 `ScheduleRecord` rows, the fired `tool` split out of the stored kwargs; a
 `ScheduleImportReport` with skip/overwrite import mode keyed by name; per-row
-errors surfaced as `{"index", "name", "error"}`, never swallowed). A status
+errors surfaced as `{"index", "name", "error"}`, never swallowed; the import is
+entered by the platform's backup restore, which decides each row first, and a
+direct call is refused). A status
 reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`

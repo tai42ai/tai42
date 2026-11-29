@@ -38,15 +38,15 @@ async def _poll_only_route(bridge: BridgeHarness, uniq: Callable[[str], str]) ->
     """Create an ``api:conversations-messages`` route with NO ``callback_url`` and return its name. Asserts the
     create succeeds and mints no callback secret (the poll-only shape)."""
     route_name = uniq("l28-route").replace("_", "-")
-    execution_key = uniq("l28-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l28-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     created = await bridge.api().post(
         f"/api/conversations/{route_name}",
         json={
             "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": "tools_agent",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
         },
     )
     assert created["created"] is True
@@ -89,8 +89,8 @@ async def test_poll_only_answer_read_at_message_door(bridge: BridgeHarness, uniq
 
 async def test_http_callback_still_refused(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     route_name = uniq("l28-http").replace("_", "-")
-    execution_key = uniq("l28-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l28-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     # A declared callback is still held to an absolute https url: a plain-http one is a 400.
     resp = await bridge.api().request_raw(
         "POST",
@@ -99,7 +99,7 @@ async def test_http_callback_still_refused(bridge: BridgeHarness, uniq: Callable
             "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": "tools_agent",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "callback_url": _HTTP_CALLBACK,
         },
     )

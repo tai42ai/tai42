@@ -74,12 +74,12 @@ async def test_a_contended_thread_lease_refuses_a_bounded_sync_door_then_release
     port_a = bridge.stack.port_a
     port_b = bridge.stack.port_b
     route_name = uniq("l26-route").replace("_", "-")
-    execution_key = uniq("l26-exec")
+    runs_as = uniq("l26-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
     client = BRIDGE_TWILIO_CLIENT
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_name, agent=_AGENT, execution_key=execution_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent=_AGENT, runs_as=runs_as, channel="twilio", our_identity=identity
     )
 
     held_answer = uniq("l26-held")

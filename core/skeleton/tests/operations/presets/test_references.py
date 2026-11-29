@@ -13,7 +13,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationFailedError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.reference_graph import STORED_PRESET_UNREADABLE
+from tai42_skeleton.tools import holder_kinds
 
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from .conftest import _create, _manifest
 
 # -- uses / used_by cross-references -----------------------------------------
@@ -24,7 +26,7 @@ async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) ->
     # composing body can name another preset without that preset being a live tool at
     # author time.
     body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
 
 
 def test_uses_used_by_reference_chain(pg) -> None:
@@ -160,9 +162,7 @@ def test_declared_referee_blocks_rename_and_lists_in_referees(pg) -> None:
             )
 
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
-            assert holders == [
-                {"kind": "preset", "tag": "presets", "name": "comp", "locator": {}, "summary": "preset 'comp'"}
-            ]
+            assert holders == [holder_kinds.PRESET.holder(name="comp", summary="preset 'comp'").model_dump()]
             # The rename guard now sees the declared reference too.
             with pytest.raises(ConflictError, match="cannot be renamed"):
                 await preset_ops.rename_preset(name="leaf", new_name="leaf2")

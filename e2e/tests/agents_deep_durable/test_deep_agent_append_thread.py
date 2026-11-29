@@ -69,8 +69,8 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
     stack, root_token = bridge_stack
     api = stack.api(port=stack.port_b).with_token(root_token)
 
-    execution_user = uniq("deep-append-exec")
-    await _mint_key(stack, root_token, execution_user)
+    runs_as_user = uniq("deep-append-runs-as")
+    await _mint_key(stack, root_token, runs_as_user)
 
     route_name = uniq("deep-append-route").replace("_", "-")
     # An api-door route to the deep-agent target, MANUAL from the start: a manual inbound runs no
@@ -81,7 +81,7 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
             "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": _AGENT,
-            "execution_key": execution_user,
+            "runs_as": runs_as_user,
             # An unreachable https loopback callback: manual mode is silent, so the callback is
             # never fired — the door only validates it is an absolute https URL.
             "callback_url": "https://127.0.0.1:9/e2e-deep-append-callback",

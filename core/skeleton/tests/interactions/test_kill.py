@@ -60,7 +60,7 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     w.bound_identities = []
 
     @asynccontextmanager
-    async def _bind(identity, *, bound_fingerprint=""):
+    async def _bind(identity, *, bound_fingerprint="", door, owner):
         w.bound_identities.append((identity, bound_fingerprint))
         yield
 
@@ -299,13 +299,13 @@ async def test_receiver_less_kill_enters_no_frame(wired, monkeypatch, kill_handl
     _wire_tools(monkeypatch, {})
     _register(_recording_handler([]))
     ambient: list[StateContext | None] = []
-    deliver_terminal = kill_module._deliver_terminal
+    deliver_terminal = kill_module.deliver_terminal
 
     async def _recording_deliver_terminal(*args: Any, **kwargs: Any) -> None:
         ambient.append(current_state_context())
         await deliver_terminal(*args, **kwargs)
 
-    monkeypatch.setattr(kill_module, "_deliver_terminal", _recording_deliver_terminal)
+    monkeypatch.setattr(kill_module, "deliver_terminal", _recording_deliver_terminal)
     await _add_park(wired, iid="rn", delivery=None, run_delivery_id="rd-rn", park_context=_CAPTURED)
 
     await kill_park(wired.fake, wired.store, "rn", "kg", reason="cancelled")
@@ -1506,7 +1506,7 @@ async def _park_own_ask_under_its_own_routing(wired) -> str:
 
     completion = set_park_completion("deliver_tool")
     run_face = set_resume_continuation_tool("resume_tool")
-    identity = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    identity = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame():
             routing = set_chained_resume(ChainedResume(delivery_tool="deliver_chained", chain_key=_K1, asked_by=("a",)))

@@ -56,8 +56,8 @@ async def _schedule_referee(names: frozenset[str]) -> dict[str, list[ReferenceHo
             f"schedule referee: scheduling backend registers no {exc.tool_name!r}; schedule holders "
             "cannot be verified, rename blocked"
         ) from exc
-    # A disabled (``enabled: false``) schedule is re-enable-able, so it is a live strandable
-    # reference and counts exactly like an enabled one.
+    # A paused (``paused: true``) schedule is resumable, so it is a live strandable
+    # reference and counts exactly like a running one.
     return _by_name(
         (
             record.tool,

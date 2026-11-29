@@ -34,6 +34,7 @@ from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_kit.clients.impl.postgres import Json, PostgresClient
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
 from .._helpers import inline_templated_text
 
 
@@ -724,6 +725,9 @@ class _PgCursor:
             }
             pg.principals.append(row)
             self._one = _principal_tuple(row)
+        elif norm.startswith(_PRINCIPAL_SELECT) and "WHERE user_id = ANY" in norm:
+            (user_ids,) = params
+            self._all = [_principal_tuple(pr) for pr in pg.principals if pr["user_id"] in user_ids]
         elif norm.startswith(_PRINCIPAL_SELECT) and "WHERE user_id" in norm:
             (user_id,) = params
             pr = next((pr for pr in pg.principals if pr["user_id"] == user_id), None)
@@ -981,11 +985,10 @@ def bumps(monkeypatch) -> list[int]:
 @pytest.fixture
 def store_holding(monkeypatch: pytest.MonkeyPatch):
     """Install a template storage holding exactly the given stored ids."""
-    from tai42_skeleton.app import instance
 
     def _install(*ids: str) -> MappedStorage:
         storage = MappedStorage(dict.fromkeys(ids, ".ok"))
-        monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
+        install_held_stored_files(monkeypatch, storage)
         return storage
 
     return _install

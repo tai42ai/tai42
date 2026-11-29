@@ -17,8 +17,6 @@ from typing import cast
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import (
     Channel,
@@ -43,10 +41,6 @@ from tai42_contract.interactions.models import (
 from tai42_contract.manifest import ApiToolsConfig
 from tests._helpers import AddressingChannel
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.operations import (
@@ -60,6 +54,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import notifications as notifications_ops
 from tai42_skeleton.operations.projection import _make_tool, project_operations
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._helpers import set_public_base_url
 
 
@@ -78,13 +73,8 @@ def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
     restricted, but the isolation identity is its own id — each key is its own island —
     so the write clamp scopes writes to ``own_id``, never the owner."""
     owner_claim = owner if owner is not None else f"owner-of-{own_id}"
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: owner_claim})
-    uid_token = set_request_user_id(own_id)
-    try:
+    with bound_caller_identity(own_id, owner=owner_claim):
         yield
-    finally:
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
 
 
 @pytest.fixture

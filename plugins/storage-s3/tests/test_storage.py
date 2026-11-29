@@ -59,11 +59,11 @@ def test_settings_accessor_is_cached() -> None:
         lambda s: s.upload("x.j2", "content"),
         lambda s: s.upload_bytes("x.bin", b"data"),
         lambda s: s.delete("x.j2"),
-        lambda s: s.delete_dir("d"),
+        lambda s: s.delete_objects(["x.j2"]),
         lambda s: s.stat("x.j2"),
         lambda s: s.load_range("x.bin", 0, 4),
     ],
-    ids=["load", "load_bytes", "list", "upload", "upload_bytes", "delete", "delete_dir", "stat", "load_range"],
+    ids=["load", "load_bytes", "list", "upload", "upload_bytes", "delete", "delete_objects", "stat", "load_range"],
 )
 async def test_unset_bucket_raises_config_error(
     s3_client: Any, monkeypatch: pytest.MonkeyPatch, operation: Any
@@ -305,67 +305,45 @@ async def test_delete_non_404_clienterror_propagates(s3_client: Any) -> None:
     s3_client.delete_object.assert_not_called()
 
 
-# --- delete_dir --------------------------------------------------------------
+# --- delete_objects ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("root", ["", "/", ".", "  ", "//", "a/..", "../x", "/.."])
-async def test_delete_dir_root_escape_refused(s3_client: Any, root: str) -> None:
-    with pytest.raises(ValueError, match="Refusing to delete the storage root"):
-        await S3Storage().delete_dir(root)
-
-
-async def test_delete_dir_deletes_under_prefix(s3_client: Any) -> None:
-    paginator = FakePaginator([{"Contents": [{"Key": "d/a.j2"}, {"Key": "d/b.j2"}]}])
-    s3_client.get_paginator.return_value = paginator
+async def test_delete_objects_sends_the_keys_in_one_request(s3_client: Any) -> None:
     s3_client.delete_objects.return_value = {}
 
-    await S3Storage().delete_dir("d")
+    await S3Storage().delete_objects(["d/a.j2", "d/b.j2"])
 
-    # The trailing-slash prefix stops "d" also matching a sibling like "d2/x".
-    assert paginator.paginate_kwargs == {"Bucket": "b", "Prefix": "d/"}
+    s3_client.delete_objects.assert_awaited_once()
     _, kwargs = s3_client.delete_objects.call_args
     assert kwargs["Bucket"] == "b"
     assert kwargs["Delete"]["Objects"] == [{"Key": "d/a.j2"}, {"Key": "d/b.j2"}]
+    # S3 answers an absent key as deleted: no listing, no per-key existence read.
+    s3_client.get_paginator.assert_not_called()
+    s3_client.head_object.assert_not_called()
+    s3_client.delete_object.assert_not_called()
 
 
-async def test_delete_dir_keeps_existing_trailing_slash(s3_client: Any) -> None:
-    paginator = FakePaginator([{"Contents": [{"Key": "d/a.j2"}]}])
-    s3_client.get_paginator.return_value = paginator
+async def test_delete_objects_chunks_over_1000_keys(s3_client: Any) -> None:
     s3_client.delete_objects.return_value = {}
 
-    await S3Storage().delete_dir("d/")
-
-    # An already-slashed path must not become "d//".
-    assert paginator.paginate_kwargs is not None
-    assert paginator.paginate_kwargs["Prefix"] == "d/"
-
-
-async def test_delete_dir_chunks_over_1000_keys(s3_client: Any) -> None:
-    page1 = {"Contents": [{"Key": f"d/{i}.j2"} for i in range(1000)]}
-    page2 = {"Contents": [{"Key": f"d/{i}.j2"} for i in range(1000, 1500)]}
-    s3_client.get_paginator.return_value = FakePaginator([page1, page2])
-    s3_client.delete_objects.return_value = {}
-
-    await S3Storage().delete_dir("d")
+    await S3Storage().delete_objects([f"d/{i}.j2" for i in range(1500)])
 
     assert s3_client.delete_objects.await_count == 2
     sizes = [len(c.kwargs["Delete"]["Objects"]) for c in s3_client.delete_objects.await_args_list]
     assert sizes == [1000, 500]
 
 
-async def test_delete_dir_empty_raises_filenotfound(s3_client: Any) -> None:
-    s3_client.get_paginator.return_value = FakePaginator([{}])
+async def test_delete_objects_of_no_keys_sends_nothing(s3_client: Any) -> None:
+    await S3Storage().delete_objects([])
 
-    with pytest.raises(FileNotFoundError):
-        await S3Storage().delete_dir("d")
+    s3_client.delete_objects.assert_not_called()
 
 
-async def test_delete_dir_surfaces_partial_errors(s3_client: Any) -> None:
-    s3_client.get_paginator.return_value = FakePaginator([{"Contents": [{"Key": "d/a.j2"}]}])
+async def test_delete_objects_surfaces_partial_errors(s3_client: Any) -> None:
     s3_client.delete_objects.return_value = {"Errors": [{"Key": "d/a.j2", "Message": "denied"}]}
 
-    with pytest.raises(RuntimeError):
-        await S3Storage().delete_dir("d")
+    with pytest.raises(RuntimeError, match=r"d/a\.j2"):
+        await S3Storage().delete_objects(["d/a.j2"])
 
 
 # --- stat --------------------------------------------------------------------
@@ -470,25 +448,25 @@ def _settings_with_checksum(algorithm: Any) -> Any:
     return lambda: SimpleNamespace(bucket="b", checksum_algorithm=algorithm)
 
 
-async def test_delete_dir_sends_configured_checksum_algorithm(s3_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_objects_sends_configured_checksum_algorithm(
+    s3_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tai42_storage_s3 import storage as storage_module
 
     monkeypatch.setattr(storage_module, "s3_settings", _settings_with_checksum("SHA256"))
-    s3_client.get_paginator.return_value = FakePaginator([{"Contents": [{"Key": "d/a.j2"}]}])
     s3_client.delete_objects.return_value = {}
 
-    await S3Storage().delete_dir("d")
+    await S3Storage().delete_objects(["d/a.j2"])
 
     _, kwargs = s3_client.delete_objects.call_args
     assert kwargs["ChecksumAlgorithm"] == "SHA256"
 
 
-async def test_delete_dir_omits_checksum_algorithm_by_default(s3_client: Any) -> None:
+async def test_delete_objects_omits_checksum_algorithm_by_default(s3_client: Any) -> None:
     # Unset default keeps botocore's own behaviour so real AWS S3 is unchanged.
-    s3_client.get_paginator.return_value = FakePaginator([{"Contents": [{"Key": "d/a.j2"}]}])
     s3_client.delete_objects.return_value = {}
 
-    await S3Storage().delete_dir("d")
+    await S3Storage().delete_objects(["d/a.j2"])
 
     _, kwargs = s3_client.delete_objects.call_args
     assert "ChecksumAlgorithm" not in kwargs

@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
@@ -14,14 +13,10 @@ import tai42_skeleton.access_control.policy as policy_module
 import tai42_skeleton.access_control.role_grants as role_grants_module
 import tai42_skeleton.access_control.store as store_module
 from tai42_skeleton.access_control.feature_reach import readable_feature_tags
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
@@ -57,15 +52,14 @@ def role_grants(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, str]]:
 
 @contextmanager
 def _acting(user_id: str | None, *, admin: bool = False) -> Iterator[None]:
-    user = set_request_user_id(user_id)
-    claims = set_request_identity_claims(None if user_id is None else {"sub": user_id})
-    is_admin = set_request_is_admin(admin)
-    try:
+    if user_id is None:
         yield
-    finally:
-        reset_request_is_admin(is_admin)
-        reset_request_identity_claims(claims)
-        reset_request_user_id(user)
+        return
+    identity = CallerIdentity(
+        user_id=user_id, principal=user_id, claims={"sub": user_id}, is_admin=admin, key_fingerprint=""
+    )
+    with execution_identity_scope(identity):
+        yield
 
 
 def test_the_asked_tags_hold_both_a_tag_a_level_opens_and_a_registered_admin_only_tag() -> None:

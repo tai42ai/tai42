@@ -120,10 +120,10 @@ async def _wait_transcript(
 
 async def _agent_route(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str, *, channel: str) -> str:
     route_name = uniq("sr-route").replace("_", "-")
-    execution_key = uniq("sr-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("sr-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_name, agent=_AGENT, execution_key=execution_key, channel=channel, our_identity=identity
+        route_name=route_name, agent=_AGENT, runs_as=runs_as, channel=channel, our_identity=identity
     )
     return route_name
 
@@ -150,12 +150,12 @@ async def _default_route(
         route_name = await _agent_route(bridge, uniq, identity, channel=channel)
     else:
         route_name = uniq("sr-tool-route").replace("_", "-")
-        execution_key = uniq("sr-tool-exec")
-        await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+        runs_as = uniq("sr-tool-exec")
+        await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
         await bridge.create_tool_channel_route(
             route_name=route_name,
             tool=tool,
-            execution_key=execution_key,
+            runs_as=runs_as,
             channel=channel,
             our_identity=identity,
             start_expr=tool_start,

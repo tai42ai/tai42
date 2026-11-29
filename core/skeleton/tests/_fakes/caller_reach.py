@@ -1,4 +1,4 @@
-"""Bind a request-scope caller whose governing role grants a given per-tag level map.
+"""Bind a caller's execution identity whose governing role grants a given per-tag level map.
 
 A door test that renders the caller's view of holders binds the caller here. The standing
 lookup and the role-grant read are answered in memory; the governing-role, level and
@@ -16,17 +16,11 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.access_control import AccessPolicy
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+from tests._fakes.caller_identity import bound_caller_identity
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.standing import Standing
@@ -60,15 +54,8 @@ def bound_caller(
     )
     monkeypatch.setattr(feature_reach, "resolve_standing", standing)
     monkeypatch.setattr(role_grants, "resolve_role_grants", role_grants_of)
-    user = set_request_user_id(CALLER)
-    claims = set_request_identity_claims({"sub": CALLER})
-    is_admin = set_request_is_admin(admin)
-    try:
+    with bound_caller_identity(CALLER, is_admin=admin):
         yield
-    finally:
-        reset_request_is_admin(is_admin)
-        reset_request_identity_claims(claims)
-        reset_request_user_id(user)
 
 
 async def _never_served(_request: Request) -> Response:

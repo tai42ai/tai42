@@ -14,7 +14,7 @@ import fnmatch
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,13 +24,28 @@ from typing import Any
 import pytest
 from redis import Redis
 from rq.exceptions import NoSuchJobError
-from tai42_contract.access_control import caller_may_read_secrets
 from tai42_contract.app import tai42_app
+from tai42_contract.backend import ScheduleOwnership
 from tai42_contract.interactions import VisitOutcome
+from tai42_contract.ownership import (
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnershipAct,
+    RecordDisabledError,
+)
+from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
-from tai42_kit.utils.state_context import current_state_context
+from tai42_kit.utils.state_context import current_state_context, state_context
+
+#: The ownership fields every schedule a test stores carries: the one principal's, access control off.
+SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
+SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
+
+#: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
+SCHEDULE_OWNERSHIP_ROW = {**SCHEDULE_OWNERSHIP.model_dump(mode="json"), "transferred_by": None, "transferred_at": None}
 
 
 class RecordingTools:
@@ -50,9 +65,6 @@ class RecordingTools:
         # The ``offload_sync`` value each call received — a worker execution runs a
         # blocking sync tool off the shared event loop.
         self.offloads: list[bool] = []
-        # The secret-read capability observed inside each call — a worker binds it to
-        # the gate state (OFF -> True, ON -> False) since no HTTP request does.
-        self.secret_capability_seen: list[bool] = []
 
     def tool(self, *args: Any, **kwargs: Any) -> Any:
         tags = kwargs.get("tags", set())
@@ -75,7 +87,6 @@ class RecordingTools:
         self.detached_seen.append(in_detached_run())
         self.bounded_seen.append(run_bound() is not None)
         self.offloads.append(offload_sync)
-        self.secret_capability_seen.append(caller_may_read_secrets())
         if self.run_error is not None:
             raise self.run_error
         return self.run_result
@@ -186,16 +197,18 @@ class StubLifecycle:
 
 
 class RecordingInteractions:
-    """Records the schedule-door drive ``backend_fire`` enters for a job carrying door signals.
+    """Records each job's bind ``backend_fire`` enters, its door's, and the ``visit`` it drives.
 
-    ``visit`` runs the start callable (so the tool runs under the deposited ``schedule`` context) and
-    reports a result; with ``park_sentinel`` set it reports a caller-ask park instead, so a follow-up
+    The continuation frame deposits the job's carried context under the ``continuation`` door.
+    ``visit`` runs the start callable (so the tool runs under the deposited context) and reports a
+    result; with ``park_sentinel`` set it reports a caller-ask park instead, so a follow-up
     whose tool asks hands back the re-park sentinel rather than a value.
     """
 
     def __init__(self) -> None:
         self.visit_calls: list[SimpleNamespace] = []
-        self.binds: list[tuple[str, str]] = []
+        self.binds: list[tuple[str, str | None, str | None]] = []
+        self.fire_owners: list[str] = []
         self.parked_contexts: list[Any] = []
         self.fire_identity: tuple[str, str] | None = None
         self.park_sentinel: Any = None
@@ -239,8 +252,9 @@ class RecordingInteractions:
             result=result,
         )
 
-    def bound_execution_identity_for_fire(self, user_id: str, fingerprint: str) -> Any:
-        self.binds.append((user_id, fingerprint))
+    def bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None, *, owner: str) -> Any:
+        self.binds.append(("schedule", runs_as, fingerprint))
+        self.fire_owners.append(owner)
 
         @asynccontextmanager
         async def _cm() -> AsyncIterator[None]:
@@ -248,9 +262,47 @@ class RecordingInteractions:
 
         return _cm()
 
+    @asynccontextmanager
+    async def continuation_job_frame(
+        self, runs_as: str | None, fingerprint: str | None, context: StateContext | None
+    ) -> AsyncIterator[None]:
+        self.binds.append(("continuation", runs_as, fingerprint))
+        if context is None:
+            yield
+            return
+        with state_context(context.model_copy(update={"door": "continuation"})):
+            yield
+
+
+class StubOwnership:
+    """The ownership facet as access control off has it: the one principal owns every record.
+
+    A use of a disabled record is refused; every check asked is recorded in :attr:`checks`.
+    """
+
+    def __init__(self) -> None:
+        self.registered: list[OwnedKindRegistration] = []
+        self.checks: list[tuple[OwnershipAct, str]] = []
+
+    def register(self, registration: OwnedKindRegistration) -> None:
+        self.registered.append(registration)
+
+    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
+        self.checks.append((act, name))
+        if act is OwnershipAct.USE and not record.enabled:
+            raise RecordDisabledError(record.ownership_kind, name)
+
+    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
+        return list(keyed)
+
+    @asynccontextmanager
+    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
+        yield owner
+
 
 class StubApp:
     def __init__(self) -> None:
+        self.ownership = StubOwnership()
         self.tools = RecordingTools()
         self.extensions = RecordingExtensions()
         self.backends = RecordingBackends()
@@ -265,24 +317,6 @@ tai42_app.bind(stub_app)
 
 
 @pytest.fixture(autouse=True)
-def _gate_state_declared(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fresh kit gate state per test, declared enabled — what the skeleton hands the kit at boot."""
-    from tai42_kit.registry import StagedSlot
-    from tai42_kit.utils import worker_secret_capability as capability_module
-
-    monkeypatch.setattr(capability_module, "_GATE_STATE", StagedSlot())
-    capability_module.set_access_control_gate_state(True)
-
-
-@pytest.fixture
-def access_control() -> Callable[[bool], None]:
-    """Declare the access-control gate state to the kit for a test, as the gate's owner does."""
-    from tai42_kit.utils.worker_secret_capability import set_access_control_gate_state
-
-    return set_access_control_gate_state
-
-
-@pytest.fixture(autouse=True)
 def _reset_stub() -> AsyncIterator[None] | Any:
     """Reset per-test stub state (import-time registrations are kept)."""
     stub_app.tools.run_calls.clear()
@@ -291,7 +325,6 @@ def _reset_stub() -> AsyncIterator[None] | Any:
     stub_app.tools.detached_seen.clear()
     stub_app.tools.bounded_seen.clear()
     stub_app.tools.offloads.clear()
-    stub_app.tools.secret_capability_seen.clear()
     stub_app.interactions.visit_calls.clear()
     stub_app.interactions.binds.clear()
     stub_app.interactions.parked_contexts.clear()
@@ -508,15 +541,38 @@ def backend_tools() -> SimpleNamespace:
     return SimpleNamespace(**stub_app.tools.registered)
 
 
+class _FakeSyncPipeline:
+    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``."""
+
+    def __init__(self, redis: FakeSyncRedis) -> None:
+        self._redis = redis
+        self._reads: list[tuple[str, str]] = []
+
+    def hget(self, key: str, field: str) -> _FakeSyncPipeline:
+        self._reads.append((key, field))
+        return self
+
+    def execute(self) -> list[Any]:
+        reads, self._reads = self._reads, []
+        return [self._redis.hget(key, field) for key, field in reads]
+
+
 class FakeSyncRedis:
     """Sync stand-in for the paths the scheduler-based tools run off-loop."""
 
     def __init__(self, kv: dict[str, str] | None = None, zsets: dict[str, dict[str, float]] | None = None) -> None:
         self.kv = kv or {}
         self.zsets = zsets or {}
+        self.hashes: dict[str, dict[str, Any]] = {}
 
     def exists(self, key: str) -> int:
-        return int(key in self.kv)
+        return int(key in self.kv or key in self.hashes)
+
+    def hget(self, key: str, field: str) -> Any:
+        return self.hashes.get(key, {}).get(field)
+
+    def pipeline(self, transaction: bool = True) -> _FakeSyncPipeline:
+        return _FakeSyncPipeline(self)
 
     def delete(self, key: str) -> int:
         return int(self.kv.pop(key, None) is not None)
@@ -530,7 +586,7 @@ class FakeSyncRedis:
 
 class FakeJob:
     def __init__(self, meta: dict[str, Any] | None = None, args: list | None = None, kwargs: dict | None = None):
-        self.meta = {"interval": 60} if meta is None else meta
+        self.meta = {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON} if meta is None else meta
         self.args = args or []
         self.kwargs = kwargs or {}
         self.enqueued_at = None

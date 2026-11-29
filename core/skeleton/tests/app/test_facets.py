@@ -61,7 +61,6 @@ class _Storage(Storage):
     async def list(self, directory: str | None = None) -> list[str]: ...
     async def upload(self, path: str, content: str) -> None: ...
     async def delete(self, path: str) -> None: ...
-    async def delete_dir(self, path: str) -> None: ...
     async def stat(self, path: str) -> ObjectStat: ...
     async def load_range(self, path: str, start: int, length: int) -> bytes: ...
 
@@ -777,15 +776,13 @@ async def test_states_facet_forwarding():
     assert await f.apply("s", "subj", [], op_id="o", origin="orig") == "apply-result"  # type: ignore[arg-type]
     svc.apply.assert_awaited_once_with("s", "subj", [], op_id="o", origin="orig")
     assert await f.attach("s", "m", "body") == "attach-result"  # type: ignore[arg-type]
-    svc.attach.assert_awaited_once_with("s", "m", "body", skip_reconcilers=False)
+    svc.attach.assert_awaited_once_with("s", "m", "body")
 
     assert (
         await f.update_attachment_declarations("s", "m", {"n": 1}, options={"x": 2})
         == "update_attachment_declarations-result"
     )  # type: ignore[arg-type]
-    svc.update_attachment_declarations.assert_awaited_once_with(
-        "s", "m", {"n": 1}, options={"x": 2}, skip_reconcilers=False
-    )
+    svc.update_attachment_declarations.assert_awaited_once_with("s", "m", {"n": 1}, options={"x": 2})
 
     # the register/context seams are sync forwards
     f.register_attach_validator("v")  # type: ignore[arg-type]

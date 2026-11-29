@@ -81,7 +81,7 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_extras_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=f'{{marker: "{marker}"}}',

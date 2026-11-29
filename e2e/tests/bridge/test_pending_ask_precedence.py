@@ -56,12 +56,12 @@ async def test_pending_ask_resolves_then_uncorrelated_starts_a_turn(
     identity = default_twilio_identity()
     client = BRIDGE_TWILIO_CLIENT
     route_name = uniq("l2-route").replace("_", "-")
-    execution_key = uniq("l2-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l2-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )

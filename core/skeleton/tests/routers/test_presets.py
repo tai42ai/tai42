@@ -45,9 +45,18 @@ from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
 from .._fakes.recording_storage import RecordingStorage
 from .._writer_exit_edge import stand_in_edge
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -192,7 +201,9 @@ def test_list_surfaces_conflicted_badge(pg, emit):
             # GENERIC store (the view's create-guard would block it), then rehydrate
             # so it lands in the quarantine set.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
 
             rows = _data(await router.list_presets(_request("GET", "/api/presets")))
@@ -344,7 +355,9 @@ def test_create_over_existing_preset_409(pg, emit):
 def test_create_quarantined_name_409(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body("orphan")))
@@ -678,7 +691,9 @@ def test_delete_conflicted_store_side_only_no_emit(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             emit.clear()
@@ -698,7 +713,9 @@ def test_delete_conflicted_store_side_only_no_emit(pg, emit):
 def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             emit.clear()
@@ -1109,7 +1126,9 @@ def test_create_over_unrehydrated_store_row_409(pg, emit):
             # the manager's quarantine/collision/duplicate pre-checks, so the store's
             # own duplicate guard is the one that fires — a 409, nothing new persisted.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "seeded", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "seeded", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             before = [dict(d) for d in _non_role_documents(pg)]
             resp = await router.create_preset(
                 _request("POST", "/api/presets", body=_create_body("seeded", base_tool="echo"))
@@ -1539,7 +1558,9 @@ def test_rename_onto_existing_preset_409(pg, emit):
 def test_rename_quarantined_old_409(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.rename_preset(
@@ -1555,7 +1576,9 @@ def test_rename_onto_quarantined_new_409(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.rename_preset(
@@ -1602,8 +1625,12 @@ def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(pg, emit):
                 fixed_kwargs={"subagents": [{"tool_names": ["target"]}]},
                 extensions=[],
             )
-            await instance.app.versioning.store.create("preset", "z_ref", direct.model_dump())
-            await instance.app.versioning.store.create("preset", "a_ref", nested.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "z_ref", direct.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            await instance.app.versioning.store.create(
+                "preset", "a_ref", nested.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             emit.clear()
 
             resp = await router.rename_preset(
@@ -1611,8 +1638,12 @@ def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(pg, emit):
             )
             assert resp.status_code == 409
             assert "held by:\n- preset 'a_ref'\n- preset 'z_ref'\n" in _err(resp)  # every referee, sorted
-            # Nothing moved, nothing emitted.
-            assert await instance.app.tools.run_tool("target", {"city": "x"}) == {"city": "x", "units": "v"}
+            # Nothing moved, nothing emitted: the preset still runs as it did, probed as the
+            # platform itself so the probe needs no caller's grants.
+            from tai42_skeleton.authz.execution import bind_internal_identity
+
+            async with bind_internal_identity():
+                assert await instance.app.tools.run_tool("target", {"city": "x"}) == {"city": "x", "units": "v"}
             assert emit == []
 
     asyncio.run(run())
@@ -1845,7 +1876,9 @@ def test_delete_conflicted_fans_out_remove_tool(pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             resp = await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
@@ -2076,7 +2109,9 @@ def test_delete_conflicted_response_embeds_remove_fanout_report(pg, emit, backen
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             resp = await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
@@ -2117,7 +2152,9 @@ def test_preset_tool_reloader_remove_drops_quarantine(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             await instance.app.admin.run_tool_reload("preset", "remove", "weather")
@@ -2135,7 +2172,9 @@ def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(pg, emit):
             # must ONLY drop the quarantine entry — tearing the name down would
             # destroy the foreign tool that owns it.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 
@@ -2177,7 +2216,9 @@ def test_conflicted_reason_present_in_list_and_detail(pg, emit):
         async with instance.app.app_context(_manifest()):
             # A stored preset whose name is a live base tool quarantines on rehydrate.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
 
             rows = _data(await router.list_presets(_request("GET", "/api/presets")))
@@ -2209,6 +2250,7 @@ _COMPOSER_HOLDER = {
     "name": "composer",
     "locator": {},
     "summary": "preset 'composer'",
+    "owned_kind": "presets",
 }
 
 
@@ -2238,7 +2280,9 @@ def test_referees_lists_referencing_presets(pg, emit):
             composer = PresetBody(
                 base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf"]}, extensions=[]
             )
-            await instance.app.versioning.store.create("preset", "composer", composer.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             data = _data(await router.preset_referees(_referees_request("leaf", "rename")))
             assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
 
@@ -2255,7 +2299,9 @@ def test_referees_lists_presets_composing_a_branch_of_the_preset(pg, emit):
             composer = PresetBody(
                 base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf_exta"]}, extensions=[]
             )
-            await instance.app.versioning.store.create("preset", "composer", composer.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             data = _data(await router.preset_referees(_referees_request("leaf", "rename")))
             assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
 
@@ -2568,7 +2614,9 @@ def test_validate_version_quarantined_is_invalid(pg, emit):
             # ``echo`` fully bindable, so the bind chain alone would say valid. The
             # version-mode door must mirror save_version's first gate and reject it.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 
@@ -2704,7 +2752,9 @@ def test_every_remove_door_pins_the_membership_before_it_applies(pg, emit, backe
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             backend.expected_at_start_calls.clear()
             backend.live = {"serve-2"}
@@ -2955,7 +3005,7 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
             if (state is None or s == state) and (template is None or t == template)
         ]
 
-    async def attach(state, template, body, *, skip_reconcilers=False):
+    async def attach(state, template, body, *, restore=False):
         if template not in existing:
             raise StateNotFoundError(f"template {template!r} does not exist")
         attached.add((state, template))
@@ -3058,6 +3108,7 @@ def _patch_binding_seams(monkeypatch, *, attach_error=None, validate_error=None)
             raise validate_error
 
     monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _attach)
+    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _attach)
     monkeypatch.setattr(state_binding_module, "validate_binding", _validate_only)
     return calls
 
@@ -3155,7 +3206,7 @@ def test_a_document_rule_refusal_answers_its_own_text_never_the_binding_prefix(p
     from tai42_skeleton.operations.presets import authoring
     from tai42_skeleton.presets.definition import PresetDefinitionError
 
-    async def _refuse(body, *, name, attach) -> None:
+    async def _refuse(body, *, name, check_binding) -> None:
         raise PresetDefinitionError("probe body refusal")
 
     monkeypatch.setattr(authoring, "check_preset_body", _refuse)
@@ -3221,6 +3272,7 @@ def _preset_document(doc_id: int, name: str, body: dict[str, Any]) -> tuple[dict
         "active_version": 1,
         "is_active": True,
         "created_at": created_at,
+        "ownership": DEPLOYMENT_PRESET_FIELDS,
     }
     version = {"id": doc_id, "document_id": doc_id, "version": 1, "body": body, "tags": [], "created_at": created_at}
     return document, version
@@ -3297,6 +3349,29 @@ def test_a_preset_restore_refuses_a_body_failing_a_document_rule_with_the_door_t
     asyncio.run(run())
 
 
+def test_a_preset_restore_refuses_a_row_with_no_or_an_invalid_ownership_record_per_row(pg, emit, monkeypatch) -> None:
+    from tai42_skeleton.versioning.backup import import_versioned_documents
+
+    _wire_backup_onto(pg, monkeypatch)
+    body = {"base_tool": "weather", "description": "d"}
+    payload = _restore_payload((9031, "probe-none", body), (9032, "probe-shared", body), (9033, "probe-good", body))
+    payload["documents"][0]["ownership"] = None
+    payload["documents"][1]["ownership"] = {"owner": "alice", "visibility": "shared"}
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            report = await import_versioned_documents(payload)
+            assert (report.created, report.skipped) == (1, 2)
+            assert report.errors[0] == "preset 'probe-none': stored preset 'probe-none' carries no ownership record"
+            assert report.errors[1].startswith("preset 'probe-shared': ")
+            assert "shared_with" in report.errors[1]
+            assert {d["name"] for d in _non_role_documents(pg)} == {"probe-good"}
+            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            assert [row["name"] for row in rows] == ["probe-good"]
+
+    asyncio.run(run())
+
+
 def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_document(pg, emit, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
@@ -3313,6 +3388,7 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
     from tai42_skeleton.tools import state_binding as state_binding_module
 
     monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _attach)
+    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _attach)
     payload = _restore_payload(
         (9021, "probe-bad", {"base_tool": "weather", "description": "d", "state_binding": _GHOST_BINDING}),
         (9022, "probe-good", {"base_tool": "weather", "description": "d", "state_binding": _ROUTE_BINDING}),
@@ -3383,7 +3459,9 @@ def test_a_malformed_stored_body_is_a_500_naming_the_row_until_it_is_deleted(pg,
             body = PresetBody(
                 base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": "x"}, extensions=[]
             )
-            await instance.app.versioning.store.create("preset", "bad", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "bad", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
 
             for resp in (
                 await router.list_presets(_request("GET", "/api/presets")),

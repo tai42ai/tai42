@@ -374,11 +374,9 @@ class DispatchScopeMiddleware(Middleware):
     reload-rejected call arms no scope; the scope's own re-entrancy guards keep a nested
     in-process re-dispatch from opening a second window, stamp, or row.
 
-    The caller identity the authz middleware bound is deposited as the run attribution
+    The execution identity the HTTP guard bound is deposited as the run attribution
     before the scope, so a row born here carries the caller's ``user_id`` rather than
-    NULL. It is ALSO opportunistically bound as the run's execution identity (the same
-    ``rebuild_execution_identity`` path the sync run-tool door and the background submit
-    use), so a tool whose async ask parks can rebind its continuation instead of failing;
+    NULL, and a tool whose async ask parks rebinds its continuation from it;
     the call deposits this surface's door (``mcp`` at the serving core, ``sub-mcp`` at a
     sub-MCP mount) with the caller's ``_meta["tai42/subject"]`` as its subject, so that park
     indexes under the caller's named subject. Retry rides via
@@ -455,7 +453,6 @@ class DispatchScopeMiddleware(Middleware):
         from tai42_contract.interactions import RunTerminalFailed
         from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 
-        from tai42_skeleton.access_control.user import request_identity
         from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
         from tai42_skeleton.states.api_context import live_door_scope, unencodable_outcome
 
@@ -470,13 +467,12 @@ class DispatchScopeMiddleware(Middleware):
         else:
             binding_args = {}
             context.message.arguments = binding_args
-        user_id, _restricted = request_identity()
         subject = _mcp_call_subject(context)
-        # Bind the caller's own execution identity (so a parking tool can rebind its continuation),
-        # attribute the run to the caller and deposit the surface's door with the subject (so the park
-        # indexes under the caller's named subject), then arm the shared dispatch scope — the same
-        # treatment the direct run-tool door gives a synchronous call.
-        async with live_door_scope(self._door, subject, user_id, attribute=True):
+        # Under the identity the HTTP guard bound, attribute the run to the caller and deposit the
+        # surface's door with the subject (so the park indexes under the caller's named subject), then
+        # arm the shared dispatch scope — the same treatment the direct run-tool door gives a
+        # synchronous call.
+        with live_door_scope(self._door, subject, attribute=True):
             try:
                 async with dispatch_scope(self._app, name, binding_args) as scope:
                     policy = await self._app._tool_binding.resolve_retry_policy(name)

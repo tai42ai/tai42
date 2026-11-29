@@ -185,9 +185,9 @@ class BootMixin(LifecycleState):
         # Mirrors the webhook-verifier reset above.
         self._channel_registry.reset()
 
-        # Reset so a dropped plugin's storage prefix marks don't linger across
-        # update()/reload — declarers re-mark from their startup/reload handlers.
-        self._prefix_mark_registry.reset()
+        # Reset so a dropped owned kind doesn't linger across update()/reload — the modules
+        # that register a kind re-run their register() call each start().
+        self._ownership_registry.reset()
 
         # Reset so a dropped preset write validator doesn't linger across
         # update()/reload — the manifest's tool modules re-run their

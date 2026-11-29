@@ -37,6 +37,8 @@ from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, val
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 _MOD = "tests.app._fixtures.suspend_tool"
 _STRICT = {"type": "object", "properties": {"v": {"type": "integer"}}, "required": ["v"]}
 _PARK = suspended_interaction_marker("p-1", None, None, interaction_ids=["p-1"], caller_interaction_ids=[])

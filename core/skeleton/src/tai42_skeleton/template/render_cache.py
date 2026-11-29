@@ -1,10 +1,10 @@
 """The render state a resource manager keeps from storage, and its eviction.
 
-Four caches feed a render: stored templates compiled by id (a TTL/LRU cache when the settings
+Five caches feed a render: stored templates compiled by id (a TTL/LRU cache when the settings
 give it a positive size and TTL), inline sources compiled once by content, ids storage answered
-"not found" for, and the engine's own cache of ``{% include %}``/``{% extends %}`` targets.
-:class:`RenderCache` owns all four and drops what a store write made stale — one id, everything
-under a prefix, or everything.
+"not found" for, the engine's own cache of ``{% include %}``/``{% extends %}`` targets, and the
+literal dependency names of each stored template parsed. :class:`RenderCache` owns all five and
+drops what a store write made stale — one id, everything under a prefix, or everything.
 """
 
 import logging
@@ -19,6 +19,7 @@ from tai42_contract.template import TemplateBodyError, TemplateNotFoundError
 from tai42_kit.utils.async_cache import AsyncCache
 
 from tai42_skeleton.template.absent_ids import AbsentTemplateIds
+from tai42_skeleton.template.dependency_names import DependencyNames
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ def _literal_dependencies(ast: nodes.Template) -> frozenset[str]:
 
 
 class RenderCache:
-    """Compiled stored and inline templates, remembered absent ids, and engine-cached dependencies.
+    """Compiled stored and inline templates, remembered absent ids, engine-cached dependencies and dependency names.
 
     ``env`` compiles every source and holds the engine's dependency cache; ``load`` reads a stored
     template's text by id, raising ``FileNotFoundError`` when it is not stored; ``settings`` bound
@@ -74,6 +75,8 @@ class RenderCache:
         # Ids storage answered "not found" for (an absent locale variant or include target), so a
         # render does not re-read them; dropped by every eviction, so a platform write is seen at once.
         self.absent = AbsentTemplateIds(ttl=settings.ttl, max_size=settings.max_size, enabled=self.enabled)
+        # The names a render's use check reads ahead; a stale entry only widens or narrows that one read.
+        self._names = DependencyNames(max_size=settings.max_size)
         self._compiled: AsyncCache[str, CompiledTemplate] | None = None
         if self.enabled:
             self._compiled = AsyncCache(maxsize=settings.max_size, ttl=settings.ttl)
@@ -95,7 +98,9 @@ class RenderCache:
             logger.debug(f"Template '{template_id}' lookup failed.")
             self.absent.add(template_id)
             raise TemplateNotFoundError(f"Template '{template_id}' not found.") from exc
-        return self._compile(content)
+        compiled = self._compile(content)
+        self._names.remember(template_id, compiled.dependencies)
+        return compiled
 
     def _compile(self, source: str) -> CompiledTemplate:
         """Compile ``source`` in the manager's environment.
@@ -114,9 +119,15 @@ class RenderCache:
         A source that cannot be parsed is the author's body fault, as it is when the render reaches it.
         """
         try:
-            return _literal_dependencies(self._env.parse(source, name=name))
+            names = _literal_dependencies(self._env.parse(source, name=name))
         except Exception as exc:
             raise TemplateBodyError(str(exc)) from exc
+        self._names.remember(name, names)
+        return names
+
+    def closure(self, roots: frozenset[str]) -> frozenset[str]:
+        """``roots`` and every stored template they reach by a literal name, as far as the parsed sources name them."""
+        return self._names.closure(roots)
 
     def has_dependency(self, name: str) -> bool:
         """Whether the engine holds the dependency ``name`` compiled, so a render resolves it without a read."""
@@ -161,7 +172,7 @@ class RenderCache:
                 del cache[key]
 
     def clear(self) -> None:
-        """Drop every compiled template, every engine-cached dependency and every remembered absent id.
+        """Drop every compiled template, engine-cached dependency, remembered absent id and dependency name kept.
 
         The compiled-template clear is a no-op when that cache is off; the engine's
         dependency cache (``{% include %}``/``{% extends %}`` targets) is always
@@ -173,9 +184,10 @@ class RenderCache:
         if self._env.cache is not None:
             self._env.cache.clear()
         self.absent.forget(lambda _template_id: True)
+        self._names.forget(lambda _template_id: True)
 
     def evict(self, template_id: str) -> None:
-        """Drop ``template_id`` from the compiled cache, the engine cache and the absent ids.
+        """Drop ``template_id`` from the compiled cache, the engine cache, the absent ids and the dependency names.
 
         Idempotent — an already-absent key is a no-op; the compiled-cache drop is a no-op
         when caching is off while the engine-cache drop always runs.
@@ -184,11 +196,13 @@ class RenderCache:
             self._compiled.invalidate(template_id)
         self._evict_engine_cache(lambda name: name == template_id)
         self.absent.forget(lambda tracked: tracked == template_id)
+        self._names.forget(lambda tracked: tracked == template_id)
 
     def evict_prefix(self, prefix: str) -> None:
-        """Drop every id under ``prefix`` from the compiled cache, the engine cache and the absent ids."""
+        """Drop every id under ``prefix`` from the compiled cache, the engine cache, the absent ids and the names."""
         self._evict_engine_cache(lambda name: name.startswith(prefix))
         self.absent.forget(lambda tracked: tracked.startswith(prefix))
+        self._names.forget(lambda tracked: tracked.startswith(prefix))
         if self._compiled is not None:
             self._compiled.evict(lambda template_id: template_id.startswith(prefix))
 

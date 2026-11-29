@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
+from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -41,7 +42,7 @@ async def export_versioned_documents() -> dict[str, Any]:
     """Export every document row and every version row verbatim.
 
     Each keeps its synthetic ``id`` (so the version-to-document link survives) and ``created_at`` is
-    serialized. The ``body`` JSONB is carried as-is.
+    serialized. The ``body`` and ``ownership`` JSONB are carried as-is.
     """
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -49,7 +50,8 @@ async def export_versioned_documents() -> dict[str, Any]:
         conn.cursor() as cur,
     ):
         await cur.execute(
-            "SELECT id, kind, name, active_version, is_active, created_at FROM versioned_documents ORDER BY id"
+            "SELECT id, kind, name, active_version, is_active, created_at, ownership "
+            "FROM versioned_documents ORDER BY id"
         )
         documents = [
             {
@@ -59,8 +61,9 @@ async def export_versioned_documents() -> dict[str, Any]:
                 "active_version": active_version,
                 "is_active": is_active,
                 "created_at": created_at.isoformat(),
+                "ownership": ownership,
             }
-            for doc_id, kind, name, active_version, is_active, created_at in await cur.fetchall()
+            for doc_id, kind, name, active_version, is_active, created_at, ownership in await cur.fetchall()
         ]
         await cur.execute(
             "SELECT id, document_id, version, body, tags, created_at FROM versioned_document_versions ORDER BY id"
@@ -80,12 +83,13 @@ async def export_versioned_documents() -> dict[str, Any]:
 
 
 async def _restore_check_refusal(document: dict[str, Any], bodies: dict[tuple[Any, Any], Any]) -> str | None:
-    """The refusal message of the document kind's restore check over its active body, or ``None`` if it passes.
+    """The refusal message of the document kind's restore check over its row and active body, or ``None`` if it passes.
 
     A kind with no registered check, and a soft-deleted document (history, never live), pass
     unchecked. An active document whose active version row is absent from the backup cannot be
-    judged and is refused. A check's ``ValueError`` or states binding refusal is the document's
-    refusal; any other error propagates and fails the section.
+    judged and is refused. A row that does not parse as a document record, a check's
+    ``ValueError`` or a states binding refusal is the document's refusal; any other error
+    propagates and fails the section.
     """
     check = restore_check(document["kind"])
     if check is None or not document["is_active"]:
@@ -94,7 +98,7 @@ async def _restore_check_refusal(document: dict[str, Any], bodies: dict[tuple[An
     if body is None:
         return f"its active version {document['active_version']} is not in the backup"
     try:
-        await check(document["name"], body)
+        await check(DocumentRecord.model_validate(document), body)
     except ValueError as exc:
         return str(exc)
     except StatesError as exc:
@@ -150,14 +154,15 @@ async def import_versioned_documents(
                 refused.add(document["id"])
                 continue
             await cur.execute(
-                "INSERT INTO versioned_documents (id, kind, name, active_version, is_active, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s) "
+                "INSERT INTO versioned_documents (id, kind, name, active_version, is_active, created_at, ownership) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (id) DO UPDATE "
                 "SET kind = EXCLUDED.kind, "
                 "    name = EXCLUDED.name, "
                 "    active_version = EXCLUDED.active_version, "
                 "    is_active = EXCLUDED.is_active, "
-                "    created_at = EXCLUDED.created_at",
+                "    created_at = EXCLUDED.created_at, "
+                "    ownership = EXCLUDED.ownership",
                 (
                     document["id"],
                     document["kind"],
@@ -165,6 +170,7 @@ async def import_versioned_documents(
                     document["active_version"],
                     document["is_active"],
                     datetime.fromisoformat(document["created_at"]),
+                    None if document["ownership"] is None else Json(document["ownership"]),
                 ),
             )
             if document["id"] in existing:

@@ -68,7 +68,6 @@ _WORKER_SCRIPT = textwrap.dedent(
 
     from tai42_kit.clients.base import PooledClient
     from tai42_kit.loop_bound import release_loop_bound_resources
-    from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
     from tai42_backend_rq import worker as worker_module
     from tai42_backend_rq.settings import rq_settings
@@ -127,7 +126,7 @@ _WORKER_SCRIPT = textwrap.dedent(
 
 
     conftest.stub_app.tools.run_tool = leases_a_pooled_client
-    tool_job = {rq_settings().tool_name_arg: "harness_tool", WORKER_SECRET_CAPABILITY_ARG: False}
+    tool_job = {rq_settings().tool_name_arg: "harness_tool"}
     CASES = {
         "where": [("__main__.where", {})],
         "timeout": [("__main__.overruns", {}), ("__main__.where", {})],

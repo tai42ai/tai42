@@ -1,7 +1,7 @@
 """The served paths of the core doors another module addresses, spelled once.
 
 Each router registers its door on the constant here, and every module that addresses the
-door (the access-control projection, the execution-key fire, the tool projection tiers, the
+door (the access-control projection, the runs_as fire, the tool projection tiers, the
 studio plugin registry) imports the same constant. A route-less helper: importing it
 registers nothing, so a reader never mounts a router as a side effect of reading its path.
 """

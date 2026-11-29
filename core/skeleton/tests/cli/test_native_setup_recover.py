@@ -76,7 +76,7 @@ def fake_deployment(monkeypatch: pytest.MonkeyPatch) -> dict:
             seen["bridge_loop"] = asyncio.get_running_loop()
             return Manifest.model_validate({"default_routers": "none", "lifecycle_modules": [_LIFECYCLE_MODULE]})
 
-    monkeypatch.setattr(instance, "app", SimpleNamespace(lifecycle=_FakeLifecycle()))
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_FakeLifecycle()))
     monkeypatch.setattr(setup_recover.importlib, "import_module", _recording_import(seen["imported"].append))
     return seen
 
@@ -171,7 +171,6 @@ def test_recover_whose_config_provider_is_absent_exits_non_zero_naming_it(monkey
     def _absent_provider() -> TaiMCP:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.delattr(instance, "app", raising=False)
     monkeypatch.setattr(instance, "build_app", _absent_provider)
 
     result = CliRunner().invoke(
@@ -287,7 +286,7 @@ def test_recover_binds_the_app_for_lifecycle_modules_and_the_recovery(monkeypatc
         return Manifest.model_validate({"default_routers": "none", "lifecycle_modules": [_SHARED_SECRET_MODULE]})
 
     monkeypatch.setattr(server, "_read_boot_manifest", _read_boot_manifest)
-    monkeypatch.setattr(instance, "app", server)
+    monkeypatch.setattr(instance, "_app", server)
     # A fresh import, so the module's import-time registration runs inside this command.
     monkeypatch.delitem(sys.modules, _SHARED_SECRET_MODULE, raising=False)
     seen: dict = {}

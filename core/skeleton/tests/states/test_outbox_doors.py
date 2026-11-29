@@ -29,6 +29,7 @@ from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox.drain import outbox_apply_scope
 
 from .._drain_spy import spy_on_drains, subject_key
+from .._fakes.ownership_check import set_ownership_gate
 
 _SUBJECT = StateSubject(target_kind="tool", target_name="probe_door", kind="thread", key="t-1")
 _KEY = subject_key("tool", "probe_door", "thread", "t-1")
@@ -150,8 +151,10 @@ def test_a_call_naming_no_subject_drains_nothing(monkeypatch: pytest.MonkeyPatch
 
 
 def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tai42_skeleton.authz import execution
     from tai42_skeleton.tools.deferred import ToolCallKind
 
+    _stub_identity_binds(monkeypatch, execution)
     spy = spy_on_drains(monkeypatch)
     ctx = StateContext(
         door="api:tools",
@@ -162,7 +165,12 @@ def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pyt
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools([])
-            payload = {"tool": "probe_door", "arguments": {}, "state_context": ctx.model_dump(mode="json")}
+            payload = {
+                "tool": "probe_door",
+                "arguments": {},
+                "identity": None,
+                "state_context": ctx.model_dump(mode="json"),
+            }
             with outbox_apply_scope(9, frozenset({_KEY}), "me"):
                 await ToolCallKind().apply(payload, idempotency_key="9:0")
 
@@ -171,15 +179,23 @@ def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pyt
 
 
 def _stub_identity_binds(monkeypatch: pytest.MonkeyPatch, *modules: Any) -> None:
-    """The doors bind an execution identity first; that bind is not what these tests prove."""
+    """The doors bind an execution identity first, and a record door asks the record's use of the one check.
+
+    Neither is what these tests prove.
+    """
     from contextlib import asynccontextmanager
 
     @asynccontextmanager
-    async def _bind(execution_key: str, *, bound_fingerprint: str):
+    async def _bind(runs_as: str, *, bound_fingerprint: str, door: str, owner: str | None):
         yield None
+
+    async def _use_admitted(*_args: Any, **_kwargs: Any) -> None:
+        return None
 
     for module in modules:
         monkeypatch.setattr(module, "bind_execution_identity", _bind)
+        if hasattr(module, "check_act"):
+            monkeypatch.setattr(module, "check_act", _use_admitted)
 
 
 @pytest.mark.parametrize("run_store", ["off", "on"])
@@ -210,11 +226,12 @@ def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
         monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
         monkeypatch.setattr(tool_runs_pkg, "client_ctx", _ctx)
     hook = HookParams(
+        owner="svc-key",
         name="h",
         topic="t",
         tool="probe_door",
-        execution_key="svc-key",
-        execution_key_fingerprint="fp",
+        runs_as="svc-key",
+        runs_as_fingerprint="fp",
         subject=HookSubject(
             target_kind="tool", target_name="probe_door", kind="thread", key_expr=TemplatedText(content=".thread")
         ),
@@ -337,21 +354,34 @@ def test_a_schedule_fire_drains_its_subject_once_at_its_visit(monkeypatch: pytes
 
 
 @pytest.mark.parametrize("forwarded", [True, False])
-def test_a_schedule_callback_drains_only_a_forwarded_subject(monkeypatch: pytest.MonkeyPatch, forwarded: bool) -> None:
-    from tai42_kit.backend.callback import CallbackSchema, _run_callback_tool
-    from tai42_kit.utils.schedule_subject import SCHEDULE_SUBJECT_ARG
+def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytest.MonkeyPatch, forwarded: bool) -> None:
+    from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
+    from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
 
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.authz import execution as execution_module
+
+    # The job's bind is the deployment's own identity, so the drain alone is what differs.
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
     spy = spy_on_drains(monkeypatch)
-    carried = {SCHEDULE_SUBJECT_ARG: _SUBJECT.model_dump()} if forwarded else {}
+    context = StateContext(
+        door="api",
+        candidates=SubjectCandidates(
+            target_kind=_SUBJECT.target_kind, target_name=_SUBJECT.target_name, by_kind={_SUBJECT.kind: _SUBJECT.key}
+        ),
+        thread=None,
+    )
+    carried = {FORWARDED_STATE_CONTEXT_ARG: context.model_dump(mode="json")} if forwarded else {}
     inner: list[str] = []
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools(inner)
-            await _run_callback_tool(CallbackSchema(tool="probe_door", carried_kwargs=carried), {})
+            await backend_fire("probe_door", {}, pop_job_signals(carried))
 
     asyncio.run(run())
     assert inner == ["inner"]
-    # A forwarded subject drives the follow-up through a visit, which drains; with nothing
-    # forwarded the follow-up runs under no state context — there is no subject to wait for.
+    # A carried context drives the job through a visit, which drains; with none carried the job runs
+    # under no state context — there is no subject to wait for.
     assert spy.keys == ([[_KEY]] if forwarded else [])

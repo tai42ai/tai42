@@ -34,7 +34,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
-pytestmark = pytest.mark.integration
+from .._fakes.ownership_check import set_ownership_gate
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
@@ -165,8 +167,12 @@ async def test_backup_round_trip_through_facet_doors(run_token: str) -> None:
     assert created.details["aliases"] == {"restored": 1, "failed": 0}
     assert created.details["records"] == {"restored": 1, "failed": 0}
 
-    # the data landed: declaration, module, attach, record, and the alias resolves
-    assert await tai42_app.states.get_declaration(state) is not None
+    # the data landed: declaration (its carried effective schema as held), module, attach, record,
+    # and the alias resolves
+    restored = await tai42_app.states.get_declaration(state)
+    assert restored is not None
+    (source,) = [d for d in scoped["declarations"] if d["name"] == state]
+    assert restored.effective_schema == source["effective_schema"]
     assert await tai42_app.states.get_template(module) is not None
     assert [m["template"] for m in await tai42_app.states.list_attachments(state)] == [module]
     view = await tai42_app.states.read(state, _SUBJECT)
@@ -190,14 +196,20 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
     good_module = f"modg-{token}"
     bad_module = f"modbad-{token}"
     payload: dict[str, Any] = {
-        "version": 1,
+        "version": 2,
         "templates": [
             {"kind": "state-template", "name": good_module, "schema": _MODULE_SCHEMA},
             # a key outside the platform module document's set: refused, reported, skipped
             {"kind": "state-template", "name": bad_module, "schema": {"type": "object"}, "views": {}},
         ],
         "declarations": [
-            {"name": state, "schema": _BASE_SCHEMA, "subject_kinds": ["thread"], "default_subject_kind": "thread"}
+            {
+                "name": state,
+                "schema": _BASE_SCHEMA,
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+                "effective_schema": _BASE_SCHEMA,
+            }
         ],
         "attachments": [],
         "aliases": [],
@@ -229,12 +241,11 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
     assert view.data == {"n": 5}
 
 
-async def test_a_hook_binding_a_state_the_same_document_restores_restores_and_attaches(
+async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_finds_it_attached(
     run_token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ``states`` replays before ``webhooks``, so a hook whose binding names a state (and a
-    # template on it) declared by the SAME document restores, and its template is attached by the
-    # hook write service the restore runs.
+    # ``states`` replays before ``webhooks``, so a hook whose binding names a state and a template
+    # attached on it by the SAME document restores, finding the attachment the states section wrote.
     import tai42_skeleton.hooks.cache as hooks_cache
     from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.authz import execution as execution_module
@@ -247,22 +258,33 @@ async def test_a_hook_binding_a_state_the_same_document_restores_restores_and_at
     manager = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
     states_payload: dict[str, Any] = {
-        "version": 1,
+        "version": 2,
         "templates": [{"kind": "state-template", "name": module, "schema": _MODULE_SCHEMA}],
         "declarations": [
-            {"name": state, "schema": _BASE_SCHEMA, "subject_kinds": ["thread"], "default_subject_kind": "thread"}
+            {
+                "name": state,
+                "schema": _BASE_SCHEMA,
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+                "effective_schema": {
+                    "type": "object",
+                    "properties": {**_BASE_SCHEMA["properties"], module: _MODULE_SCHEMA},
+                },
+            }
         ],
-        "attachments": [],
+        "attachments": [{"state": state, "template": module, "path": [module], "parameters": {}, "declarations": {}}],
         "aliases": [],
         "records": [],
     }
     hook = {
         "name": "bound",
         "topic": "t",
+        "owner": "deployment",
         "tool": "notify",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "state_binding": {"states": [{"state": state, "subject_expr": {"content": ".x"}, "templates": [module]}]},
     }
     document = {

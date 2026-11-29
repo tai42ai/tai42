@@ -58,7 +58,7 @@ def client(monkeypatch) -> TestClient:
     router = _router()
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp(), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp())
     routes = [
         Route("/api/conversation-configs", router.list_conversation_configs, methods=["GET"]),
         Route(

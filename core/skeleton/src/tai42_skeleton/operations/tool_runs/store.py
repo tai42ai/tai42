@@ -97,8 +97,8 @@ class ToolRunStore:
         index), so a restricted caller's list reads a complete window that other
         identities' volume can never truncate. A caller with no bound identity — an
         anonymous or gate-off REQUEST — leaves ``user_id`` absent and writes only the
-        shared index; a fire always binds its execution key, gate off included, and is
-        attributed to it.
+        shared index; a fire always binds an identity — its record's runs_as key, or the
+        deployment's with the gate off — and is attributed to it.
 
         None of the writes branches on a prior result, so they are all issued in ONE
         pipeline (a single round trip) rather than sequentially.

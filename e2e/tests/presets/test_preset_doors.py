@@ -71,7 +71,14 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
     assert preview == {
         "action": "rename",
         "holders": [
-            {"kind": "preset", "tag": "presets", "name": composer, "locator": {}, "summary": f"preset {composer!r}"}
+            {
+                "kind": "preset",
+                "tag": "presets",
+                "name": composer,
+                "locator": {},
+                "summary": f"preset {composer!r}",
+                "owned_kind": "presets",
+            }
         ],
     }
 

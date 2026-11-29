@@ -9,6 +9,7 @@ import sys
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import PresetNotFoundError, PresetVersionNotFoundError
 from tai42_contract.states.binding import StateBinding
@@ -28,6 +29,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
@@ -39,6 +41,7 @@ from tai42_skeleton.operations.presets.authoring import (
 from tai42_skeleton.operations.presets.bound_route_gate import RollbackWrite, SaveWrite, assert_bound_routes_still_bind
 from tai42_skeleton.operations.presets.create import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_NOUN
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
+from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.operations.presets.views import _save_version_response, _wire_snapshot
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
@@ -160,15 +163,17 @@ async def _save_version_core(
     ``input_schema``, ``input_map`` and ``output_map`` carry forward by default (the save door's
     behavior). ``tags`` labels the new version in the SAME save commit (``None`` is the door's
     untagged save).
-    ``enforce_tier`` runs the caller-authorization fence.
+    ``enforce_tier`` runs the caller-authorization fence. A new version is the owner's act,
+    asked before anything else is read; the store write is made under the owner's standing read.
     """
     store = instance.app.presets.store
+    ownership = await reached_preset(name, OwnershipAct.NEW_VERSION)
     if instance.app.preset_manager.is_quarantined(name):
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
     # Read the active record + body BEFORE any write: the carried-forward base tool
     # + description come from it, the prior active version is captured for the
-    # residual-failure re-point, and it gives the 404 for an absent name.
+    # residual-failure re-point, and it gives the 404 for a name deleted since.
     try:
         prior_record = await store.get_preset(name)
         active = await store.get_active_body(name)
@@ -221,18 +226,19 @@ async def _save_version_core(
     census = await fanout._census_at_start(fanout._RELOAD_OP)
 
     try:
-        row = await store.save_version(
-            name,
-            fixed_kwargs=fixed_kwargs,
-            extensions=extensions,
-            output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
-            description=description,
-            input_schema=input_schema,
-            input_map=input_map,
-            output_map=output_map,
-            state_binding=state_binding,
-            tags=tags,
-        )
+        async with preset_owner_write(ownership):
+            row = await store.save_version(
+                name,
+                fixed_kwargs=fixed_kwargs,
+                extensions=extensions,
+                output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
+                description=description,
+                input_schema=input_schema,
+                input_map=input_map,
+                output_map=output_map,
+                state_binding=state_binding,
+                tags=tags,
+            )
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
     except PresetNotFoundError as exc:
@@ -264,7 +270,7 @@ async def _save_version_core(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetVersionSave,
     response_model=PresetVersionSaveResult,
 )
@@ -314,7 +320,7 @@ async def save_version(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetRollback,
     response_model=PresetRollbackResult,
 )
@@ -323,9 +329,11 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
 
     409 if the record is conflicted, 404 for an absent name or version, 400 if
     the target version cannot bind against the current live registry. The
-    response embeds the per-worker fleet report under ``fanout``.
+    response embeds the per-worker fleet report under ``fanout``. The owner's act: the
+    re-point is a new active version, made under the owner's standing read.
     """
     store = instance.app.presets.store
+    ownership = await reached_preset(name, OwnershipAct.NEW_VERSION)
     if instance.app.preset_manager.is_quarantined(name):
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
@@ -372,7 +380,8 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     prior_active = prior_record.active_version
     # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
     census = await fanout._census_at_start(fanout._RELOAD_OP)
-    record = await store.rollback(name, version)
+    async with preset_owner_write(ownership):
+        record = await store.rollback(name, version)
 
     # Residual re-register failure: re-point the active version back to the prior
     # one so store + live never diverge, then re-raise loudly.
@@ -398,7 +407,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     summary="Set a preset version's tags",
     tags=["presets"],
     destructive=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=PresetVersionTags,
     response_model=PresetVersionTagsResult,
 )
@@ -409,7 +418,7 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
     annotation and never rebinds the live tool (no reload / no fan-out). 404 for
     an unknown preset or version; a 501 ``NotSupportedError``
     (versioning-not-configured) on a store-less deploy, exactly as the create
-    route refuses.
+    route refuses. The owner's edit, made under the owner's standing read.
     """
     try:
         version_num = int(version)
@@ -419,8 +428,10 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
 
+    ownership = await reached_preset(name, OwnershipAct.EDIT)
     try:
-        await instance.app.presets.set_version_tags(name, version_num, tags)
+        async with preset_owner_write(ownership):
+            await instance.app.presets.set_version_tags(name, version_num, tags)
     except DocumentVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version_num}") from exc
     return {"name": name, "version": version_num, "tags": tags}

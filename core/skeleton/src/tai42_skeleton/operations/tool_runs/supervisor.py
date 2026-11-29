@@ -538,7 +538,7 @@ async def run_recorded(
     Writes the SAME running -> succeeded/failed lifecycle a background submit
     writes — so a hook- or trigger-dispatched fire is listable via ``GET /api/tool-runs``
     and gettable by run id exactly as a submitted run, attributed to and indexed under the
-    fire's execution key.
+    fire's runs_as key.
 
     Store OFF (no tool-run Redis configured): the tool still runs, unrecorded — the same
     OFF semantics as the rest of the tool-run surface, no error and no warning.

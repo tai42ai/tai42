@@ -1,7 +1,7 @@
 """Every door reads a principal's standing the same way: one table of principals through every door.
 
 The doors: the HTTP edge (backend + resource guard), the tool edge for a request, the
-agent-run fire door, the execution-key assert, the bind scan (the key assert plus the
+agent-run fire door, the key authority assert, the bind scan (the key assert plus the
 token-free evaluability read), the capability projection, the operations caller resolution,
 and claim-link creation. A principal with no standing — disabled, or owned by a disabled or
 policy-less owner — is refused at every door; a credential whose owner claim is not the
@@ -16,14 +16,11 @@ from typing import Any, cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tai42_contract.access_control import (
     KEY_FINGERPRINT_CLAIM,
     OWNER_USER_ID_CLAIM,
-    reset_request_user_id,
-    set_request_user_id,
 )
 from tai42_contract.app import tai42_app
 
@@ -34,14 +31,15 @@ from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.claim_links import ClaimLinkError, create_claim_link
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.execution import (
-    ExecutionKeyAuthorityError,
-    ExecutionKeyScan,
+    KeyAuthorityError,
+    RunsAsScan,
     assert_key_carries_authority,
     authorize_execution_agent_run,
 )
@@ -50,6 +48,7 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.caller_identity import bound_caller_identity
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from .conftest import _FakeApp
 
@@ -146,7 +145,7 @@ async def _http(principal: str) -> bool:
     guard = ResourceGuardMiddleware(
         endpoint, AccessControlVerifier(settings, providers=[]), settings.public_resource_id
     )
-    app = AuthenticationMiddleware(
+    app = AccessDecisionMiddleware(
         guard,
         backend=AccessControlAuthBackend(cast("AccessControlVerifier", _Verifier()), settings),
         on_error=handle_auth_error,
@@ -195,7 +194,7 @@ async def _tool_edge(principal: str) -> bool:
 
 async def _agent_run_fire(principal: str) -> bool:
     identity = CallerIdentity(
-        user_id=principal, claims=_fire_claims(principal), execution_key_fingerprint=_fingerprint(principal)
+        user_id=principal, claims=_fire_claims(principal), key_fingerprint=_fingerprint(principal)
     )
     try:
         await authorize_execution_agent_run(identity, "faker", settings=_settings())
@@ -209,15 +208,15 @@ async def _key_assert(principal: str) -> bool:
         await assert_key_carries_authority(
             policy_enforcer(_settings()), principal, bound_fingerprint=_fingerprint(principal)
         )
-    except ExecutionKeyAuthorityError:
+    except KeyAuthorityError:
         return False
     return True
 
 
 async def _bind_scan(principal: str) -> bool:
     try:
-        await ExecutionKeyScan().assert_usable(principal, bound_fingerprint=_fingerprint(principal))
-    except ExecutionKeyAuthorityError:
+        await RunsAsScan().assert_usable("hook", principal, bound_fingerprint=_fingerprint(principal))
+    except KeyAuthorityError:
         return False
     return True
 
@@ -231,13 +230,11 @@ async def _projection(principal: str) -> bool:
 
 
 async def _caller(principal: str) -> bool:
-    token = set_request_user_id(principal)
     try:
-        await resolve_caller()
+        with bound_caller_identity(principal):
+            await resolve_caller()
     except PermissionDeniedError:
         return False
-    finally:
-        reset_request_user_id(token)
     return True
 
 

@@ -20,10 +20,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_kit.backend import prepare_backend_kwargs
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 TOOL_NAME_ARG = "relocated_tool"
-PLATFORM_STAMPS = frozenset({TOOL_NAME_ARG, WORKER_SECRET_CAPABILITY_ARG})
+PLATFORM_STAMPS = frozenset({TOOL_NAME_ARG})
 
 # Every job payload the branch shaped, in call order.
 RECORDED: list[dict[str, Any]] = []

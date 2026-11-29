@@ -54,6 +54,9 @@ from tai42_skeleton.operations.presets.models import PresetRollback as PresetRol
 from tai42_skeleton.operations.presets.models import PresetValidate as PresetValidate
 from tai42_skeleton.operations.presets.models import PresetVersionSave as PresetVersionSave
 from tai42_skeleton.operations.presets.models import PresetVersionTags as PresetVersionTags
+from tai42_skeleton.operations.presets.ownership import preset_registration as preset_registration
+from tai42_skeleton.operations.presets.ownership import share_preset as share_preset
+from tai42_skeleton.operations.presets.ownership import unshare_preset as unshare_preset
 from tai42_skeleton.operations.presets.read import get_preset as get_preset
 from tai42_skeleton.operations.presets.read import get_version as get_version
 from tai42_skeleton.operations.presets.read import list_presets as list_presets
@@ -98,6 +101,7 @@ __all__ = [
     "list_presets",
     "list_versions",
     "preset_referees",
+    "preset_registration",
     "read_combos",
     "read_create_extensions",
     "read_edit_extensions",
@@ -112,5 +116,7 @@ __all__ = [
     "rollback_preset",
     "save_version",
     "set_preset_version_tags",
+    "share_preset",
+    "unshare_preset",
     "validate_preset",
 ]

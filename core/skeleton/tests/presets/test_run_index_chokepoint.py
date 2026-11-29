@@ -20,8 +20,11 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from .._fakes.recording_monitoring import RecordingMonitoring
 from ..versioning.conftest import FakeVersioningPg
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 _MANIFEST = {
     "tools": [{"title": "fx", "module": "tests.presets._run_index_fixtures", "include": ["leaf", "redispatch"]}],
@@ -61,6 +64,7 @@ async def _register(name: str, base_tool: str, fixed_kwargs: dict) -> None:
     await app.presets.store.create_preset(
         PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs),
         extensions=[],
+        ownership=DEPLOYMENT_PRESET,
     )
     body = await app.presets.store.get_active_body(name)
     await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)

@@ -24,6 +24,7 @@ from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.tool_runs_redis import FakeRedis
 
 
@@ -64,6 +65,7 @@ class _Interactions:
 def tools(monkeypatch) -> Iterator[_Tools]:
     ops = _ops()
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     fake = FakeRedis()
     settings = ToolRunsSettings()
@@ -83,7 +85,7 @@ def tools(monkeypatch) -> Iterator[_Tools]:
 
 
 async def _recorded() -> None:
-    async with bind_execution_identity("k-run", bound_fingerprint="fp-run"):
+    async with bind_execution_identity("k-run", bound_fingerprint="fp-run", door="schedule", owner=None):
         await _ops().run_recorded("probe", {}, crash_resume_eligible=False)
 
 

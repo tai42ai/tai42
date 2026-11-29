@@ -21,6 +21,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from ..._fakes.ownership_check import set_ownership_gate
 from ...versioning.conftest import FakeVersioningPg
 
 _MANIFEST = {
@@ -59,6 +60,12 @@ def pg(monkeypatch) -> FakeVersioningPg:
     monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     return fake
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset these oracles write, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture(autouse=True)

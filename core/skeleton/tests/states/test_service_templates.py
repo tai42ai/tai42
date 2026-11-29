@@ -17,19 +17,19 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemp
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _CHECK_RESOURCES, _STATE, FakeStatesStore, _FakeApp, _template_doc
 
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_CHECK_RESOURCES))
+    install_held_stored_files(monkeypatch, MappedStorage(_CHECK_RESOURCES))
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 

@@ -21,6 +21,7 @@ from tai42_cli.commands._common import (
     parse_json_object,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="hooks",
@@ -74,29 +75,45 @@ def register_hook(
         str | None, typer.Option("--params", help="The hook register body as a JSON object.")
     ] = None,
     params_file: Annotated[str | None, typer.Option("--params-file", help=_PARAMS_FILE_HELP)] = None,
+    runs_as: Annotated[
+        str | None,
+        typer.Option(
+            "--runs-as",
+            help=(
+                "The api key the hook fires as: required with access control on, refused with it off; set "
+                "here or as the body's runs_as, not both."
+            ),
+            metavar="KEY",
+        ),
+    ] = None,
 ) -> None:
     """Register a hook from a ``HookRegister`` JSON body.
 
     Exactly one of ``--params`` or ``--params-file`` is required.
 
-    The body REQUIRES an ``execution_key`` — the api-key user id the hook fires as. Bind
-    your own identity when you are an api key, or a key you own (an admin may bind any
-    key); an account is refused. Its policy condition must be evaluable without a
-    presented token.
+    With access control on the hook REQUIRES a ``runs_as`` — the api key the hook fires as,
+    given by ``--runs-as`` or as the body's ``runs_as`` (not both); with it off a ``runs_as``
+    is refused and the hook fires as the deployment. The key must be the hook owner's: your
+    own identity when you are an api key, or a key you own; an account is refused. Its policy
+    condition must be evaluable without a presented token.
 
-    An existing name is REPLACED, ``execution_key`` included, and ``registered`` is
+    An existing name is REPLACED, ``runs_as`` included, and ``registered`` is
     ``true`` either way — run ``tai hooks list`` first to see whether the name is taken.
 
     A hook is a parkable-driving door: an optional ``start_expr`` builds the fired tool's
     kwargs over the event payload (e.g. ``"start_expr":".body"``), and ``cancel_expr`` /
     ``resume_expr`` / ``extras_expr`` act on the run's parked interactions and its extras.
 
-    Example: ``tai hooks register --params '{"name":"h1","topic":"gh","tool":"notify","execution_key":"svc"}'``
+    Example: ``tai hooks register --params '{"name":"h1","topic":"gh","tool":"notify"}' --runs-as svc``
     """
     ctx_obj = app_context(ctx)
     body = load_json_object_arg(params_json, params_file, param_hint="--params", file_param_hint="--params-file")
     if body is None:
         raise typer.BadParameter("give one of --params or --params-file", param_hint="--params/--params-file")
+    if runs_as is not None:
+        if "runs_as" in body:
+            raise typer.BadParameter("give runs_as through --runs-as or the body, not both", param_hint="--runs-as")
+        body["runs_as"] = runs_as
     with ctx_obj.client() as client:
         data = client.post("/api/hooks", json=body)
     emit_result(ctx_obj, data)
@@ -120,7 +137,7 @@ def delete_hook(ctx: typer.Context, name: Annotated[str, typer.Argument(help="Ho
 def list_trigger_links(ctx: typer.Context) -> None:
     """List trigger links.
 
-    Each record carries name, topic, execution key, door auth, expiry, and hash prefix; never a raw token.
+    Each record carries name, topic, runs_as key, door auth, expiry, and hash prefix; never a raw token.
 
     Example: ``tai hooks trigger-links``
     """
@@ -135,13 +152,17 @@ def list_trigger_links(ctx: typer.Context) -> None:
 def create_trigger_link(
     ctx: typer.Context,
     topic: Annotated[str, typer.Argument(help="The hook topic the link fires.")],
-    execution_key: Annotated[
-        str,
+    runs_as: Annotated[
+        str | None,
         typer.Option(
-            "--execution-key",
-            help="The api-key user id the link's dispatch is gated on; revoking it kills the link.",
+            "--runs-as",
+            help=(
+                "The api key the link's dispatch runs as, revoking it kills the link: required with access "
+                "control on, refused with it off."
+            ),
+            metavar="KEY",
         ),
-    ],
+    ] = None,
     name: Annotated[
         str | None,
         typer.Option("--name", help="Link name (the revocation handle); a unique name is generated when omitted."),
@@ -169,10 +190,10 @@ def create_trigger_link(
 ) -> None:
     """Mint a trigger link — a PUBLIC URL that fires the topic's hooks.
 
-    ``--execution-key`` is REQUIRED: the api-key identity the link's DISPATCH is gated on,
-    so revoking or disabling that key kills the link (each hook the link fires is
-    authorized against its OWN bound key). Bind your own identity when you are an api key,
-    or a key you own (an admin may bind any key); an account is refused. Its policy
+    ``--runs-as`` names the api key the link's DISPATCH runs as — required with access
+    control on, refused with it off — so revoking or disabling that key kills the link
+    (each hook the link fires runs as its OWN key). The key must be the link owner's: your own
+    identity when you are an api key, or a key you own; an account is refused. Its policy
     condition must be evaluable without a presented token.
     Exactly ONE of ``--ttl SECONDS`` or ``--permanent`` is required — expiry is an explicit
     choice. ``--require-api-key`` also demands an authenticated caller, enforced only where
@@ -183,7 +204,7 @@ def create_trigger_link(
     shown ONCE, in the printed absolute URL; the link is MULTI-use and revocable by name
     (``tai hooks delete-trigger-link NAME``). Regenerate = revoke + create.
 
-    Example: ``tai hooks create-trigger-link events --execution-key svc --ttl 3600 --params '{"p":"hi"}'``
+    Example: ``tai hooks create-trigger-link events --runs-as svc --ttl 3600 --params '{"p":"hi"}'``
     """
     ctx_obj = app_context(ctx)
     if ttl is None and not permanent:
@@ -193,7 +214,7 @@ def create_trigger_link(
 
     body: dict = {
         "topic": topic,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "ttl_seconds": None if permanent else ttl,
         "require_api_key": require_api_key,
     }
@@ -270,8 +291,8 @@ def delete_topic_verifier(ctx: typer.Context, topic: Annotated[str, typer.Argume
     ADMIN-ONLY: a ``hooks``-write role is fenced out of this door and reads a bare 403.
 
     Unbinding REOPENS the topic's public ``/universal_webhook/{topic}`` ingress route to
-    anyone who knows the topic name, at which point every hook on it fires under its bound
-    execution key for an anonymous caller.
+    anyone who knows the topic name, at which point every hook on it fires as its
+    ``runs_as`` key for an anonymous caller.
 
     Example: ``tai hooks delete-verifier github``
     """
@@ -350,3 +371,15 @@ def discard_hook_run(
     with ctx_obj.client() as client:
         data = client.delete(f"/api/hook-runs/{seg(run_id)}")
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(app, group="hooks", noun="hook", path="/api/hooks/{name}", argument_help="Hook name.")
+register_sharing_commands(
+    app,
+    group="hooks",
+    noun="trigger link",
+    path="/api/hooks/trigger-links/{name}",
+    argument_help="Trigger link name.",
+    share_name="share-trigger-link",
+    unshare_name="unshare-trigger-link",
+)

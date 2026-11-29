@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
 from starlette.middleware import Middleware
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from tai42_contract.access_control.context import get_current_user_id
@@ -20,6 +19,7 @@ from tai42_skeleton.access_control.backend import (
     ReloadInProgressError,
 )
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
 from tai42_skeleton.access_control.role_gate import refusal_route
@@ -88,8 +88,8 @@ class AuthAdapter(TokenVerifier):
     """Token verifier that installs the access-control middleware stack and resolves identity providers.
 
     The stack, outermost first: the MCP sign-in pointer (:class:`McpChallengeMiddleware`), the
-    request's policy-version scope, the credential backend, the auth-context helper, and the
-    resource guard.
+    request's policy-version scope, the access decision (credential, identity bind, policy), the
+    auth-context helper, and the resource guard.
     """
 
     def __init__(self, settings: AccessControlSettings):
@@ -144,9 +144,10 @@ class AuthAdapter(TokenVerifier):
             # 2. One policy-version read for the whole access-control decision below; the
             #    resource guard closes it as it hands the request to the app.
             Middleware(PolicyVersionScopeMiddleware),
-            # 3. Identity & Policy (Reads cached Redis data)
+            # 3. Identity & Policy (Reads cached Redis data): the credential, the caller's
+            #    identity bound, then its policy decided under that bind, which spans the route.
             Middleware(
-                AuthenticationMiddleware,
+                AccessDecisionMiddleware,
                 backend=AccessControlAuthBackend(self._internal_verifier, self.settings),
                 on_error=handle_auth_error,  # Renders denials as generic 401/403, hiding internal detail
             ),

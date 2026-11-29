@@ -1,6 +1,6 @@
 """A trigger-link fire is a kept hook run that carries the link's execution identity.
 
-A fire runs the hook as the link's execution key and leaves no run behind. Once that key is
+A fire runs the hook as the link's runs_as key and leaves no run behind. Once that key is
 revoked, the next fire is still answered 200 (the event is kept), and its run is held as failed
 with ``unauthorized`` before the hook acted, reported to the operator feed, until an operator
 discards it.
@@ -28,7 +28,7 @@ async def _runs(admin: ApiClient, topic: str, status: str | None = None) -> list
     return [run for run in page["items"] if run["topic"] == topic]
 
 
-async def test_a_fire_after_its_execution_key_is_revoked_is_held_failed_as_unauthorized(
+async def test_a_fire_after_its_runs_as_key_is_revoked_is_held_failed_as_unauthorized(
     trigger_stack: TaiStack, uniq: Callable[[str], str], exec_key: str
 ) -> None:
     stack = trigger_stack
@@ -36,9 +36,9 @@ async def test_a_fire_after_its_execution_key_is_revoked_is_held_failed_as_unaut
     topic = uniq("topic").replace("_", "-")
     rkey = uniq("rec")
     await register_record_hook(
-        admin, topic, name=uniq("hook"), execution_key=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
+        admin, topic, name=uniq("hook"), runs_as=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
     )
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
     public = no_auth(stack)
 
     first = await public.request_raw("POST", f"/trigger/{link['token']}", json={"x": "one"})

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 from pydantic import BaseModel, Discriminator, RootModel, Tag
 from tai42_contract.conversations import (
+    ROUTE_KIND,
     ApiConversationRouteCreate,
     ChannelConversationRouteCreate,
     ConversationDoor,
@@ -14,27 +15,29 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
     route_door_tag,
 )
+from tai42_contract.ownership import OwnedKind, OwnedRecord
 
 from tai42_skeleton.conversations.mode import ModeSource
 from tai42_skeleton.conversations.models import AskReplyView, AskSendView, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_pages import TranscriptOrder
 
 
-class ApiConversationRouteView(ApiConversationRouteCreate):
+class ApiConversationRouteView(ApiConversationRouteCreate, OwnedRecord):
     """A stored ``api`` conversation route as every read serves it.
 
-    The client-supplied fields plus the server-derived ``execution_key_fingerprint``, with
-    ``callback_secret`` OMITTED — reads always strip it, so the view never advertises a field the wire
-    withholds. The one-time ``callback_secret`` is returned separately by the create door.
+    The client-supplied fields plus the ownership fields and the server-derived
+    ``runs_as_fingerprint``, with ``callback_secret`` OMITTED — reads always strip it, so the view
+    never advertises a field the wire withholds. The one-time ``callback_secret`` is returned
+    separately by the create door.
     """
 
-    execution_key_fingerprint: str
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
 
-class ChannelConversationRouteView(ChannelConversationRouteCreate):
-    """A stored ``channel`` conversation route as every read serves it, plus ``execution_key_fingerprint``."""
+class ChannelConversationRouteView(ChannelConversationRouteCreate, OwnedRecord):
+    """A stored ``channel`` conversation route as every read serves it: plus its ownership fields."""
 
-    execution_key_fingerprint: str
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
 
 #: A stored conversation route as every read serves it, discriminated on its door's kind.

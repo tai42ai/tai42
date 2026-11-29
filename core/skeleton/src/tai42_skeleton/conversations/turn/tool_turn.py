@@ -8,6 +8,7 @@ reply (or to a silent/error outcome).
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tai42_contract.app import tai42_app
@@ -27,7 +28,7 @@ from tai42_contract.tools import tool_call_frame
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.utils.data import run_jq_bounded
 
-from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
@@ -43,6 +44,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ToolOutcome,
 )
 from tai42_skeleton.conversations.turn.overlap import is_message_turn
+from tai42_skeleton.conversations.turn.route_identity import route_turn_identity
 from tai42_skeleton.conversations.turn.tool_result import _result_shape
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.interactions.visit import visit
@@ -172,6 +174,17 @@ def _tool_payload(
     return payload
 
 
+async def _bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> CallerIdentity | _ToolOutcome:
+    """Enter the route's turn identity on ``stack`` and answer it; a refused bind or use is the turn's error outcome."""
+    try:
+        return await stack.enter_async_context(route_turn_identity(route))
+    except PermissionDeniedError as exc:
+        return _tool_error(f"turn denied: {exc}")
+    except Exception as exc:
+        logger.exception("conversations: binding the turn of route %r failed", route.route_name, exc_info=exc)
+        return _tool_error(f"turn error: {exc}")
+
+
 async def _drive_visit(
     route: ConversationRoute,
     thread_id: str,
@@ -185,61 +198,60 @@ async def _drive_visit(
 ) -> VisitOutcome:
     """Drive the route's parkable run through the shared visit and return its :class:`VisitOutcome`.
 
-    The whole turn runs under the bound execution identity (its ``run_tool`` seam authorizes the
+    Run under the turn's bound execution identity (its ``run_tool`` seam authorizes the
     dispatch and it is the run's fire authority a detached resume re-binds) and the bound generic
     tool-route completion, under which the outermost minting call frame reads that completion as this
     run's out-of-band delivery address. ``visit`` deposits the route's ``state_binding`` around
     ``start`` alone — never around a resume/take/cancel continuation. The caller owns the
     denied/failed dispatch guards.
     """
-    async with bind_execution_identity(route.execution_key, bound_fingerprint=route.execution_key_fingerprint):
-        # ``completion_delivery`` imports this module, so the constant is read lazily to keep
-        # the door↔turn package free of an import cycle.
-        from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
+    # ``completion_delivery`` imports this module, so the constant is read lazily to keep
+    # the door↔turn package free of an import cycle.
+    from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 
-        # Bind the generic tool-route completion for the turn: a parking tool captures it, and its
-        # resumer fires the deferred outcome back to THIS thread out of band. A non-parking tool
-        # never reads it. Pin the ORIGINATING route, this turn's ``message_id`` (the late-path
-        # deliverer rebuilds ``$turn`` from that stored record) and who sent the turn
-        # (``inbound_kind``, which decides whether a failure owes the participant a line); the
-        # thread is the turn's door context's. A linked person may write from a different route
-        # before the resume, and the completion must map the outcome through THIS route's
-        # reply_expr, not the route the thread's newest record names. Reset in a finally so it
-        # never leaks past the turn.
-        completion_token = set_park_completion(
-            DELIVER_TOOL_COMPLETION_NAME,
-            {"route_name": route.route_name, "message_id": message_id, "inbound_kind": inbound_kind},
-        )
+    # Bind the generic tool-route completion for the turn: a parking tool captures it, and its
+    # resumer fires the deferred outcome back to THIS thread out of band. A non-parking tool
+    # never reads it. Pin the ORIGINATING route, this turn's ``message_id`` (the late-path
+    # deliverer rebuilds ``$turn`` from that stored record) and who sent the turn
+    # (``inbound_kind``, which decides whether a failure owes the participant a line); the
+    # thread is the turn's door context's. A linked person may write from a different route
+    # before the resume, and the completion must map the outcome through THIS route's
+    # reply_expr, not the route the thread's newest record names. Reset in a finally so it
+    # never leaks past the turn.
+    completion_token = set_park_completion(
+        DELIVER_TOOL_COMPLETION_NAME,
+        {"route_name": route.route_name, "message_id": message_id, "inbound_kind": inbound_kind},
+    )
 
-        # ``offload_sync``: a synchronous tool runs off the event loop, matching the meta-executor
-        # door, so a blocking tool cannot starve the turn engine. ``start`` is ``None`` when the
-        # contract asked to start nothing (a ``start_expr`` yielding null).
-        async def _start(extras: Mapping[str, Any]) -> object:
-            return await accessors._tools().run_tool(route.target_name, kwargs, offload_sync=True, extras=extras)
+    # ``offload_sync``: a synchronous tool runs off the event loop, matching the meta-executor
+    # door, so a blocking tool cannot starve the turn engine. ``start`` is ``None`` when the
+    # contract asked to start nothing (a ``start_expr`` yielding null).
+    async def _start(extras: Mapping[str, Any]) -> object:
+        return await accessors._tools().run_tool(route.target_name, kwargs, offload_sync=True, extras=extras)
 
-        try:
-            # The outermost minting call frame in its DOOR form (name=None): it mints the run's
-            # delivery id and reads the bound completion as its out-of-band address (so a park
-            # captures the route's real address, never None) and pushes no chain entry, for a start
-            # AND a resume turn alike. The declared caller-ask landing wraps the dispatch so a caller
-            # ask an AGENT the run resolves (a direct agent run tool, or one beneath a preset) is
-            # judged by THIS route's reply/resume fact — the run-tool face's fail-fast reads the same
-            # fact. A plain or composed tool target makes NO claim (``None``): it binds its own resume
-            # continuation and delivers back through the park-completion binding, so a missing
-            # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
-            # bind check, which governs only an agent target.
-            with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
-                return await visit(
-                    target_name=route.target_name,
-                    cancel=contract.cancel,
-                    resume=contract.resume,
-                    start=_start if start_requested else None,
-                    extras=contract.extras,
-                    state_binding=route_state_binding,
-                    receives_outcome=True,
-                )
-        finally:
-            reset_park_completion(completion_token)
+    try:
+        # The outermost minting call frame in its DOOR form (name=None): it mints the run's
+        # delivery id and reads the bound completion as its out-of-band address (so a park
+        # captures the route's real address, never None) and pushes no chain entry, for a start
+        # AND a resume turn alike. The declared caller-ask landing wraps the dispatch so a caller
+        # ask an AGENT the run resolves (a direct agent run tool, or one beneath a preset) is
+        # judged by THIS route's reply/resume fact — the run-tool face's fail-fast reads the same
+        # fact. A plain or composed tool target makes NO claim (``None``): it binds its own resume
+        # continuation and delivers back through the park-completion binding, so a missing
+        # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
+        # bind check, which governs only an agent target.
+        with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
+            return await visit(
+                target_name=route.target_name,
+                cancel=contract.cancel,
+                resume=contract.resume,
+                start=_start if start_requested else None,
+                extras=contract.extras,
+                state_binding=route_state_binding,
+                receives_outcome=True,
+            )
+    finally:
+        reset_park_completion(completion_token)
 
 
 async def _tool_outcome_of_result(
@@ -291,7 +303,10 @@ async def _run_tool_turn(
     batch: Batch,
     reply_window: ReplyWindow,
 ) -> _ToolOutcome:
-    """Dispatch one tool turn as the route's execution key and return its resolved outcome.
+    """Dispatch one tool turn as the route's runs_as key and return its resolved outcome.
+
+    The turn is one bind of the route's key: the door contract, the dispatch and the reply
+    mapping render and run under it; a refused bind or use is the turn's error outcome.
 
     The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`.
     Stateless per message — no conversation memory. The inbound payload maps to
@@ -351,60 +366,66 @@ async def _run_tool_turn(
         location=location,
         reply_window=reply_window,
     )
-    # The run's currently parked interactions on this turn's subject, read once and bound as
-    # ``$parked`` in every door jq, dumped to the one compact shape every door presents.
-    parked = parked_entries_for_jq(await list_parked())
-    try:
-        contract = await evaluate_door_contract(route, payload, parked)
-    except Exception as exc:
-        # VALUE-FREE: a jq runtime error embeds the offending payload input (which now
-        # carries opaque entry params) in its text, and this detail is both logged and
-        # persisted into the record — so it names the error CLASS only, never its message
-        # and never ``exc_info``. The adjacent tool-run/reply-mapping paths keep their
-        # diagnosable text: they render the tool's own output, not the platform's jq input.
-        logger.exception(
-            "conversations: evaluating the door contract for route %r failed with %s",
-            route.route_name,
-            type(exc).__name__,
-        )
-        return _tool_error(f"door contract error ({type(exc).__name__})")
-    kwargs, start_requested = _start_kwargs(payload, contract.start)
-    # The route's optional door binding, read from the target config; handed to ``visit``, which
-    # deposits it around ``start`` alone. A route with no binding deposits nothing.
-    target_config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
-    route_state_binding = target_config.state_binding if target_config is not None else None
-    try:
-        outcome = await _drive_visit(
-            route,
-            thread_id,
-            message_id=record.message_id,
-            inbound_kind=record.inbound_kind,
-            contract=contract,
-            kwargs=kwargs,
-            start_requested=start_requested,
-            route_state_binding=route_state_binding,
-        )
-    except TurnSupersededError as exc:
-        # The tool read the pending seam and yielded to a newer message: resolve the turn
-        # ``superseded`` exactly as the cancel watcher does — no reply, no error reply, no
-        # delivery. Caught BEFORE the generic arm so a yield is never mistaken for a turn error.
-        return _SupersededOutcome(exc.successor_id)
-    except RunTerminalFailed as exc:
-        # The run reached a failed terminal: the failure is RAISED (never a returned status-keyed
-        # value), carrying the driver's outcome as an OPAQUE payload. Record the payload WHOLE as
-        # the turn's failure detail — no key is read out of it — and carry the target's reply when
-        # the failure has one; the line the participant reads is resolved at the record seam
-        # (``failure_line``). Caught BEFORE the generic arm so the payload is preserved as the detail
-        # rather than collapsed to ``str(exc)``.
-        failed = _terminal_failure(exc)
-        logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
-        return failed
-    except PermissionDeniedError as exc:
-        return _tool_error(f"turn denied: {exc}")
-    except Exception as exc:
-        logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
-        return _tool_error(f"turn error: {exc}")
-    return await _outcome_of_visit(route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked)
+    # One bind spans the turn: the door contract, the dispatch and the reply mapping all run
+    # as the route's key.
+    async with AsyncExitStack() as turn_bind:
+        bound = await _bind_route_turn(turn_bind, route)
+        if not isinstance(bound, CallerIdentity):
+            return bound
+        # The run's currently parked interactions on this turn's subject, read once and bound as
+        # ``$parked`` in every door jq, dumped to the one compact shape every door presents.
+        parked = parked_entries_for_jq(await list_parked())
+        try:
+            contract = await evaluate_door_contract(route, payload, parked)
+        except Exception as exc:
+            # VALUE-FREE: a jq runtime error embeds the offending payload input (which now
+            # carries opaque entry params) in its text, and this detail is both logged and
+            # persisted into the record — so it names the error CLASS only, never its message
+            # and never ``exc_info``. The adjacent tool-run/reply-mapping paths keep their
+            # diagnosable text: they render the tool's own output, not the platform's jq input.
+            logger.exception(
+                "conversations: evaluating the door contract for route %r failed with %s",
+                route.route_name,
+                type(exc).__name__,
+            )
+            return _tool_error(f"door contract error ({type(exc).__name__})")
+        kwargs, start_requested = _start_kwargs(payload, contract.start)
+        # The route's optional door binding, read from the target config; handed to ``visit``, which
+        # deposits it around ``start`` alone. A route with no binding deposits nothing.
+        target_config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
+        route_state_binding = target_config.state_binding if target_config is not None else None
+        try:
+            outcome = await _drive_visit(
+                route,
+                thread_id,
+                message_id=record.message_id,
+                inbound_kind=record.inbound_kind,
+                contract=contract,
+                kwargs=kwargs,
+                start_requested=start_requested,
+                route_state_binding=route_state_binding,
+            )
+        except TurnSupersededError as exc:
+            # The tool read the pending seam and yielded to a newer message: resolve the turn
+            # ``superseded`` exactly as the cancel watcher does — no reply, no error reply, no
+            # delivery. Caught BEFORE the generic arm so a yield is never mistaken for a turn error.
+            return _SupersededOutcome(exc.successor_id)
+        except RunTerminalFailed as exc:
+            # The run reached a failed terminal: the failure is RAISED (never a returned status-keyed
+            # value), carrying the driver's outcome as an OPAQUE payload. Record the payload WHOLE as
+            # the turn's failure detail — no key is read out of it — and carry the target's reply when
+            # the failure has one; the line the participant reads is resolved at the record seam
+            # (``failure_line``). Caught BEFORE the generic arm so the payload is preserved as the detail
+            # rather than collapsed to ``str(exc)``.
+            failed = _terminal_failure(exc)
+            logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
+            return failed
+        except PermissionDeniedError as exc:
+            return _tool_error(f"turn denied: {exc}")
+        except Exception as exc:
+            logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
+            return _tool_error(f"turn error: {exc}")
+        return await _outcome_of_visit(route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked)
 
 
 def _default_tool_kwargs(payload: dict[str, object]) -> dict[str, object]:

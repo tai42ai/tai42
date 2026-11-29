@@ -81,14 +81,15 @@ _CALLBACK_SECRET = "sec-1"
 
 def _api_route() -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name="chat",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=_CALLBACK_URL,
         callback_secret=_CALLBACK_SECRET,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -289,14 +290,15 @@ async def test_the_api_retry_stops_when_it_loses_the_lease_during_backoff(monkey
 
 def _no_callback_api_route() -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name="chat",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=None,
         callback_secret=None,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 

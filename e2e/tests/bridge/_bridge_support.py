@@ -236,7 +236,7 @@ class BridgeHarness:
         *,
         route_name: str,
         agent: str,
-        execution_key: str,
+        runs_as: str,
         channel: str,
         our_identity: str,
         initial_mode: str | None = None,
@@ -250,7 +250,7 @@ class BridgeHarness:
             "door": f"channel:{channel}",
             "target_kind": "agent",
             "target_name": agent,
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": our_identity,
         }
         # Omitted leaves the route on its ``agent`` default; a leg that wants a
@@ -276,7 +276,7 @@ class BridgeHarness:
         *,
         route_name: str,
         tool: str,
-        execution_key: str,
+        runs_as: str,
         channel: str,
         our_identity: str,
         start_expr: str | None = None,
@@ -292,7 +292,7 @@ class BridgeHarness:
             "door": f"channel:{channel}",
             "target_kind": "tool",
             "target_name": tool,
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "our_identity": our_identity,
         }
         if start_expr is not None:
@@ -314,7 +314,7 @@ class BridgeHarness:
         *,
         route_name: str,
         agent: str,
-        execution_key: str,
+        runs_as: str,
         callback_url: str,
         overlap: dict[str, Any] | None = None,
         token: str | None = None,
@@ -324,7 +324,7 @@ class BridgeHarness:
             "door": "api:conversations-messages",
             "target_kind": "agent",
             "target_name": agent,
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "callback_url": callback_url,
         }
         if overlap is not None:
@@ -336,7 +336,7 @@ class BridgeHarness:
         *,
         route_name: str,
         tool: str,
-        execution_key: str,
+        runs_as: str,
         callback_url: str,
         start_expr: str | None = None,
         reply_expr: str | None = None,
@@ -348,7 +348,7 @@ class BridgeHarness:
             "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": tool,
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "callback_url": callback_url,
         }
         if start_expr is not None:
@@ -907,14 +907,6 @@ async def cancel_and_join(task: asyncio.Task) -> None:
         await task
 
 
-async def mint_execution_key(bridge: BridgeHarness, uniq: Callable[[str], str], *, scopes: list[str]) -> str:
-    """Mint an execution key and return its ``user_id`` (what a route binds); the raw token
-    is discarded — a tokenless fire reads the key's live grants by id."""
-    user_id = uniq("execkey")
-    await bridge.mint_key(user_id=user_id, scopes=scopes)
-    return user_id
-
-
 def outbound_message(text: str) -> Callable[[str, dict], bool]:
     """Predicate for an outbound chat message carrying ``text`` arriving on a web visitor's stream."""
     return lambda event, data: event == "chat.message" and data["direction"] == "out" and text in data["text"]
@@ -935,12 +927,12 @@ async def open_tool_target_web_visitor(
     the page minted and the route name."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_tool_target_park",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr="{marker: .message}",

@@ -40,6 +40,7 @@ from tai42_contract.presets.models import (
     PresetSeed,
     PresetSeedToolMeta,
 )
+from tai42_contract.presets.ownership import PRESET_KIND, PresetOwnership
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
@@ -72,8 +73,9 @@ class PresetStore(Protocol):
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
+        ownership: PresetOwnership,
     ) -> DocumentRecord:
-        """Create a versioned preset.
+        """Create a versioned preset owned as ``ownership`` says.
 
         ``spec`` carries ``name``/``description``/
         ``base_tool``/``fixed_kwargs``; ``extensions`` (the combos list) and the
@@ -140,6 +142,25 @@ class PresetStore(Protocol):
         """
         ...
 
+    async def preset_ownership(self, name: str) -> PresetOwnership:
+        """The ownership record of preset ``name``.
+
+        Raise :class:`PresetNotFoundError` if absent, and ``ValueError`` for a stored preset that
+        carries no valid ownership record.
+        """
+        ...
+
+    async def list_preset_ownership(self) -> list[tuple[str, PresetOwnership]]:
+        """Every active preset's name and ownership record, in name order."""
+        ...
+
+    async def set_preset_ownership(self, name: str, ownership: PresetOwnership) -> None:
+        """Replace preset ``name``'s ownership record, its versions untouched.
+
+        Raise :class:`PresetNotFoundError` if absent.
+        """
+        ...
+
     async def get_active_kwargs(self, name: str) -> dict[str, Any]:
         """Return the active version's baked ``fixed_kwargs``.
 
@@ -201,6 +222,7 @@ class PresetStore(Protocol):
 __all__ = [
     "CARRY_FORWARD",
     "PRESET_INPUT_MAP_ANNOTATION",
+    "PRESET_KIND",
     "PRESET_OUTPUT_MAP_ANNOTATION",
     "CarryForward",
     "PresetBody",
@@ -212,6 +234,7 @@ __all__ = [
     "PresetNotFoundError",
     "PresetOutputMap",
     "PresetOutputStage",
+    "PresetOwnership",
     "PresetParkStages",
     "PresetSeed",
     "PresetSeedToolMeta",

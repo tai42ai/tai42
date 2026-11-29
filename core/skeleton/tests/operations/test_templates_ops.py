@@ -14,6 +14,7 @@ broadcast (op shape + self-entry payload) against the recording :class:`FakeBus`
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +26,6 @@ from tai42_contract.template import TemplatedText, TemplateEviction, TemplateNot
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
-from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -53,7 +53,7 @@ from tai42_skeleton.template import (
     ResourceManager,
 )
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, fork_child_bus
 from .._fakes.content_fixtures import (
     FILES_INSTALL_LINE,
     LOCKED_PDF_MESSAGE,
@@ -63,8 +63,16 @@ from .._fakes.content_fixtures import (
     locked_pdf,
     png,
 )
-from .._fakes.prefix_marks import fresh_prefix_marks
+from .._fakes.owner_share import record_held_checks, record_share_and_publish
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import PartialDeleteStorage, RecordingStorage
+from .._fakes.stored_file_ownership import (
+    MemoryStoredFileOwnership,
+    StoredFilesStorage,
+    install_stored_file_ownership,
+    records_of,
+)
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
@@ -82,14 +90,10 @@ from .._fakes.template_holders import (
 
 
 class _ResourceManager:
-    def __init__(self, *, listed: list[str] | None = None) -> None:
+    def __init__(self) -> None:
         self.uploaded: dict[str, str] = {}
         self.deleted: list[str] = []
         self.cleared = False
-        self._listed = listed or []
-
-    async def list_resources(self) -> list[str]:
-        return self._listed
 
     async def fetch_template(self, template_id: str) -> str:
         return f"content of {template_id}"
@@ -100,11 +104,15 @@ class _ResourceManager:
     async def upload_template(self, path: str, content: str) -> None:
         self.uploaded[path] = content
 
-    async def delete_template(self, path: str) -> None:
-        self.deleted.append(path)
+    async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
+        async with standing:
+            self.deleted.append(path)
 
-    async def delete_template_dir(self, path: str) -> None:
-        self.deleted.append(path)
+    async def delete_template_dir(
+        self, path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]
+    ) -> None:
+        async with standing:
+            self.deleted.append(path)
 
     async def render_templated_text(self, text, locale=None) -> str:
         return f"rendered:{text.id or text.content}:{text.kwargs}"
@@ -121,6 +129,14 @@ def _install(monkeypatch: pytest.MonkeyPatch, tm: _ResourceManager, bus: FakeBus
     bus = bus or FakeBus()
     monkeypatch.setattr(instance.app, "_bus", bus)
     return bus
+
+
+@pytest.fixture(autouse=True)
+def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    """The stored files' records in memory, access control off, a provider registered: each test stages its own."""
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", RecordingStorage())
+    set_ownership_gate(monkeypatch, enable=False)
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
 @pytest.fixture
@@ -189,11 +205,13 @@ async def test_upload_template_rejects_non_string_content(manager: _ResourceMana
 
 
 @pytest.fixture
-def entry_store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
-    """A recording provider behind the real resource manager, read by ``get_template``."""
-    provider = RecordingStorage()
+def entry_store(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> StoredFilesStorage:
+    """A recording provider behind the real resource manager, read by ``get_template``; each put is a stored file."""
+    provider = StoredFilesStorage(files)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    tm = ResourceManager(provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    tm = ResourceManager(
+        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     return provider
 
@@ -201,7 +219,7 @@ def entry_store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
 _ANY_SCALAR = [{"type": "boolean"}, {"type": "null"}, {"type": "number"}, {"type": "string"}]
 
 
-async def test_get_template_text_entry_carries_the_inferred_schema(entry_store: RecordingStorage) -> None:
+async def test_get_template_text_entry_carries_the_inferred_schema(entry_store: StoredFilesStorage) -> None:
     entry_store.put("greet.j2", b"Hello {{ name }}", "text/plain")
     assert await get_template("greet.j2") == {
         "kind": "text",
@@ -218,14 +236,14 @@ async def test_get_template_text_entry_carries_the_inferred_schema(entry_store: 
     }
 
 
-async def test_get_template_marks_a_schema_the_inference_cannot_type(entry_store: RecordingStorage) -> None:
+async def test_get_template_marks_a_schema_the_inference_cannot_type(entry_store: StoredFilesStorage) -> None:
     entry_store.put("d.j2", b"{{ {'a': 1} }}{{ who }}")
     entry = await get_template("d.j2")
     assert entry["schema"]["x-tai42-inference"] == "partial"
     assert entry["schema_error"] is None
 
 
-async def test_get_template_serves_broken_jinja_with_the_schema_error(entry_store: RecordingStorage) -> None:
+async def test_get_template_serves_broken_jinja_with_the_schema_error(entry_store: StoredFilesStorage) -> None:
     entry_store.put("broken.j2", b"Hello {{ name }")
     entry = await get_template("broken.j2")
     assert entry["content"] == "Hello {{ name }"
@@ -233,7 +251,7 @@ async def test_get_template_serves_broken_jinja_with_the_schema_error(entry_stor
     assert entry["schema_error"] == "template error: unexpected '}'"
 
 
-async def test_get_template_document_entry_has_a_null_schema_and_no_error(entry_store: RecordingStorage) -> None:
+async def test_get_template_document_entry_has_a_null_schema_and_no_error(entry_store: StoredFilesStorage) -> None:
     entry_store.put("docs/notes.pdf", NOTES_PDF, "application/pdf")
     entry = await get_template("docs/notes.pdf")
     assert entry["kind"] == "document"
@@ -242,7 +260,7 @@ async def test_get_template_document_entry_has_a_null_schema_and_no_error(entry_
     assert "schema_error" not in entry
 
 
-async def test_get_template_binary_entry_has_a_null_schema(entry_store: RecordingStorage) -> None:
+async def test_get_template_binary_entry_has_a_null_schema(entry_store: StoredFilesStorage) -> None:
     image = png()
     entry_store.put("img/a.png", image, "image/png")
     assert await get_template("img/a.png") == {
@@ -254,40 +272,36 @@ async def test_get_template_binary_entry_has_a_null_schema(entry_store: Recordin
     }
 
 
-async def test_get_template_reads_an_unlisted_key(entry_store: RecordingStorage, monkeypatch) -> None:
-    fresh_prefix_marks(monkeypatch)
-    declare_media_prefix_marks()
-    entry_store.put("inbound-media/x", png(), "image/png")
-    assert (await get_template("inbound-media/x"))["kind"] == "binary"
-
-
-async def test_get_template_empty_id_is_field_specific_400(entry_store: RecordingStorage) -> None:
+async def test_get_template_empty_id_is_field_specific_400(entry_store: StoredFilesStorage) -> None:
     # A blank id is a field-specific 400 naming ``template_id`` (ahead of the key
     # guard, whose message names the key).
     with pytest.raises(BadRequestError, match="template_id must be a non-empty string"):
         await get_template("")
 
 
-async def test_get_template_missing_is_not_found(entry_store: RecordingStorage) -> None:
+async def test_get_template_of_a_stored_file_whose_object_is_missing_is_not_found(
+    entry_store: StoredFilesStorage,
+) -> None:
+    entry_store.records.own("gone.j2")
     with pytest.raises(NotFoundError, match=r"^resource 'gone\.j2' not found$"):
         await get_template("gone.j2")
 
 
 @pytest.mark.parametrize("key", ["a//b", "../x"])
-async def test_get_template_refuses_a_non_canonical_key(entry_store: RecordingStorage, key: str) -> None:
+async def test_get_template_refuses_a_non_canonical_key(entry_store: StoredFilesStorage, key: str) -> None:
     with pytest.raises(BadRequestError) as caught:
         await get_template(key)
     assert caught.value.message == _non_canonical(key)
     assert entry_store.calls == []
 
 
-async def test_get_template_without_a_provider_is_the_501(entry_store: RecordingStorage, monkeypatch) -> None:
+async def test_get_template_without_a_provider_is_the_501(entry_store: StoredFilesStorage, monkeypatch) -> None:
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
     with pytest.raises(NotSupportedError):
         await get_template("a.j2")
 
 
-async def test_get_template_refuses_an_extractors_failure_with_its_text(entry_store: RecordingStorage) -> None:
+async def test_get_template_refuses_an_extractors_failure_with_its_text(entry_store: StoredFilesStorage) -> None:
     entry_store.put("docs/locked.pdf", locked_pdf())
     entry_store.put("data/scores.csv", RAGGED_CSV)
     with pytest.raises(BadRequestError) as locked:
@@ -299,7 +313,7 @@ async def test_get_template_refuses_an_extractors_failure_with_its_text(entry_st
 
 
 @pytest.mark.usefixtures("files_extra_missing")
-async def test_get_template_without_the_files_extra_is_the_501(entry_store: RecordingStorage) -> None:
+async def test_get_template_without_the_files_extra_is_the_501(entry_store: StoredFilesStorage) -> None:
     entry_store.put("greet.j2", b"Hello {{ name }}")
     with pytest.raises(NotSupportedError) as caught:
         await get_template("greet.j2")
@@ -316,7 +330,8 @@ def test_a_template_text_entry_carries_exactly_one_of_schema_and_schema_error() 
         TemplateTextEntry.model_validate({**base, "schema": None, "schema_error": None})
 
 
-async def test_delete_template_delegates(manager: _ResourceManager) -> None:
+async def test_delete_template_delegates(manager: _ResourceManager, files: MemoryStoredFileOwnership) -> None:
+    files.own("x.j2")
     result = await delete_template("x.j2")
     assert result["path"] == "x.j2"
     assert result["deleted"] is True
@@ -324,7 +339,10 @@ async def test_delete_template_delegates(manager: _ResourceManager) -> None:
     assert manager.deleted == ["x.j2"]
 
 
-async def test_delete_template_broadcasts_evict(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_template_broadcasts_evict(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    files.own("x.j2")
     tm = _ResourceManager()
     bus = _install(monkeypatch, tm, FakeBus(remotes=["serve-w1"]))
 
@@ -348,17 +366,22 @@ async def test_delete_template_rejects_traversal(manager: _ResourceManager, bad:
     assert manager.deleted == []
 
 
-async def test_delete_template_dir_delegates(manager: _ResourceManager) -> None:
+async def test_delete_template_dir_delegates(manager: _ResourceManager, files: MemoryStoredFileOwnership) -> None:
+    files.own("prompts/archive/a.j2")
     result = await delete_template_dir("prompts/archive")
     assert result["path"] == "prompts/archive"
     assert result["deleted"] is True
     assert result["fanout"]["mode"] == "local-only"
     assert manager.deleted == ["prompts/archive"]
+    assert files.records == {}
 
 
-async def test_delete_template_dir_broadcasts_evict_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_template_dir_broadcasts_evict_prefix(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
     # A dir delete broadcasts ``evict_template`` with ``prefix`` set, so a receiving
     # worker evicts every compilation under the directory key rather than one exact key.
+    files.own("prompts/archive/a.j2")
     tm = _ResourceManager()
     bus = _install(monkeypatch, tm, FakeBus(remotes=["serve-w1"]))
 
@@ -382,17 +405,11 @@ async def test_delete_template_dir_rejects_traversal(manager: _ResourceManager, 
     assert manager.deleted == []
 
 
-async def test_delete_template_dir_absent_is_not_found(
-    manager: _ResourceManager, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A directory that matches nothing is a loud 404 — the provider raises
-    # ``FileNotFoundError`` and the op maps it to ``NotFoundError``, never a no-op.
-    async def _absent(path: str) -> None:
-        raise FileNotFoundError(f"Storage directory not found: {path}")
-
-    monkeypatch.setattr(manager, "delete_template_dir", _absent)
-    with pytest.raises(NotFoundError, match="not found"):
+async def test_delete_template_dir_holding_no_stored_file_is_not_found(manager: _ResourceManager) -> None:
+    # A directory holding none of the caller's stored files is a loud 404, never a no-op.
+    with pytest.raises(NotFoundError, match=r"^directory 'prompts/gone' not found$"):
         await delete_template_dir("prompts/gone")
+    assert manager.deleted == []
 
 
 _NON_CANONICAL = ["./a", "a/../b", "a//b", "a/", "/a", ".", "a/..", "x/.", "../x"]
@@ -418,11 +435,13 @@ async def test_every_template_door_refuses_a_non_canonical_key(manager: _Resourc
 
 
 async def test_delete_template_dir_provider_value_error_is_bad_request(
-    manager: _ResourceManager, monkeypatch: pytest.MonkeyPatch
+    manager: _ResourceManager, monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
     # A non-root key still reaches the provider; a provider-reported boundary
     # violation (``ValueError``) is a client 400, never a 500.
-    async def _boundary(path: str) -> None:
+    files.own("prompts/archive/a.j2")
+
+    async def _boundary(path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
         raise ValueError("Refusing to delete the storage root; a directory path is required.")
 
     monkeypatch.setattr(manager, "delete_template_dir", _boundary)
@@ -430,14 +449,17 @@ async def test_delete_template_dir_provider_value_error_is_bad_request(
         await delete_template_dir("prompts/archive")
 
 
-async def test_delete_template_dir_infra_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_template_dir_infra_error_propagates(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
     # A genuine infra failure is neither a 404 nor a 400: it propagates as it is (a 500),
     # never masked as a client error, and a failure the store does not mark as begun
     # publishes nothing.
+    files.own("prompts/archive/a.j2")
     tm = _ResourceManager()
     bus = _install(monkeypatch, tm)
 
-    async def _boom(path: str) -> None:
+    async def _boom(path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
         raise RuntimeError("storage down")
 
     monkeypatch.setattr(tm, "delete_template_dir", _boom)
@@ -456,10 +478,11 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
     # carrying the fleet report. The self entry carries the failed local apply.
     fresh_referees(monkeypatch)
     provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
+    install_stored_file_ownership(monkeypatch, records_of(provider.objects))
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),  # type: ignore[arg-type]
+        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
 
@@ -482,6 +505,100 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
     assert evicted == [TemplateEviction(path="prompts/archive", prefix=True)]
 
 
+async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_is_released(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    # The share holds the owner's standing across the store write alone; the fleet eviction
+    # waits on every worker's reply, so it is published once the share is released.
+    fresh_referees(monkeypatch)
+    provider = RecordingStorage({"x.j2": (b"x", None), "prompts/archive/a.j2": (b"a", None)})
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    files.own("x.j2")
+    files.own("prompts/archive/a.j2")
+    manager = ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
+    events = record_share_and_publish(monkeypatch, bus)
+    record_held_checks(monkeypatch, manager, events)
+
+    await upload_template("greeting.j2", "Hi {{ name }}")
+    await delete_template("x.j2")
+    await delete_template_dir("prompts/archive")
+
+    assert events == [
+        *("share held", "share released", "publish"),
+        *("holders", "share held", "share released", "publish") * 2,
+    ]
+    assert sorted(provider.objects) == ["greeting.j2"]
+    assert files.records.keys() == {"greeting.j2"}
+
+
+async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_share_is_released(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fresh_referees(monkeypatch)
+    provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    manager = ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
+    events = record_share_and_publish(monkeypatch, bus)
+    record_held_checks(monkeypatch, manager, events)
+
+    with pytest.raises(FleetBroadcastError, match="disk vanished mid-delete"):
+        await delete_template_dir("prompts/archive")
+
+    assert events == ["holders", "share held", "share released", "publish"]
+    assert sorted(records.records) == ["prompts/archive/a", "prompts/archive/b"]
+
+
+# -- a forked job child: the store changes there as in any process --
+
+
+@pytest.fixture
+def fork_child(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> SimpleNamespace:
+    """The template doors run in a forked job child: a real manager over the registered provider, a non-member's bus."""
+    fresh_referees(monkeypatch)
+    provider = RecordingStorage()
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    bus = _install(
+        monkeypatch,
+        ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
+        fork_child_bus(),
+    )
+    return SimpleNamespace(provider=provider, bus=bus)
+
+
+async def test_a_forked_job_child_s_template_upload_creates_the_object_and_its_record(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership
+) -> None:
+    result = await upload_template("notes/a", "x")
+
+    assert fork_child.provider.objects["notes/a"][0] == b"x"
+    assert list(files.records) == ["notes/a"]
+    assert [local for _, _, local in fork_child.bus.publish_calls] == [None]
+    assert [row["name"] for row in result["fanout"]["results"]] == ["backend-1"]
+
+
+@pytest.mark.parametrize(
+    "delete",
+    [
+        pytest.param(lambda: delete_template("notes/a"), id="file"),
+        pytest.param(lambda: delete_template_dir("notes"), id="dir"),
+    ],
+)
+async def test_a_forked_job_child_s_template_delete_removes_the_object_and_its_record(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership, delete
+) -> None:
+    fork_child.provider.put("notes/a", b"x")
+    files.own("notes/a")
+
+    result = await delete()
+
+    assert fork_child.provider.objects == {}
+    assert files.records == {}
+    assert [local for _, _, local in fork_child.bus.publish_calls] == [None]
+    assert [row["name"] for row in result["fanout"]["results"]] == ["backend-1"]
+
+
 # -- a held object's delete is refused --
 
 
@@ -489,13 +606,14 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
 def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A real manager over ``jq/gate`` and ``jq/free``, recording its evictions, behind a fleet bus."""
     provider = RecordingStorage({"jq/gate": (b".a", None), "jq/free": (b".b", None)})
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),  # type: ignore[arg-type]
+        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
-    return SimpleNamespace(provider=provider, evicted=evicted, bus=bus)
+    return SimpleNamespace(provider=provider, records=records, evicted=evicted, bus=bus)
 
 
 _DELETES = [
@@ -531,6 +649,7 @@ async def test_an_unheld_directory_delete_succeeds(
 ) -> None:
     fresh_referees(monkeypatch).register(hook_referee)
     held_store.provider.objects.pop("jq/gate")
+    held_store.records.records.pop("jq/gate")
     assert (await delete_template_dir("jq"))["deleted"] is True
     assert held_store.provider.objects == {}
 
@@ -605,27 +724,16 @@ async def test_render_template_missing_id_is_not_found(
         await render_template(TemplatedText(id="gone.j2"))
 
 
-async def test_list_templates_returns_ids(monkeypatch: pytest.MonkeyPatch) -> None:
-    tm = _ResourceManager(listed=["a.j2", "b.j2"])
-    monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
+async def test_list_templates_returns_the_stored_files_ids_in_reach(files: MemoryStoredFileOwnership) -> None:
+    files.own("b.j2")
+    files.own("a.j2")
     assert await list_templates() == ["a.j2", "b.j2"]
 
 
-async def test_list_templates_leaves_out_an_unlisted_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    fresh_prefix_marks(monkeypatch)
-    declare_media_prefix_marks()
-    tm = _ResourceManager(listed=["inbound-media/x", "notes/b.txt"])
-    _install(monkeypatch, tm)
-    assert await list_templates() == ["notes/b.txt"]
-    assert (await delete_template("inbound-media/x"))["deleted"] is True
-    assert tm.deleted == ["inbound-media/x"]
-
-
-async def test_list_templates_keeps_a_prefix_marked_only_not_backed_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    fresh_prefix_marks(monkeypatch).not_backed_up.declare("volatile/")
-    tm = _ResourceManager(listed=["notes/b.txt", "volatile/x"])
-    monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
-    assert await list_templates() == ["notes/b.txt", "volatile/x"]
+async def test_list_templates_without_a_provider_is_the_501(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    with pytest.raises(NotSupportedError):
+        await list_templates()
 
 
 async def test_clear_templates_cache(manager: _ResourceManager) -> None:

@@ -119,7 +119,7 @@ async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
     await bridge.create_tool_channel_route(
         route_name=route_tw,
         tool=_TOOL,
-        execution_key=exec_tw,
+        runs_as=exec_tw,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,
@@ -128,7 +128,7 @@ async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
     await bridge.create_tool_channel_route(
         route_name=route_wa,
         tool=_TOOL,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
         start_expr=_PAYLOAD_EXPR,
@@ -339,13 +339,13 @@ async def _linked_routes(bridge: BridgeHarness, uniq: Callable[[str], str]) -> A
     routes: dict[str, str] = {}
     try:
         for channel, identity in (("twilio", BRIDGE_TWILIO_FROM), ("whatsapp", BRIDGE_WHATSAPP_PHONE_ID)):
-            execution_key = uniq(f"l25-exec-{channel}")
-            await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+            runs_as = uniq(f"l25-exec-{channel}")
+            await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
             routes[channel] = uniq(f"l25-route-{channel}").replace("_", "-")
             await bridge.create_tool_channel_route(
                 route_name=routes[channel],
                 tool=_TOOL,
-                execution_key=execution_key,
+                runs_as=runs_as,
                 channel=channel,
                 our_identity=identity,
                 start_expr=_PAYLOAD_EXPR,
@@ -534,14 +534,14 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
     identity = _random_twilio_address()
     address = _random_twilio_address()
     routes = [uniq(f"l25-route-{name}").replace("_", "-") for name in ("tw", "r1", "r2")]
-    execution_key = uniq("l25-exec-agent")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l25-exec-agent")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=routes[0], agent=_AGENT, execution_key=execution_key, channel="twilio", our_identity=identity
+        route_name=routes[0], agent=_AGENT, runs_as=runs_as, channel="twilio", our_identity=identity
     )
     for route_name in routes[1:]:
         await bridge.create_api_route(
-            route_name=route_name, agent=_AGENT, execution_key=execution_key, callback_url=_UNREACHABLE_CALLBACK
+            route_name=route_name, agent=_AGENT, runs_as=runs_as, callback_url=_UNREACHABLE_CALLBACK
         )
     try:
         port = bridge.stack.port_b

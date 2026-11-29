@@ -34,6 +34,8 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
+from .._fakes.ownership_check import set_ownership_gate
+
 tai42_app.bind(instance.build_app())
 
 
@@ -362,6 +364,54 @@ async def test_a_pass_runs_under_the_system_door_with_no_subject_and_no_actor(
     assert await media_reaper.reap_expired_media_once() == 1
 
     assert provider.contexts == [_SYSTEM_PASS_CONTEXT]
+
+
+class _IdentityProbeProvider(_FakeProvider):
+    """Records, at each delete, the identity the pass runs as and its acting principal, its dispatch admitted."""
+
+    def __init__(self, existing: set[str]) -> None:
+        super().__init__(existing)
+        self.seen: list[tuple[object, str | None]] = []
+
+    async def delete(self, path: str) -> None:
+        from tai42_skeleton.access_control.user import acting_principal
+        from tai42_skeleton.authz.execution import authorize_execution_tool_call
+        from tai42_skeleton.authz.execution_identity import get_execution_identity
+
+        identity = get_execution_identity()
+        assert identity is not None
+        await authorize_execution_tool_call(identity, "probe", {}, tool_registry=None, preset_manager=None)
+        self.seen.append((identity, acting_principal()))
+        await super().delete(path)
+
+
+@pytest.mark.parametrize("access_control", [True, False])
+@pytest.mark.parametrize("dispatch", ["operation", "capability"])
+async def test_a_pass_runs_as_the_internal_principal_whose_dispatch_every_check_admits(
+    store, lua_redis, monkeypatch, fixed_now, access_control, dispatch
+):
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.authz import execution as execution_module
+    from tai42_skeleton.authz.execution_identity import get_execution_identity
+    from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
+
+    settings = AccessControlSettings(enable=access_control)
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: settings)
+    set_ownership_gate(monkeypatch, enable=access_control)
+    # The dispatch resolves to an operation (the full edge decision) or to a capability tool (the
+    # liveness question); the internal principal is admitted on both without a store read.
+    resolved = SimpleNamespace(operation=object(), call_arguments={}) if dispatch == "operation" else None
+    monkeypatch.setattr(execution_module, "resolve_dispatch", lambda *_args, **_kwargs: resolved)
+    fixed_now(2000.0)
+    provider = _IdentityProbeProvider({_blob("due")})
+    _install_provider(monkeypatch, provider)
+    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+
+    assert await media_reaper.reap_expired_media_once() == 1
+
+    assert provider.seen == [(INTERNAL_PRINCIPAL, None)]
+    assert provider.contexts == [_SYSTEM_PASS_CONTEXT]
+    assert get_execution_identity() is None
 
 
 async def test_a_pass_after_a_rebuild_deposits_a_system_door_the_new_generation_declares(

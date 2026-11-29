@@ -17,6 +17,8 @@ from tai42_skeleton.operations import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import holder_kinds
 
+from .owned_records import FixtureRecord, registered_records
+
 HELD_ID = "jq/gate"
 
 HOOK_HOLDER = holder_kinds.HOOK.holder(
@@ -73,6 +75,12 @@ async def store_unavailable_referee(ids: frozenset[str]) -> list[ReferenceHolder
     raise STORE_UNAVAILABLE_FAULT
 
 
+def held_records_shared_with_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store the hook ``h`` and the preset ``p`` the holders are, enabled and shared with everyone."""
+    shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+    registered_records(monkeypatch, {"hooks": {"h": shared}, "presets": {"p": shared}})
+
+
 def fresh_referees(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
     """Install an empty template-delete referee registry on the app for one test."""
     registry = TemplateDeleteRefereeRegistry()
@@ -81,7 +89,8 @@ def fresh_referees(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegi
 
 
 def hold_jq_gate(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    """A registry whose hook ``h`` and preset ``p`` name ``jq/gate``."""
+    """A registry whose hook ``h`` and preset ``p`` name ``jq/gate``, both records the caller reads."""
+    held_records_shared_with_everyone(monkeypatch)
     registry = fresh_referees(monkeypatch)
     registry.register(hook_referee)
     registry.register(preset_referee)

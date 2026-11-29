@@ -1,9 +1,12 @@
 """The Celery schedule store: each schedule a RedBeat entry firing ``tool_execution``.
 
 A schedule is RedBeat's entry hash ``redbeat:{name}`` (its ``definition`` field holds the
-name, args, kwargs, cadence and enabled flag) plus its member in the schedule zset
-``redbeat::schedule``, keyed by the entry key and scored with the next run's timestamp. An
-enabled entry is a zset member; disabling an entry removes the member and keeps the hash.
+name, args, kwargs, cadence and RedBeat's ``enabled`` flag, the negation of ``paused``) plus its
+member in the schedule zset ``redbeat::schedule``, keyed by the entry key and scored with the next
+run's timestamp. A running entry is a zset member; pausing an entry removes the member and keeps
+the hash. The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
+``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
+``ScheduleOwnership`` dump.
 The reads go through the host's pooled Redis client; the write saves through RedBeat itself.
 A name is taken bare or with RedBeat's key prefix.
 """
@@ -18,13 +21,26 @@ from typing import Any
 from pydantic_core import to_jsonable_python
 from redbeat import RedBeatSchedulerEntry
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
-from tai42_kit.backend import fired_kwargs
+from tai42_contract.backend import (
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleOwnership,
+    ScheduleRecord,
+    ScheduleRowError,
+    StoredSchedule,
+)
+from tai42_kit.backend import fired_kwargs, read_stored_ownership
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.redbeat_mapping import from_redbeat, to_celery_schedule, to_redbeat
 from tai42_backend_celery.core.settings import CelerySettings, celery_settings
+
+#: The entry-hash field holding the refusal of the entry's last fire.
+_FIRE_ERROR_FIELD = "fire_error"
+
+#: The hash field holding the schedule's ownership fields.
+_OWNERSHIP_FIELD = "ownership"
 
 
 def _redbeat_redis() -> AbstractAsyncContextManager[Any]:
@@ -44,33 +60,59 @@ def _text(value: Any) -> Any:
     return value.decode() if isinstance(value, bytes | bytearray) else value
 
 
-async def _read_entry(r: Any, settings: CelerySettings, key: str) -> tuple[dict[str, Any], float | None] | None:
-    """The entry's parsed ``definition`` and its zset score, read at one server instant.
+async def _read_entry(
+    r: Any, settings: CelerySettings, key: str
+) -> tuple[dict[str, Any], float | None, ScheduleRowError | None, ScheduleOwnership] | None:
+    """The entry's parsed ``definition``, its zset score, its fire error and its ownership, read at one server instant.
 
-    One MULTI/EXEC pipeline reads both, so a concurrent delete and re-create cannot show a
+    One MULTI/EXEC pipeline reads them, so a concurrent delete and re-create cannot show a
     state the store never passed through. ``None`` when the entry and its member are both
     gone; a member with no ``definition`` beside it raises ``KeyError``.
     """
     async with r.pipeline(transaction=True) as pipe:
         pipe.hget(key, "definition")
         pipe.zscore(settings.redbeat_schedule_key, key)
-        definition, score = await pipe.execute()
+        pipe.hget(key, _FIRE_ERROR_FIELD)
+        pipe.hget(key, _OWNERSHIP_FIELD)
+        definition, score, fire_error, ownership = await pipe.execute()
     if not definition:
         if score is None:
             return None
         raise KeyError(f"schedule zset lists {key!r} but hash {key!r} has no 'definition'")
-    return json.loads(_text(definition)), None if score is None else float(score)
+    return (
+        json.loads(_text(definition)),
+        None if score is None else float(score),
+        None if fire_error is None else ScheduleRowError.model_validate_json(fire_error),
+        read_stored_ownership(key.removeprefix(settings.redbeat_key_prefix), ownership, key),
+    )
 
 
-def _stored(settings: CelerySettings, key: str, definition: dict[str, Any], score: float | None) -> StoredSchedule:
+def _stored(
+    settings: CelerySettings,
+    key: str,
+    definition: dict[str, Any],
+    score: float | None,
+    error: ScheduleRowError | None,
+    ownership: ScheduleOwnership,
+) -> StoredSchedule:
     return StoredSchedule(
         name=key.removeprefix(settings.redbeat_key_prefix),
         args=list(definition.get("args") or []),
         kwargs=dict(definition.get("kwargs") or {}),
         cadence=from_redbeat(definition["schedule"]),
-        enabled=bool(definition.get("enabled", True)),
+        paused=_paused(key, definition),
+        ownership=ownership,
         next_run_at_ts=score,
+        error=error,
     )
+
+
+def _paused(key: str, definition: dict[str, Any]) -> bool:
+    """The negation of the definition's ``enabled`` flag; a definition without a boolean one raises ``ValueError``."""
+    enabled = definition.get("enabled")
+    if enabled is True or enabled is False:
+        return not enabled
+    raise ValueError(f"RedBeat entry {key!r} carries no boolean 'enabled' flag in its definition, got {enabled!r}")
 
 
 class CeleryScheduleStore:
@@ -82,19 +124,27 @@ class CeleryScheduleStore:
         return True
 
     @property
-    def holds_disabled(self) -> bool:
-        """``True``: a disabled entry keeps its hash, out of the schedule zset."""
+    def holds_paused(self) -> bool:
+        """``True``: a paused entry keeps its hash, out of the schedule zset."""
         return True
 
     async def write(self, record: ScheduleRecord) -> None:
-        """Save ``record`` as the RedBeat entry of its name; RedBeat computes its next run from the cadence."""
+        """Save ``record`` as the RedBeat entry of its name; RedBeat computes its next run from the cadence.
+
+        The ownership field is written first: an entry with no ``definition`` yet reads as no entry,
+        and RedBeat's save writes its own fields beside it.
+        """
+        async with _redbeat_redis() as r:
+            await r.hset(
+                celery_settings().redbeat_task_key(record.name), _OWNERSHIP_FIELD, record.ownership.model_dump_json()
+            )
         entry = RedBeatSchedulerEntry(
             name=record.name,
             task="celery.tool_execution",
             schedule=to_celery_schedule(record.cadence),
             args=to_jsonable_python(record.args),
             kwargs=to_jsonable_python(fired_kwargs(record, celery_settings().tool_name_arg)),
-            enabled=record.enabled,
+            enabled=not record.paused,
             app=celery_app,
         )
         await asyncio.to_thread(entry.save)
@@ -105,7 +155,7 @@ class CeleryScheduleStore:
             return bool(await r.exists(celery_settings().redbeat_task_key(name)))
 
     async def read(self, name: str) -> StoredSchedule | None:
-        """The entry of ``name``, its next run the zset score (``None`` when disabled)."""
+        """The entry of ``name``, its next run the zset score (``None`` when paused)."""
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:
@@ -115,7 +165,7 @@ class CeleryScheduleStore:
     async def read_all(self) -> list[StoredSchedule]:
         """Every entry: the zset members, then the entry hashes a key scan finds outside the zset.
 
-        The scan finds the disabled entries, which have no member. RedBeat's own keys (the
+        The scan finds the paused entries, which have no member. RedBeat's own keys (the
         ``redbeat::`` namespace: the zset, its lock, its statics) are left out.
         """
         settings = celery_settings()
@@ -147,8 +197,8 @@ class CeleryScheduleStore:
             await r.delete(key)
         return True
 
-    async def set_enabled(self, name: str, enabled: bool) -> bool:
-        """Set the definition's flag; enabling scores the entry 0 (due at Beat's next tick), disabling drops it."""
+    async def set_paused(self, name: str, paused: bool) -> bool:
+        """Set the definition's flag; resuming scores the entry 0 (due at Beat's next tick), pausing drops it."""
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:
@@ -156,12 +206,33 @@ class CeleryScheduleStore:
             if not definition:
                 return False
             parsed = json.loads(_text(definition))
-            parsed["enabled"] = enabled
+            parsed["enabled"] = not paused
             await r.hset(key, "definition", json.dumps(parsed))
-            if enabled:
-                await r.zadd(settings.redbeat_schedule_key, {key: 0})
-            else:
+            if paused:
                 await r.zrem(settings.redbeat_schedule_key, key)
+            else:
+                await r.zadd(settings.redbeat_schedule_key, {key: 0})
+        return True
+
+    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
+        """Write the entry hash's ``ownership`` where the entry's definition exists."""
+        key = celery_settings().redbeat_task_key(name)
+        async with _redbeat_redis() as r:
+            if not await r.hexists(key, "definition"):
+                return False
+            await r.hset(key, _OWNERSHIP_FIELD, ownership.model_dump_json())
+        return True
+
+    async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
+        """Write the entry hash's ``fire_error`` where the hash exists, or remove the field."""
+        key = celery_settings().redbeat_task_key(name)
+        async with _redbeat_redis() as r:
+            if not await r.exists(key):
+                return False
+            if error is None:
+                await r.hdel(key, _FIRE_ERROR_FIELD)
+            else:
+                await r.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
         return True
 
     async def run_now(self, name: str) -> bool:

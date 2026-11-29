@@ -11,7 +11,7 @@ same delivery ladder a drive's terminal takes.
 from __future__ import annotations
 
 import logging
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from typing import Any, Final
 
 from tai42_contract.errors import ErrorKind
@@ -20,12 +20,9 @@ from tai42_contract.states import SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, fire_park_giveup
 
-from tai42_skeleton.interactions.continuation import (
-    _continuation_scope,
-    _deliver_run_outcome,
-    _deliver_terminal,
-    apply_terminal_stages,
-)
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.interactions.continuation import _continuation_scope, apply_terminal_stages
+from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome, deliver_terminal, end_unbound_park
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.stage_frames import drive_output_stages
 
@@ -75,7 +72,8 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     run's ``completion_id``. A park of a torn-down run never reaches the give-up: the kill walk clears
     its ticket. A handler that raises
     is logged, the FAILED is still delivered so the door learns the run failed, and the error is
-    re-raised.
+    re-raised. A park identity the builder refuses asks no handler and ends the park through
+    :func:`~tai42_skeleton.interactions.delivery_ladder.end_unbound_park`.
     """
     from tai42_skeleton.tools.state_binding import deferred_binding_scope
 
@@ -94,15 +92,28 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     delivery_ctx = run_delivery(
         RunDelivery(request.run_delivery_id, request.delivery) if request.run_delivery_id is not None else None
     )
-    async with _continuation_scope(
-        request.continuation_identity,
-        fingerprint,
-        request.interaction_id,
-        request.continuation_state_context,
-        request.caller_ask_landing,
-        request.chain_keys,
-        mark_detached=True,
-    ):
+    async with AsyncExitStack() as frame:
+        try:
+            await frame.enter_async_context(
+                _continuation_scope(
+                    request.continuation_identity,
+                    fingerprint,
+                    request.interaction_id,
+                    request.continuation_state_context,
+                    request.caller_ask_landing,
+                    request.chain_keys,
+                    mark_detached=True,
+                )
+            )
+        except IdentityBindError as refusal:
+            await end_unbound_park(
+                store,
+                interaction_id=request.interaction_id,
+                refusal=refusal,
+                run_delivery_id=request.run_delivery_id,
+                candidates=candidates,
+            )
+            return
         try:
             with delivery_ctx, deferred_ctx, drive_output_stages(request.deferred_output_stages):
                 handled = await fire_park_giveup(request.interaction_id, _abandoned_failure(request.interaction_id))
@@ -122,7 +133,7 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
             result = await apply_terminal_stages(request.deferred_output_stages, handled.result)
         except RunTerminalFailed as exc:
             result = RunFailed(outcome=exc.outcome, reply=exc.reply)
-        await _deliver_run_outcome(
+        await deliver_run_outcome(
             store,
             interaction_id=request.interaction_id,
             result=result,
@@ -139,7 +150,7 @@ async def _deliver_abandoned(
     store: InteractionStore, request: InteractionRequest, candidates: SubjectCandidates | None
 ) -> None:
     """Deliver the run's single FAILED for an abandoned park no driver ended."""
-    await _deliver_terminal(
+    await deliver_terminal(
         store,
         interaction_id=request.interaction_id,
         outcome=_RESUME_ABANDONED_OUTCOME,

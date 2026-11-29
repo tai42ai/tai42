@@ -54,8 +54,8 @@ _HOOK_RESUME_EXPR = '[$parked[] | select(.status == "asking" and .to == "caller"
 async def _open_caller_route_visitor(bridge: BridgeHarness, uniq: Callable[[str], str]) -> WebChatClient:
     identity = uniq("crp-site").replace("_", "-")
     route_name = uniq("crp-route").replace("_", "-")
-    execution_key = uniq("crp-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("crp-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     # Multichannel resolves a PERSON for the turn, so its subject carries BOTH a ``thread`` and a
     # ``person`` candidate key — the caller ask indexes under each, and the door's ``$parked`` read
     # unions the two keys, so the de-duplication that lists the one ask once is genuinely exercised.
@@ -63,7 +63,7 @@ async def _open_caller_route_visitor(bridge: BridgeHarness, uniq: Callable[[str]
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="held_route_park",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr="{marker: .message}",
@@ -166,8 +166,8 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
     # parked — a THIRD door. The route pinned the park's delivery binding, so the resumed answer
     # is delivered back into the route's own conversation transcript.
     topic = uniq("crp-hook-topic").replace("_", "-")
-    execution_key = uniq("crp-hook-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("crp-hook-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.api(token=bridge.root_token).post(
         "/api/hooks",
         json={
@@ -176,7 +176,7 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
             "tool": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _HOOK_RESUME_EXPR},
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "subject": {
                 "target_kind": subject["target_kind"],
                 "target_name": subject["target_name"],

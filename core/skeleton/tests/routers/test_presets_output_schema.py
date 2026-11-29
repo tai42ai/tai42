@@ -27,7 +27,15 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.ownership_check import set_ownership_gate
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures", "tai42_toolbox.extensions.output_schema"],

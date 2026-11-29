@@ -42,8 +42,9 @@ doors do not.
 
 The resolved dispatch target's authorization is decided at schedule CREATION, run
 through the full tool-edge decision against the live submitter (a fenced/secret target
-is admin-only) — the later recurring firing has no live caller and runs
-anonymous/system, so creation is the only edge the inner tool reaches.
+is admin-only); each recurring fire runs as the schedule's ``runs_as`` key (the
+deployment's own identity with access control off), whose live grants every tool call
+of the fire is decided against.
 """
 
 from __future__ import annotations
@@ -63,9 +64,12 @@ from tai42_contract.backend import (
     SCHEDULE_DELETE_TOOL,
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_EXTENSION,
+    SCHEDULE_KIND,
     SCHEDULE_LIST_TOOL,
     SCHEDULE_MARKER_TOOLS,
     SCHEDULE_NAME_KEY,
+    SCHEDULE_SHARE_TOOL,
+    SCHEDULE_UNSHARE_TOOL,
     ScheduleCadence,
     ScheduleCreate,
     ScheduleListRow,
@@ -73,6 +77,7 @@ from tai42_contract.backend import (
 )
 from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_contract.tools import tool_call_frame
@@ -80,13 +85,14 @@ from tai42_kit.backend import fire_schedule_door
 from tai42_kit.utils.data import text_to_md5
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG,
-    SCHEDULE_EXECUTION_KEY_ARG,
+    SCHEDULE_OWNERSHIP_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
     SCHEDULE_SUBJECT_ARG,
     ReservedScheduleKeyError,
     assert_no_reserved_schedule_keys,
-    schedule_create_fire,
+    platform_schedule_write,
 )
 
 from tai42_skeleton.operations import (
@@ -98,12 +104,18 @@ from tai42_skeleton.operations import (
     PermissionDeniedError,
     operation,
 )
-from tai42_skeleton.operations._authority import assert_execution_key_bindable, resolve_caller
+from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.definition_door import definition_door
+from tai42_skeleton.operations.ownership_acts import (
+    ShareRequest,
+    ShareWith,
+    created_ownership,
+)
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
+from tai42_skeleton.ownership import creating_owner, owned_write
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.time import server_time
@@ -111,6 +123,10 @@ from tai42_skeleton.tools.time import server_time
 logger = logging.getLogger(__name__)
 
 _NO_BACKEND_MESSAGE = "no installed backend exposes scheduling tools"
+
+# The refusals an owner's write of a schedule raises: the backend's tools answer a schedule out
+# of the caller's reach as one not stored.
+_OWNER_WRITE_ERRORS = (OwnerEndedError, OwnerUnboundError)
 
 _SCHEDULE_ROWS: TypeAdapter[list[ScheduleListRow]] = TypeAdapter(list[ScheduleListRow])
 _SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
@@ -331,25 +347,28 @@ def _stamp_recurring_reserved(
     *,
     subject: StateSubject | None,
     state_binding: StateBinding | None,
-    execution_key: str | None,
+    runs_as: str | None,
     fingerprint: str | None,
     contract: ParkableDoorMixin,
     has_contract: bool,
+    owner: str,
 ) -> None:
     """Stamp the reserved door kwargs a recurring fire's worker ``backend_fire`` pops, from validated fields.
 
     The binding rides the kit's ``schedule_task`` preparer as the plain ``state_binding`` key; the
-    subject, the firing identity ``(user_id, fingerprint)`` pair and the contract are stamped here as
-    reserved args — the raw execution key never enters the queue in any other form, and the subject
-    never rides ``tool_kwargs``.
+    subject, the firing identity ``(runs_as, fingerprint)`` pair and the contract are stamped here as
+    reserved args — the raw key never enters the queue in any other form, and the subject never rides
+    ``tool_kwargs``. The ownership fields of a new schedule owned by ``owner`` ride beside them, for
+    the branch to store as the record's.
     """
+    arguments[SCHEDULE_OWNERSHIP_ARG] = created_ownership(owner)
     if subject is not None:
         arguments[SCHEDULE_SUBJECT_ARG] = subject.model_dump(mode="json")
     if state_binding is not None:
         arguments[SCHEDULE_STATE_BINDING_REQUEST_KEY] = state_binding.model_dump(mode="json")
-    if execution_key is not None:
-        arguments[SCHEDULE_EXECUTION_KEY_ARG] = execution_key
-        arguments[SCHEDULE_EXECUTION_FINGERPRINT_ARG] = fingerprint
+    if runs_as is not None:
+        arguments[SCHEDULE_RUNS_AS_ARG] = runs_as
+        arguments[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] = fingerprint
     if has_contract:
         arguments[SCHEDULE_CONTRACT_ARG] = contract.model_dump(mode="json")
 
@@ -430,6 +449,7 @@ def _run_once_response(outcome: Any) -> Any:
         PermissionDeniedError,
         UnavailableError,
         OperationFailedError,
+        *_OWNER_WRITE_ERRORS,
     ],
     request_model=ScheduleCreate,
     response_model=OpaqueJson,
@@ -439,7 +459,7 @@ async def create_schedule(
     tool_kwargs: dict[str, Any],
     cadence: ScheduleCadence | None = None,
     schedule_name: str | None = None,
-    execution_key: str | None = None,
+    runs_as: str | None = None,
     subject: StateSubject | None = None,
     state_binding: StateBinding | None = None,
     start_expr: _SCHEDULE_START_EXPR_PARAM = None,
@@ -456,90 +476,139 @@ async def create_schedule(
 
     The four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates
     them each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)
-    honours them at the immediate create-time dispatch through the SAME door mechanism. A contract jq
-    requires ``execution_key`` — the identity a receiver-less recurring fire binds to rebind/resume a
-    park it raises.
+    honours them at the immediate create-time dispatch through the SAME door mechanism. A recurring
+    create takes the write rule on ``runs_as`` (required with access control on, refused with it
+    off; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request
+    model refuses one), stores nothing and fires now as its caller's bound identity. A recurring
+    schedule of a new name is owned by the acting principal and private; one of a name already
+    stored is its owner's edit, its ownership kept.
     """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
+    recurring = cadence is not None
     contract = ParkableDoorMixin(
         start_expr=start_expr, cancel_expr=cancel_expr, resume_expr=resume_expr, extras_expr=extras_expr
     )
     has_contract = any(
         getattr(contract, field) is not None for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr")
     )
-    if has_contract and execution_key is None:
-        raise BadRequestError("a schedule contract jq (start/cancel/resume/extras) requires an execution_key")
     # The tool and every name its arguments compose must be served, judged over the arguments as given.
     await assert_blob_references_resolve(
         RegistryReference("scheduled tool", tool_name), tool_name, tool_kwargs, "tool_kwargs"
     )
     dispatch_name, arguments = await _resolve_schedule_dispatch(tool_name, tool_kwargs, cadence, schedule_name)
     _refuse_reserved_schedule_keys(arguments)
-    recurring = cadence is not None
     # Check the contract's stored ids and attach-on-use + validate the binding at SAVE (create),
     # before persisting the schedule — a refusal fails the create as a 4xx, never a schedule that
     # fires broken.
     with definition_door("schedule"):
         await check_schedule_definition(state_binding, contract if has_contract else None)
-    fingerprint: str | None = None
-    if execution_key is not None:
-        # Validate the key is bindable and derive its per-mint fingerprint, the way a hook does; the
-        # stored identity is that (user_id, fingerprint) pair — the raw key never enters the queue.
-        fingerprint = await assert_execution_key_bindable(await resolve_caller(), execution_key)
-    # The recurring firing has no live caller, so this creation is the ONLY edge the inner tool
-    # reaches — decide it here, over the exact arguments the dispatch below fires.
+    if not recurring:
+        await authorize_submitted_tool(dispatch_name, arguments)
+        return await _dispatch_schedule_creation(
+            dispatch_name,
+            lambda: _fire_run_once(
+                dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
+            ),
+        )
+    owner, fingerprint = await _owner_and_fingerprint(await resolve_caller(), runs_as)
+    # Decided here over the exact arguments the dispatch below fires; each recurring fire's tool
+    # calls are decided again against the key it runs as.
     await authorize_submitted_tool(dispatch_name, arguments)
+    _stamp_recurring_reserved(
+        arguments,
+        subject=subject,
+        state_binding=state_binding,
+        runs_as=runs_as,
+        fingerprint=fingerprint,
+        contract=contract,
+        has_contract=has_contract,
+        owner=owner,
+    )
 
     async def _dispatch() -> Any:
-        if recurring:
-            _stamp_recurring_reserved(
-                arguments,
-                subject=subject,
-                state_binding=state_binding,
-                execution_key=execution_key,
-                fingerprint=fingerprint,
-                contract=contract,
-                has_contract=has_contract,
-            )
-            # Mark the branch dispatch as the platform's own create fire: the branch preparer trusts the
-            # reserved keys stamped just above only when this marker is on the stack, so a caller who
-            # names the ``schedule_task`` branch directly can never forge them.
-            with schedule_create_fire():
+        # Mark the branch dispatch as the platform's own schedule write: the branch preparer trusts
+        # the reserved keys stamped just above only when this marker is on the stack, so a caller who
+        # names the ``schedule_task`` branch directly can never forge them. The branch's store
+        # write is held under the owner's standing.
+        async with owned_write(SCHEDULE_KIND, owner):
+            with platform_schedule_write():
                 return await tai42_app.tools.run_tool(dispatch_name, arguments)
-        return await _fire_run_once(
-            dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
-        )
 
     return await _dispatch_schedule_creation(dispatch_name, _dispatch)
+
+
+async def _owner_and_fingerprint(caller: Any, runs_as: str | None) -> tuple[str, str | None]:
+    """A create's owner, the acting principal, and the fingerprint of ``runs_as``, a key of it, under the write rule."""
+    owner = creating_owner()
+    if not owner:
+        raise OwnerUnboundError(SCHEDULE_KIND)
+    return owner, await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)
 
 
 @operation(
     summary="Delete a schedule",
     tags=["schedules"],
     reload_gated=True,
-    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError],
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
     response_model=OpaqueJson,
 )
 async def delete_schedule(schedule_name: str) -> Any:
-    """Delete the schedule named ``schedule_name``; raises 501 when no scheduling backend is present."""
+    """Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present."""
+    return await _run_schedule_tool(
+        SCHEDULE_DELETE_TOOL, {"name": schedule_name}, door="delete-schedule", act="deletion"
+    )
+
+
+@operation(
+    summary="Share a schedule",
+    tags=["schedules"],
+    reload_gated=True,
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
+    request_model=ShareRequest,
+    response_model=OpaqueJson,
+)
+async def share_schedule(schedule_name: str, share_with: ShareWith) -> Any:
+    """Share the schedule ``schedule_name`` with the principals named, or with ``*``, its owner's act."""
+    return await _run_schedule_tool(
+        SCHEDULE_SHARE_TOOL, {"name": schedule_name, "share_with": share_with}, door="share-schedule", act="share"
+    )
+
+
+@operation(
+    summary="Unshare a schedule",
+    tags=["schedules"],
+    reload_gated=True,
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
+    response_model=OpaqueJson,
+)
+async def unshare_schedule(schedule_name: str) -> Any:
+    """Return the schedule ``schedule_name`` to private, its owner's act."""
+    return await _run_schedule_tool(
+        SCHEDULE_UNSHARE_TOOL, {"name": schedule_name}, door="unshare-schedule", act="unshare"
+    )
+
+
+async def _run_schedule_tool(tool: str, arguments: dict[str, Any], *, door: str, act: str) -> Any:
+    """Dispatch the backend's schedule ``tool`` with ``arguments``, mapping its failures as every schedule door does.
+
+    ``door`` names the door in the server log, ``act`` the act in a failure's text. 501 when no
+    scheduling backend is present.
+    """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
     try:
-        return await tai42_app.tools.run_tool(SCHEDULE_DELETE_TOOL, {"name": schedule_name})
+        return await tai42_app.tools.run_tool(tool, arguments)
     except UnknownToolError as exc:
-        if exc.tool_name == SCHEDULE_DELETE_TOOL:
+        if exc.tool_name == tool:
             logger.warning(
-                "delete-schedule: %r passed the presence pre-check but did not resolve at dispatch; answering 501",
-                SCHEDULE_DELETE_TOOL,
+                "%s: %r passed the presence pre-check but did not resolve at dispatch; answering 501", door, tool
             )
             raise NotSupportedError(_NO_BACKEND_MESSAGE) from exc
-        logger.exception(
-            "delete-schedule %r raised unknown-tool %r during execution", SCHEDULE_DELETE_TOOL, exc.tool_name
-        )
-        raise OperationFailedError(f"schedule deletion failed (unknown tool {exc.tool_name})") from exc
+        logger.exception("%s %r raised unknown-tool %r during execution", door, tool, exc.tool_name)
+        raise OperationFailedError(f"schedule {act} failed (unknown tool {exc.tool_name})") from exc
     except OperationError:
         raise
     except Exception as exc:
-        logger.exception("delete-schedule %r raised during execution", SCHEDULE_DELETE_TOOL)
-        raise OperationFailedError(f"schedule deletion failed ({type(exc).__name__})") from exc
+        logger.exception("%s %r raised during execution", door, tool)
+        raise OperationFailedError(f"schedule {act} failed ({type(exc).__name__})") from exc

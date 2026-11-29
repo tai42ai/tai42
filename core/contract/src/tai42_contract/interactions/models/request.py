@@ -282,9 +282,9 @@ class InteractionRequest(BaseModel):
     # question expires — resolved through the platform tool registry, carrying no
     # resuming-driver state.
     continuation_tool: str | None = None
-    # async only: the execution key (an api-key ``user_id``) the continuation runs
-    # AS — rebound at answer time, never the answerer's identity. Same string
-    # representation as ``execution_key`` elsewhere in the contract.
+    # async only: the ``user_id`` of the identity bound when the run parked (a minted
+    # key's or an account's) the continuation runs AS — rebound with its captured
+    # fingerprint at answer time, never the answerer's identity.
     continuation_identity: str | None = None
     # The ambient state context the ORIGINAL turn deposited, carried verbatim across
     # the park so the resumed run's state writes complete their provenance from the

@@ -43,6 +43,8 @@ from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from ..app._fixtures.reload import reload_with
 from .conftest import FakeStatesPg
@@ -109,7 +111,7 @@ _DECL = StateDeclaration(
 
 @pytest.fixture(autouse=True)
 def _stored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app._storage_registry, "_provider", MappedStorage(_STORED))
+    install_held_stored_files(monkeypatch, MappedStorage(_STORED))
 
 
 @pytest.fixture
@@ -374,7 +376,9 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
     pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    manager = ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    manager = ResourceManager(
+        None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     renders: list[str] = []
     real_render = ResourceManager.render_templated_text
 
@@ -435,7 +439,7 @@ def test_a_reload_rerenders_through_the_rebuilt_manager(pg: FakeStatesPg, monkey
 
 def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
     first, second = (
-        ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by),
-        ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by),
+        ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
+        ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
     )
     assert second.epoch > first.epoch

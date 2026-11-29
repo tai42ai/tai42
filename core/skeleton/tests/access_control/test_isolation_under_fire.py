@@ -1,11 +1,10 @@
-"""The isolation layer's acting principal: the bound EXECUTION identity inside a background
-fire, the request-scoped caller outside one.
+"""The isolation layer reads the bound EXECUTION identity alone, never the request-scoped caller.
 
-``restricted_identity`` and ``request_identity`` resolve the principal the tool-dispatch
-seam authorized the call against, so a fire is confined to the KEY it runs as. The execution
-identity takes PRECEDENCE, not fallback: a Starlette ``BackgroundTask`` runs inside the
-triggering request's contextvar context, so those vars are still the ringer's while the fire
-runs. The claims bound below are exactly those ``build_execution_identity`` builds.
+``restricted_identity`` and ``request_identity`` resolve the identity the tool-dispatch seam
+authorized the call against, so a fire is confined to the KEY it runs as. A Starlette
+``BackgroundTask`` runs inside the triggering request's contextvar context, so those vars are
+still the ringer's while the fire runs; they are never read. The identities bound below are
+shaped as ``build_execution_identity`` builds them.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ from tai42_skeleton.access_control.user import (
     restricted_identity,
 )
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 
 
 @contextmanager
@@ -56,30 +55,34 @@ def _triggering_caller(own_id: str, owner: str | None) -> Iterator[None]:
 
 
 def _owned_key(key: str = "k-fire", owner: str = "alice") -> CallerIdentity:
-    return CallerIdentity(user_id=key, effective_scopes=("notifications",), claims={OWNER_USER_ID_CLAIM: owner})
+    return CallerIdentity(
+        user_id=key, principal=owner, effective_scopes=("notifications",), claims={OWNER_USER_ID_CLAIM: owner}
+    )
 
 
 def _ownerless_key(key: str = "k-fire") -> CallerIdentity:
-    return CallerIdentity(user_id=key, effective_scopes=("notifications",), claims={})
+    return CallerIdentity(user_id=key, principal=key, effective_scopes=("notifications",), claims={})
 
 
 def _admin_owned_key(key: str = "k-admin", owner: str = "root") -> CallerIdentity:
     # An owner's OWN admin key: identity-first stamps an owner claim on it, yet the backend
     # classified it admin, so it is never confined to its slice.
-    return CallerIdentity(user_id=key, effective_scopes=("*",), claims={OWNER_USER_ID_CLAIM: owner}, is_admin=True)
+    return CallerIdentity(
+        user_id=key, principal=owner, effective_scopes=("*",), claims={OWNER_USER_ID_CLAIM: owner}, is_admin=True
+    )
 
 
 # -- a fire is isolated to the key it runs as ---------------------------------
 
 
-def test_owned_execution_key_is_restricted_to_itself() -> None:
+def test_owned_runs_as_key_is_restricted_to_itself() -> None:
     # The owner claim MARKS the fire restricted, but it is confined to the KEY's own id.
     with _fire(_owned_key(owner="alice")):
         assert restricted_identity() == "k-fire"
         assert request_identity() == ("k-fire", "k-fire")
 
 
-def test_ownerless_execution_key_is_unrestricted_and_attributed_to_itself() -> None:
+def test_ownerless_runs_as_key_is_unrestricted_and_attributed_to_itself() -> None:
     # Unrestricted, but its writes are still attributed to the KEY.
     with _fire(_ownerless_key()):
         assert restricted_identity() is None
@@ -104,12 +107,12 @@ def test_admin_owned_key_fire_stays_unrestricted_under_a_restricted_triggering_c
         assert request_identity() == ("k-admin", None)
 
 
-def test_gate_off_execution_identity_is_unrestricted() -> None:
-    # With the gate off the identity carries the key alone as the synthetic admin, so there
-    # is nothing to restrict.
-    with _fire(CallerIdentity(user_id="k-fire", is_admin=True)):
+def test_gate_off_deployment_identity_is_unrestricted() -> None:
+    # With the gate off the identity is the deployment's own, an administrator acting as
+    # itself, so there is nothing to restrict.
+    with _fire(DEPLOYMENT_IDENTITY):
         assert restricted_identity() is None
-        assert request_identity() == ("k-fire", None)
+        assert request_identity() == ("deployment", None)
 
 
 # -- precedence over an inherited request context (the BackgroundTask door) ----
@@ -158,42 +161,13 @@ def test_write_clamp_leaves_an_ownerless_fire_unclamped() -> None:
         assert clamp_write_audience(None) is None
 
 
-# -- the invariant breach, on both resolution paths ---------------------------
+# -- the request-scope caller is never a stand-in ---------------------------------
 
 
-def test_owner_claim_with_no_key_id_raises() -> None:
-    # An owner claim with no ``user_id`` is constructible, and confining it to ``None``
-    # would silently open the full view to a restricted fire.
-    with _fire(CallerIdentity(claims={OWNER_USER_ID_CLAIM: "alice"})), pytest.raises(RuntimeError):
-        restricted_identity()
-
-
-def test_owner_claim_with_no_key_id_raises_even_under_a_bound_triggering_caller() -> None:
-    # Not papered over by the inherited context: falling through to the ringer's id would
-    # confine the fire to a stranger instead of raising.
-    with (
-        _triggering_caller("k-bob", owner="bob"),
-        _fire(CallerIdentity(claims={OWNER_USER_ID_CLAIM: "alice"})),
-        pytest.raises(RuntimeError),
-    ):
-        restricted_identity()
-
-
-# -- regression: nothing changes outside a fire -------------------------------
-
-
-def test_no_execution_identity_resolves_the_request_caller() -> None:
-    # With no fire bound the request-scope caller is the acting principal, unchanged.
+def test_no_execution_identity_never_falls_back_to_the_request_caller() -> None:
     with _triggering_caller("k-bob", owner="bob"):
-        assert restricted_identity() == "k-bob"
-        assert request_identity() == ("k-bob", "k-bob")
-        assert clamp_write_audience(None) == "k-bob"
-        with pytest.raises(CrossIdentityAudienceError):
-            clamp_write_audience("victim")
-
-    with _triggering_caller("k-bob", owner=None):
         assert restricted_identity() is None
-        assert request_identity() == ("k-bob", None)
+        assert request_identity() == (None, None)
         assert clamp_write_audience("victim") == "victim"
 
 
@@ -203,9 +177,8 @@ def test_no_principal_bound_at_all_is_unrestricted() -> None:
     assert clamp_write_audience("victim") == "victim"
 
 
-def test_a_released_fire_leaves_the_request_caller_intact() -> None:
-    # The precedence lasts exactly as long as the binding.
-    with _triggering_caller("k-bob", owner="bob"):
-        with _fire(_ownerless_key()):
-            assert restricted_identity() is None
-        assert restricted_identity() == "k-bob"
+def test_a_released_fire_leaves_nothing_bound() -> None:
+    # The isolation lasts exactly as long as the binding.
+    with _fire(_owned_key()):
+        assert restricted_identity() == "k-fire"
+    assert restricted_identity() is None

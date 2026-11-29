@@ -28,7 +28,17 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_reach import bound_caller
+from .._fakes.owned_records import FixtureRecord, registered_records
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -216,6 +226,7 @@ def test_a_role_member_refused_delete_counts_the_holders_its_role_cannot_read(pg
                         "name": "tools",
                         "locator": {"count": 1},
                         "summary": "fixture holder: 1 not readable with your role",
+                        "owned_kind": None,
                     }
                 ]
             }
@@ -252,6 +263,7 @@ def test_refused_delete_runs_no_cleanup(pg, monkeypatch) -> None:
             await _create("p")
             instance.app.tools.register_delete_cascade(_cleanup)
             _bind_routes(monkeypatch, _Route("r1", "p"))
+            registered_records(monkeypatch, {"routes": {"r1": FixtureRecord(owner="deployment")}})
             with pytest.raises(ConflictError, match="conversation route 'r1'"):
                 await preset_ops.delete_preset("p")
             assert cleaned == []
@@ -392,7 +404,9 @@ def test_a_quarantined_delete_cascades_and_clears_its_own_name_only(pg) -> None:
             # A stored preset whose name is a live tool rehydrates into quarantine; the live tool's
             # own branches are not the record's.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             meta = instance.app.tool_meta.store

@@ -1,0 +1,57 @@
+"""Bind a caller's execution identity shaped as the HTTP guard binds it for a request.
+
+``owner`` set makes the caller a minted key acting as that owner (a non-administrator's owned
+key is restricted to its OWN key); ``owner=None`` an account, or an ownerless key, acting as
+itself. ``user_id=None`` binds nothing: no caller. :func:`gate_on_with_built_keys` turns the gate
+on for a door's bind without a policy store.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+
+from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
+
+from .ownership_check import set_ownership_gate
+
+
+def caller_identity(user_id: str, *, owner: str | None = None, is_admin: bool = False) -> CallerIdentity:
+    """The identity a request by ``user_id`` (owned by ``owner`` when given) acts as."""
+    return CallerIdentity(
+        user_id=user_id,
+        principal=owner if owner is not None else user_id,
+        claims={} if owner is None else {OWNER_USER_ID_CLAIM: owner},
+        is_admin=is_admin,
+        key_fingerprint="",
+    )
+
+
+@contextmanager
+def bound_caller_identity(
+    user_id: str | None, *, owner: str | None = None, is_admin: bool = False
+) -> Iterator[CallerIdentity | None]:
+    """Bind :func:`caller_identity` for the block; bind nothing when ``user_id`` is ``None``."""
+    if user_id is None:
+        yield None
+        return
+    with execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity:
+        yield identity
+
+
+def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control ON for the execution-identity bind, each key built acting as itself with no store read."""
+    from tai42_skeleton.authz import execution as execution_module
+
+    async def _build(key: str, *, bound_fingerprint: str) -> CallerIdentity:
+        return CallerIdentity(user_id=key, principal=key, key_fingerprint=bound_fingerprint)
+
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+
+    set_ownership_gate(monkeypatch, enable=True)
+    monkeypatch.setattr(execution_module, "build_execution_identity", _build)

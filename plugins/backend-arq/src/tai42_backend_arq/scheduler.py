@@ -1,7 +1,7 @@
 """Redis-hash scheduler for recurring tool runs.
 
 Each schedule lives in one hash (``arq:schedule:{name}``) holding its target,
-args/kwargs, schedule dict, compact ``cron_or_interval`` form, enabled flag, and
+args/kwargs, schedule dict, compact ``cron_or_interval`` form, paused flag, and
 runtime state (pending job id, last scheduled timestamp, abort marker). The
 self-rescheduling ``task_scheduler`` enqueues the target when due and defers its
 own replacement. Every state change runs under the per-schedule
@@ -23,7 +23,7 @@ from croniter import croniter
 
 from tai42_backend_arq import pool
 from tai42_backend_arq.jobs import job_handle
-from tai42_backend_arq.records import parse_cron_or_interval
+from tai42_backend_arq.records import parse_cron_or_interval, read_stored_paused
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,7 @@ async def request_job_abort(job: Job) -> bool:
 
 # The full durable definition stored in a schedule hash. A transition may create
 # a missing hash only when it writes all of these fields at once.
-_SCHEDULE_DEFINITION_FIELDS = frozenset({"target", "args", "kwargs", "schedule", "cron_or_interval", "enabled"})
+_SCHEDULE_DEFINITION_FIELDS = frozenset({"target", "args", "kwargs", "schedule", "cron_or_interval", "paused"})
 
 
 def schedule_lock(redis: Any, schedule_name: str) -> Any:
@@ -179,12 +179,12 @@ async def abort_schedule_task(key: str) -> None:
 
 
 async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
-    """Startup watchdog: restart enabled schedules whose pending job is missing, not found, or complete.
+    """Startup watchdog: restart running schedules whose pending job is missing, not found, or complete.
 
     Each runs under a short recovery lock so concurrent startups recover it once. A
     per-schedule failure is not fatal: it is logged and recorded onto that schedule's
     hash (``recovery_error`` / ``recovery_failed_at``) so it is operator-visible via
-    the schedule read tools, and cleared on any later tick that processes the enabled
+    the schedule read tools, and cleared on any later tick that processes the running
     schedule without raising and finds it healthy or restarts it.
     """
     redis = ctx["redis"]
@@ -201,8 +201,8 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
             lock_key = settings.arq_schedule_recovery_lock_key(name)
             data = await redis.hgetall(key)
 
-            enabled = data.get(b"enabled", b"false").decode("utf-8") == "true"
-            if not enabled:
+            # Emptied between the scan and its read: deleted, nothing to recover.
+            if not data or read_stored_paused(name, data.get(b"paused"), settings.arq_schedule_pattern):
                 continue
 
             job_id = data.get(b"job_id", b"").decode("utf-8")
@@ -234,7 +234,7 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
                     recovered = True
 
             if not should_recover or recovered:
-                # This tick processed the enabled schedule without raising and found
+                # This tick processed the running schedule without raising and found
                 # it healthy (or just restarted it): a recorded transient error no
                 # longer applies, so it stops reading as errored.
                 await redis.hdel(key, "recovery_error", "recovery_failed_at")
@@ -263,7 +263,7 @@ async def recover_stalled_schedules(ctx: dict[str, Any]) -> None:
 async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
     """Self-rescheduling worker function driving one schedule.
 
-    When due it enqueues the target (if enabled), waits for the result, then defers
+    When due it enqueues the target (unless paused), waits for the result, then defers
     its own replacement conditioned on this job still being the recorded pending
     job. A stale invocation exits without running the target, so a schedule never
     fires twice. A later pickup of this same job (arq takes it up again after a worker
@@ -289,7 +289,7 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
         logger.info("Schedule '%s': job %s is no longer the pending job; skipping.", schedule_name, ctx["job_id"])
         return None
 
-    enabled = data.get(b"enabled", b"false").decode("utf-8") == "true"
+    paused = read_stored_paused(schedule_name, data.get(b"paused"), settings.arq_schedule_pattern)
     target = data.get(b"target", b"").decode("utf-8")
 
     args = orjson.loads(data.get(b"args", b"[]"))
@@ -336,7 +336,7 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str) -> Any:
         )
 
     try:
-        if enabled and not picked_up_again:
+        if not paused and not picked_up_again:
             job = await ctx["redis"].enqueue_job(target, *args, _queue_name=arq_settings().queue_name, **kwargs)
             # wait_job_result surfaces an aborted target as TaskFailedError, not
             # a raw CancelledError that would read as a cancellation of THIS job.

@@ -38,7 +38,7 @@ pytestmark = pytest.mark.needs(
 
 
 async def _assert_reach_under_reviewer(
-    client: ApiClient, uniq: Callable[[str], str], *, execution_key: str, label: str
+    client: ApiClient, uniq: Callable[[str], str], *, runs_as: str, label: str
 ) -> None:
     """The reviewer grant map ``{hooks: write, presets: read}`` enforced on one holder.
 
@@ -49,7 +49,7 @@ async def _assert_reach_under_reviewer(
     assert hooks_get.status_code == 200, (
         f"{label}: hooks:write must reach GET /api/hooks: {hooks_get.status_code} {hooks_get.text}"
     )
-    hooks_post = await client.request_raw("POST", "/api/hooks", json=hook_body(uniq, execution_key=execution_key))
+    hooks_post = await client.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=runs_as))
     assert hooks_post.status_code == 200, (
         f"{label}: hooks:write must reach POST /api/hooks: {hooks_post.status_code} {hooks_post.text}"
     )
@@ -95,11 +95,11 @@ async def test_editable_role_level_journey_live_and_keys_inherit(
     session = stack.api(port=stack.port_b).with_token(session_token)
     key = stack.api(port=stack.port_b).with_token(key_raw)
 
-    # Both holders bind the owned key as the hook's execution_key: the session OWNS it
+    # Both holders bind the owned key as the hook's runs_as: the session OWNS it
     # (owner == reviewer), and the key itself IS that identity. The SAME grant map is
     # enforced through the directly-assigned session AND the owner-attenuated key.
-    await _assert_reach_under_reviewer(session, uniq, execution_key=owned_key_id, label="reviewer session")
-    await _assert_reach_under_reviewer(key, uniq, execution_key=owned_key_id, label="reviewer-owned key")
+    await _assert_reach_under_reviewer(session, uniq, runs_as=owned_key_id, label="reviewer session")
+    await _assert_reach_under_reviewer(key, uniq, runs_as=owned_key_id, label="reviewer-owned key")
 
     # -- LIVE role edit: widen the map (add config: read) WITHOUT reassigning ----------
     # The version bump busts the grant cache, so the SAME session AND the SAME key gain
@@ -170,7 +170,7 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
     # non-admin was just denied.)
     assert (await admin.request_raw("GET", "/api/auth/roles")).status_code == 200
     assert (await admin.request_raw("GET", "/api/config/mode")).status_code == 200
-    # Admin binds any existing key as the hook's execution_key; mint one to bind.
+    # Admin binds any existing key as the hook's runs_as; mint one to bind.
     _exec_raw, exec_key = await mint_owned_key(admin, uniq, owner_user_id=reviewer_id)
-    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, execution_key=exec_key))
+    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=exec_key))
     assert admin_hook.status_code == 200, admin_hook.text

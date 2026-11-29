@@ -1,0 +1,277 @@
+"""The stored file as an owned kind: its ownership record, the store that keeps it, and its registration.
+
+A stored file is an object a principal added through the storage or the template door, named by
+its key (its ``resource_id``), with one ownership record, kept beside the object in the skeleton
+database, one row per file. An object of the content store with no record is no stored file to
+either door: neither lists nor reaches it, and a create refuses its key.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import ClassVar, Final, Protocol
+
+from psycopg import AsyncCursor
+from psycopg.rows import TupleRow
+from tai42_contract.ownership import (
+    KindNoun,
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnershipAct,
+    OwnershipLevel,
+    RecordOutOfReachError,
+)
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.db import component_store_configured, component_store_settings
+from tai42_kit.ownership import whole_store_registration
+
+from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.dedicated_pools import dedicated_pool
+from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.ownership import check_act
+
+#: The stored file kind, a team thing named by its ``resource_id``.
+FILE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="files", noun=KindNoun(one="file", many="files"))
+
+#: The feature a sharee's role must read to reach a stored file shared with it.
+FILE_FEATURE: Final = "storage"
+
+#: The role of the skeleton database's dedicated pool the held and claimed records run on.
+RECORDS_ROLE: Final = "stored-file-records"
+
+
+class StoredFileOwnership(OwnedRecord):
+    """A stored file's ownership fields; a stored file never fires by itself."""
+
+    ownership_kind: ClassVar[OwnedKind] = FILE_KIND
+
+
+class HeldStoredFileRecords(Protocol):
+    """The records a ``held`` or ``claim_or_hold`` block locked, as they stood when locked; its writes."""
+
+    records: Mapping[str, StoredFileOwnership]
+
+    async def remove(self, resource_ids: Collection[str]) -> None:
+        """Remove the records of ``resource_ids``, landed at the block's exit."""
+        ...
+
+    async def put(self, resource_id: str, ownership: StoredFileOwnership) -> None:
+        """Replace the held record of ``resource_id`` with ``ownership``, landed at the block's exit."""
+        ...
+
+
+class StoredFileOwnershipStore(Protocol):
+    """The ownership records of the stored files, keyed by ``resource_id``."""
+
+    async def get(self, resource_id: str) -> StoredFileOwnership | None:
+        """The record of ``resource_id``, or ``None`` when it is no stored file."""
+        ...
+
+    async def get_many(self, resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        """The records of those of ``resource_ids`` that are stored files, by ``resource_id``, in one read."""
+        ...
+
+    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        """Every stored file's ``resource_id`` and record, in ``resource_id`` order."""
+        ...
+
+    def held(self, resource_ids: Collection[str]) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
+        """Lock the records of ``resource_ids`` as they stand, in key order, through the block; land its writes at exit.
+
+        An id with no record is absent from ``records``; a block that raises lands nothing.
+        """
+        ...
+
+    def claim_or_hold(
+        self, resource_id: str, ownership: StoredFileOwnership
+    ) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
+        """Claim ``resource_id`` with ``ownership``, or lock its record where it has one; held through the block.
+
+        ``records`` holds the record that stood there, locked — none where the key was claimed. A
+        second claim of the key, and a hold of a key whose record the block locked, wait for the
+        block to land or roll back; a hold of a key the block claimed sees no record and does not
+        wait. A block that raises lands nothing.
+        """
+        ...
+
+
+class _PostgresHeldRecords:
+    """The rows a :meth:`PostgresStoredFileOwnership.held` or ``claim_or_hold`` block locked, written on its cursor."""
+
+    def __init__(self, cur: AsyncCursor[TupleRow], records: dict[str, StoredFileOwnership]) -> None:
+        self._cur = cur
+        self.records: Mapping[str, StoredFileOwnership] = records
+
+    async def remove(self, resource_ids: Collection[str]) -> None:
+        """Remove the records of ``resource_ids``, landed at the block's exit."""
+        await self._cur.execute("DELETE FROM stored_file_ownership WHERE resource_id = ANY(%s)", (list(resource_ids),))
+
+    async def put(self, resource_id: str, ownership: StoredFileOwnership) -> None:
+        """Replace the held record of ``resource_id`` with ``ownership``; an id the block holds no record of raises."""
+        if resource_id not in self.records:
+            raise KeyError(f"stored file record {resource_id!r} is not held")
+        await self._cur.execute(
+            "UPDATE stored_file_ownership SET ownership = %s WHERE resource_id = %s",
+            (Json(ownership.model_dump(mode="json")), resource_id),
+        )
+
+
+class PostgresStoredFileOwnership:
+    """The stored files' ownership records as rows of ``stored_file_ownership``.
+
+    The reads run on the skeleton pool; a held or claimed record runs on the stored-file records'
+    own pool (:data:`RECORDS_ROLE`), as its block holds the connection through an object's write
+    or delete.
+    """
+
+    async def get(self, resource_id: str) -> StoredFileOwnership | None:
+        """The record of ``resource_id``, or ``None`` when it is no stored file."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute("SELECT ownership FROM stored_file_ownership WHERE resource_id = %s", (resource_id,))
+            row = await cur.fetchone()
+        return None if row is None else StoredFileOwnership.model_validate(row[0])
+
+    async def get_many(self, resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        """The records of those of ``resource_ids`` that are stored files, by ``resource_id``, in one query."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT resource_id, ownership FROM stored_file_ownership WHERE resource_id = ANY(%s)",
+                (list(resource_ids),),
+            )
+            rows = await cur.fetchall()
+        return {resource_id: StoredFileOwnership.model_validate(raw) for resource_id, raw in rows}
+
+    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        """Every stored file's ``resource_id`` and record, in ``resource_id`` order."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute("SELECT resource_id, ownership FROM stored_file_ownership ORDER BY resource_id")
+            rows = await cur.fetchall()
+        return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
+
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:
+        """Lock the records of ``resource_ids`` as they stand, in key order, through the block; land its writes at exit.
+
+        The key order keeps two blocks over overlapping ids from deadlocking. One transaction holds
+        one records-pool connection through the block; the connection's exit commits the block's
+        writes, a block that raises rolls them back.
+        """
+        pool = await dedicated_pool(RECORDS_ROLE)
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT resource_id, ownership FROM stored_file_ownership "
+                "WHERE resource_id = ANY(%s) ORDER BY resource_id FOR UPDATE",
+                (list(resource_ids),),
+            )
+            rows = await cur.fetchall()
+            yield _PostgresHeldRecords(
+                cur, {resource_id: StoredFileOwnership.model_validate(raw) for resource_id, raw in rows}
+            )
+
+    @asynccontextmanager
+    async def claim_or_hold(
+        self, resource_id: str, ownership: StoredFileOwnership
+    ) -> AsyncIterator[HeldStoredFileRecords]:
+        """Claim ``resource_id`` with ``ownership``, or lock its record where it has one; held through the block.
+
+        The primary key is the one arbiter: a conflict locks the standing row as ``DO UPDATE`` does,
+        before its ``WHERE``, and ``WHERE false`` writes nothing, so the row is held unchanged; a
+        conflicting row deleted under the statement makes Postgres retry the insert, which then
+        claims the key. A second claim waits for this one to land or roll back. The connection's
+        exit commits the block, a block that raises rolls it back.
+        """
+        pool = await dedicated_pool(RECORDS_ROLE)
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO stored_file_ownership (resource_id, ownership) VALUES (%s, %s) "
+                "ON CONFLICT (resource_id) DO UPDATE SET ownership = EXCLUDED.ownership WHERE false "
+                "RETURNING resource_id",
+                (resource_id, Json(ownership.model_dump(mode="json"))),
+            )
+            if await cur.fetchone() is not None:
+                yield _PostgresHeldRecords(cur, {})
+                return
+            await cur.execute("SELECT ownership FROM stored_file_ownership WHERE resource_id = %s", (resource_id,))
+            row = await cur.fetchone()
+            if row is None:
+                raise RuntimeError(f"stored file record {resource_id!r} neither claimed nor held")
+            yield _PostgresHeldRecords(cur, {resource_id: StoredFileOwnership.model_validate(row[0])})
+
+
+_STORE: Final = PostgresStoredFileOwnership()
+
+_NOT_CONFIGURED_NOUN = "stored file store"
+
+
+def stored_file_ownership() -> StoredFileOwnershipStore:
+    """The stored files' ownership store; a deploy with no skeleton database has none (a ``501``)."""
+    if not component_store_configured(SKELETON_COMPONENT):
+        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN))
+    return _STORE
+
+
+async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnership:
+    """``resource_id``'s record once the one check lets the acting principal do ``act`` on it.
+
+    A ``resource_id`` that is no stored file is out of reach.
+    """
+    return await file_in_reach(resource_id, await stored_file_ownership().get(resource_id), act)
+
+
+async def file_in_reach(
+    resource_id: str, ownership: StoredFileOwnership | None, act: OwnershipAct
+) -> StoredFileOwnership:
+    """``ownership``, ``resource_id``'s record as read, once the one check lets the acting principal do ``act`` on it.
+
+    A ``resource_id`` read with no record (``None``) is no stored file: out of reach.
+    """
+    if ownership is None:
+        raise RecordOutOfReachError(FILE_KIND, resource_id)
+    await check_act(ownership, act, name=resource_id, feature=FILE_FEATURE)
+    return ownership
+
+
+async def _rewrite(resource_id: str, as_read: StoredFileOwnership, ownership: StoredFileOwnership) -> None:
+    async with stored_file_ownership().held([resource_id]) as held:
+        if held.records.get(resource_id) != as_read:
+            raise RecordOutOfReachError(FILE_KIND, resource_id)
+        await held.put(resource_id, ownership)
+
+
+async def _read_all() -> list[tuple[str, StoredFileOwnership]]:
+    return await stored_file_ownership().read_all()
+
+
+def stored_file_registration() -> OwnedKindRegistration:
+    """The stored file kind's ownership registration, over the ownership store."""
+    return whole_store_registration(FILE_KIND, read_all=_read_all, rewrite=_rewrite)
+
+
+__all__ = [
+    "FILE_FEATURE",
+    "FILE_KIND",
+    "RECORDS_ROLE",
+    "HeldStoredFileRecords",
+    "PostgresStoredFileOwnership",
+    "StoredFileOwnership",
+    "StoredFileOwnershipStore",
+    "file_in_reach",
+    "reached_file",
+    "stored_file_ownership",
+    "stored_file_registration",
+]

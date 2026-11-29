@@ -73,13 +73,14 @@ class _FakeApp:
 
 def _channel_route() -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 

@@ -173,13 +173,15 @@ worker it waits in does not cut it.
 
 ## Schedule recovery
 
-On startup a watchdog restarts enabled schedules whose pending job was lost,
+On startup a watchdog restarts unpaused schedules whose pending job was lost,
 never found, or completed without rescheduling. A schedule it cannot recover
 (its record throws every tick) is recorded as an operator-visible error state
 rather than only logged: its `backend_list_schedules` row carries `error`
 (`message`, the failure detail, and `at_iso`, an ISO-8601 timestamp), and so does
 `backend_get_schedule`. It is null on a healthy schedule and is cleared on any later
-tick that finds the schedule healthy or restarts it.
+tick that finds the schedule healthy or restarts it. A fire refused because the
+schedule's identity cannot be bound is recorded the same way, until a later fire
+binds; the row carries the later of the two failures.
 
 ## Quirks
 

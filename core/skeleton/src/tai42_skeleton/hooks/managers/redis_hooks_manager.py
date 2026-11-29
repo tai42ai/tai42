@@ -61,6 +61,18 @@ redis.call('HSET', map_key, name, topic)
 return 1
 """
 
+# rewrite: KEYS[1]=map, ARGV = prefix, topic, name, hook_json — only a hook stored on that topic
+_REWRITE_LUA = """
+-- hooks:rewrite:atomic
+local map_key = KEYS[1]
+local prefix, topic, name, hook_json = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+if redis.call('HGET', map_key, name) ~= topic then
+  return 0
+end
+redis.call('HSET', prefix .. ':topic:' .. topic, name, hook_json)
+return 1
+"""
+
 # unregister: KEYS[1]=map, ARGV = prefix, name
 _UNREGISTER_LUA = """
 -- hooks:unregister:atomic
@@ -100,6 +112,21 @@ class RedisHooksManager(BaseHooksManager):
                 params.model_dump_json(),
             )
         return True
+
+    async def rewrite(self, params: HookParams) -> bool:
+        """Replace the hook ``params`` names on its own topic atomically; ``False`` when none is stored there."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            written = await eval_script(
+                r,
+                _REWRITE_LUA,
+                1,
+                self.settings.name_trigger_map_key,
+                self.settings.prefix,
+                params.topic,
+                params.name,
+                params.model_dump_json(),
+            )
+        return bool(written)
 
     async def unregister(self, name: str) -> bool:
         """Remove the named hook atomically; returns whether one was present."""

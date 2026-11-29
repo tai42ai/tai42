@@ -86,7 +86,6 @@ async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, t
             "topic": topic,
             "tool": tool,
             "tool_kwargs": tool_kwargs,
-            "execution_key": uniq("exec"),
         },
     )
 
@@ -204,7 +203,6 @@ async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
             "topic": topic,
             "tool": "e2e_record",
             "tool_kwargs": {"key": key, "value": "fired"},
-            "execution_key": uniq("exec"),
             "subject": {
                 "target_kind": "agent",
                 "target_name": "a-42",
@@ -367,7 +365,6 @@ async def test_a_condition_that_cannot_evaluate_is_held_failed_and_an_operator_r
         "topic": topic,
         "tool": "e2e_record",
         "tool_kwargs": {"key": key, "value": "fired"},
-        "execution_key": uniq("exec"),
     }
     await api.post("/api/hooks", json={**hook, "condition": {"content": _RAISING_CONDITION}})
 

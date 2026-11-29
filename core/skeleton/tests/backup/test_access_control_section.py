@@ -29,6 +29,7 @@ from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.backup import import_backup
 
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
 from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
 from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
@@ -196,6 +197,29 @@ async def test_import_restores_principals_before_tokens(pg: FakeAccessControlPg,
     # The token minted, owned by the just-restored principal.
     assert provider.identities["k1"] == "restored"
     assert any(row["user_id"] == "k1" for row in report.details["new_api_keys"])
+
+
+async def test_import_refuses_a_principal_row_with_the_deployment_id(
+    pg: FakeAccessControlPg, provider: _SpyProvider
+) -> None:
+    payload = {
+        "principals": [
+            {
+                "user_id": "deployment",
+                "kind": "service",
+                "display_name": "D",
+                "created_by": None,
+                "disabled": False,
+                "created_at": None,
+                "policy": {"scopes": ["*"], "policy_data": {}, "condition": None},
+            }
+        ],
+        "tokens": [],
+    }
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("deployment") is None
+    refusal = "principal id 'deployment' is the deployment's own; choose another id"
+    assert report.errors == [f"principal 'deployment': {refusal}"]
 
 
 async def test_import_restores_a_key_owned_by_a_disabled_principal(
@@ -604,6 +628,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
     storage = RecordingStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
+    install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
     return storage
 
 
@@ -655,23 +680,56 @@ async def test_import_leaves_no_principal_row_when_its_policy_is_refused(
     assert pg.policy("owner-2") is None
 
 
-async def test_a_template_in_the_same_archive_restores_before_the_rows_naming_it(
-    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _archive_with_acl(ownership: dict[str, Any]) -> dict[str, Any]:
+    """An archive whose principal and token name ``jq/acl``, its storage section carrying it under ``ownership``."""
+    return {
+        "version": 1,
+        "sections": {
+            "access_control": {"principals": [_gated_principal("owner-2")], "tokens": [_gated_token("k-gated")]},
+            "storage": {
+                "jq/acl": {
+                    "content_text": ".context.ok",
+                    "content_type": "text/plain",
+                    "ownership": ownership,
+                }
+            },
+        },
+    }
+
+
+@pytest.fixture
+def local_evict(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _local_evict() -> FanoutSummary:
         return FanoutSummary(mode="local-only")
 
     monkeypatch.setattr(backup_ops, "_evict_templates_fleetwide", _local_evict)
-    document = {
-        "version": 1,
-        "sections": {
-            "access_control": {"principals": [_gated_principal("owner-2")], "tokens": [_gated_token("k-gated")]},
-            "storage": {"jq/acl": {"content_text": ".context.ok", "content_type": "text/plain"}},
-        },
-    }
+
+
+@pytest.mark.usefixtures("local_evict")
+async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_the_rows_naming_it(
+    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage
+) -> None:
+    document = _archive_with_acl({"owner": "owner-1", "visibility": "shared", "shared_with": "*"})
     result = await import_backup(document, ["access_control", "storage"])
     assert result.sections["storage"].errors == []
     assert result.sections["access_control"].errors == []
     assert pg.principal("owner-2") is not None
     assert pg.policy_body("owner-2")["condition"] == {"id": "jq/acl"}
+    assert provider.identities["k-gated"] == "restored"
+
+
+@pytest.mark.usefixtures("local_evict")
+@pytest.mark.parametrize(
+    "ownership", [{"owner": "owner-1"}, {"owner": "owner-1", "visibility": "shared", "shared_with": ["owner-3"]}]
+)
+async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_with_everyone_is_rejected(
+    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage, ownership: dict[str, Any]
+) -> None:
+    result = await import_backup(_archive_with_acl(ownership), ["access_control", "storage"])
+    assert result.sections["storage"].errors == []
+    assert result.sections["access_control"].errors == [
+        "principal 'owner-2': principal owner-2 names file jq/acl, which is not shared with everyone"
+    ]
+    assert pg.principal("owner-2") is None
+    assert pg.policy("owner-2") is None
     assert provider.identities["k-gated"] == "restored"

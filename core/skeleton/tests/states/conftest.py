@@ -421,10 +421,23 @@ def _insert_decl(cur, pg, norm, params):
     _upsert_declaration(pg, params)
 
 
-@_on(r"SELECT schema, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s FOR UPDATE$")
+@_on(
+    r"SELECT schema, effective_schema, subject_kinds, default_subject_kind FROM state_declarations "
+    r"WHERE name = %s FOR UPDATE$"
+)
 def _lock_decl_for_guard(cur, pg, norm, params):
     (name,) = params
-    cur._one = pg.declarations.get(name)
+    row = pg.declarations.get(name)
+    cur._one = (
+        None
+        if row is None
+        else {
+            "schema": row["schema"],
+            "effective_schema": row["effective_schema"],
+            "subject_kinds": list(row["subject_kinds"]),
+            "default_subject_kind": row["default_subject_kind"],
+        }
+    )
 
 
 @_on(r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s GROUP BY subject_kind$")

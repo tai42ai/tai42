@@ -159,3 +159,32 @@ def test_binding_payload_must_match_mode():
         ManifestBinding(field="connectors", mode="descriptor_entry", payload="module")
     with pytest.raises(ValueError, match="payload must be 'data'"):
         ManifestBinding(field="tools", mode="config_row", payload="data")
+
+
+def test_every_kind_carries_one_mark():
+    from tai42_contract.plugins import KIND_MARKS, KindMark, PluginItemKind
+
+    assert set(KIND_MARKS) == set(PluginItemKind)
+    assert {kind for kind, mark in KIND_MARKS.items() if mark is KindMark.CAPABILITY} == {
+        PluginItemKind.TOOL,
+        PluginItemKind.AGENT,
+        PluginItemKind.CONNECTOR,
+        PluginItemKind.CHANNEL,
+        PluginItemKind.MCP_SERVER,
+    }
+
+
+def test_a_kind_without_a_mark_fails_the_table_validation():
+    from tai42_contract.plugins import KIND_MARKS, PluginItemKind, mark_table
+
+    marks = {kind: mark for kind, mark in KIND_MARKS.items() if kind is not PluginItemKind.SANDBOX}
+
+    with pytest.raises(ValueError, match=r"^item kinds without a mark: sandbox$"):
+        mark_table(marks)
+
+
+def test_the_mark_table_is_read_only():
+    from tai42_contract.plugins import KIND_MARKS, KindMark, PluginItemKind
+
+    with pytest.raises(TypeError):
+        KIND_MARKS[PluginItemKind.TOOL] = KindMark.INFRASTRUCTURE  # pyright: ignore[reportIndexIssue]

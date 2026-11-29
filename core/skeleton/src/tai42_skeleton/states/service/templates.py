@@ -50,7 +50,7 @@ from tai42_skeleton.states.templates import (
     validate_template,
 )
 from tai42_skeleton.states.templates.jq import template_jq_refusal
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
@@ -266,11 +266,7 @@ class _TemplateMixin(_StatesServiceBase):
         document carrying the ORIGINAL union fragment, so a read serves a by-id reference back unchanged.
         Every id the document names that the store lacks raises :class:`TemplateValidationError` first.
         """
-        from tai42_skeleton.app import instance
-
-        await assert_templates_stored(
-            instance.app.storage.provider, state_template_template_refs(doc), TemplateValidationError
-        )
+        await assert_templates_usable(state_template_template_refs(doc), TemplateValidationError)
         body = doc.model_dump(by_alias=True)
         resolved_body, _by_id = await self._resolve_template_body(doc.name, body)
         template = await validate_template(resolved_body)

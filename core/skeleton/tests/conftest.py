@@ -76,7 +76,6 @@ import tai42_skeleton.runs.store as runs_store
 import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.access_control.request_scopes import reset_request_is_admin, set_request_is_admin
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
@@ -89,6 +88,7 @@ from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
+from ._fakes.ownership_check import admit_every_use
 from ._module_identity import restore_states_module_identity
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
@@ -104,6 +104,22 @@ from .versioning.conftest import FakeVersioningPg
 # and the door the suite's own routes register under.
 declare_core_doors()
 register_door(TEST_ROUTES_DOOR)
+
+
+@pytest.fixture
+def acting_deployment() -> Iterator[None]:
+    """The deployment's own identity bound, as the guard binds it for every request with access control off."""
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+
+    with execution_identity_scope(DEPLOYMENT_IDENTITY):
+        yield
+
+
+@pytest.fixture
+def preset_use_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A preset dispatched with no record its caller may use: the dispatch's use check is not what the test proves."""
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", admit_every_use)
 
 
 @pytest.fixture
@@ -163,12 +179,13 @@ def fake_redis() -> FakeRedis:
 
 @pytest.fixture
 def admin_caller() -> Iterator[None]:
-    """Bind an admin as the request-scope caller, so every holder a gate or a preview renders reads by name."""
-    token = set_request_is_admin(True)
-    try:
+    """Bind an administrator account as the execution identity: every holder a gate or preview renders reads by name."""
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
+
+    admin = CallerIdentity(user_id="admin", principal="admin", is_admin=True, key_fingerprint="")
+    with execution_identity_scope(admin):
         yield
-    finally:
-        reset_request_is_admin(token)
 
 
 @pytest.fixture
@@ -270,16 +287,16 @@ def _preserve_generation_globals() -> Iterator[None]:
     """Restore every per-generation global around each test.
 
     An app boot rewrites the committed generations (the connector, identity, accounts,
-    operation, monitoring and Studio registries, the route registry's shape index, and the
-    access-control gate state) from its own manifest, and an epoch build promotes a staged
-    generation over them. A test that boots a narrow manifest, or drives a build with a
-    no-op rebuild, leaves those globals holding only what it registered; the router and
-    plugin modules stay cached in ``sys.modules``, so nothing repopulates them for the next
-    test on the same worker. Every later reader then sees the narrowed surface, e.g. the
-    access-control verifier no longer matching a declared-public route. Autouse fixtures of one
-    conftest run in name order; the snapshot is taken on entry and the restore on exit of this
-    fixture, so a registration another autouse fixture makes before it is part of the restored
-    state and one made after it is undone with the test."""
+    operation, monitoring and Studio registries, and the route registry's shape index) from
+    its own manifest, and an epoch build promotes a staged generation over them. A test that
+    boots a narrow manifest, or drives a build with a no-op rebuild, leaves those globals
+    holding only what it registered; the router and plugin modules stay cached in
+    ``sys.modules``, so nothing repopulates them for the next test on the same worker. Every
+    later reader then sees the narrowed surface, e.g. the access-control verifier no longer
+    matching a declared-public route. Autouse fixtures of one conftest run in name order; the
+    snapshot is taken on entry and the restore on exit of this fixture, so a registration
+    another autouse fixture makes before it is part of the restored state and one made after
+    it is undone with the test."""
     with preserved_staged_generations():
         yield
 
@@ -318,6 +335,18 @@ def _bus_built_as_the_boot_read_does(monkeypatch: pytest.MonkeyPatch) -> None:
 def app_context_requiring_the_boot_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """``app_context`` as the app defines it: entering without the bus the boot manifest read builds raises."""
     monkeypatch.setattr(LifespanMixin, "app_context", _APP_CONTEXT_REQUIRING_THE_BOOT_READ)
+
+
+@pytest.fixture(autouse=True)
+def _stored_file_records_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the stored files' ownership records in memory, empty: a test stages each stored file it reads.
+
+    The suite's skeleton database names no reachable host, so every read of the records would
+    fail on the network; a test of the records' Postgres store installs its own.
+    """
+    from tests._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+
+    install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
 @pytest.fixture(autouse=True)

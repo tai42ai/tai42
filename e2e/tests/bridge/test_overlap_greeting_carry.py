@@ -180,7 +180,7 @@ async def test_greeting_rides_the_successor_on_the_api_door_when_the_first_conta
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool=_PROBE,
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=probe_start_expr(marker, hold_seconds=_DOOR_HOLD_SECONDS),
         overlap={"running": "cancel", "deliver": "one"},
@@ -254,7 +254,7 @@ async def test_greeting_rides_the_successor_on_the_bridge_door_when_the_first_co
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=_PROBE,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         start_expr=probe_start_expr(marker, hold_seconds=_DOOR_HOLD_SECONDS),

@@ -50,7 +50,7 @@ def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
 
     @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
+    async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
@@ -72,7 +72,7 @@ def _clean_server():
 
 async def _park_free_caller_ask() -> SuspendedInteraction:
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), state_context(_context()):
             parked = await ask(

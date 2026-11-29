@@ -59,7 +59,7 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 
     @asynccontextmanager
-    async def _bind_nothing(identity, *, bound_fingerprint=""):
+    async def _bind_nothing(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind_nothing)

@@ -12,9 +12,10 @@ import pytest
 from arq.jobs import JobStatus
 
 from tai42_backend_arq import scheduler
+from tai42_backend_arq.records import ScheduleStoreFormatError
 from tai42_backend_arq.settings import TaskFailedError
 
-from .conftest import SETTINGS_QUEUE, DeleteOnLockRedis, backend_tools, handle_of
+from .conftest import SCHEDULE_OWNERSHIP_JSON, SETTINGS_QUEUE, DeleteOnLockRedis, backend_tools, handle_of
 
 
 def _job_type(**results: Any) -> type:
@@ -52,7 +53,8 @@ def _seed(redis: Any, name: str, **overrides: bytes) -> str:
         b"kwargs": orjson.dumps({"backend_tool_name": "t"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
-        b"enabled": b"true",
+        b"paused": b"false",
+        b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
         b"job_id": b"pending-1",
         b"last_scheduled_ts": str(datetime.now(UTC).timestamp()).encode(),
         b"aborted": b"",
@@ -204,13 +206,13 @@ async def test_transition_replaces_pending_job_and_writes_mapping(fake_redis, mo
     key = _seed(fake_redis, "s1")
 
     job = await scheduler.safe_schedule_transition(
-        fake_redis, "s1", defer_by=60, last_scheduled_ts=123.0, mapping_updates={"enabled": "false"}
+        fake_redis, "s1", defer_by=60, last_scheduled_ts=123.0, mapping_updates={"paused": "true"}
     )
 
     stored = fake_redis._store[key]
     assert stored[b"job_id"] == job.job_id.encode()
     assert stored[b"last_scheduled_ts"] == b"123.0"
-    assert stored[b"enabled"] == b"false"
+    assert stored[b"paused"] == b"true"
     # The replacement went through the scheduler function.
     assert fake_redis.enqueued[0][0] == "task_scheduler"
 
@@ -260,7 +262,7 @@ async def test_transition_never_resurrects_deleted_schedule(fake_redis, monkeypa
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
 
     result = await scheduler.safe_schedule_transition(
-        fake_redis, "gone", defer_by=60, last_scheduled_ts=123.0, mapping_updates={"enabled": "true"}
+        fake_redis, "gone", defer_by=60, last_scheduled_ts=123.0, mapping_updates={"paused": "false"}
     )
 
     assert result is None
@@ -278,7 +280,8 @@ async def test_transition_with_full_definition_creates_missing_schedule(fake_red
         "kwargs": orjson.dumps({"backend_tool_name": "t"}),
         "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
-        "enabled": "true",
+        "paused": "false",
+        "ownership": SCHEDULE_OWNERSHIP_JSON,
     }
 
     job = await scheduler.safe_schedule_transition(
@@ -403,9 +406,9 @@ async def test_task_scheduler_aborted_target_records_failure_and_reschedules(fak
     assert fake_redis._store[key][b"job_id"] != b"pending-1"
 
 
-async def test_task_scheduler_disabled_skips_target_but_reschedules(fake_redis, monkeypatch) -> None:
+async def test_task_scheduler_paused_skips_target_but_reschedules(fake_redis, monkeypatch) -> None:
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
-    key = _seed(fake_redis, "s1", enabled=b"false")
+    key = _seed(fake_redis, "s1", paused=b"true")
     redis = _EnqueueRecordingRedis(fake_redis)
 
     out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
@@ -413,6 +416,31 @@ async def test_task_scheduler_disabled_skips_target_but_reschedules(fake_redis, 
     assert out is None
     assert redis.targets == []
     assert fake_redis._store[key][b"job_id"] != b"pending-1"
+
+
+async def test_task_scheduler_refuses_a_hash_without_its_paused_flag(fake_redis, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
+    key = _seed(fake_redis, "s1")
+    del fake_redis._store[key][b"paused"]
+    redis = _EnqueueRecordingRedis(fake_redis)
+
+    with pytest.raises(ScheduleStoreFormatError, match="arq schedule 's1' is stored in a format"):
+        await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
+    assert redis.targets == []
+
+
+async def test_watchdog_records_a_hash_without_its_paused_flag_as_the_schedule_s_error(
+    fake_redis, monkeypatch, bind_pool
+) -> None:
+    bind_pool(fake_redis)
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:lost": JobStatus.not_found})))
+    key = _seed(fake_redis, "s1", job_id=b"lost")
+    del fake_redis._store[key][b"paused"]
+
+    await scheduler.recover_stalled_schedules({"redis": fake_redis})
+
+    assert b"ScheduleStoreFormatError" in fake_redis._store[key][b"recovery_error"]
+    assert fake_redis._store[key][b"job_id"] == b"lost"
 
 
 async def test_task_scheduler_missing_key_fast_exits(fake_redis) -> None:
@@ -506,7 +534,7 @@ async def test_watchdog_restarts_lost_and_completed_jobs(fake_redis, monkeypatch
     lost = _seed(fake_redis, "lost", job_id=b"lost")
     done = _seed(fake_redis, "done", job_id=b"done")
     live = _seed(fake_redis, "live", job_id=b"live")
-    disabled = _seed(fake_redis, "disabled", enabled=b"false", job_id=b"lost")
+    paused = _seed(fake_redis, "paused", paused=b"true", job_id=b"lost")
     empty = _seed(fake_redis, "empty", job_id=b"")
 
     await scheduler.recover_stalled_schedules({"redis": fake_redis})
@@ -514,7 +542,7 @@ async def test_watchdog_restarts_lost_and_completed_jobs(fake_redis, monkeypatch
     assert fake_redis._store[lost][b"job_id"] != b"lost"
     assert fake_redis._store[done][b"job_id"] != b"done"
     assert fake_redis._store[live][b"job_id"] == b"live"
-    assert fake_redis._store[disabled][b"job_id"] == b"lost"
+    assert fake_redis._store[paused][b"job_id"] == b"lost"
     assert fake_redis._store[empty][b"job_id"] != b""
 
 
@@ -670,7 +698,8 @@ def _definition() -> dict[str, Any]:
         "kwargs": orjson.dumps({"backend_tool_name": "t"}),
         "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
-        "enabled": "true",
+        "paused": "false",
+        "ownership": SCHEDULE_OWNERSHIP_JSON,
     }
 
 

@@ -32,20 +32,20 @@ async def register_record_hook(
     topic: str,
     *,
     name: str,
-    execution_key: str,
+    runs_as: str,
     tool_kwargs: dict[str, Any] | None = None,
     start_expr: str | None = None,
 ) -> None:
     """Register an ``e2e_record`` hook on ``topic`` — the recording tool whose Redis
     side effect the suite observes. A ``start_expr`` maps the scan payload into the tool
-    input (without one the scan payload never reaches the tool). ``execution_key`` is
+    input (without one the scan payload never reaches the tool). ``runs_as`` is
     the key user_id the fire runs as; the admin caller may bind any existing key."""
     body: dict[str, Any] = {
         "name": name,
         "topic": topic,
         "tool": "e2e_record",
         "tool_kwargs": tool_kwargs or {},
-        "execution_key": execution_key,
+        "runs_as": runs_as,
     }
     if start_expr is not None:
         body["start_expr"] = {"content": start_expr}
@@ -56,16 +56,16 @@ async def mint_link(
     admin: ApiClient,
     topic: str,
     *,
-    execution_key: str,
+    runs_as: str,
     name: str | None = None,
     ttl_seconds: int | None = None,
     tool_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Mint a trigger link and return its carrier ``{name, trigger_path, token,
     topic, expires_at}`` — the ONLY place the raw token appears. ``ttl_seconds`` is
-    the creator's explicit choice (``None`` permanent, positive timed). ``execution_key``
+    the creator's explicit choice (``None`` permanent, positive timed). ``runs_as``
     is the key user_id a fire runs as; the admin caller may bind any existing key."""
-    body: dict[str, Any] = {"topic": topic, "ttl_seconds": ttl_seconds, "execution_key": execution_key}
+    body: dict[str, Any] = {"topic": topic, "ttl_seconds": ttl_seconds, "runs_as": runs_as}
     if name is not None:
         body["name"] = name
     if tool_kwargs is not None:

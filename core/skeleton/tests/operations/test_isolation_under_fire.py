@@ -55,16 +55,18 @@ def _feature_stores_configured(monkeypatch):
 
 @contextmanager
 def _fire(*, owned: bool) -> Iterator[None]:
-    """Run the body as execution key ``KEY`` under the hook door's deposit, with the foreign caller
+    """Run the body as the runs_as key ``KEY`` under the hook door's deposit, with the foreign caller
     ``RINGER`` — a RESTRICTED owned key of its own — still bound in the inherited request context.
 
-    ``owned`` picks the claims ``build_execution_identity`` would build: the owner
-    reference for an owned key, an empty mapping for an ownerless one.
+    ``owned`` picks the principal and claims ``build_execution_identity`` would build: the owner
+    and its reference for an owned key, the key itself and an empty mapping for an ownerless one.
     """
     claims = {OWNER_USER_ID_CLAIM: OWNER} if owned else {}
     ringer_claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "bob"})
     ringer_uid_token = set_request_user_id(RINGER)
-    fire_token = set_execution_identity(CallerIdentity(user_id=KEY, effective_scopes=("*",), claims=claims))
+    fire_token = set_execution_identity(
+        CallerIdentity(user_id=KEY, principal=OWNER if owned else KEY, effective_scopes=("*",), claims=claims)
+    )
     try:
         with state_context(StateContext(door=HOOK_DOOR.name, candidates=None, thread=None, actor=KEY)):
             yield

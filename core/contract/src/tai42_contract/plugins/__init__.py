@@ -35,9 +35,12 @@ from __future__ import annotations
 from tai42_contract.plugins.bindings import (
     DATA_BLOCK_BY_KIND,
     KIND_MANIFEST_BINDINGS,
+    KIND_MARKS,
+    KindMark,
     ManifestBinding,
     PluginItemKind,
     data_kinds,
+    mark_table,
 )
 
 # The listing-slug and tag field-shape patterns are part of the plugins attribute surface
@@ -58,6 +61,8 @@ from tai42_contract.plugins.spec import PluginDelivery, PluginPermissions, Plugi
 __all__ = [
     "DATA_BLOCK_BY_KIND",
     "KIND_MANIFEST_BINDINGS",
+    "KIND_MARKS",
+    "KindMark",
     "ManifestBinding",
     "PluginDelivery",
     "PluginItem",
@@ -68,4 +73,5 @@ __all__ = [
     "RouteMethod",
     "RoutesDecl",
     "data_kinds",
+    "mark_table",
 ]

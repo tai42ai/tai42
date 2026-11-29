@@ -1,6 +1,7 @@
-"""A hook fires AS its bound execution key, or it does not fire.
+"""A hook fires AS its runs_as key, or it does not fire.
 
-* A record naming no execution key is refused before any work — never run unbounded.
+* A record naming no key binds the deployment with access control off and is refused by the
+  bind with it on — never run unbounded.
 * Each hook of a fan-out binds its OWN key inside its own task, never a sibling's.
 * The binding is released when the fire ends, including on a refusal.
 """
@@ -9,23 +10,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 import pytest
-from pydantic import ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.hooks import HookParams
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.hook_runs import MarkRecorder
+from .._fakes.ownership_check import set_ownership_gate
 from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
 from ..access_control.conftest import FakeRedis as AcFakeRedis
 from ..access_control.conftest import make_client_ctx as make_ac_client_ctx
@@ -38,7 +40,7 @@ def _manager(hook_runs) -> InMemoryHooksManager:
 
 
 def _record_bound_keys(app) -> list[tuple[str, str | None]]:
-    """Wrap the fake tool runner so each dispatch records ``(tool, the execution key
+    """Wrap the fake tool runner so each dispatch records ``(tool, the key
     bound at that moment)`` — what a fire actually runs as, observed from inside it."""
     seen: list[tuple[str, str | None]] = []
     original = app.tools.run_tool
@@ -53,67 +55,84 @@ def _record_bound_keys(app) -> list[tuple[str, str | None]]:
     return seen
 
 
-# -- a record with no bound key ------------------------------------------------
+# -- a record with no key ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("execution_key", [None, ""])
-def test_a_hook_record_cannot_be_built_without_an_execution_key(execution_key) -> None:
-    # The contract refuses it at the model: a hook that names no identity (or a blank
-    # one) cannot be stored at all, so no door can create the keyless record.
-    fields: dict[str, Any] = {"name": "h", "topic": "t", "tool": "noop"}
-    if execution_key is not None:
-        fields["execution_key"] = execution_key
-    with pytest.raises(ValidationError, match="execution_key"):
-        HookParams(**fields)
+def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
 
 
-async def test_a_keyless_record_that_reaches_the_fire_is_refused_and_runs_nothing(make_app) -> None:
-    # A record that reached the manager without a key is refused BEFORE any work; there
-    # is no fallback to the server's own authority.
+async def test_a_keyless_hook_fires_as_the_deployment_with_access_control_off(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No refusal of the hook's own stands ahead of the bind: the bind binds the deployment.
+    _gate_off(monkeypatch)
     app = make_app()
-    keyless = HookParams.model_construct(name="h", topic="t", tool="noop", execution_key="", tool_kwargs={})
-    with pytest.raises(PermissionDeniedError, match="binds no execution key"):
+    manager = _manager(hook_runs)
+    await manager.register(HookParams(owner="deployment", name="h", topic="t", tool="ok"))
+    seen = _record_bound_keys(app)
+
+    await manager.on_event("t", {})
+    await hook_runs.drain()
+
+    assert seen == [("ok", "deployment")]
+
+
+async def test_a_keyless_hook_is_refused_by_the_bind_with_access_control_on(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate_on_with_built_keys(monkeypatch)
+    app = make_app()
+    keyless = HookParams(owner="deployment", name="h", topic="t", tool="noop")
+    with pytest.raises(IdentityBindError) as refused:
         await InMemoryHooksManager._run_hook(
             keyless, {}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
         )
+    assert str(refused.value) == "the hook door's identity cannot be bound: it names no key"
     assert app.tools.runs == []
 
 
-async def test_a_keyless_record_in_a_fan_out_fails_only_its_own_hook(hook_runs, make_app, caplog) -> None:
-    # The refusal surfaces on the existing per-hook error-outcome path: the rest of the
-    # topic still fires, and the failure is logged rather than swallowed.
+async def test_a_keyless_hook_in_a_fan_out_fails_only_its_own_run(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    # The refusal is the run's recorded failure: the rest of the topic still fires, and the
+    # failure is logged rather than swallowed.
+    gate_on_with_built_keys(monkeypatch)
     app = make_app()
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="good", topic="t", tool="ok", execution_key="k-fire", execution_key_fingerprint="fp-k-fire")
+        HookParams(owner="k-fire", name="good", topic="t", tool="ok", runs_as="k-fire", runs_as_fingerprint="fp-k-fire")
     )
-    # Seeded into the topic bucket directly: the model forbids a keyless record, so the
-    # only way this state exists is a store that already holds one.
-    keyless = HookParams.model_construct(name="bad", topic="t", tool="boom", execution_key="", tool_kwargs={})
-    manager._hooks[manager.settings.get_hook_key("t")]["bad"] = keyless
+    await manager.register(HookParams(owner="deployment", name="bad", topic="t", tool="boom"))
 
     with caplog.at_level(logging.ERROR):
         await manager.on_event("t", {})
         await hook_runs.drain()
 
     assert [name for name, _ in app.tools.runs] == ["ok"]
-    assert any("bad" in record.getMessage() for record in caplog.records if record.levelno == logging.ERROR)
+    assert any(
+        "the hook door's identity cannot be bound: it names no key" in record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
 
 
 # -- one key per hook, per task ------------------------------------------------
 
 
-async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app) -> None:
+async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate_on_with_built_keys(monkeypatch)
     app = make_app()
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="a", topic="t", tool="tool_a", execution_key="k-a", execution_key_fingerprint="fp-k-a")
+        HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
     await manager.register(
-        HookParams(name="b", topic="t", tool="tool_b", execution_key="k-b", execution_key_fingerprint="fp-k-b")
+        HookParams(owner="k-b", name="b", topic="t", tool="tool_b", runs_as="k-b", runs_as_fingerprint="fp-k-b")
     )
     await manager.register(
-        HookParams(name="c", topic="t", tool="tool_c", execution_key="k-c", execution_key_fingerprint="fp-k-c")
+        HookParams(owner="k-c", name="c", topic="t", tool="tool_c", runs_as="k-c", runs_as_fingerprint="fp-k-c")
     )
     seen = _record_bound_keys(app)
 
@@ -125,11 +144,14 @@ async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app) -> No
     assert dict(seen) == {"tool_a": "k-a", "tool_b": "k-b", "tool_c": "k-c"}
 
 
-async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(hook_runs, make_app) -> None:
+async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate_on_with_built_keys(monkeypatch)
     app = make_app()
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="a", topic="t", tool="tool_a", execution_key="k-a", execution_key_fingerprint="fp-k-a")
+        HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
     seen = _record_bound_keys(app)
 
@@ -145,7 +167,7 @@ async def test_the_binding_is_released_after_a_failing_fire(hook_runs, make_app)
     app = make_app(raise_tools={"boom"})
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="bad", topic="t", tool="boom", execution_key="k-a", execution_key_fingerprint="fp-k-a")
+        HookParams(owner="k-a", name="bad", topic="t", tool="boom", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
 
     await manager.on_event("t", {})
@@ -155,19 +177,22 @@ async def test_the_binding_is_released_after_a_failing_fire(hook_runs, make_app)
     assert get_execution_identity() is None
 
 
-async def test_an_outer_binding_does_not_reach_the_hooks(hook_runs, make_app) -> None:
+async def test_an_outer_binding_does_not_reach_the_hooks(hook_runs, make_app, monkeypatch: pytest.MonkeyPatch) -> None:
     # The door binds the LINK's key around the fan-out, but each hook re-binds its own
     # inside its task — a hook is never fired under the door's key.
     from tai42_skeleton.authz.execution import bind_execution_identity
 
+    gate_on_with_built_keys(monkeypatch)
     app = make_app()
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="a", topic="t", tool="tool_a", execution_key="k-hook", execution_key_fingerprint="fp-k-hook")
+        HookParams(
+            owner="k-hook", name="a", topic="t", tool="tool_a", runs_as="k-hook", runs_as_fingerprint="fp-k-hook"
+        )
     )
     seen = _record_bound_keys(app)
 
-    async with bind_execution_identity("k-link", bound_fingerprint="fp-link"):
+    async with bind_execution_identity("k-link", bound_fingerprint="fp-link", door="schedule", owner=None):
         await manager.on_event("t", {})
         await hook_runs.drain()
         # The door's own binding is intact once the fan-out returns.
@@ -194,20 +219,27 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
     monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
     monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_ownership_gate(monkeypatch, enable=True)
 
     manager = _manager(hook_runs)
     await manager.register(
         HookParams(
-            name="live", topic="t", tool="tool_live", execution_key="k-live", execution_key_fingerprint="fp-k-live"
+            owner="k-live",
+            name="live",
+            topic="t",
+            tool="tool_live",
+            runs_as="k-live",
+            runs_as_fingerprint="fp-k-live",
         )
     )
     await manager.register(
         HookParams(
+            owner="k-deleted",
             name="gone",
             topic="t",
             tool="tool_gone",
-            execution_key="k-deleted",
-            execution_key_fingerprint="fp-k-deleted",
+            runs_as="k-deleted",
+            runs_as_fingerprint="fp-k-deleted",
         )
     )
 
@@ -220,7 +252,7 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
     assert get_execution_identity() is None
 
 
-async def test_a_revoke_remint_of_the_execution_key_is_denied_not_run_as_admin(
+async def test_a_revoke_remint_of_the_runs_as_key_is_denied_not_run_as_admin(
     hook_runs, monkeypatch: pytest.MonkeyPatch, make_app, caplog
 ) -> None:
     # ``svc`` (fingerprint F1) is revoked and the SAME user_id reminted admin-shaped
@@ -234,10 +266,11 @@ async def test_a_revoke_remint_of_the_execution_key_is_denied_not_run_as_admin(
     monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
     monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_ownership_gate(monkeypatch, enable=True)
 
     manager = _manager(hook_runs)
     await manager.register(
-        HookParams(name="h", topic="t", tool="tool_svc", execution_key="svc", execution_key_fingerprint="F1")
+        HookParams(owner="svc", name="h", topic="t", tool="tool_svc", runs_as="svc", runs_as_fingerprint="F1")
     )
     # A normal fire under the unrevoked key still runs — the fingerprint matches.
     await manager.on_event("t", {})
@@ -255,8 +288,126 @@ async def test_a_revoke_remint_of_the_execution_key_is_denied_not_run_as_admin(
     # The tool did NOT run again: the fire was denied, not executed as the reminted admin.
     assert [name for name, _ in app.tools.runs] == ["tool_svc"]
     assert any(
-        "svc" in record.getMessage() and "no longer matches the bound key identity" in record.getMessage()
+        "the hook door's identity cannot be bound: its key no longer matches the bound key identity"
+        in record.getMessage()
         for record in caplog.records
         if record.levelno == logging.ERROR
     )
     assert get_execution_identity() is None
+
+
+# -- the condition renders inside the fire's bind ----------------------------------------------
+
+
+def _real_renderer(app, monkeypatch: pytest.MonkeyPatch):
+    """Render through the app's real template manager and use check, over records the test stages."""
+    from tai42_skeleton.app import instance
+
+    from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+
+    records = stage_gated_stored_files(monkeypatch)
+    app.storage.resource_manager = instance.app.storage.resource_manager
+    return records, stage_stored_file
+
+
+async def test_a_hook_s_private_stored_condition_renders_as_its_key_on_an_event_fire(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+
+    gate_on_with_built_keys(monkeypatch)
+    app = make_app()
+    records, put = _real_renderer(app, monkeypatch)
+    put(records, "jq/gate", ".ready", owner="k-x")
+    manager = _manager(hook_runs)
+    with bound_caller_identity("k-x"):
+        await manager.register(
+            HookParams(
+                owner="k-x",
+                name="gated",
+                topic="t",
+                tool="ok",
+                runs_as="k-x",
+                runs_as_fingerprint="fp-k-x",
+                condition=TemplatedText(id="jq/gate"),
+            )
+        )
+    seen = _record_bound_keys(app)
+
+    await manager.on_event("t", {"ready": True})
+    await hook_runs.drain()
+
+    assert seen == [("ok", "k-x")]
+
+
+async def test_a_stored_condition_out_of_the_hook_key_s_reach_fails_the_fire(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+
+    gate_on_with_built_keys(monkeypatch)
+    app = make_app()
+    records, put = _real_renderer(app, monkeypatch)
+    put(records, "jq/gate", ".ready", owner="k-x", visibility="shared", shared_with=["k-y"])
+    manager = _manager(hook_runs)
+    with bound_caller_identity("k-y"):
+        await manager.register(
+            HookParams(
+                owner="k-y",
+                name="borrowed",
+                topic="t",
+                tool="ok",
+                runs_as="k-y",
+                runs_as_fingerprint="fp-k-y",
+                condition=TemplatedText(id="jq/gate"),
+            )
+        )
+    records.own("jq/gate", "k-x")
+
+    with caplog.at_level(logging.ERROR):
+        await manager.on_event("t", {"ready": True})
+        await hook_runs.drain()
+
+    assert app.tools.runs == []
+    assert any("Template 'jq/gate' not found" in record.getMessage() for record in caplog.records)
+
+
+async def test_an_inline_condition_written_as_a_template_registers_and_fires_as_it_renders(
+    hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+
+    gate_on_with_built_keys(monkeypatch)
+    app = make_app()
+    _real_renderer(app, monkeypatch)
+    manager = _manager(hook_runs)
+    with bound_caller_identity("k-x"):
+        await manager.register(
+            HookParams(
+                owner="k-x",
+                name="templated",
+                topic="t",
+                tool="ok",
+                runs_as="k-x",
+                runs_as_fingerprint="fp-k-x",
+                condition=TemplatedText(content="{% if true %}.ready{% endif %}"),
+            )
+        )
+        with pytest.raises(ValueError, match=r"^hook 'broken': condition is not a renderable template: "):
+            await manager.register(
+                HookParams(
+                    owner="k-x",
+                    name="broken",
+                    topic="t",
+                    tool="ok",
+                    runs_as="k-x",
+                    runs_as_fingerprint="fp-k-x",
+                    condition=TemplatedText(content="{{ oops"),
+                )
+            )
+    seen = _record_bound_keys(app)
+
+    await manager.on_event("t", {"ready": True})
+    await hook_runs.drain()
+
+    assert seen == [("ok", "k-x")]

@@ -52,12 +52,13 @@ def spies(monkeypatch) -> dict[str, list]:
         seen["evaluate"].append(contract.name)
         return await real_evaluate(contract, payload, parked)
 
-    def _bind(key, *, bound_fingerprint=""):
+    def _bind(key, *, bound_fingerprint="", door, owner=None):
         seen["bind"].append(key)
-        return real_bind(key, bound_fingerprint=bound_fingerprint)
+        return real_bind(key, bound_fingerprint=bound_fingerprint, door=door, owner=owner)
 
     monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
     monkeypatch.setattr(attempt_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(base_hooks_manager, "bind_execution_identity", _bind)
     return seen
 
 

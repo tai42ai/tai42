@@ -18,7 +18,7 @@ from typing import cast
 
 import pytest
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind
+from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.app.writer_exit import (
     WRITER_EXIT_REASON,
     WorkerLeavingError,
@@ -27,7 +27,7 @@ from tai42_skeleton.app.writer_exit import (
     writer_exit_scope,
 )
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, fork_child_bus
 
 
 def _bus() -> FakeBus:
@@ -205,8 +205,7 @@ async def test_a_config_door_reached_under_a_scope_holding_the_exit_takes_no_fur
 
 
 async def test_a_config_door_on_a_process_that_owns_no_exit_requires_no_hold() -> None:
-    bus = FakeBus(origin="backend-1/fork-7", remotes=["backend-1"])
-    bus._identity = WorkerIdentity(name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False)
+    bus = fork_child_bus()
 
     with writer_exit_scope():
         require_writer_exit_held(cast("WorkerBus", bus), "the env change")

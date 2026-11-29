@@ -65,14 +65,14 @@ async def test_a_live_tool_turn_failing_with_a_reply_shows_the_visitor_the_reply
 ) -> None:
     identity = uniq("ttreply-site").replace("_", "-")
     route_name = uniq("ttreply-route").replace("_", "-")
-    execution_key = uniq("ttreply-exec")
+    runs_as = uniq("ttreply-exec")
     reason = uniq("ttreply-internal-detail")
     reply = f"Sorry, that option is no longer available ({uniq('ttreply')}). Pick another?"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_failed_terminal_reply",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr=f"{{reason: {json.dumps(reason)}, reply: {json.dumps(reply)}}}",

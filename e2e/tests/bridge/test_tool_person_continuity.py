@@ -94,7 +94,7 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     await bridge.create_tool_channel_route(
         route_name=route_tw,
         tool=_TOOL,
-        execution_key=exec_tw,
+        runs_as=exec_tw,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,
@@ -103,7 +103,7 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     await bridge.create_tool_channel_route(
         route_name=route_wa,
         tool=_TOOL,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
         start_expr=_PAYLOAD_EXPR,

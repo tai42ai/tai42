@@ -41,25 +41,27 @@ _THREAD = f"{PERSON_THREAD_PREFIX}{_PERSON_ID}"
 
 def _api_route(route_name: str) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
 
 
 def _channel_route(route_name: str) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550009999",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
 
 
@@ -71,6 +73,9 @@ class _DictManager(BaseConversationsManager):
     def __init__(self, routes: dict[str, ConversationRoute]) -> None:
         super().__init__(ConversationsSettings())
         self._routes = routes
+
+    async def rewrite_route(self, route):
+        raise NotImplementedError
 
     async def put_route(self, route):
         raise NotImplementedError
@@ -454,13 +459,14 @@ async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monk
 async def test_a_target_mismatch_is_404(fake, monkeypatch):
     # The route resolves to a DIFFERENT target than the person is scoped to.
     other_target = ApiConversationRoute(
+        owner="svc",
         route_name="chat-api",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="other-agent",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
     _wire_manager(monkeypatch, other_target)

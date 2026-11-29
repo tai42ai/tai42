@@ -85,7 +85,7 @@ async def _stored_payload(fake_redis, settings: InteractionsSettings, answer_for
     # A free ask is answered by the run's caller, so it parks under a caller-addressed ask.
     to = "caller" if answer_format == "free" else "user"
     tool_token = set_resume_continuation_tool("probe_resume")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), state_context(_CONTEXT):
             parked = await ask(

@@ -45,7 +45,7 @@ from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute, require_real_pg
 from .conftest import LuaEnv, _channel_route, pause_call, standing_person
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 _PERSON = "15550002222"
 _ORIGIN = WriteOrigin(consumer="turn")
@@ -69,7 +69,10 @@ def _counter(name: str) -> StateTemplateDocument:
 
 @pytest.fixture
 async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
-    """A ``person``-and-``thread`` state on a real database behind a bound app; saves stay held until drained."""
+    """A ``person``-and-``thread`` state on a real database behind a bound app off its serving loop.
+
+    Saves stay held until drained.
+    """
     require_real_pg()
     reset_all_settings()
     await apply_migrations([states_entry()])
@@ -83,9 +86,9 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
         return None
 
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _hold)
-    app = SimpleNamespace(_states_service=svc, storage=_FakeStorage())
+    app = SimpleNamespace(_states_service=svc, storage=_FakeStorage(), on_serving_loop=lambda: False)
     app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     state = f"st_{uuid.uuid4().hex[:12]}"
     template = f"tp-{uuid.uuid4().hex[:12]}"
     with tai42_app.bound(app):

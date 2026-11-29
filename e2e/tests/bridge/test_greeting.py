@@ -80,12 +80,12 @@ async def test_greeting_leads_once_and_its_pairing_code_is_redeemable(
     route_tw = uniq("l18-route-tw").replace("_", "-")
     route_wa = uniq("l18-route-wa").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_tw, agent=_AGENT, execution_key=exec_tw, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_tw, agent=_AGENT, runs_as=exec_tw, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     await bridge.create_channel_route(
         route_name=route_wa,
         agent=_AGENT,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
@@ -160,7 +160,7 @@ async def test_greeting_leads_once_on_a_tool_target(bridge: BridgeHarness, uniq:
     await bridge.create_tool_channel_route(
         route_name=route,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         start_expr="{payload: .message}",

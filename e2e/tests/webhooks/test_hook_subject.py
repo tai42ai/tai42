@@ -7,9 +7,10 @@ Over ``replicas_stack`` (the webhook home, backend ON, access control OFF): a ho
 
 - ``test_hook_subject_keys_record_and_ledgers_the_hook_door`` — a delivery carrying the
   key keys the subject, the tool's keyed op lands the record under the declared kind, and
-  the write ledger records the ``hook`` door with the actor set to the hook's execution key
-  and a null ``turn_id`` (a fire is not a conversation turn). A delivery whose payload lacks
-  the key fails the fire loudly and writes no record.
+  the write ledger records the ``hook`` door with the actor set to the acting principal — the
+  ``deployment`` principal with access control off — and a null ``turn_id`` (a fire is not a
+  conversation turn). A delivery whose payload lacks the key fails the fire loudly and writes no
+  record.
 - ``test_hook_keyed_write_under_a_traced_attachment_stamps_trace`` — the same fire, but the op
   writes under an attachment whose template traces, so each written item carries the platform's
   ``_trace`` stamp (meta / run / at), the same stamp any consumer's write gets (the platform
@@ -22,6 +23,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
@@ -51,7 +53,7 @@ async def _declare_state(api: ApiClient, name: str) -> None:
     )
 
 
-async def _register_hook(api: ApiClient, *, topic: str, state: str, path: list[str], execution_key: str) -> None:
+async def _register_hook(api: ApiClient, *, topic: str, state: str, path: list[str]) -> None:
     await api.post(
         "/api/hooks",
         json={
@@ -62,7 +64,6 @@ async def _register_hook(api: ApiClient, *, topic: str, state: str, path: list[s
                 "state": state,
                 "ops": [{"op": "set_by_key", "path": path, "key_field": "id", "value": {"id": _SUBJECT_KEY}}],
             },
-            "execution_key": execution_key,
             "subject": {
                 "target_kind": _TARGET_KIND,
                 "target_name": _TARGET_NAME,
@@ -99,8 +100,7 @@ async def test_hook_subject_keys_record_and_ledgers_the_hook_door(
         },
     )
     topic = uniq("watch-topic").replace("_", "-")
-    execution_key = uniq("watch-exec")
-    await _register_hook(api, topic=topic, state=state, path=["items"], execution_key=execution_key)
+    await _register_hook(api, topic=topic, state=state, path=["items"])
 
     # A delivery WITHOUT the key: the subject cannot be keyed, so the fire fails loudly and
     # writes nothing — fired first so the later one-subject assertion also proves it.
@@ -118,7 +118,7 @@ async def test_hook_subject_keys_record_and_ledgers_the_hook_door(
     assert writes, "the hook fire wrote no ledger row"
     origin = writes[0]["origin"]
     assert origin["door"] == "hook"
-    assert origin["actor"] == execution_key
+    assert origin["actor"] == DEPLOYMENT_PRINCIPAL
     assert origin["turn_id"] is None, origin
 
     # The failed (keyless) fire created no record: the state holds exactly the one subject.
@@ -158,8 +158,7 @@ async def test_hook_keyed_write_under_a_traced_mount_stamps_trace(
     )
 
     topic = uniq("traced-topic").replace("_", "-")
-    execution_key = uniq("traced-exec")
-    await _register_hook(api, topic=topic, state=state, path=["a", "items"], execution_key=execution_key)
+    await _register_hook(api, topic=topic, state=state, path=["a", "items"])
     await api.request_raw("POST", f"/universal_webhook/{topic}", json={"key": _SUBJECT_KEY, "label": "status"})
 
     record = await _wait_record(api, state, _SUBJECT_KEY)
@@ -172,4 +171,4 @@ async def test_hook_keyed_write_under_a_traced_mount_stamps_trace(
 
     writes = (await api.get(f"{_record_path(state, _SUBJECT_KEY)}/writes"))["items"]
     assert writes[0]["origin"]["door"] == "hook"
-    assert writes[0]["origin"]["actor"] == execution_key
+    assert writes[0]["origin"]["actor"] == DEPLOYMENT_PRINCIPAL

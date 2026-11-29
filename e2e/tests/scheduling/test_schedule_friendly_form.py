@@ -63,7 +63,7 @@ async def test_friendly_cron_form_registers_and_unschedules_cross_worker(
         "month_of_year": "*",
         "day_of_week": "*",
     }, row
-    assert row["enabled"] is True, row
+    assert row["paused"] is False, row
     assert "kwargs" not in row, row
 
     # Unschedule THROUGH replica B — the schedule B never created.

@@ -35,6 +35,8 @@ from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 tai42_app.bind(app)
 
 _TOOLS = "tests.tools._client_handle_fixtures"

@@ -34,9 +34,9 @@ async def test_fire_is_multi_use_across_replicas_and_hides_its_topic(
     # The hook maps the scan's ``?x=`` query param into the tool's ``value`` (without
     # an expr the scan payload never reaches the tool); ``key`` is the record channel.
     await register_record_hook(
-        admin, topic, name=uniq("hook"), execution_key=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
+        admin, topic, name=uniq("hook"), runs_as=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
     )
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
     token = link["token"]
     public = no_auth(stack)
 
@@ -75,9 +75,9 @@ async def test_revoke_is_immediate_and_gone_from_list(
     topic = uniq("topic").replace("_", "-")
     rkey = uniq("rec")
     await register_record_hook(
-        admin, topic, name=uniq("hook"), execution_key=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
+        admin, topic, name=uniq("hook"), runs_as=exec_key, tool_kwargs={"key": rkey}, start_expr="{value: .x}"
     )
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
     public = no_auth(stack)
 
     # Alive first: a fire records.
@@ -117,14 +117,14 @@ async def test_all_misses_are_byte_identical(
     assert unknown.json() == {"error": MISS_MESSAGE}
 
     # (2) Revoked — mint then revoke.
-    revoked_link = await mint_link(admin, uniq("t").replace("_", "-"), ttl_seconds=None, execution_key=exec_key)
+    revoked_link = await mint_link(admin, uniq("t").replace("_", "-"), ttl_seconds=None, runs_as=exec_key)
     await admin.delete(f"/api/hooks/trigger-links/{revoked_link['name']}")
     revoked = await public.request_raw("GET", f"/trigger/{revoked_link['token']}")
     assert revoked.status_code == 404
 
     # (3) Expired — a short-TTL link waited out (a pure time predicate, no sleep).
     ttl_seconds = 2
-    expiring_link = await mint_link(admin, uniq("t").replace("_", "-"), ttl_seconds=ttl_seconds, execution_key=exec_key)
+    expiring_link = await mint_link(admin, uniq("t").replace("_", "-"), ttl_seconds=ttl_seconds, runs_as=exec_key)
     created = time.monotonic()
 
     async def past_ttl() -> bool:
@@ -137,7 +137,7 @@ async def test_all_misses_are_byte_identical(
     # (4) Verifier-bound — mint for an unverified topic, then bind a verifier: a topic
     # verified after the link was minted answers the uniform 404 at the door.
     verified_topic = uniq("t").replace("_", "-")
-    bound_link = await mint_link(admin, verified_topic, ttl_seconds=None, execution_key=exec_key)
+    bound_link = await mint_link(admin, verified_topic, ttl_seconds=None, runs_as=exec_key)
     await admin.put(
         f"/api/hooks/topics/{verified_topic}/verifier",
         json={"verifier": "github", "config": {"secret_env": "E2E_GH_WEBHOOK_SECRET"}},

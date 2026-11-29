@@ -43,7 +43,7 @@ def _harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
         assert converge is converge_at_next_start
         return h.installer(converge=converge)
 
-    monkeypatch.setattr(instance, "app", SimpleNamespace(lifecycle=_Lifecycle()), raising=False)
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_Lifecycle()))
     monkeypatch.setattr(ConfigService, "host_side", lambda: h.svc)
     monkeypatch.setattr(plugins_uninstall, "Installer", _installer)
     return h
@@ -165,7 +165,6 @@ def test_an_offline_uninstall_whose_config_provider_is_absent_exits_non_zero_nam
     def _absent_provider() -> Any:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.delattr(instance, "app", raising=False)
     monkeypatch.setattr(instance, "build_app", _absent_provider)
 
     result = _invoke()

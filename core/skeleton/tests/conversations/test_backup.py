@@ -1,26 +1,38 @@
 """The ``conversations`` backup section: the export excludes each row's
 ``callback_secret``; the import re-mints one per ``api`` row and surfaces it in
-``new_callback_secrets``, while asserting the bound execution key is still live.
+``new_callback_secrets``, while asserting the runs_as key is still live.
 
 The live-key assertion runs for real: a scan that REFUSES a named key stands in for a
 key revoked since the backup was taken."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 from pydantic import BaseModel
+from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute, channel_door
+from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.authz.execution import ExecutionKeyAuthorityError
+from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.app import instance
+from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations import backup
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
+
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 
 
 class _DictManager(BaseConversationsManager):
@@ -31,6 +43,12 @@ class _DictManager(BaseConversationsManager):
     def __init__(self) -> None:
         super().__init__(ConversationsSettings())
         self.rows: dict[str, ConversationRoute] = {}
+
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        if route.route_name not in self.rows:
+            return False
+        self.rows[route.route_name] = route
+        return True
 
     async def put_route(self, route: ConversationRoute) -> bool:
         created = route.route_name not in self.rows
@@ -51,7 +69,7 @@ class _NoopScan:
     """A scan every key clears — the live-key assertion is pinned by the refusing scans
     below, so the rows here are about the export/import shape."""
 
-    async def assert_usable(self, execution_key, *, bound_fingerprint):
+    async def assert_usable(self, kind, runs_as, *, bound_fingerprint):
         return None
 
 
@@ -61,16 +79,17 @@ class _RefusingScan:
     other key clears, so a refusal is shown to be per row."""
 
     refused = "revoked"
-    error: Exception = ExecutionKeyAuthorityError(
-        "access denied: execution key 'revoked' has no policy", principal="revoked", defect="has no policy"
+    error: Exception = KeyAuthorityError(
+        "access denied: key 'revoked' has no policy", principal="revoked", defect="has no policy"
     )
 
     def __init__(self) -> None:
         self.seen: list[tuple[str, str]] = []
 
-    async def assert_usable(self, execution_key, *, bound_fingerprint):
-        self.seen.append((execution_key, bound_fingerprint))
-        if execution_key == self.refused:
+    async def assert_usable(self, kind, runs_as, *, bound_fingerprint):
+        assert kind == "route"
+        self.seen.append((runs_as, bound_fingerprint))
+        if runs_as == self.refused:
             raise self.error
 
 
@@ -85,32 +104,34 @@ class _ConditionRefusingScan(_RefusingScan):
 def wired(monkeypatch):
     manager = _DictManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(backup, "ExecutionKeyScan", _NoopScan)
+    monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     return manager
 
 
-def _api_route(name: str, secret: str, execution_key: str = "svc") -> ConversationRoute:
+def _api_route(name: str, secret: str, runs_as: str = "svc") -> ConversationRoute:
     return ApiConversationRoute(
+        owner=runs_as,
         route_name=name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key=execution_key,
+        runs_as=runs_as,
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         callback_secret=secret,
     )
 
 
 def _channel_route(name: str) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=name,
         door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -120,7 +141,7 @@ async def test_export_excludes_the_callback_secret(wired):
     assert payload["routes"][0]["route_name"] == "chat"
     assert "callback_secret" not in payload["routes"][0]
     # The fingerprint IS exported (import re-asserts the live key against it).
-    assert payload["routes"][0]["execution_key_fingerprint"] == "fp-1"
+    assert payload["routes"][0]["runs_as_fingerprint"] == "fp-1"
 
 
 async def test_import_remints_secret_and_surfaces_it(wired):
@@ -150,7 +171,7 @@ async def test_import_channel_row_carries_no_secret(wired):
 async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
     source = _DictManager()
     await source.put_route(_api_route("chat", "live-secret"))
-    monkeypatch.setattr(backup, "ExecutionKeyScan", _NoopScan)
+    monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: source)
     payload = await backup.export_conversation_routes()
 
@@ -162,7 +183,7 @@ async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
     assert report.created == 1
     row = restored.rows["chat"]
     assert row.target_name == "relay"
-    assert row.execution_key == "svc"
+    assert row.runs_as == "svc"
     assert row.callback_url == "https://example.com/cb"
     # The secret is a fresh mint, not the pre-export one.
     assert row.callback_secret
@@ -182,9 +203,9 @@ async def test_import_rejects_a_row_missing_its_fingerprint(wired):
         "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
-        # execution_key_fingerprint missing
+        # runs_as_fingerprint missing
     }
     report = await backup.import_conversation_routes({"routes": [bad]})
     assert report.skipped == 1
@@ -226,19 +247,42 @@ async def test_a_backend_less_deployment_refuses_to_restore_actual_rows(monkeypa
         await backup.import_conversation_routes({"routes": [row]})
 
 
+# -- the restore-time write rule ------------------------------------------------
+
+
+async def test_import_with_access_control_off_rejects_a_keyed_row_and_restores_a_keyless_one(wired, monkeypatch):
+    # With access control off the owner is the deployment, which holds no key: a row naming
+    # one is refused on its own with the write rule's text; a row naming none restores.
+    monkeypatch.setattr(backup, "RunsAsScan", RunsAsScan)
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
+    keyed = _channel_route("keyed").model_dump(mode="json")
+    keyless = {**_channel_route("keyless").model_dump(mode="json"), "runs_as": None, "runs_as_fingerprint": None}
+    keyless["our_identity"] = "+15550002222"
+
+    report = await backup.import_conversation_routes({"routes": [keyed, keyless]})
+
+    assert report.errors == ["route 'keyed': runs_as names a key the owner does not hold"]
+    assert report.skipped == 1
+    assert report.created == 1
+    assert set(wired.rows) == {"keyless"}
+    assert wired.rows["keyless"].runs_as is None
+    assert wired.rows["keyless"].runs_as_fingerprint is None
+
+
 # -- the restore-time live-key assertion --------------------------------------
 
 
 def _use_scan(monkeypatch, scan) -> None:
-    monkeypatch.setattr(backup, "ExecutionKeyScan", lambda: scan)
+    monkeypatch.setattr(backup, "RunsAsScan", lambda: scan)
 
 
-async def test_import_skips_a_row_whose_bound_execution_key_is_no_longer_live(wired, monkeypatch):
+async def test_import_skips_a_row_whose_runs_as_key_is_no_longer_live(wired, monkeypatch):
     # The row's key was reminted since the backup, so the scan refuses it: that row is
     # rejected on its own while its live-key sibling still restores.
     scan = _RefusingScan()
     _use_scan(monkeypatch, scan)
-    dead = _api_route("account", "old", execution_key=_RefusingScan.refused).model_dump(mode="json")
+    dead = _api_route("account", "old", runs_as=_RefusingScan.refused).model_dump(mode="json")
     live = _api_route("chat", "old").model_dump(mode="json")
     for row in (dead, live):
         del row["callback_secret"]
@@ -259,7 +303,7 @@ async def test_import_skips_a_row_whose_bound_execution_key_is_no_longer_live(wi
 async def test_import_skips_a_row_whose_key_condition_no_background_turn_can_evaluate(wired, monkeypatch):
     scan = _ConditionRefusingScan()
     _use_scan(monkeypatch, scan)
-    row = _api_route("account", "old", execution_key=_ConditionRefusingScan.refused).model_dump(mode="json")
+    row = _api_route("account", "old", runs_as=_ConditionRefusingScan.refused).model_dump(mode="json")
     del row["callback_secret"]
 
     report = await backup.import_conversation_routes({"routes": [row]})
@@ -274,7 +318,7 @@ async def test_import_propagates_a_scan_failure_that_is_not_the_rows_own_defect(
     # A store read that blows up is the SECTION's failure, never a per-row rejection
     # that quietly drops the route.
     class _BrokenScan:
-        async def assert_usable(self, execution_key, *, bound_fingerprint):
+        async def assert_usable(self, kind, runs_as, *, bound_fingerprint):
             raise RuntimeError("the policy store is unreachable")
 
     _use_scan(monkeypatch, _BrokenScan())
@@ -397,16 +441,17 @@ async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, mon
     per-row rejection in the report, never written, the SAME bind check the create door runs."""
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _BindCheckApp(), raising=False)
+    monkeypatch.setattr(instance, "_app", _BindCheckApp())
 
     row = ApiConversationRoute(
+        owner="svc",
         route_name="chat",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="asker",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     ).model_dump(mode="json")
     del row["callback_secret"]
 
@@ -462,7 +507,7 @@ class _FlipRefusingManager(_DictManager):
 async def test_a_door_flip_refused_by_the_store_is_a_per_row_skip_and_the_next_row_restores(monkeypatch):
     manager = _FlipRefusingManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(backup, "ExecutionKeyScan", _NoopScan)
+    monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     await manager.put_route(_api_route("held", "live-secret"))
     flipped = _channel_route("held").model_dump(mode="json")
     nxt = _api_route("next", "ignored").model_dump(mode="json")
@@ -486,7 +531,7 @@ async def test_a_route_bind_refusal_is_a_per_row_skip_with_its_lines_and_the_nex
 
     app = _RelayBindApp()
     app._target_validator_registry.register("agent", "relay", _probe)
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     first = _api_route("r1", "x").model_dump(mode="json")
     second = _api_route("r2", "x").model_dump(mode="json")
 
@@ -522,21 +567,12 @@ async def test_a_restored_channel_route_naming_an_unregistered_channel_restores(
     assert wired.rows["line"].door == channel_door("ghost")
 
 
-async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_row(wired, monkeypatch):
-    from tai42_contract.app import tai42_app
-
-    class _Resources:
-        async def render_templated_text(self, text, locale=None):
-            return text.content
-
-    class _Storage:
-        resource_manager = _Resources()
-
-    monkeypatch.setattr(tai42_app, "_impl", type("Impl", (), {"storage": _Storage()})())
+async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_row(gated, wired):
     bad = _api_route("bad", "x").model_dump(mode="json") | {"reply_expr": {"content": ".["}}
     good = _api_route("good", "x").model_dump(mode="json")
 
-    report = await backup.import_conversation_routes({"routes": [bad, good]})
+    with bound_caller_identity("root", is_admin=True):
+        report = await backup.import_conversation_routes({"routes": [bad, good]})
 
     assert report.skipped == 1
     assert len(report.errors) == 1
@@ -552,7 +588,7 @@ async def test_a_store_fault_while_writing_a_route_fails_the_section(monkeypatch
 
     manager = _DownManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(backup, "ExecutionKeyScan", _NoopScan)
+    monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
 
     with pytest.raises(ConnectionError, match="redis down"):
         await backup.import_conversation_routes({"routes": [_api_route("chat", "x").model_dump(mode="json")]})
@@ -574,7 +610,7 @@ async def test_a_states_fault_inside_the_bind_check_fails_the_section(wired, mon
 
     app = _RelayBindApp()
     app._target_validator_registry.register("agent", "relay", _reads_states)
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
 
     with pytest.raises(type(fault), match="store down"):
         await backup.import_conversation_routes({"routes": [_api_route("chat", "x").model_dump(mode="json")]})
@@ -595,7 +631,7 @@ async def test_a_states_refusal_inside_the_bind_check_is_a_per_row_skip(wired, m
 
     app = _RelayBindApp()
     app._target_validator_registry.register("agent", "relay", _reads_states)
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     rows = [_api_route(name, "x").model_dump(mode="json") for name in ("r1", "r2")]
 
     report = await backup.import_conversation_routes({"routes": rows})
@@ -619,3 +655,58 @@ async def test_a_restored_route_naming_an_id_the_store_lacks_is_refused_per_row(
     assert report.errors == ["route 'bad': stored id 'jq/reply' at reply_expr is not a stored template"]
     assert report.skipped == 1
     assert set(wired.rows) == {"good"}
+
+
+@pytest.fixture
+def gated(monkeypatch) -> Iterator[MemoryStoredFileOwnership]:
+    """The app's real template manager and use check, access control on, records in memory."""
+    with tai42_app.bound(instance.build_app()):
+        yield stage_gated_stored_files(monkeypatch)
+
+
+async def test_an_admin_s_restore_of_a_route_naming_another_maker_s_private_programs_renders_none_of_them(gated, wired):
+    stage_stored_file(gated, "x/start", "{message: .message}", owner="x")
+    stage_stored_file(gated, "x/reply", ".result.reply // null", owner="x")
+    row = _api_route("held", "x").model_dump(mode="json") | {
+        "start_expr": {"id": "x/start"},
+        "reply_expr": {"id": "x/reply"},
+    }
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await backup.import_conversation_routes({"routes": [row]})
+
+    assert report.errors == []
+    stored = wired.rows["held"]
+    assert (stored.start_expr.id, stored.reply_expr.id) == ("x/start", "x/reply")
+    provider = instance.app.storage.provider
+    assert isinstance(provider, RecordingStorage)
+    assert [call for call in provider.calls if call[0] != "stat"] == []
+
+
+async def test_the_route_door_renders_and_compiles_a_stored_program_as_its_owner(gated, wired):
+    from tai42_skeleton.conversations.route_writes import RouteWriteRefusedError, write_route
+
+    stage_stored_file(gated, "x/reply", ".[", owner="x")
+    route = _api_route("door", "x").model_copy(update={"reply_expr": TemplatedText(id="x/reply")})
+
+    with bound_caller_identity("x"), pytest.raises(RouteWriteRefusedError, match=r"^invalid reply_expr: "):
+        await write_route(route, manager=wired)
+    assert wired.rows == {}
+
+
+async def test_an_inline_include_of_another_maker_s_private_file_is_refused_at_the_door_and_restored(gated, wired):
+    from tai42_skeleton.conversations.route_writes import RouteWriteRefusedError, write_route
+
+    stage_stored_file(gated, "x/part", ".result.reply // null", owner="x")
+    including = '{% include "x/part" %}'
+    door = _api_route("door", "x").model_copy(update={"reply_expr": TemplatedText(content=including)})
+    with bound_caller_identity("q"), pytest.raises(RouteWriteRefusedError) as refused:
+        await write_route(door, manager=wired)
+    assert str(refused.value) == "stored id 'x/part' at reply_expr is not a stored template"
+
+    held = _api_route("held", "x").model_dump(mode="json") | {"reply_expr": {"content": including}}
+    gone = _api_route("gone", "x").model_dump(mode="json") | {"reply_expr": {"content": '{% include "x/absent" %}'}}
+    with bound_caller_identity("root", is_admin=True):
+        report = await backup.import_conversation_routes({"routes": [held, gone]})
+    assert report.errors == ["route 'gone': stored id 'x/absent' at reply_expr is not a stored template"]
+    assert set(wired.rows) == {"held"}

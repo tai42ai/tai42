@@ -1,24 +1,38 @@
-"""The ten schedule tools the kit registers over a backend's schedule store: arguments and replies."""
+"""The twelve schedule tools the kit registers over a backend's schedule store: arguments, replies and ownership."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRowError
+from tai42_contract.backend import SCHEDULE_KIND, CrontabCadence, IntervalCadence, ScheduleOwnership, ScheduleRowError
+from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
 
-from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools
+from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
 from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_tool
 from tai42_kit.utils.lc.signature_util import resolved_type_hints
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    ReservedScheduleKeyError,
+    platform_schedule_write,
+)
 
-from .surface_fakes import OWNER, TOOL_ARG, FakeStore, SurfaceApp, SurfaceTools, surface_settings
+from .surface_fakes import ACTING, OWNER, OWNERSHIP, TOOL_ARG, FakeStore, SurfaceApp, SurfaceTools, surface_settings
 
 
-def _register(store: FakeStore) -> SurfaceTools:
-    app = SurfaceApp()
-    with tai42_app.bound(app):
-        register_schedule_tools(store, surface_settings, "fake", OWNER)
+@pytest.fixture
+def app() -> Iterator[SurfaceApp]:
+    surface = SurfaceApp()
+    with tai42_app.bound(surface):
+        yield surface
+
+
+def _register(store: FakeStore, app: SurfaceApp) -> SurfaceTools:
+    register_schedule_tools(store, surface_settings, "fake", OWNER)
     return app.tools
 
 
@@ -28,11 +42,12 @@ def store() -> FakeStore:
 
 
 @pytest.fixture
-def tools(store: FakeStore) -> SurfaceTools:
-    return _register(store)
+def tools(store: FakeStore, app: SurfaceApp, monkeypatch: pytest.MonkeyPatch) -> SurfaceTools:
+    monkeypatch.setattr(worker_fire._FIRE_STORE, "store", None)
+    return _register(store, app)
 
 
-def test_the_ten_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
+def test_the_twelve_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
     assert set(tools.registered) == set(SCHEDULE_TOOLS)
     for name, registered in tools.registered.items():
         assert registered.tags == {"backend"}, name
@@ -51,7 +66,13 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
             "name": "s1",
             "tool": "sample_tool",
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
+            "paused": False,
             "enabled": True,
+            "owner": "alice",
+            "visibility": "private",
+            "shared_with": None,
+            "transferred_by": None,
+            "transferred_at": None,
             "next_run_at_ts": 100.0,
             "next_run_at_iso": "1970-01-01T00:01:40+00:00",
             "error": {"message": "probe failed", "at_iso": "2026-01-01T00:00:00+00:00"},
@@ -76,10 +97,24 @@ async def test_a_stored_schedule_without_the_tool_name_raises(tools: SurfaceTool
         await tools["backend_list_schedules"]()
 
 
-def test_split_fired_tool_leaves_the_kwargs_untouched() -> None:
-    kwargs = {TOOL_ARG: "t", "a": 1}
+def test_the_store_the_tools_read_records_a_refused_fire(tools: SurfaceTools, store: FakeStore) -> None:
+    assert worker_fire._FIRE_STORE.store is store
+
+
+def test_split_fired_tool_leaves_out_what_the_writer_derives_and_the_kwargs_untouched() -> None:
+    kwargs = {TOOL_ARG: "t", SCHEDULE_DOOR_ARG: "s1", "a": 1}
     assert split_fired_tool("s1", kwargs, TOOL_ARG) == ("t", {"a": 1})
-    assert kwargs == {TOOL_ARG: "t", "a": 1}
+    assert kwargs == {TOOL_ARG: "t", SCHEDULE_DOOR_ARG: "s1", "a": 1}
+
+
+async def test_a_listed_row_carries_the_refusal_of_the_schedule_s_last_fire(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    store.seed("s1")
+    refusal = ScheduleRowError(message="the schedule door's identity cannot be bound: it names no key", at_iso="t")
+    await store.set_fire_error("s1", refusal)
+    (row,) = await tools["backend_list_schedules"]()
+    assert row["error"] == refusal.model_dump(mode="json")
 
 
 async def test_update_of_a_new_cadence_replies_both_cadences(tools: SurfaceTools, store: FakeStore) -> None:
@@ -143,25 +178,25 @@ async def test_update_to_a_relative_interval_the_store_does_not_honour_is_refuse
     assert store.schedules["s1"].cadence == IntervalCadence(every=60)
 
 
-async def test_enable_and_disable_write_the_flag(tools: SurfaceTools, store: FakeStore) -> None:
-    store.seed("s1", enabled=False)
-    assert await tools["backend_enable_schedule"]("s1") == {"status": "enabled", "name": "s1"}
-    assert store.schedules["s1"].enabled is True
-    assert await tools["backend_disable_schedule"]("s1") == {"status": "disabled", "name": "s1"}
-    assert store.schedules["s1"].enabled is False
-    assert await tools["backend_enable_schedule"]("nope") == {"status": "not_found", "name": "nope"}
-    assert await tools["backend_disable_schedule"]("nope") == {"status": "not_found", "name": "nope"}
+async def test_pause_and_resume_write_the_flag(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("s1", paused=True)
+    assert await tools["backend_resume_schedule"]("s1") == {"status": "resumed", "name": "s1"}
+    assert store.schedules["s1"].paused is False
+    assert await tools["backend_pause_schedule"]("s1") == {"status": "paused", "name": "s1"}
+    assert store.schedules["s1"].paused is True
+    assert await tools["backend_resume_schedule"]("nope") == {"status": "not_found", "name": "nope"}
+    assert await tools["backend_pause_schedule"]("nope") == {"status": "not_found", "name": "nope"}
 
 
-async def test_a_store_holding_no_disabled_schedule_enables_without_a_write_and_refuses_a_disable() -> None:
-    store = FakeStore(holds_disabled=False)
-    tools = _register(store)
+async def test_a_store_holding_no_paused_schedule_resumes_without_a_write_and_refuses_a_pause(app: SurfaceApp) -> None:
+    store = FakeStore(holds_paused=False)
+    tools = _register(store, app)
     store.seed("s1")
-    assert await tools["backend_enable_schedule"]("s1") == {"status": "enabled", "name": "s1"}
-    assert await tools["backend_enable_schedule"]("nope") == {"status": "not_found", "name": "nope"}
-    with pytest.raises(UnsupportedBackendTool, match=r"backend 'fake' does not support backend_disable_schedule$"):
-        await tools["backend_disable_schedule"]("s1")
-    assert store.schedules["s1"].enabled is True
+    assert await tools["backend_resume_schedule"]("s1") == {"status": "resumed", "name": "s1"}
+    assert await tools["backend_resume_schedule"]("nope") == {"status": "not_found", "name": "nope"}
+    with pytest.raises(UnsupportedBackendTool, match=r"backend 'fake' does not support backend_pause_schedule$"):
+        await tools["backend_pause_schedule"]("s1")
+    assert store.schedules["s1"].paused is False
 
 
 async def test_run_now_exists_and_delete(tools: SurfaceTools, store: FakeStore) -> None:
@@ -175,7 +210,16 @@ async def test_run_now_exists_and_delete(tools: SurfaceTools, store: FakeStore) 
     assert await tools["backend_delete_schedule"]("s1") == {"status": "not_found", "name": "s1"}
 
 
-async def test_export_replies_records_import_takes_back(tools: SurfaceTools, store: FakeStore) -> None:
+@pytest.fixture
+def platform_write() -> Iterator[None]:
+    """The import dispatched inside the platform's own schedule write, as the backup restore enters it."""
+    with platform_schedule_write():
+        yield
+
+
+async def test_export_replies_records_import_takes_back(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
     store.seed("s1", text="hi")
     exported = await tools["backend_export_schedules"]()
     assert exported == [
@@ -185,7 +229,8 @@ async def test_export_replies_records_import_takes_back(tools: SurfaceTools, sto
             "args": [1],
             "kwargs": {"text": "hi"},
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-            "enabled": True,
+            "paused": False,
+            "ownership": OWNERSHIP.model_dump(mode="json"),
         }
     ]
     store.schedules.clear()
@@ -194,7 +239,9 @@ async def test_export_replies_records_import_takes_back(tools: SurfaceTools, sto
     assert store.schedules["s1"].kwargs == {TOOL_ARG: "sample_tool", "text": "hi"}
 
 
-async def test_import_skips_or_overwrites_an_existing_name(tools: SurfaceTools, store: FakeStore) -> None:
+async def test_import_skips_or_overwrites_an_existing_name(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
     store.seed("s1")
     (record,) = await tools["backend_export_schedules"]()
     skipped = await tools["backend_import_schedules"]([record])
@@ -204,8 +251,16 @@ async def test_import_skips_or_overwrites_an_existing_name(tools: SurfaceTools, 
     assert overwritten == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
 
 
-async def test_import_reports_each_bad_record_and_imports_the_rest(tools: SurfaceTools, store: FakeStore) -> None:
-    good = {"name": "ok", "tool": "t", "cadence": {"kind": "interval", "every": 60}, "enabled": True}
+async def test_import_reports_each_bad_record_and_imports_the_rest(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
+    good = {
+        "name": "ok",
+        "tool": "t",
+        "cadence": {"kind": "interval", "every": 60},
+        "paused": False,
+        "ownership": OWNERSHIP.model_dump(mode="json"),
+    }
     relative = {**good, "name": "rel", "cadence": {"kind": "interval", "every": 60, "relative": True}}
     store.fail_write = "boom"
     failing = {**good, "name": "boom"}
@@ -221,18 +276,181 @@ async def test_import_reports_each_bad_record_and_imports_the_rest(tools: Surfac
     assert list(store.schedules) == ["ok"]
 
 
-async def test_import_refuses_a_disabled_record_on_a_store_holding_none() -> None:
-    store = FakeStore(holds_disabled=False)
-    tools = _register(store)
-    record = {"name": "off", "tool": "t", "cadence": {"kind": "interval", "every": 60}, "enabled": False}
+async def test_import_refuses_a_paused_record_on_a_store_holding_none(app: SurfaceApp, platform_write: None) -> None:
+    store = FakeStore(holds_paused=False)
+    tools = _register(store, app)
+    record = {
+        "name": "off",
+        "tool": "t",
+        "cadence": {"kind": "interval", "every": 60},
+        "paused": True,
+        "ownership": OWNERSHIP.model_dump(mode="json"),
+    }
     report = await tools["backend_import_schedules"]([record])
     assert report["skipped"] == 1
     assert report["errors"] == [
         {
             "index": 0,
             "name": "off",
-            "error": "schedule 'off' has enabled=False; the fake backend has no disabled-schedule "
+            "error": "schedule 'off' has paused=True; the fake backend has no paused-schedule "
             "representation, so it was not created as an active schedule",
         }
     ]
     assert store.writes == []
+
+
+_BOBS_DISABLED = ScheduleOwnership(owner="bob", visibility="private", enabled=False, shared_with=None)
+
+
+async def test_an_import_outside_the_platform_s_schedule_write_is_refused_and_writes_nothing(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    store.seed("s1")
+    (record,) = await tools["backend_export_schedules"]()
+    store.schedules.clear()
+    with pytest.raises(ReservedScheduleKeyError, match="not the platform's own schedule write"):
+        await tools["backend_import_schedules"]([record], "overwrite")
+    assert store.writes == []
+    assert store.schedules == {}
+
+
+async def test_the_import_writes_the_ownership_and_runs_as_pair_it_was_given(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
+    store.seed("bobs", ownership=_BOBS_DISABLED)
+    (record,) = await tools["backend_export_schedules"]()
+    record["kwargs"] = {**record["kwargs"], SCHEDULE_RUNS_AS_ARG: "bobs-key", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp"}
+    report = await tools["backend_import_schedules"]([record], "overwrite")
+    assert report["updated"] == 1
+    assert report["errors"] == []
+    stored = store.schedules["bobs"]
+    assert stored.ownership == _BOBS_DISABLED
+    assert stored.ownership.owner != ACTING
+    assert stored.kwargs[SCHEDULE_RUNS_AS_ARG] == "bobs-key"
+    assert stored.kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] == "fp"
+
+
+async def test_a_row_whose_runs_as_pair_the_check_cannot_read_is_an_error_row(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
+    store.seed("s1")
+    (record,) = await tools["backend_export_schedules"]()
+    store.schedules.clear()
+    lone = {**record, "kwargs": {**record["kwargs"], SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp"}}
+    report = await tools["backend_import_schedules"]([lone])
+    assert report["created"] == 0
+    assert [(row["index"], row["name"]) for row in report["errors"]] == [(0, "s1")]
+    assert "runs_as_fingerprint is present exactly where runs_as is" in report["errors"][0]["error"]
+    assert store.writes == []
+    assert store.schedules == {}
+
+
+# -- ownership: every tool that names a schedule asks the one check ------------------------------
+
+_BOBS = ScheduleOwnership(owner="bob", visibility="private", enabled=True, shared_with=None)
+_SHARED_WITH_ALICE = ScheduleOwnership(owner="bob", visibility="shared", enabled=True, shared_with=["alice"])
+
+
+async def test_the_list_answers_the_caller_s_reach(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("mine")
+    store.seed("bobs", ownership=_BOBS)
+    store.seed("shared", ownership=_SHARED_WITH_ALICE)
+    store.seed("shared-off", ownership=_SHARED_WITH_ALICE.model_copy(update={"enabled": False}))
+    store.seed("everyone", ownership=_BOBS.model_copy(update={"visibility": "shared", "shared_with": "*"}))
+    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["mine", "shared", "everyone"]
+
+
+async def test_another_s_private_schedule_answers_as_one_not_stored(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("bobs", ownership=_BOBS)
+    for tool, args in (
+        ("backend_get_schedule", ()),
+        ("backend_update_schedule", (60,)),
+        ("backend_pause_schedule", ()),
+        ("backend_resume_schedule", ()),
+        ("backend_run_schedule_now", ()),
+        ("backend_delete_schedule", ()),
+        ("backend_unshare_schedule", ()),
+    ):
+        assert await tools[tool]("bobs", *args) == {"status": "not_found", "name": "bobs"}, tool
+    assert await tools["backend_share_schedule"]("bobs", "*") == {"status": "not_found", "name": "bobs"}
+    assert await tools["backend_schedule_exists"]("bobs") is False
+    assert "bobs" in store.schedules
+
+
+async def test_a_sharee_reads_and_runs_a_shared_schedule_and_writes_none(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("shared", ownership=_SHARED_WITH_ALICE)
+    assert (await tools["backend_get_schedule"]("shared"))["owner"] == "bob"
+    assert await tools["backend_run_schedule_now"]("shared") == {"status": "queued", "name": "shared"}
+    assert await tools["backend_delete_schedule"]("shared") == {"status": "not_found", "name": "shared"}
+    assert await tools["backend_pause_schedule"]("shared") == {"status": "not_found", "name": "shared"}
+    assert "shared" in store.schedules
+
+
+async def test_a_disabled_schedule_refuses_its_run_now_and_a_sharee_s_read(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    store.seed("mine-off", ownership=OWNERSHIP.model_copy(update={"enabled": False}))
+    store.seed("shared-off", ownership=_SHARED_WITH_ALICE.model_copy(update={"enabled": False}))
+    with pytest.raises(RecordDisabledError, match=r"^schedule mine-off is disabled$"):
+        await tools["backend_run_schedule_now"]("mine-off")
+    assert store.ran == []
+    assert (await tools["backend_get_schedule"]("mine-off"))["enabled"] is False
+    with pytest.raises(RecordDisabledError, match=r"^schedule shared-off is disabled$"):
+        await tools["backend_get_schedule"]("shared-off")
+
+
+async def test_the_owner_s_writes_hold_the_owner_s_standing(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("mine")
+    await tools["backend_update_schedule"]("mine", 30)
+    await tools["backend_pause_schedule"]("mine")
+    await tools["backend_resume_schedule"]("mine")
+    await tools["backend_share_schedule"]("mine", ["bob"])
+    await tools["backend_unshare_schedule"]("mine")
+    await tools["backend_delete_schedule"]("mine")
+    assert app.ownership.writes == ["alice"] * 6
+
+
+async def test_share_and_unshare_write_the_sharing_alone(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("mine", text="hi")
+    shared = await tools["backend_share_schedule"]("mine", ["bob", "carol"])
+    assert shared == {"status": "shared", "name": "mine", "shared_with": ["bob", "carol"]}
+    assert store.schedules["mine"].ownership == OWNERSHIP.model_copy(
+        update={"visibility": "shared", "shared_with": ["bob", "carol"]}
+    )
+    assert await tools["backend_share_schedule"]("mine", "*") == {
+        "status": "shared",
+        "name": "mine",
+        "shared_with": "*",
+    }
+    assert await tools["backend_unshare_schedule"]("mine") == {"status": "private", "name": "mine", "shared_with": None}
+    assert store.schedules["mine"].ownership == OWNERSHIP
+    assert store.schedules["mine"].kwargs == {TOOL_ARG: "sample_tool", "text": "hi"}
+    assert store.writes == []
+
+
+def test_the_tools_register_the_schedule_kind_over_the_store(tools: SurfaceTools, app: SurfaceApp) -> None:
+    (registration,) = app.ownership.registered
+    assert registration.kind is SCHEDULE_KIND
+
+
+async def test_the_registration_lists_rewrites_and_enables_through_the_store(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("mine")
+    store.seed("bobs", ownership=_BOBS)
+    (registration,) = app.ownership.registered
+    assert [row.name for row in await registration.list_by_owner("bob")] == ["bobs"]
+    page = await registration.list_for_existence(ExistenceQuery(caller="carol", owners=None, after_name=None, limit=5))
+    assert [row.name for row in page] == ["bobs", "mine"]
+    moved_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await registration.rewrite_owner(
+        OwnerRewrite(name="bobs", owner="carol", transferred_by="root", transferred_at=moved_at)
+    )
+    assert store.schedules["bobs"].ownership.owner == "carol"
+    assert store.schedules["bobs"].ownership.transferred_by == "root"
+    await registration.write_enabled("mine", False)
+    assert store.schedules["mine"].ownership.enabled is False
+    with pytest.raises(RecordOutOfReachError):
+        await registration.write_enabled("gone", True)

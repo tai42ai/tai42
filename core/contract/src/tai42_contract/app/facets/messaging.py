@@ -223,26 +223,38 @@ class AppInteractions(Protocol):
         ...
 
     def current_fire_identity(self) -> tuple[str, str] | None:
-        """The ambient execution identity as the ``(user_id, fingerprint)`` pair a fire forwards, or ``None``.
+        """The bound execution identity as the ``(runs_as, fingerprint)`` pair a worker job carries, or ``None``.
 
-        A background task tool dispatched from within a door fire forwards this pair onto its worker
-        job so the deferred fire re-binds the SAME authority; ``None`` when no identity (or no
-        per-mint fingerprint) is bound, so nothing is forwarded and the deferred fire fails closed on
-        any credential seam rather than under a substituted principal.
+        A backend task enqueued from a run carries this pair onto its worker job, so the job rebinds
+        its submitter's identity through the builder; the fingerprint is ``""`` for an account. With
+        access control off it is the deployment's own pair. ``None`` when no identity is bound.
         """
         ...
 
     def bound_execution_identity_for_fire(
-        self, execution_key: str, fingerprint: str
+        self, runs_as: str | None, fingerprint: str | None, *, owner: str
     ) -> AbstractAsyncContextManager[Any]:
-        """An ``async with`` binding ``execution_key``'s live-grant identity for a receiver-less door fire.
+        """An ``async with`` binding a schedule fire's identity, as the ``schedule`` door.
 
-        A scheduled fire has no live caller, so the door stores the firing identity (the execution
-        key's ``user_id`` and its per-mint ``fingerprint``) at create and binds it here at fire, so a
-        run that async-parks can rebind its continuation and a ``to="caller"`` resume acts under the
-        same authority. Homed beside the door's other kit-reachable seams so a backend plugin binds a
-        scheduled fire's identity without importing the skeleton. Raises when the key no longer
-        carries authority — the fire fails closed, never under a substituted principal.
+        A scheduled fire has no live caller: the schedule's job carries its ``runs_as`` key and
+        per-mint ``fingerprint`` (none for a schedule created with access control off) and the worker
+        binds them here; ``owner`` is the schedule's owner as it is at the fire, whose key it must be.
+        With access control off the deployment's own identity is bound, whatever the job carries;
+        with it on, the identity rebuilt from the key's live grants. Raises, the body never entered,
+        when it cannot be bound: the fire does not run.
+        """
+        ...
+
+    def continuation_job_frame(
+        self, runs_as: str | None, fingerprint: str | None, context: StateContext | None
+    ) -> AbstractAsyncContextManager[Any]:
+        """An ``async with`` running a task's or a callback's worker job as the ``continuation`` door.
+
+        Binds the identity the job carries from its submitter as :meth:`bound_execution_identity_for_fire`
+        does, refused for the ``continuation`` door, and deposits ``context`` — the state context the
+        job carries — under the ``continuation`` door, its candidates, thread and actor kept; a
+        ``None`` context deposits nothing. With access control on, a job carrying no identity fails
+        with an internal error, never the door's refusal: its enqueue bypassed the capture.
         """
         ...
 
@@ -490,7 +502,8 @@ class AppConversations(Protocol):
         """Accept one inbound channel message, persist it, and return its ``message_id`` (a uuid4).
 
         Routed to the ``channel:<channel>`` route matching ``(channel, our_identity)``; the
-        turn runs as that route's execution key and answers back over the same channel.
+        turn runs as that route's ``runs_as`` key (the deployment, with access control off) and
+        answers back over the same channel.
         Idempotent on ``(channel, provider_message_id)`` — a redelivery returns the
         existing ``message_id`` and starts no second turn. Raises when no route matches.
         ``medium_message_id`` is the id the medium gives the message itself, the one a later

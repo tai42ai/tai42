@@ -21,7 +21,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RES
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
-from tai42_skeleton.interactions.continuation import continuation_state
+from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR, continuation_state
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution
@@ -71,8 +71,10 @@ class ToolCallKind:
         its result as its output; a raised error marks the span ``ERROR`` and propagates. Without a parent no
         span opens.
 
-        A rotated, disabled or de-scoped key refuses loudly; a call that parks is refused inside its span,
-        since a call after the reply cannot wait for an answer.
+        The captured identity is bound as the ``continuation`` door, so a rotated, disabled or de-scoped
+        key — and, with access control on, a capture that holds none — refuses loudly with the door's
+        one text; a call that parks is refused inside its span, since a call after the reply cannot wait
+        for an answer.
         """
         tool = payload["tool"]
         lineage: RunTraceRoot | None = None
@@ -85,11 +87,12 @@ class ToolCallKind:
                     continuation_state(StateContext.model_validate(captured) if captured is not None else None)
                 )
             )
-            if payload.get("identity") is not None:
-                from tai42_skeleton.authz.execution import bind_execution_identity
+            from tai42_skeleton.authz.execution import bind_execution_identity
 
-                user_id, fingerprint = payload["identity"]
-                await stack.enter_async_context(bind_execution_identity(user_id, bound_fingerprint=fingerprint))
+            user_id, fingerprint = payload["identity"] if payload["identity"] is not None else (None, None)
+            await stack.enter_async_context(
+                bind_execution_identity(user_id, bound_fingerprint=fingerprint, door=CONTINUATION_DOOR.name, owner=None)
+            )
             if payload.get("trace_id") is not None:
                 stack.enter_context(stamp_run_attribution())
                 parent = TraceContext(trace_id=payload["trace_id"], parent_span_id=payload["parent_span_id"])

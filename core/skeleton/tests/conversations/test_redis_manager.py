@@ -25,13 +25,13 @@ def _api_route(name: str = "chat", **over) -> ConversationRoute:
         "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
-        "execution_key_fingerprint": "fp-1",
+        "runs_as_fingerprint": "fp-1",
         "callback_secret": "sec-1",
     }
     fields.update(over)
-    return ConversationRouteBody.model_validate(fields).root
+    return ConversationRouteBody.model_validate({"owner": "deployment", **fields}).root
 
 
 def _channel_route(name: str = "line", **over) -> ConversationRoute:
@@ -40,12 +40,12 @@ def _channel_route(name: str = "line", **over) -> ConversationRoute:
         "door": "channel:twilio",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "our_identity": "+15550001111",
-        "execution_key_fingerprint": "fp-1",
+        "runs_as_fingerprint": "fp-1",
     }
     fields.update(over)
-    return ConversationRouteBody.model_validate(fields).root
+    return ConversationRouteBody.model_validate({"owner": "deployment", **fields}).root
 
 
 async def test_put_creates_then_replaces(monkeypatch):

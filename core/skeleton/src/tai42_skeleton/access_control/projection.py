@@ -75,6 +75,7 @@ from tai42_skeleton.access_control.role_grants import role_level_decision
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDenied, jq_passes, resolve_standing
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
@@ -83,10 +84,6 @@ from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH, agent_ru
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 
 logger = logging.getLogger(__name__)
-
-# The synthetic caller id used when the gate is OFF: there is no principal to project,
-# so the route returns a total projection under this named identity.
-NO_AUTH_USER_ID = "__no_auth__"
 
 # The global tool-execution doors: iff the caller can reach one of these, the whole
 # registry tool surface is projected (there is no per-tool ACL).
@@ -620,15 +617,15 @@ def _mintable() -> bool:
 
 
 def synthetic_full_projection() -> ProjectionResult:
-    """The gate-OFF total projection: with no identity to project, every surface is reachable.
+    """The gate-OFF total projection: the one principal there is reaches every surface.
 
-    ``admin=True`` + the universal scope under the named ``__no_auth__`` identity; the list
+    ``admin=True`` + the universal scope under the ``deployment`` principal; the list
     fields are explicitly EMPTY (the Studio renders everything off the full-projection
     flag). ``mintable`` is still DERIVED — a provider that physically cannot mint reports
     ``False`` even here. ``access_control_enabled`` is ``False``: no identity is checked.
     """
     return ProjectionResult(
-        user_id=NO_AUTH_USER_ID,
+        user_id=DEPLOYMENT_PRINCIPAL,
         owner_user_id=None,
         principal=None,
         admin=True,

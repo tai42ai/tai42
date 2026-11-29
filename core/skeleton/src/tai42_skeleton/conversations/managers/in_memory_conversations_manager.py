@@ -24,6 +24,10 @@ class InMemoryConversationsManager(BaseConversationsManager):
         """Refuse to store ``route``; the in-memory backend has no durable routing table (501)."""
         raise NotSupportedError(_IN_MEMORY_REFUSAL)
 
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        """Refuse to rewrite ``route``; the in-memory backend has no routing table (501)."""
+        raise NotSupportedError(_IN_MEMORY_REFUSAL)
+
     async def get_route(self, route_name: str) -> ConversationRoute | None:
         """Refuse to look up ``route_name``; the in-memory backend has no routing table (501)."""
         raise NotSupportedError(_IN_MEMORY_REFUSAL)

@@ -154,10 +154,10 @@ async def _deliver(stack: TaiStack, topic: str, secret: bytes, event: dict[str, 
 
 
 async def _setup_flow(stack: TaiStack, api: Any, uniq: Callable[[str], str]) -> tuple[str, str]:
-    """Bind the stripe verifier FIRST, mint an owned execution key and register the bridge
+    """Bind the stripe verifier FIRST, mint an owned runs_as key and register the bridge
     hook, then bake the money-pinning preset. Returns ``(topic, preset_name)``."""
     topic = uniq("notifications").replace("_", "-")
-    # The hook's execution key must be a MINTED key's user_id (every mint stamps the
+    # The hook's runs_as key must be a MINTED key's user_id (every mint stamps the
     # fingerprint the bind resolves); the seeded root has no such anchor. The admin root
     # binds any existing key.
     exec_user_id = uniq("exec")
@@ -176,7 +176,7 @@ async def _setup_flow(stack: TaiStack, api: Any, uniq: Callable[[str], str]) -> 
             "name": uniq("hook"),
             "topic": topic,
             "tool": "confirm_stripe_payment",
-            "execution_key": exec_user_id,
+            "runs_as": exec_user_id,
             "condition": {"content": _CANONICAL_CONDITION},
             "start_expr": {"content": _CANONICAL_EXPR},
         },

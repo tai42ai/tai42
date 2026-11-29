@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_or
 from pydantic import AliasChoices, BaseModel, PrivateAttr, SecretBytes, SecretStr, TypeAdapter
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings
+from tai42_contract.template import TEMPLATED_TEXT_ANNOTATION_KEY, TemplatedText
 
 from tai42_kit.settings.base import ReloadClass
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
@@ -58,6 +59,8 @@ class SettingsFieldInfo(BaseModel):
     reload_class: ReloadClass = "hot"
     # True when the field carries key material (the ``KeyMaterial`` type).
     key_material: bool = False
+    # True when the field's own type is the contract's ``TemplatedText``.
+    templated_text: bool = False
     # Every env name the settings layer reads for this field: the primary env var
     # plus every other string choice of an ``AliasChoices`` (a nested-group
     # reference reads ``env_prefix + name`` as JSON).
@@ -209,6 +212,28 @@ def _is_key_material(field_info: FieldInfo) -> bool:
     return any(extra.get("key_material") is True for extra in _extra_dicts(field_info))
 
 
+def _is_templated_text(field_info: FieldInfo) -> bool:
+    """Whether a field's own type is ``TemplatedText``: each union member but ``None`` (``Annotated`` unwrapped) is."""
+    members = [_strip_annotated(member) for member in _union_members(field_info.annotation)]
+    typed = [member for member in members if member is not types.NoneType]
+    return bool(typed) and all(isinstance(member, type) and issubclass(member, TemplatedText) for member in typed)
+
+
+def _refuse_nested_templated_text(name: str, schema: dict[str, Any], templated_text: bool) -> None:
+    """Raise when a field carries a templated text in a shape other than its own type.
+
+    The stored files a setting names are read only from a templated text that is the field's own
+    type; one nested in a list, a mapping or a model is refused, so it never passes as naming none.
+    """
+    carried = TEMPLATED_TEXT_ANNOTATION_KEY in schema or any(
+        TEMPLATED_TEXT_ANNOTATION_KEY in definition for definition in schema.get("$defs", {}).values()
+    )
+    if carried and not templated_text:
+        raise ValueError(
+            f"field {name!r} carries a templated text nested in another shape; declare it as the field's own type"
+        )
+
+
 def _as_reload_class(value: Any, source: str) -> ReloadClass:
     """Narrow an untyped declaration to a ``ReloadClass``.
 
@@ -280,18 +305,28 @@ def _resolve_type(schema: dict[str, Any], defs: dict[str, Any], visited: frozens
     return "string"
 
 
+def _field_schema(name: str, field_info: FieldInfo) -> dict[str, Any]:
+    """The JSON schema of a scalar field annotation; raises with the field name when pydantic builds none."""
+    try:
+        return TypeAdapter(field_info.annotation).json_schema()
+    except Exception as exc:
+        raise ValueError(f"cannot build the JSON schema of field {name!r}") from exc
+
+
 def _field_type(name: str, field_info: FieldInfo) -> str:
-    """JSON-schema type string for a scalar field annotation.
+    """JSON-schema type string for a scalar field annotation."""
+    return _schema_type(name, _field_schema(name, field_info))
+
+
+def _schema_type(name: str, schema: dict[str, Any]) -> str:
+    """JSON-schema type string for a scalar field's schema.
 
     Raises with the field name on an unexpected schema — a scalar with no
     resolvable type is a bug to surface, not to paper over with a default.
     """
     try:
-        schema = TypeAdapter(field_info.annotation).json_schema()
         return _resolve_type(schema, schema.get("$defs", {}))
     except Exception as exc:
-        # Re-raise loudly with the field name — an unresolvable scalar type is a
-        # bug to surface, never a silent fallback to a default.
         raise ValueError(f"cannot resolve JSON-schema type for field {name!r}") from exc
 
 
@@ -426,11 +461,14 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
         field_reload = (
             _as_reload_class(reload_override, f"field {name!r}") if reload_override is not None else class_reload
         )
+        schema = _field_schema(name, field_info)
+        templated_text = _is_templated_text(field_info)
+        _refuse_nested_templated_text(name, schema, templated_text)
         fields.append(
             SettingsFieldInfo(
                 name=name,
                 env_var=_env_var(name, field_info, env_prefix, case_sensitive),
-                type=_field_type(name, field_info),
+                type=_schema_type(name, schema),
                 default=default,
                 required=required,
                 secret=secret,
@@ -441,6 +479,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
                 else None,
                 reload_class=field_reload,
                 key_material=_is_key_material(field_info),
+                templated_text=templated_text,
                 accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
             )
         )

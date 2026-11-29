@@ -48,7 +48,7 @@ async def test_a_message_delivered_twice_at_once_runs_one_turn(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_extras_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=f'{{marker: "{marker}"}}',

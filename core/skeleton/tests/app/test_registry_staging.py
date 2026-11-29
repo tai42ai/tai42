@@ -11,7 +11,6 @@ import pytest
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.registry import NamedFactoryRegistry, StagedGeneration, StagedSlot
-from tai42_kit.utils import worker_secret_capability as gate_state
 
 from tai42_skeleton.app import registry_staging
 from tai42_skeleton.app.route_registry import route_registry
@@ -41,7 +40,6 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "shapes": StagedGeneration(list),
         "monitoring": StagedSlot(),
         "studio": StagedSlot(),
-        "gate": StagedSlot(),
     }
     monkeypatch.setattr(connector_registry, "_GENERATION", fresh["connector"])
     monkeypatch.setattr(identity_registry, "_PROVIDERS", fresh["identity"])
@@ -50,7 +48,6 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(route_registry, "_shapes", fresh["shapes"])
     monkeypatch.setattr(monitoring_registry, "_BACKEND", fresh["monitoring"])
     monkeypatch.setattr(studio_registry, "_REGISTRY", fresh["studio"])
-    monkeypatch.setattr(gate_state, "_GATE_STATE", fresh["gate"])
     return fresh
 
 
@@ -62,7 +59,6 @@ def _write(fresh: dict[str, Any], marker: str) -> None:
     fresh["shapes"].write_target().append(marker)
     fresh["monitoring"].set(_MarkedMonitoring(marker))
     fresh["studio"].set(marker)
-    fresh["gate"].set(marker == "next")
 
 
 def _committed(fresh: dict[str, Any]) -> dict[str, Any]:
@@ -74,14 +70,13 @@ def _committed(fresh: dict[str, Any]) -> dict[str, Any]:
         "shapes": list(fresh["shapes"].committed()),
         "monitoring": fresh["monitoring"].current().marker,
         "studio": fresh["studio"].current(),
-        "gate": fresh["gate"].current(),
     }
 
 
 def _staging(fresh: dict[str, Any]) -> set[str]:
     open_ = {name for name in ("connector", "operation", "shapes") if fresh[name].staging}
     open_ |= {name for name in ("identity", "accounts") if fresh[name]._generation.staging}
-    open_ |= {name for name in ("monitoring", "studio", "gate") if fresh[name]._staging}
+    open_ |= {name for name in ("monitoring", "studio") if fresh[name]._staging}
     return open_
 
 
@@ -109,4 +104,3 @@ def test_commit_promotes_every_staged_generation(globals_: dict[str, Any]) -> No
     assert after["shapes"] == ["next"]
     assert after["monitoring"] == "next"
     assert after["studio"] == "next"
-    assert after["gate"] is True

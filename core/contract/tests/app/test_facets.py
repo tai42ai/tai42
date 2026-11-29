@@ -30,12 +30,12 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 179 (sub-protocol, member) pairs over 175
+# The frozen facade surface: the 186 (sub-protocol, member) pairs over 181
 # distinct flat names. This is the
-# contract's own source of truth — no external lookup needed. Two leaf names
-# are shared: ``store`` (versioning + presets + tool_meta) and ``register``/``get``
-# (webhook_verifiers + channels), so the distinct-name union is four
-# fewer than the pair count.
+# contract's own source of truth — no external lookup needed. Three leaf names
+# are shared: ``store`` (versioning + presets + tool_meta), ``register``
+# (webhook_verifiers + channels + ownership) and ``get`` (webhook_verifiers +
+# channels), so the distinct-name union is five fewer than the pair count.
 EXPECTED_FACADE = {
     # tools (28)
     "tool",
@@ -84,10 +84,6 @@ EXPECTED_FACADE = {
     "resolve_image",
     "on_template_evicted",
     "template_reads",
-    "mark_not_backed_up",
-    "not_backed_up_prefixes",
-    "mark_unlisted",
-    "unlisted_prefixes",
     "register_template_delete_referee",
     # connectors (3)
     "register_connector",
@@ -142,6 +138,7 @@ EXPECTED_FACADE = {
     "cancel_parked",
     "current_fire_identity",
     "bound_execution_identity_for_fire",
+    "continuation_job_frame",
     "assert_resume_authorized",
     "assert_delivery_authorized",
     "redelivery_horizon_seconds",
@@ -249,6 +246,11 @@ EXPECTED_FACADE = {
     "register_attach_reconciler",
     # compute (1)
     "run",
+    # ownership (5) — ``register`` shares its leaf name with webhook_verifiers above
+    "check",
+    "in_reach",
+    "owned_create",
+    "owned_write",
 }
 
 
@@ -330,6 +332,7 @@ def test_facade_partition_against_frozen_surface():
         AppLifecycle,
         AppMedia,
         AppMonitoring,
+        AppOwnership,
         AppPresets,
         AppSandboxes,
         AppStates,
@@ -368,6 +371,7 @@ def test_facade_partition_against_frozen_surface():
         AppToolMeta,
         AppStates,
         AppCompute,
+        AppOwnership,
     ]
     union: set[str] = set()
     total = 0
@@ -378,14 +382,15 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 183 (sub-protocol, member) pairs over 179 distinct names — ``store`` is exposed
-    # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), and
-    # ``register``/``get`` by both AppWebhookVerifiers and AppChannels (one each).
-    assert len(union) == 179, f"union={len(union)}"
-    assert total == 183 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
+    # 185 (sub-protocol, member) pairs over 180 distinct names — ``store`` is exposed
+    # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
+    # by AppWebhookVerifiers, AppChannels and AppOwnership (two), and ``get`` by
+    # AppWebhookVerifiers and AppChannels (one).
+    assert len(union) == 180, f"union={len(union)}"
+    assert total == 185 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
 
 
-def test_taiapp_exposes_twenty_six_namespaces():
+def test_taiapp_exposes_twenty_seven_namespaces():
     from tai42_contract.app import TaiApp
 
     assert protocol_members(TaiApp) == {
@@ -415,6 +420,7 @@ def test_taiapp_exposes_twenty_six_namespaces():
         "tool_meta",
         "states",
         "compute",
+        "ownership",
     }
 
 
@@ -926,15 +932,10 @@ def test_tool_decorator_takes_a_template_refs_extractor_beside_tool_refs():
     ) in source
 
 
-def test_storage_prefix_marks_and_template_delete_referee_signatures():
+def test_template_delete_referee_signature():
     from tai42_contract.app import AppStorage
 
-    for name in ("mark_not_backed_up", "mark_unlisted"):
-        assert list(inspect.signature(getattr(AppStorage, name)).parameters) == ["self", "prefix"]
-    for name in ("not_backed_up_prefixes", "unlisted_prefixes"):
-        assert list(inspect.signature(getattr(AppStorage, name)).parameters) == ["self"]
     assert list(inspect.signature(AppStorage.register_template_delete_referee).parameters) == ["self", "referee"]
-    assert "``ValueError``" in (inspect.getdoc(AppStorage.mark_not_backed_up) or "")
 
 
 def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields():
@@ -960,50 +961,3 @@ def test_template_reference_types_are_exported():
     for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee"):
         assert name in tools.__all__
         assert hasattr(tools, name)
-
-
-def test_binding_template_refs_answers_each_stored_id_at_its_site_in_field_order():
-    from tai42_contract.states import StateBinding, binding_template_refs
-
-    binding = StateBinding.model_validate(
-        {
-            "states": [
-                {
-                    "state": "counter",
-                    "subject_expr": {"id": "jq/subject.jq"},
-                    "scope_expr": {"content": "true"},
-                    "input_injections": [
-                        {"template_jq": "seed", "into": "a"},
-                        {"jq": {"id": "jq/inject.jq"}, "into": "b"},
-                    ],
-                    "updates": [
-                        {"template_jq": "bump", "adapter": {"id": "jq/adapter.jq"}, "op_id": {"id": "jq/op.jq"}},
-                        {"jq": {"id": "jq/custom.jq"}},
-                    ],
-                },
-                {
-                    "state": "other",
-                    "subject_expr": {"content": ".key"},
-                    "scope_expr": {"id": "jq/scope.jq"},
-                },
-            ]
-        }
-    )
-    refs = binding_template_refs(binding)
-    assert [(r.id, r.site) for r in refs] == [
-        ("jq/subject.jq", "states[0].subject_expr"),
-        ("jq/inject.jq", "states[0].input_injections[1].jq"),
-        ("jq/adapter.jq", "states[0].updates[0].adapter"),
-        ("jq/op.jq", "states[0].updates[0].op_id"),
-        ("jq/custom.jq", "states[0].updates[1].jq"),
-        ("jq/scope.jq", "states[1].scope_expr"),
-    ]
-
-
-def test_binding_template_refs_answers_nothing_for_inline_content():
-    from tai42_contract.states import StateBinding, binding_template_refs
-
-    binding = StateBinding.model_validate(
-        {"states": [{"state": "counter", "subject_expr": {"content": ".key"}, "updates": [{"jq": {"content": "[]"}}]}]}
-    )
-    assert binding_template_refs(binding) == []

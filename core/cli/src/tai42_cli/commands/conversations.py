@@ -18,6 +18,7 @@ from tai42_cli.commands._common import (
     emit_result,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="conversations",
@@ -66,16 +67,17 @@ def create_route(
         ),
     ],
     target_name: Annotated[str, typer.Option("--target-name", help="The agent or tool the turn runs (must exist).")],
-    execution_key: Annotated[
-        str,
+    runs_as: Annotated[
+        str | None,
         typer.Option(
-            "--execution-key",
+            "--runs-as",
             help=(
-                "The api key the turn runs AS: your own key identity or a key you own (an admin: any key), "
-                "never an account; tokenless-evaluable."
+                "The api key the turn runs AS, a key of the route's owner: your own key identity or a key you "
+                "own, never an account; tokenless-evaluable. Required with access control on, refused with it off."
             ),
+            metavar="KEY",
         ),
-    ],
+    ] = None,
     target_kind: Annotated[str, typer.Option("--target-kind", help="What the turn runs: 'agent' or 'tool'.")] = "agent",
     start_expr: Annotated[
         str | None,
@@ -276,25 +278,25 @@ def create_route(
 ) -> None:
     r"""Create or replace a conversation route.
 
-    An UPSERT — a name that already exists is REPLACED, rebinding its ``execution_key``
+    An UPSERT — a name that already exists is REPLACED, rebinding its ``runs_as``
     along with everything else (``created`` is ``false`` for a replace). An api-door
     route's ``callback_secret`` is minted server-side and shown ONCE in the result; it
     signs the delivery callback and is never re-readable. There is no check that you can
-    run the target — the execution key's live grants bound the turn. Either target kind may map the
+    run the target — the ``runs_as`` key's live grants bound the turn. Either target kind may map the
     message to the run's kwargs (``--start-expr``), build the extras mapping handed to the started
     target (``--extras-expr``), cancel or resume its parked interactions
     (``--cancel-expr``/``--resume-expr``) and map the result to the reply (``--reply-expr``); a reply
     of null/blank sends nothing.
 
     Example: ``tai conversations create chat-line --door channel:twilio --target-name relay \\
-    --execution-key svc --identity +15550001111``
+    --runs-as svc --identity +15550001111``
     """
     ctx_obj = app_context(ctx)
     body: dict = {
         "door": door,
         "target_kind": target_kind,
         "target_name": target_name,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "initial_mode": initial_mode,
     }
     for name, value in (
@@ -756,3 +758,12 @@ def delete_config(
     with ctx_obj.client() as client:
         data = client.delete(f"/api/conversation-configs/{seg(target_kind)}/{seg(target_name)}")
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(
+    app,
+    group="conversations",
+    noun="conversation route",
+    path="/api/conversations/{route_name}",
+    argument_help="Route name (slug).",
+)

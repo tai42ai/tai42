@@ -14,8 +14,7 @@ from tai42_kit.backend import (
     split_task_options,
     take_callback,
 )
-from tai42_kit.utils.schedule_subject import SCHEDULE_SUBJECT_ARG
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
+from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
 
 
 def test_every_backend_honours_the_same_task_options() -> None:
@@ -40,17 +39,16 @@ def test_split_leaves_kwargs_alone_when_no_option_rode_along() -> None:
     assert kwargs == {"x": 1}
 
 
-def test_take_callback_pops_it_and_carries_the_forwarded_pair(gate_declared: None) -> None:
+def test_take_callback_pops_it_and_carries_the_forwarded_context() -> None:
     callback = CallbackSchema(tool="follow_up")
     options: dict[str, Any] = {CALLBACK_OPTION: callback, "countdown": 5}
-    taken = take_callback(options, {"x": 1, SCHEDULE_SUBJECT_ARG: {"kind": "s"}})
+    taken = take_callback(options, {"x": 1, FORWARDED_STATE_CONTEXT_ARG: {"door": "api"}})
     assert taken is callback
     assert options == {"countdown": 5}
-    assert callback.carried_kwargs[SCHEDULE_SUBJECT_ARG] == {"kind": "s"}
-    assert WORKER_SECRET_CAPABILITY_ARG in callback.carried_kwargs
+    assert callback.carried_kwargs[FORWARDED_STATE_CONTEXT_ARG] == {"door": "api"}
 
 
-def test_take_callback_validates_a_mapping_into_the_schema(gate_declared: None) -> None:
+def test_take_callback_validates_a_mapping_into_the_schema() -> None:
     taken = take_callback({CALLBACK_OPTION: {"tool": "follow_up"}}, {})
     assert isinstance(taken, CallbackSchema)
     assert taken.tool == "follow_up"

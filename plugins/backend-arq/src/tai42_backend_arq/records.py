@@ -2,8 +2,9 @@
 
 The schedule hash stores the cadence as its JSON dump (field ``schedule``) and the compact
 ``cron_or_interval`` form arq fires from (interval seconds or a 5-field crontab string).
-:func:`read_stored_cadence` reads the stored dump back and refuses a hash written in a
-format this backend no longer reads (:class:`ScheduleStoreFormatError`).
+:func:`read_stored_cadence` reads the stored dump back and :func:`read_stored_paused` the
+``paused`` flag; each refuses a hash written in a format this backend no longer reads
+(:class:`ScheduleStoreFormatError`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from tai42_contract.errors import ErrorKind
 
 
 class ScheduleStoreFormatError(RuntimeError):
-    """A schedule hash holds a ``schedule`` field this backend does not read.
+    """A schedule hash holds a ``schedule`` or ``paused`` field this backend does not read.
 
     The stored state conflicts with what this backend reads — deterministic, so no default
     retry policy re-runs it. The message names the schedule and the key pattern to delete.
@@ -38,10 +39,27 @@ def read_stored_cadence(name: str, raw: bytes | str | None, pattern: str) -> Int
             return SCHEDULE_CADENCE_ADAPTER.validate_json(raw)
         except ValidationError as exc:
             cause = exc
-    raise ScheduleStoreFormatError(
+    raise _format_error(name, pattern) from cause
+
+
+def read_stored_paused(name: str, raw: bytes | None, pattern: str) -> bool:
+    """The ``paused`` flag stored in a schedule hash.
+
+    A missing field or one other than ``true`` / ``false`` raises :class:`ScheduleStoreFormatError`
+    naming ``pattern`` (the schedule-key glob to delete).
+    """
+    if raw == b"true":
+        return True
+    if raw == b"false":
+        return False
+    raise _format_error(name, pattern)
+
+
+def _format_error(name: str, pattern: str) -> ScheduleStoreFormatError:
+    return ScheduleStoreFormatError(
         f"arq schedule {name!r} is stored in a format this backend no longer reads; delete the keys "
         f"matching {pattern!r} and re-create the schedules"
-    ) from cause
+    )
 
 
 def derive_cron_or_interval(cadence: IntervalCadence | CrontabCadence) -> int | float | str:

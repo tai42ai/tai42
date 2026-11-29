@@ -47,6 +47,8 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 
 class _FakeStates:
     """Records the binding runtime's calls; PATCHED onto the real facet instance (only the

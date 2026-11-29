@@ -66,7 +66,7 @@ async def test_thread_delete_erases_the_thread_subject_state(wired, record_redis
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -93,7 +93,7 @@ async def test_thread_delete_leaves_person_subject_state_untouched(wired, record
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
@@ -141,7 +141,7 @@ async def test_thread_delete_drains_and_erases_a_pending_only_thread_subject_sta
         door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)

@@ -16,6 +16,7 @@ from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.store import CONTINUATION_DROPPED
 from tai42_skeleton.operations import interactions as ops
@@ -60,6 +61,7 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     # is near-due immediately; the reaper reads the same tiny interval for redelivery.
     monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
 
     applied: list[Any] = []

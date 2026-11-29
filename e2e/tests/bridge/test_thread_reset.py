@@ -135,13 +135,13 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
 
     # A single-channel tool target: no multichannel opt-in, so the turn carries no person
     # candidate and the thread-default state keys on the turn's own thread, not a person.
-    execution_key = uniq("l-reset-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l-reset-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     route_name = uniq("l-reset-route").replace("_", "-")
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=preset,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,

@@ -2,7 +2,7 @@
 
 One inbound message (channel door :func:`accept`, authed API door
 :func:`submit_api_message`, event door :func:`submit_event`) resolves to its route, runs
-that route's target IN-PROCESS under the route's execution key, and persists the produced
+that route's target IN-PROCESS under the route's runs_as key, and persists the produced
 answer as a durable record the delivery executor sends back.
 
 A route targets a TOOL or an AGENT, and the two kinds deliver a PARKED target's resumed

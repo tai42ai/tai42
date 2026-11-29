@@ -37,7 +37,15 @@ from .._fakes.content_fixtures import (
     SQL_LATIN1,
     locked_pdf,
 )
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import (
+    MemoryStoredFileOwnership,
+    StoredFilesStorage,
+    install_stored_file_ownership,
+    records_of,
+)
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
@@ -67,9 +75,6 @@ class _FakeResourceManager:
         self.deleted = []
         self.cleared = False
 
-    async def list_resources(self):
-        return ["a.j2", "b.j2"]
-
     async def fetch_template(self, template_id):
         return f"content of {template_id}"
 
@@ -79,17 +84,27 @@ class _FakeResourceManager:
     async def upload_template(self, path, content):
         self.uploaded[path] = content
 
-    async def delete_template(self, path):
-        self.deleted.append(path)
+    async def delete_template(self, path, *, standing):
+        async with standing:
+            self.deleted.append(path)
 
-    async def delete_template_dir(self, path):
-        self.deleted.append(path)
+    async def delete_template_dir(self, path, ids, *, standing):
+        async with standing:
+            self.deleted.append(path)
 
     async def render_templated_text(self, text, locale=None):
         return f"rendered:{text.id or text.content}:{text.kwargs}"
 
     def clear_cache(self):
         self.cleared = True
+
+
+@pytest.fixture(autouse=True)
+def files(monkeypatch) -> MemoryStoredFileOwnership:
+    """The stored files' records in memory, access control off, a provider registered: each test stages its own."""
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", RecordingStorage())
+    set_ownership_gate(monkeypatch, enable=False)
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
 @pytest.fixture
@@ -106,7 +121,9 @@ def manager(monkeypatch):
     return tm
 
 
-async def test_list(manager):
+async def test_list(manager, files):
+    files.own("b.j2")
+    files.own("a.j2")
     resp = await router.list_templates(_req())
     assert _data(resp)["data"] == ["a.j2", "b.j2"]
 
@@ -166,12 +183,16 @@ async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
     ids=["file", "dir"],
 )
 @pytest.mark.usefixtures("admin_caller")
-async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, handler, path, refusal):
+async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handler, path, refusal):
     provider = RecordingStorage({"jq/gate": (b".a", None)})
+    files.own("jq/gate")
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
             resource_manager=ResourceManager(
-                provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_by=app_held_by,
+                stored_uses=EveryStoredIdUsable,
             )
         )
     )
@@ -194,10 +215,14 @@ def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
     """A stored ``jq/gate`` that principal ``alice`` and api key ``key-1`` name, read by the
     platform's access-control referee as the only template-delete referee."""
     provider = RecordingStorage({"jq/gate": (b".a", None)})
+    install_stored_file_ownership(monkeypatch, records_of(provider.objects))
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
             resource_manager=ResourceManager(
-                provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_by=app_held_by,
+                stored_uses=EveryStoredIdUsable,
             )
         )
     )
@@ -260,32 +285,22 @@ async def test_delete_traversal_rejected(manager):
     assert manager.deleted == []
 
 
-async def test_delete(manager):
+async def test_delete(manager, files):
+    files.own("x.j2")
     resp = await router.delete_template(_req({"path": "x.j2"}))
     assert resp.status_code == 200
     assert manager.deleted == ["x.j2"]
 
 
-async def test_delete_absent_path_is_idempotent_200(manager, monkeypatch):
-    # Deleting a path that is already absent is idempotent: the store treats a
-    # missing template as a no-op (it does NOT raise), so the route returns 200,
-    # not 404.
-    seen: list[str] = []
-
-    async def _noop_delete(path):
-        # A store that is idempotent for an absent path: succeeds without raising.
-        seen.append(path)
-
-    monkeypatch.setattr(manager, "delete_template", _noop_delete)
+async def test_delete_of_no_stored_file_is_404(manager):
     resp = await router.delete_template(_req({"path": "never-existed.j2"}))
-    assert resp.status_code == 200
-    data = _data(resp)["data"]
-    assert data["path"] == "never-existed.j2"
-    assert data["deleted"] is True
-    assert seen == ["never-existed.j2"]
+    assert resp.status_code == 404
+    assert _data(resp) == {"error": "file never-existed.j2 is not yours or does not exist"}
+    assert manager.deleted == []
 
 
-async def test_delete_dir(manager):
+async def test_delete_dir(manager, files):
+    files.own("prompts/archive/a.j2")
     resp = await router.delete_template_dir(_req({"path": "prompts/archive"}))
     assert resp.status_code == 200
     data = _data(resp)["data"]
@@ -301,16 +316,12 @@ async def test_delete_dir_traversal_rejected(manager, bad):
     assert manager.deleted == []
 
 
-async def test_delete_dir_absent_is_404(manager, monkeypatch):
-    # A directory that matches nothing is a loud 404, not a silent no-op: the
-    # provider raises ``FileNotFoundError`` and the op maps it to a 404.
-    async def _absent(path):
-        raise FileNotFoundError(f"Storage directory not found: {path}")
-
-    monkeypatch.setattr(manager, "delete_template_dir", _absent)
+async def test_delete_dir_holding_no_stored_file_is_404(manager):
+    # A directory holding none of the caller's stored files is a loud 404, not a silent no-op.
     resp = await router.delete_template_dir(_req({"path": "prompts/gone"}))
     assert resp.status_code == 404
-    assert "not found" in _data(resp)["error"]
+    assert _data(resp) == {"error": "directory 'prompts/gone' not found"}
+    assert manager.deleted == []
 
 
 _NON_CANONICAL = ["./a", "a/../b", "a//b", "a/", "/a", ".", "a/.."]
@@ -340,22 +351,6 @@ async def test_a_canonical_nested_key_passes_the_template_routes(manager):
     resp = await router.upload_template(_req({"path": "a/b.txt", "content": "x"}))
     assert resp.status_code == 200
     assert manager.uploaded == {"a/b.txt": "x"}
-
-
-async def test_list_leaves_out_an_unlisted_prefix(manager, monkeypatch):
-    from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
-
-    from .._fakes.prefix_marks import fresh_prefix_marks
-
-    fresh_prefix_marks(monkeypatch)
-    declare_media_prefix_marks()
-
-    async def _listed():
-        return ["inbound-media/x", "notes/b.txt"]
-
-    monkeypatch.setattr(manager, "list_resources", _listed)
-    resp = await router.list_templates(_req())
-    assert _data(resp)["data"] == ["notes/b.txt"]
 
 
 @pytest.mark.parametrize("bad", ["/abs.j2", "../escape.j2", "a/../../etc", "back\\slash"])
@@ -479,15 +474,17 @@ async def test_render_infra_error_propagates_as_500(manager, monkeypatch):
 
 
 @pytest.fixture
-def real_manager(monkeypatch) -> RecordingStorage:
+def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesStorage:
     """The route wired to a REAL ResourceManager over a recording in-memory provider.
 
     The fake manager above stubs ``get_template_schema``, so it can never catch a
     schema-inference failure; this fixture drives the genuine reader and inference path.
     """
-    provider = RecordingStorage()
+    provider = StoredFilesStorage(files)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    tm = ResourceManager(provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    tm = ResourceManager(
+        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     return provider
@@ -548,7 +545,8 @@ async def test_get_broken_jinja_serves_the_content_with_the_schema_error(real_ma
     assert body["schema_error"] == "template error: unexpected '}'"
 
 
-async def test_get_missing_template_404(real_manager):
+async def test_get_a_stored_file_whose_object_is_missing_is_404(real_manager):
+    real_manager.records.own("gone.j2")
     resp = await _entry("gone.j2")
     assert resp.status_code == 404
     assert _data(resp) == {"error": "resource 'gone.j2' not found"}

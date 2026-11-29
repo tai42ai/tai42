@@ -22,6 +22,8 @@ from tai42_skeleton.tools.binding import UnknownToolError
 from .._fakes.recording_monitoring import RecordingMonitoring
 from ._manager_fixtures import _MANIFEST, FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
 
 def test_wrapper_branch_of_preset_keeps_preset_description(pg: FakeVersioningPg):
     async def run():

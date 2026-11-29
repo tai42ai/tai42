@@ -359,7 +359,7 @@ tool's own parameter names and pull `.code` out of the result:
 
 ```bash
 tai conversations create pair-mint --door channel:telegram --target-kind tool \
-  --target-name get_pairing_code --execution-key svc \
+  --target-name get_pairing_code --runs-as svc \
   --identity <bot-id> \
   --start-expr '{channel: .channel, our_identity: .our_identity, sender: .sender}' \
   --reply-expr '.code'

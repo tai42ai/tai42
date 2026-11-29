@@ -142,6 +142,9 @@ ON CONFLICT (id) DO NOTHING;
 -- `(kind, name)` while allowing soft-deleted ghosts to coexist (so a name can be
 -- created again after a soft delete, and repeated soft deletes each leave their
 -- own ghost) — a plain full unique would wrongly reject the recreate.
+-- `ownership` is the ownership fields of a document of an owned kind (one record
+-- shared by every version), opaque JSONB like `body`; NULL for a kind whose
+-- documents have no owner.
 CREATE TABLE IF NOT EXISTS versioned_documents (
     id             BIGSERIAL    NOT NULL,
     kind           TEXT         NOT NULL,
@@ -149,6 +152,7 @@ CREATE TABLE IF NOT EXISTS versioned_documents (
     active_version INTEGER      NOT NULL,
     is_active      BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    ownership      JSONB,
     PRIMARY KEY (id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS versioned_documents_active_name_unique
@@ -396,6 +400,19 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
 );
 -- `ref` is the sole point-read path (`WHERE ref = %s`); the installed listing
 -- enumerates the table. Operator-sized (tens of rows), no further indexes.
+
+-- ============================================================
+-- Stored file ownership — one ownership record per stored file
+-- ============================================================
+-- A stored file is an object the storage routes uploaded to the content store
+-- (the storage provider, outside this database), keyed by its `resource_id`;
+-- `ownership` is its ownership fields as opaque JSONB. An object with no row is
+-- no stored file.
+CREATE TABLE IF NOT EXISTS stored_file_ownership (
+    resource_id TEXT  NOT NULL,
+    ownership   JSONB NOT NULL,
+    PRIMARY KEY (resource_id)
+);
 
 -- ============================================================
 -- Tool metadata overlay — folders + per-tool organizational row

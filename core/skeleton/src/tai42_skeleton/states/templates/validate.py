@@ -181,12 +181,9 @@ def _defaults_fragment(
 ) -> dict[str, Any]:
     """The fragment with parameter defaults substituted, after the marker/parameter cross-check.
 
-    Each parameter schema is a value schema (:func:`_check_value_schema`), every marker names a
-    declared parameter, a no-default parameter appears as a marker, and the substituted fragment
-    is a valid object schema.
+    Every marker names a declared parameter, a no-default parameter appears as a marker, and the
+    substituted fragment is a valid object schema.
     """
-    for pname, param in parameters.items():
-        _check_value_schema(param.schema_, where=f"parameter {pname!r} schema")
     marker_names = set(iter_marker_names(schema))
     unknown = sorted(marker_names - set(parameters))
     if unknown:
@@ -211,48 +208,63 @@ def _check_program_paths(programs: dict[str, StateTemplateJq], fragment: dict[st
                 raise TemplateValidationError(f"template_jq {program_name!r}: {exc}") from exc
 
 
-async def validate_template(doc: Any) -> StateTemplate:
-    """Parse and validate a raw platform state-template document into a :class:`StateTemplate`.
+async def validate_template_document(doc: Any) -> StateTemplateDocument:
+    """The checks of a state-template document that read the document alone, whatever its fragment.
 
-    The document must carry ``kind == "state-template"`` and a dict fragment ``schema`` (a by-id
-    fragment is resolved by the caller first) and parse as a
-    :class:`~tai42_contract.states.models.StateTemplateDocument`; then a no-default parameter
-    must appear as a marker and every marker names a declared parameter, each parameter and
-    declarations schema is a valid schema whose references resolve inside it, the defaults-substituted
-    fragment passes ``validate_schema``, regime and update-program paths lie inside the fragment
-    (``"*"`` only over ``items``/``additionalProperties``), program names and params are jq
-    identifiers, and every inline jq body compiles (a by-id body is rendered and compiled at the
-    save door). Raises :class:`~tai42_contract.states.errors.TemplateValidationError` on the first
-    violation.
+    The document must carry ``kind == "state-template"`` and parse as a
+    :class:`~tai42_contract.states.models.StateTemplateDocument`; each parameter and declarations
+    schema is a valid value schema, program names and params are jq identifiers, every inline jq
+    body compiles, and the reconcile programs compile. Raises
+    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation.
     """
     _require_type(doc, dict, where="template document")
     if doc.get("kind") != TEMPLATE_KIND:
         raise TemplateValidationError(f"template kind must be {TEMPLATE_KIND!r}, got {doc.get('kind')!r}")
-    schema = _require_type(doc.get("schema"), dict, where="schema")
     try:
         typed = StateTemplateDocument.model_validate(doc)
     except ValidationError as exc:
         raise TemplateValidationError(str(exc)) from exc
-    name = typed.name
-    parameters = typed.parameters
-    defaults_fragment = _defaults_fragment(name, schema, parameters)
-
-    for rule in typed.regimes:
-        validate_regime_path(defaults_fragment, list(rule.path))
-
+    for pname, param in typed.parameters.items():
+        _check_value_schema(param.schema_, where=f"parameter {pname!r} schema")
     if typed.declarations is not None:
         await _check_declarations(typed.declarations)
-
-    template_jq = dict(typed.template_jq or {})
-    await _check_template_jq(template_jq)
-    _check_program_paths(template_jq, defaults_fragment)
+    await _check_template_jq(dict(typed.template_jq or {}))
     if typed.reconcile is not None:
         await _check_reconcile(typed.reconcile)
+    return typed
 
+
+def validate_template_fragment(typed: StateTemplateDocument, schema: dict[str, Any]) -> dict[str, Any]:
+    """The checks of a template's dict fragment ``schema``; answers the defaults-substituted fragment.
+
+    A no-default parameter must appear as a marker and every marker names a declared parameter,
+    the defaults-substituted fragment passes ``validate_schema``, and regime and update-program
+    paths lie inside it (``"*"`` only over ``items``/``additionalProperties``).
+    """
+    defaults_fragment = _defaults_fragment(typed.name, schema, typed.parameters)
+    for rule in typed.regimes:
+        validate_regime_path(defaults_fragment, list(rule.path))
+    _check_program_paths(dict(typed.template_jq or {}), defaults_fragment)
+    return defaults_fragment
+
+
+async def validate_template(doc: Any) -> StateTemplate:
+    """Parse and validate a raw platform state-template document into a :class:`StateTemplate`.
+
+    The document must carry a dict fragment ``schema`` (a by-id fragment is resolved by the
+    caller first); then :func:`validate_template_document` and :func:`validate_template_fragment`.
+    A by-id body is rendered and compiled at the save door. Raises
+    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation.
+    """
+    _require_type(doc, dict, where="template document")
+    schema = _require_type(doc.get("schema"), dict, where="schema")
+    typed = await validate_template_document(doc)
+    validate_template_fragment(typed, schema)
+    template_jq = dict(typed.template_jq or {})
     return StateTemplate(
-        name=name,
+        name=typed.name,
         description=typed.description,
-        parameters=dict(parameters),
+        parameters=dict(typed.parameters),
         schema=schema,
         regimes=list(typed.regimes),
         declarations=typed.declarations,

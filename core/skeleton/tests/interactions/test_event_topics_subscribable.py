@@ -46,6 +46,6 @@ def test_every_platform_event_topic_is_hook_subscribable():
             topic=topic,
             tool="notify_user",
             tool_kwargs={"message": "x"},
-            execution_key="usr-watchdog",
+            runs_as="usr-watchdog",
         )
         assert hook.topic == topic

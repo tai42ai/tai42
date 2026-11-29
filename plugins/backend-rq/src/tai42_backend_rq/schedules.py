@@ -47,12 +47,15 @@ async def apply_normalized_schedule(
     args: list[Any],
     kwargs: dict[str, Any],
     schedule_name: str,
+    *,
+    extra_meta: dict[str, Any] | None = None,
 ) -> None:
     """Create a scheduled job named ``schedule_name`` from a typed cadence.
 
     An interval becomes a recurring ``scheduler.schedule`` call (whole seconds), a crontab a
     ``scheduler.cron`` call; the interval seconds or cron string is mirrored into the job
-    ``meta`` for read-back. The scheduler calls are blocking, so they run off the event loop.
+    ``meta`` for read-back, beside ``extra_meta``, saved with the job. The scheduler calls are
+    blocking, so they run off the event loop.
 
     An interval schedule's FIRST run is one interval out, not at creation: an
     interval fires on its cadence, never the instant it is registered. Firing at
@@ -63,7 +66,7 @@ async def apply_normalized_schedule(
     delete removes cleanly. A crontab schedule is already anchored to its next
     matching wall-clock time, so it never fires at creation.
     """
-    meta_data: dict[str, Any] = {}
+    meta_data: dict[str, Any] = dict(extra_meta or {})
 
     if isinstance(cadence, IntervalCadence):
         interval_val = interval_seconds(cadence)

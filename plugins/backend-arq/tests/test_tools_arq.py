@@ -19,7 +19,15 @@ from tai42_backend_arq import inspection, scheduler
 from tai42_backend_arq.jobs import register_queue
 from tai42_backend_arq.settings import TaskFailedError
 
-from .conftest import SETTINGS_QUEUE, DeleteOnLockRedis, backend_tools, handle_of, submit_job
+from .conftest import (
+    SCHEDULE_OWNERSHIP_JSON,
+    SCHEDULE_OWNERSHIP_ROW,
+    SETTINGS_QUEUE,
+    DeleteOnLockRedis,
+    backend_tools,
+    handle_of,
+    submit_job,
+)
 
 _REFUSAL = "^backend 'arq' does not support backend_cancel_task without terminate for a running task$"
 
@@ -521,7 +529,7 @@ async def test_cancel_task_real_wait_error_propagates(monkeypatch, arq_redis) ->
 # -- schedule CRUD tools ---------------------------------------------------------------
 
 
-def _seed_schedule(redis: Any, name: str = "s1", enabled: bool = True) -> str:
+def _seed_schedule(redis: Any, name: str = "s1", paused: bool = False) -> str:
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
@@ -529,7 +537,8 @@ def _seed_schedule(redis: Any, name: str = "s1", enabled: bool = True) -> str:
         b"kwargs": orjson.dumps({"backend_tool_name": "t"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
-        b"enabled": b"true" if enabled else b"false",
+        b"paused": b"true" if paused else b"false",
+        b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
         b"job_id": b"pending-1",
         b"last_scheduled_ts": b"12345.0",
         b"aborted": b"",
@@ -559,7 +568,8 @@ async def test_list_schedules(fake_redis, bind_pool) -> None:
             "name": "s1",
             "tool": "t",
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-            "enabled": True,
+            "paused": False,
+            **SCHEDULE_OWNERSHIP_ROW,
             "next_run_at_ts": 12345.0,
             "next_run_at_iso": datetime.fromtimestamp(12345.0, tz=UTC).isoformat(),
             "error": None,
@@ -613,28 +623,28 @@ async def test_get_schedule_and_exists(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_schedule_exists("nope") is False
     out = await backend_tools().backend_get_schedule("s1")
     assert out["name"] == "s1"
-    assert out["enabled"] is True
+    assert out["paused"] is False
     assert out["cadence"] == {"kind": "interval", "every": 60.0, "relative": False}
     assert await backend_tools().backend_get_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-async def test_enable_disable_schedule(fake_redis, bind_pool) -> None:
+async def test_pause_resume_schedule(fake_redis, bind_pool) -> None:
     bind_pool(fake_redis)
-    key = _seed_schedule(fake_redis, enabled=False)
+    key = _seed_schedule(fake_redis, paused=True)
 
-    assert await backend_tools().backend_enable_schedule("s1") == {"status": "enabled", "name": "s1"}
-    assert fake_redis._store[key][b"enabled"] == b"true"
-    assert await backend_tools().backend_disable_schedule("s1") == {"status": "disabled", "name": "s1"}
-    assert fake_redis._store[key][b"enabled"] == b"false"
-    assert await backend_tools().backend_enable_schedule("nope") == {"status": "not_found", "name": "nope"}
-    assert await backend_tools().backend_disable_schedule("nope") == {"status": "not_found", "name": "nope"}
+    assert await backend_tools().backend_resume_schedule("s1") == {"status": "resumed", "name": "s1"}
+    assert fake_redis._store[key][b"paused"] == b"false"
+    assert await backend_tools().backend_pause_schedule("s1") == {"status": "paused", "name": "s1"}
+    assert fake_redis._store[key][b"paused"] == b"true"
+    assert await backend_tools().backend_resume_schedule("nope") == {"status": "not_found", "name": "nope"}
+    assert await backend_tools().backend_pause_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-@pytest.mark.parametrize("flip", ["backend_enable_schedule", "backend_disable_schedule"])
-async def test_enable_disable_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip) -> None:
+@pytest.mark.parametrize("flip", ["backend_resume_schedule", "backend_pause_schedule"])
+async def test_pause_resume_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip) -> None:
     """A delete landing before the flag write acquires the per-schedule lock
     wins: the flag write reports not_found and must not recreate the schedule
-    as a partial enabled-only hash (unrunnable, and one such hash fails the
+    as a partial paused-only hash (unrunnable, and one such hash fails the
     whole export)."""
     key = _seed_schedule(fake_redis)
     bind_pool(DeleteOnLockRedis(fake_redis, key))
@@ -706,7 +716,17 @@ async def test_run_schedule_now_enqueues_target(fake_redis, bind_pool) -> None:
 
 async def test_run_schedule_now_enqueues_on_the_settings_queue(arq_redis) -> None:
     arq_redis.default_queue_name = f"{SETTINGS_QUEUE}.gpu"
-    await arq_redis.hset("arq:schedule:s1", mapping={"target": "tool_execution", "args": "[]", "kwargs": "{}"})
+    await arq_redis.hset(
+        "arq:schedule:s1",
+        mapping={
+            "target": "tool_execution",
+            "args": "[]",
+            "kwargs": "{}",
+            "schedule": '{"kind": "interval", "every": 60.0, "relative": false}',
+            "paused": "false",
+            "ownership": SCHEDULE_OWNERSHIP_JSON,
+        },
+    )
 
     assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
     assert await arq_redis.zcard(SETTINGS_QUEUE) == 1

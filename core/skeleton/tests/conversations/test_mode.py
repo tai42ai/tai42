@@ -75,27 +75,29 @@ def _store() -> ConversationModeStore:
 
 def _route(initial_mode: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
 def _route_named(route_name: str, initial_mode: str, our_identity: str) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 

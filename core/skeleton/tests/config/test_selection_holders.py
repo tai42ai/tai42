@@ -12,7 +12,7 @@ the bound set, which holds only the selected tools.
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import mcp
 import pytest
 import yaml
+from tai42_contract.app import tai42_app
 from tai42_contract.errors import UnavailableError
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
@@ -33,10 +34,12 @@ from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.mcp_start import StartId
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
+from .._fakes.owned_records import FixtureRecord, registered_records
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service, _with_bus
 
 # Every door here is exercised for an admin caller, who reads each holder by name.
@@ -66,6 +69,24 @@ def _body(base_tool: str) -> PresetBody:
     return PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
 
 
+class _SharedPresets(Mapping[str, FixtureRecord]):
+    """An ownership record, enabled and shared with everyone, for each preset body ``world`` stores now."""
+
+    def __init__(self, world: _World) -> None:
+        self._world = world
+
+    def __getitem__(self, name: str) -> FixtureRecord:
+        if name not in self._world.bodies:
+            raise KeyError(name)
+        return FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._world.bodies)
+
+    def __len__(self) -> int:
+        return len(self._world.bodies)
+
+
 class _World:
     """The stored manifest, env, preset bodies and server listing one test writes against."""
 
@@ -73,6 +94,7 @@ class _World:
         self._monkeypatch = monkeypatch
         self.store = FakeConfigStore(manifest={"mcp": [_entry()]})
         self.bodies: dict[str, PresetBody] = {}
+        self.schedules: dict[str, FixtureRecord] = {}
         self.served: dict[str, list[str]] = {"acme": ["acme_send", "acme_read"]}
         self.listing_error: Exception | None = None
         self.admin = FakeReloadAdmin(served=self.served)
@@ -84,8 +106,11 @@ class _World:
         async def list_active_bodies(_facet: Any) -> dict[str, PresetBody]:
             return dict(world.bodies)
 
+        records: dict[str, Mapping[str, FixtureRecord]] = {"schedules": self.schedules}
         if stored_bodies:
             monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", list_active_bodies)
+            records["presets"] = _SharedPresets(self)
+        registered_records(monkeypatch, records)
         monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: world.service()))
 
     def service(self) -> ConfigService:
@@ -97,22 +122,27 @@ class _World:
         return next(entry for entry in self.store.manifest["mcp"] if entry["title"] == title)
 
     def referee(self, tool: str, kind: str, name: str) -> None:
+        holder_kind = _KINDS[kind]
+        if holder_kind is holder_kinds.SCHEDULE:
+            self.schedules[name] = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+
         async def referee(candidates: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
             if tool not in candidates:
                 return {}
-            return {tool: [ReferenceHolder(kind=kind, tag=_TAGS[kind], name=name, summary=f"{kind} {name!r}")]}
+            return {tool: [holder_kind.holder(name=name, summary=f"{kind} {name!r}")]}
 
         instance.app.tools.register_rename_referee(referee)
 
 
-_TAGS = {"schedule": "schedules", "preset": "presets"}
+_KINDS = {"schedule": holder_kinds.SCHEDULE, "preset": holder_kinds.PRESET}
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
-    """The world with the server's listing scripted on the reload admin."""
+    """The world with the server's listing scripted on the reload admin, served by the bound ``instance.app``."""
     instance.app._rename_referee_registry.reset()
-    yield _World(monkeypatch)
+    with tai42_app.bound(instance.app):
+        yield _World(monkeypatch)
     instance.app._rename_referee_registry.reset()
 
 

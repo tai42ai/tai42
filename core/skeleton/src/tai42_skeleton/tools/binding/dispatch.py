@@ -1,4 +1,4 @@
-"""The shared in-process ``run_tool`` seam — tier fence, dispatch scope, retry, and resolved-target call."""
+"""The shared in-process ``run_tool`` seam — dispatch gate, dispatch scope, retry, and resolved-target call."""
 
 import inspect
 from collections.abc import Mapping, Sequence
@@ -22,15 +22,15 @@ from tai42_skeleton.tools.binding.result import (
 )
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
+from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 from tai42_skeleton.tools.retry import dispatch_with_retry
-from tai42_skeleton.tools.tier import enforce_run_tier
 
 
 class _DispatchMixin(_ResolutionMixin):
     """Runs a tool through the single in-process execution seam.
 
-    Fence, scope, identity authorization, resolution, retry, and result serialization.
+    Gate, scope, identity authorization, resolution, retry, and result serialization.
     """
 
     async def run_tool(
@@ -77,13 +77,13 @@ class _DispatchMixin(_ResolutionMixin):
         through ``app.tools.extras()`` and every nested dispatch reads an empty mapping.
         A door carries author-configured values here; ``None`` binds an empty mapping.
         """
-        # Run-time tier fence: a ``fenced``/``secret`` tool — or a preset/branch over one —
-        # runs only for an administrator. Enforced here at the shared in-process seam every
-        # door flows through, before argument work or the invoked-tool deposit, so a refused
-        # run has no visible effect; a detached fire resolves its bound execution identity,
-        # so its refusal is a recorded failed run. The MCP edge never reaches this seam and
-        # fences at its own middleware. A non-fenced tool resolves no caller (a dict read).
-        await enforce_run_tier(self._app, key)
+        # The dispatch gate — the preset's use (a disabled preset, or one out of the caller's
+        # reach, is refused) then the run-time tier fence — enforced here at the shared
+        # in-process seam every door flows through, before argument work or the invoked-tool
+        # deposit, so a refused run has no visible effect; a detached fire resolves its bound
+        # execution identity, so its refusal is a recorded failed run. The MCP edge never
+        # reaches this seam and enforces the gate at its own middleware.
+        await enforce_dispatch_gate(self._app, key)
         # A synthesized signature (an agent run tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped

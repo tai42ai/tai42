@@ -20,6 +20,7 @@ from tai42_contract.states import StateContext
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -44,7 +45,9 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     # The detached fire's own client (the clear of the durable due-record) opens
     # through the continuation module's seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     # The whole-run kill opens its own clients (the subject-erase walk, the reaper's kill
     # redelivery clear) and reads the retention horizon; point both at the same fake/settings.
     monkeypatch.setattr(kill_module, "client_ctx", fake_client_ctx)
@@ -63,7 +66,7 @@ def record_frame_binds(monkeypatch) -> list[tuple[str, str]]:
     bound: list[tuple[str, str]] = []
 
     @asynccontextmanager
-    async def _bind(identity, *, bound_fingerprint=""):
+    async def _bind(identity, *, bound_fingerprint="", door, owner):
         bound.append((identity, bound_fingerprint))
         yield
 

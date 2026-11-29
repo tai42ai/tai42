@@ -62,7 +62,6 @@ from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, UndeclaredPauseError
 
-from tai42_skeleton.access_control import user as access_control_user
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
@@ -78,6 +77,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import broadcast
+from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.operations.response_models.tools import (
     RunAnswerResponse,
@@ -241,6 +241,7 @@ def _run_tool_return(outcome: VisitOutcome) -> RunAnswer:
         WorkerLeavingError,
         NotSupportedError,
         OperationFailedError,
+        *USE_ERRORS,
     ],
     request_model=RunToolRequest,
     response_model=RunAnswerResponse,
@@ -251,18 +252,21 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     Reaching this route is full-execution privilege — the Studio key runs any
     registered tool. Per-tool scoped keys are not supported.
 
-    With the caller's own execution identity bound below, the dispatch ALSO takes
-    the per-call execution decision the fire seam runs (an AND-gate over this
+    Under the execution identity the HTTP guard bound for the request, the dispatch ALSO
+    takes the per-call execution decision the fire seam runs (an AND-gate over this
     route's own authz — it can only deny more, never less), and a connector-backed
     tool resolves its managed credential exactly as a fire would. Both are
-    fire-parity, not new privilege; when the bind degrades to unbound the dispatch
-    runs with no subject context.
+    fire-parity, not new privilege.
 
     The tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under
     the :class:`StateContext` the caller's named ``subject`` deposits under the door the request
     entered through: a tool
     whose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather
     than raising. A tool that never parks answers ``result`` carrying its value.
+
+    A dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one
+    ownership check before anything runs: a disabled preset answers
+    ``409 preset <name> is disabled``, one out of the caller's reach a ``404``.
     """
     # Resolve the name first: an unknown tool is a loud 404 (matching the schema route),
     # told apart from a tool that raises DURING execution. Only the unknown-tool error is
@@ -277,18 +281,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
         # A lookup raises for exactly the name it was asked, so no name check is needed.
         raise NotFoundError(f"unknown tool: {tool_name}") from exc
 
-    # A synchronous door call carries no execution identity, so an async-parking tool
-    # (a composed tool or agent whose ask parks) could never rebind its continuation and
-    # 500'd instead of parking. Bind the caller's OWN key for the dispatch — the same
-    # live-grants rebuild the crash-resume re-drive and the background submit use; a
-    # caller whose key carries no authority binds nothing and behaves exactly as
-    # before. An already-bound identity (an inline fire reaching this op) is never
-    # clobbered.
-    # The caller's own principal, resolved once: it both attributes the run (so a runs-index
-    # row the dispatch registers is born with a ``user_id``) and, when no execution identity
-    # is bound yet, is the key the dispatch's identity is rebuilt from.
-    caller_key, _restricted = access_control_user.request_identity()
-    async with api_context.live_door_scope(api_context.entered_door(), subject, caller_key, attribute=True):
+    with api_context.live_door_scope(api_context.entered_door(), subject, attribute=True):
         try:
             # This envelope serves ONLY the live synchronous caller (a background submit
             # runs through ``submit_run``/``_supervise``, never this line), so a wrapped

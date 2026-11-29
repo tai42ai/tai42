@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -70,8 +69,7 @@ class AsyncLocalDriver:
         ``rmdir`` refuses a non-empty directory, so a file that races in after the
         emptiness scan makes the removal fail without destroying anything: the
         survivors are named in a :class:`StoragePathConflictError` instead of being
-        silently wiped by an ``rmtree``. Removing the store root is refused, mirroring
-        :meth:`delete_dir`.
+        silently wiped by an ``rmtree``. Removing the store root is refused.
         """
         if target == root:
             raise ValueError(f"Refusing to remove the storage root (path resolves to it): {path}")
@@ -178,27 +176,6 @@ class AsyncLocalDriver:
 
         def _remove() -> None:
             target.unlink()
-            self._prune_empty_parents(root, target)
-
-        await asyncio.to_thread(_remove)
-
-    async def delete_dir(self, path: str) -> None:
-        """Delete the directory tree at ``path`` and prune now-empty parents."""
-        root, target = await self._resolve_under_root(path)
-        if target == root:
-            raise ValueError(f"Refusing to delete the storage root (path resolves to it): {path}")
-
-        def _on_rmtree_error(func: object, failed_path: str, exc: BaseException) -> None:
-            # Tolerate a file vanishing mid-delete (idempotent); re-raise anything else loudly.
-            if isinstance(exc, FileNotFoundError):
-                logger.info("Path %s already gone during dir delete of %s; skipping", failed_path, path)
-                return
-            raise exc
-
-        def _remove() -> None:
-            if not target.is_dir():
-                raise FileNotFoundError(f"Storage directory not found: {path}")
-            shutil.rmtree(target, onexc=_on_rmtree_error)
             self._prune_empty_parents(root, target)
 
         await asyncio.to_thread(_remove)

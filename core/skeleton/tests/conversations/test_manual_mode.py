@@ -43,9 +43,10 @@ from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import target as target_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
+from .._fakes.ownership_check import admit_every_use
 from .conftest import FakeManager, _connected, _settle, create_record, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
@@ -137,36 +138,38 @@ class _FakeChannels:
 
 def _channel_route(initial_mode: str = "agent", *, target_kind: str = "agent") -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind=target_kind,  # pyright: ignore[reportArgumentType]
         target_name="echo",
         start_expr=None,
         reply_expr=None,
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550001111",
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
 def _api_route(initial_mode: str = "manual") -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name="chat",
         door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
 @asynccontextmanager
-async def _fake_bind(execution_key, *, bound_fingerprint):
-    yield CallerIdentity(user_id=execution_key)
+async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    yield CallerIdentity(user_id=runs_as)
 
 
 @pytest.fixture
@@ -186,8 +189,8 @@ def env(monkeypatch):
         thread_lease_module,
     ):
         monkeypatch.setattr(module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _fake_bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
     async def _allow(identity, agent_name, **kwargs):
         return None
@@ -337,14 +340,15 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
     env.seed_person(person)
 
     line_b = ChannelConversationRoute(
+        owner="svc",
         route_name="line-b",
         door="channel:whatsapp",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity="+15550003333",
         initial_mode="manual",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
     agent = MemorylessAgent()
     manager = FakeManager(_channel_route(initial_mode="agent"), line_b)

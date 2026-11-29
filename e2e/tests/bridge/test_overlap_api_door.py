@@ -42,7 +42,7 @@ async def _api_tool_route(
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool="e2e_overlap_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=start_expr,
         overlap=overlap,

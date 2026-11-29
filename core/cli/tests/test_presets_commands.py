@@ -489,13 +489,21 @@ def test_presets_rename(monkeypatch: pytest.MonkeyPatch) -> None:
 _HOLDERS_PREVIEW = {
     "action": "rename",
     "holders": [
-        {"kind": "preset", "tag": "presets", "name": "f", "locator": {}, "summary": "preset 'f'"},
+        {
+            "kind": "preset",
+            "tag": "presets",
+            "name": "f",
+            "locator": {},
+            "summary": "preset 'f'",
+            "owned_kind": "presets",
+        },
         {
             "kind": "schedule",
             "tag": "schedules",
             "name": "nightly",
             "locator": {"id": "nightly"},
             "summary": "schedule 'nightly'",
+            "owned_kind": "schedules",
         },
     ],
 }
@@ -536,10 +544,10 @@ def test_presets_referees_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPa
     result = run_cli(monkeypatch, handler, ["presets", "referees", "p", "--action", "rename"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [
-        "kind      tag        name     locator            summary           ",
-        "--------  ---------  -------  -----------------  ------------------",
-        "preset    presets    f        {}                 preset 'f'        ",
-        'schedule  schedules  nightly  {"id": "nightly"}  schedule \'nightly\'',
+        "kind      tag        name     locator            summary             owned_kind",
+        "--------  ---------  -------  -----------------  ------------------  ----------",
+        "preset    presets    f        {}                 preset 'f'          presets   ",
+        'schedule  schedules  nightly  {"id": "nightly"}  schedule \'nightly\'  schedules ',
     ]
 
 

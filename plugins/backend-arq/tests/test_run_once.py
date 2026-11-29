@@ -30,7 +30,6 @@ from arq.connections import ArqRedis, RedisSettings, create_pool
 from arq.constants import in_progress_key_prefix, retry_key_prefix
 from arq.jobs import Job, JobStatus
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_arq import scheduler
 from tai42_backend_arq.scheduler import wait_job_result
@@ -38,6 +37,8 @@ from tai42_backend_arq.settings import TaskFailedError, arq_settings, job_deseri
 from tai42_backend_arq.worker import ArqWorkerRuntime
 
 #: The failure a caller and the failed-task listing read for a job whose run was cut.
+from .conftest import SCHEDULE_OWNERSHIP_JSON
+
 _CUT_TYPE = "JobRunCutError"
 _CUT = "JobRunCutError('the run was cut (its worker died or was stopped mid-run) and is not run again')"
 
@@ -71,7 +72,7 @@ async def queue(redis_url: str, settings_queue: str, monkeypatch: pytest.MonkeyP
 async def _dispatch(queue: ArqRedis, **arguments: Any) -> Job:
     job = await queue.enqueue_job(
         "tool_execution",
-        **{arq_settings().tool_name_arg: "echo", WORKER_SECRET_CAPABILITY_ARG: False},
+        **{arq_settings().tool_name_arg: "echo"},
         **arguments,
     )
     assert job is not None
@@ -185,9 +186,10 @@ async def _schedule(queue: ArqRedis, name: str) -> Job:
             mapping={
                 "target": "tool_execution",
                 "args": "[]",
-                "kwargs": f'{{"{settings.tool_name_arg}": "echo", "{WORKER_SECRET_CAPABILITY_ARG}": false}}',
+                "kwargs": f'{{"{settings.tool_name_arg}": "echo"}}',
                 "cron_or_interval": "60",
-                "enabled": "true",
+                "paused": "false",
+                "ownership": SCHEDULE_OWNERSHIP_JSON,
                 "job_id": driver.job_id,
                 "last_scheduled_ts": str(time.time()),
             },

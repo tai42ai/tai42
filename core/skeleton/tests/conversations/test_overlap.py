@@ -61,29 +61,30 @@ def _agent_route(policy: OverlapPolicy, *, door: str = "channel:twilio", route_n
         "door": door,
         "target_kind": "agent",
         "target_name": "echo",
-        "execution_key": "svc",
-        "execution_key_fingerprint": "fp-1",
+        "runs_as": "svc",
+        "runs_as_fingerprint": "fp-1",
         "overlap": policy,
     }
     if door.startswith("channel:"):
         kwargs |= {"our_identity": _OUR}
     else:
         kwargs |= {"callback_url": "https://cb.example/x", "callback_secret": "sec-1"}
-    return ConversationRouteBody.model_validate(kwargs).root
+    return ConversationRouteBody.model_validate({"owner": "deployment", **kwargs}).root
 
 
 def _tool_route(
     policy: OverlapPolicy, *, start_expr: str | None = None, route_name: str = "tool-line"
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
-        execution_key="svc",
+        runs_as="svc",
         our_identity=_OUR,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         overlap=policy,
     )
 

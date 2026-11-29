@@ -14,7 +14,7 @@ from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.middleware import DisabledAccessControlSecretCapabilityMiddleware
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.clients import ClientsFacet
@@ -46,6 +46,7 @@ from tai42_skeleton.app.facets import (
 )
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.media_facet import MediaFacet
+from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware, bind_sse_session_ender
@@ -142,6 +143,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         self._tool_meta_facet = ToolMetaFacet(self)
         self._states_facet = StatesFacet(self)
         self._compute_facet = ComputeFacet(self)
+        self._ownership_facet = OwnershipFacet(self)
 
         # The eager boot-scaffold core, the un-booted app's read target: an un-booted app
         # (bare construction, an embedded read, the boot-time ``http_app`` build) needs a
@@ -292,6 +294,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
         return self._compute_facet
 
     @property
+    def ownership(self) -> OwnershipFacet:
+        """The ownership facet — the ``tai42_contract.app.AppOwnership`` namespace."""
+        return self._ownership_facet
+
+    @property
     def tool_meta(self) -> ToolMetaFacet:
         """The tool-metadata overlay facet — the ``tai42_contract.app.AppToolMeta`` namespace.
 
@@ -367,11 +374,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
         (:class:`~tai42_skeleton.middleware.writer_exit.WriterExitMiddleware`), outside every other
         entry so every reply the stack sends passes through it.
 
-        With access control DISABLED no ResourceGuard runs to bind the secret-read
-        capability, yet gate-off makes every caller the synthetic admin; the entry after the
-        writer's exit binds that capability TRUE for the request so a gate-off caller reaches
-        an admin-fenced primitive exactly as ``resolve_caller`` admits it. Gate ON, the
-        adapter's ResourceGuard owns the bind and this entry is absent.
+        With access control DISABLED no ResourceGuard runs to bind the request's identity; the
+        entry after the writer's exit binds the ``deployment`` principal — the caller id and the
+        execution identity — for the request, before the audit entry, so the audit line names
+        it. Gate ON, the adapter's ResourceGuard owns the bind and this entry is absent.
 
         ``stream_path`` is the route path the transport serves its server-to-client stream
         on; that stream is exempt from its generation's retire drain
@@ -379,13 +385,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
         ``carries_replies`` says whether that stream carries its session's replies (the SSE
         transport's does), so each call counts as answered once its reply is written there.
         """
-        gate_off_secret_capability = (
-            [] if access_control_settings().enable else [Middleware(DisabledAccessControlSecretCapabilityMiddleware)]
-        )
+        gate_off_principal = [] if access_control_settings().enable else [Middleware(DeploymentPrincipalMiddleware)]
         audit = [Middleware(AuditLogMiddleware)] if audit_log_settings().enable else []
         return [
             Middleware(WriterExitMiddleware),
-            *gate_off_secret_capability,
+            *gate_off_principal,
             *audit,
             Middleware(BodyLimitMiddleware),
             Middleware(TransportStreamDrainExemptMiddleware, stream_path=stream_path, carries_replies=carries_replies),
@@ -496,10 +500,13 @@ class TaiMCP(TaiMCPLifecycleMixin):
     @property
     def _resource_manager(self) -> ResourceManager:
         if not self._resource_manager_cache:
+            from tai42_skeleton.storage.stored_files import StoredFileUses
+
             self._resource_manager_cache = ResourceManager(
                 self._storage_registry.provider,
                 on_evicted=self._fire_template_evicted,
                 held_by=lambda ids: self._template_delete_referee_registry.holders_of(ids),
+                stored_uses=StoredFileUses,
             )
         return self._resource_manager_cache
 

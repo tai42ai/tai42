@@ -42,6 +42,7 @@ from tai42_skeleton.authz.execution_identity import reset_execution_identity, se
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations.interactions import _add_data
@@ -109,7 +110,9 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     # The detached continuation fire clears its durable due-record through the
     # continuation module's own client seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
 
@@ -1177,7 +1180,7 @@ def async_driver():
     # the park's continuation is later rebound as. The run-delivery frame mints the run's
     # delivery identity a parkable run always carries. All are reset after the test.
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     with tool_call_frame():
         yield
     reset_execution_identity(id_token)
@@ -1210,7 +1213,7 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
         return SuspendedInteraction(interaction_id=interaction_id)
 
     @asynccontextmanager
-    async def _bind_nothing(identity, *, bound_fingerprint=""):
+    async def _bind_nothing(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _stub)

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_kit.clients import client_ctx
@@ -25,6 +25,9 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, new_write_token
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
+
+if TYPE_CHECKING:
+    from tai42_skeleton.tools.state_binding import BindingCheck
 
 logger = logging.getLogger(__name__)
 
@@ -194,16 +197,36 @@ class ConversationTargetConfigStore:
 
 
 async def write_target_config(config: TargetConversationConfig, *, store: ConversationTargetConfigStore) -> bool:
-    """Write ``config`` (an upsert) after its save rules; return whether the row is newly created.
+    """Write ``config`` (an upsert) from the set door; return whether the row is newly created.
 
-    The one write service the set door and the backup restore share: a carried state binding is
-    validated and its templates attached, then the row is stored. The target's existence is NOT
-    judged here: it is the door's rule against the live registries, so a restored config may name
-    a target a later section restores or a later registration provides.
+    A carried state binding's stored ids are the writer's use of them; then :func:`_store_target_config`.
+    """
+    from tai42_skeleton.tools import state_binding
+
+    return await _store_target_config(config, store, state_binding.validate_and_attach_binding)
+
+
+async def restore_target_config(config: TargetConversationConfig, *, store: ConversationTargetConfigStore) -> bool:
+    """Write the restored ``config``; return whether the row is newly created.
+
+    A carried state binding's stored ids must be stored files the records hold, none rendered;
+    then :func:`_store_target_config`.
+    """
+    from tai42_skeleton.tools import state_binding
+
+    return await _store_target_config(config, store, state_binding.validate_restored_binding)
+
+
+async def _store_target_config(
+    config: TargetConversationConfig, store: ConversationTargetConfigStore, check_binding: BindingCheck
+) -> bool:
+    """A carried state binding passes ``check_binding`` and its templates are attached, then the row is stored.
+
+    The target's existence is NOT judged here: it is the door's rule against the live registries,
+    so a restored config may name a target a later section restores or a later registration provides.
     """
     if config.state_binding is not None:
         from tai42_skeleton.app import instance
-        from tai42_skeleton.tools import state_binding
 
-        await state_binding.validate_and_attach_binding(instance.app, config.state_binding)
+        await check_binding(instance.app, config.state_binding)
     return await store.upsert(config)

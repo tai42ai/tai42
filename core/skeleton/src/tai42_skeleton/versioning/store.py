@@ -131,6 +131,7 @@ class PostgresVersionedStore(VersionedStore):
         tags: list[str] | None = None,
         *,
         tx: VersionedStoreTransaction | None = None,
+        ownership: dict[str, Any] | None = None,
     ) -> DocumentRecord:
         """Create a new document at version 1; a live duplicate ``(kind, name)`` raises :class:`DocumentExistsError`."""
         async with self._cursor(tx) as cur:
@@ -145,9 +146,9 @@ class PostgresVersionedStore(VersionedStore):
             # The inference clause repeats the index's columns AND its predicate, so ONLY
             # the live-duplicate conflict is absorbed; any other unique violation raises.
             await cur.execute(
-                "INSERT INTO versioned_documents (kind, name, active_version) VALUES (%s, %s, 1) "
+                "INSERT INTO versioned_documents (kind, name, active_version, ownership) VALUES (%s, %s, 1, %s) "
                 "ON CONFLICT (kind, name) WHERE is_active DO NOTHING RETURNING id, created_at",
-                (kind, name),
+                (kind, name, None if ownership is None else Json(ownership)),
             )
             row = await cur.fetchone()
             if row is None:
@@ -158,7 +159,12 @@ class PostgresVersionedStore(VersionedStore):
                 (doc_id, 1, Json(body), tags or []),
             )
             return DocumentRecord(
-                kind=kind, name=name, active_version=1, is_active=True, created_at=created_at.isoformat()
+                kind=kind,
+                name=name,
+                active_version=1,
+                is_active=True,
+                created_at=created_at.isoformat(),
+                ownership=ownership,
             )
 
     async def save_version(
@@ -218,7 +224,7 @@ class PostgresVersionedStore(VersionedStore):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT kind, name, active_version, is_active, created_at "
+                "SELECT kind, name, active_version, is_active, created_at, ownership "
                 "FROM versioned_documents WHERE kind = %s AND is_active ORDER BY name",
                 (kind,),
             )
@@ -230,8 +236,9 @@ class PostgresVersionedStore(VersionedStore):
                 active_version=active_version,
                 is_active=is_active,
                 created_at=created_at.isoformat(),
+                ownership=ownership,
             )
-            for row_kind, row_name, active_version, is_active, created_at in rows
+            for row_kind, row_name, active_version, is_active, created_at, ownership in rows
         ]
 
     async def list_active_version_and_body(self, kind: str) -> dict[str, tuple[int, dict[str, Any]]]:
@@ -317,16 +324,21 @@ class PostgresVersionedStore(VersionedStore):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT active_version, created_at FROM versioned_documents "
+                "SELECT active_version, created_at, ownership FROM versioned_documents "
                 "WHERE kind = %s AND name = %s AND is_active",
                 (kind, name),
             )
             row = await cur.fetchone()
         if row is None:
             raise DocumentNotFoundError(kind, name)
-        active_version, created_at = row
+        active_version, created_at, ownership = row
         return DocumentRecord(
-            kind=kind, name=name, active_version=active_version, is_active=True, created_at=created_at.isoformat()
+            kind=kind,
+            name=name,
+            active_version=active_version,
+            is_active=True,
+            created_at=created_at.isoformat(),
+            ownership=ownership,
         )
 
     async def get_active_body(
@@ -489,13 +501,14 @@ class PostgresVersionedStore(VersionedStore):
             # races a concurrent save's pointer bump — the two serialize on the
             # same row rather than interleaving their ``active_version`` writes.
             await cur.execute(
-                "SELECT id, created_at FROM versioned_documents WHERE kind = %s AND name = %s AND is_active FOR UPDATE",
+                "SELECT id, created_at, ownership FROM versioned_documents "
+                "WHERE kind = %s AND name = %s AND is_active FOR UPDATE",
                 (kind, name),
             )
             doc = await cur.fetchone()
             if doc is None:
                 raise DocumentVersionNotFoundError(kind, name, version)
-            doc_id, created_at = doc
+            doc_id, created_at, ownership = doc
             await cur.execute(
                 "SELECT 1 FROM versioned_document_versions WHERE document_id = %s AND version = %s",
                 (doc_id, version),
@@ -508,8 +521,27 @@ class PostgresVersionedStore(VersionedStore):
                 (version, doc_id),
             )
             return DocumentRecord(
-                kind=kind, name=name, active_version=version, is_active=True, created_at=created_at.isoformat()
+                kind=kind,
+                name=name,
+                active_version=version,
+                is_active=True,
+                created_at=created_at.isoformat(),
+                ownership=ownership,
             )
+
+    async def set_ownership(self, kind: str, name: str, ownership: dict[str, Any]) -> None:
+        """Replace the active document's ownership fields; unknown raises :class:`DocumentNotFoundError`."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            pool.connection() as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "UPDATE versioned_documents SET ownership = %s WHERE kind = %s AND name = %s AND is_active",
+                (Json(ownership), kind, name),
+            )
+            if cur.rowcount == 0:
+                raise DocumentNotFoundError(kind, name)
 
     async def soft_delete(self, kind: str, name: str) -> None:
         """Mark ``(kind, name)`` inactive, keeping its rows; unknown raises :class:`DocumentNotFoundError`."""
@@ -561,7 +593,7 @@ class PostgresVersionedStore(VersionedStore):
             try:
                 await cur.execute(
                     "UPDATE versioned_documents SET name = %s WHERE kind = %s AND name = %s AND is_active "
-                    "RETURNING active_version, created_at",
+                    "RETURNING active_version, created_at, ownership",
                     (new_name, kind, name),
                 )
             except UniqueViolation as exc:
@@ -571,13 +603,14 @@ class PostgresVersionedStore(VersionedStore):
             row = await cur.fetchone()
             if row is None:
                 raise DocumentNotFoundError(kind, name)
-            active_version, created_at = row
+            active_version, created_at, ownership = row
             return DocumentRecord(
                 kind=kind,
                 name=new_name,
                 active_version=active_version,
                 is_active=True,
                 created_at=created_at.isoformat(),
+                ownership=ownership,
             )
 
 

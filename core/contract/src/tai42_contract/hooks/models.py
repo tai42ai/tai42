@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.plugins.routes import PATH_SEGMENT_SLUG_RE
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.models import SUBJECT_KIND_RE
@@ -17,6 +18,9 @@ HOOK_DELIVERY_BLURB = (
     "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)"
 )
 """The input document every hook jq expression runs over, as its expression annotations gloss it."""
+
+#: The hook's owned kind: a team thing.
+HOOK_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="hooks", noun=KindNoun(one="hook", many="hooks"))
 
 # A hook's ``topic`` is dispatched as ONE path segment of the public webhook URL
 # (``/universal_webhook/{topic}``), and its ``name`` addresses the hook on every
@@ -95,9 +99,12 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     each evaluated over the event payload with the run's parked interactions bound as
     ``$parked``.
 
-    ``execution_key_fingerprint`` is server-derived at bind and deliberately absent
-    here; :class:`HookParams` is this shape plus that one stored field.
+    ``runs_as_fingerprint`` is server-derived at bind and deliberately absent
+    here; :class:`HookParams` is this shape plus that one stored field. A key it does not
+    declare — an ownership field the platform writes among them — is refused.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     # Empty name/topic/tool would store a record no door can address, look up or route.
     name: str = Field(min_length=1)
@@ -114,11 +121,13 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
             )
         return value
 
-    execution_key: str = Field(
+    runs_as: str | None = Field(
+        default=None,
         min_length=1,
         description=(
-            "The api-key ``user_id`` the hook fires as; its live stored grants authorize "
-            "every tool call the fire makes."
+            "The api key the hook fires as; its live stored grants authorize every tool call "
+            "the fire makes. Required with access control on, refused with it off, where the "
+            "hook fires as the deployment."
         ),
     )
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
@@ -132,17 +141,22 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     state_binding: StateBinding | None = None
 
 
-class HookParams(HookRegister):
-    """The stored hook record: :class:`HookRegister` plus the server-derived ``execution_key_fingerprint``.
+class HookParams(HookRegister, OwnedRecord):
+    """The stored hook record: :class:`HookRegister` plus its ownership fields.
 
-    Managers persist this shape, never the request body.
+    ``owner`` and the sharing fields are the platform's, never a request body's;
+    ``runs_as_fingerprint`` is server-derived at bind. Managers persist this shape, never
+    the request body.
     """
 
-    execution_key_fingerprint: str = Field(
+    ownership_kind: ClassVar[OwnedKind] = HOOK_KIND
+
+    runs_as_fingerprint: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "The bound key's per-mint identity, derived server-side at bind and never "
-            "client-supplied. The fire matches it against the live key, so a revoke+remint "
-            "of the same ``user_id`` fails closed."
+            "client-supplied, present where ``runs_as`` is. The fire matches it against the "
+            "live key, so a revoke+remint of the same key fails closed."
         ),
     )

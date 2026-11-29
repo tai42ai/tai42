@@ -48,12 +48,12 @@ async def test_a_tap_no_live_question_holds_is_bridged_as_the_users_message_with
 
     probe, reply = uniq("tg-stale-probe"), uniq("tg-stale-reply")
     route_name = uniq("tg-stale-route").replace("_", "-")
-    execution_key = uniq("tg-stale-exec")
-    await media_bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("tg-stale-exec")
+    await media_bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await media_bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="telegram",
         our_identity=media_bridge.telegram_our_identity,
         start_expr=f'{{key: "{probe}", value: ({{message: .message, reply_to: .reply_to.message_id}} | tojson)}}',

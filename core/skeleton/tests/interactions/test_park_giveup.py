@@ -43,6 +43,7 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
@@ -121,7 +122,7 @@ def binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
 
     @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = ""):
+    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
         calls.append((identity, bound_fingerprint))
         token = set_execution_identity(SimpleNamespace(user_id=identity))  # type: ignore[arg-type]
         try:
@@ -257,7 +258,7 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
         return await real_give_up(interaction_id, failure)
 
     park_giveup._park_giveup_handlers[:] = [_give_up]
-    monkeypatch.setattr(continuation_module, "apply_deferred_binding", _apply)
+    monkeypatch.setattr(delivery_ladder_module, "apply_deferred_binding", _apply)
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
     request = _request(deferred_binding=binding, run_input={"k": "v"}, door_id="door-1")
 

@@ -27,7 +27,15 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.ownership_check import set_ownership_gate
 from ..versioning.conftest import FakeVersioningPg
+
+
+@pytest.fixture(autouse=True)
+def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own principal owns every preset this module writes, as with access control off."""
+    set_ownership_gate(monkeypatch, enable=False)
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -215,11 +223,11 @@ def test_save_version_response_shape_equals_http_door(pg) -> None:
 
 
 def test_save_version_absent_name_raises(pg) -> None:
-    from tai42_skeleton.operations import NotFoundError
+    from tai42_contract.ownership import RecordOutOfReachError
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(NotFoundError):
+            with pytest.raises(RecordOutOfReachError, match=r"^preset nope is not yours or does not exist$"):
                 await instance.app.presets.save_version("nope", fixed_kwargs={"units": "v"})
 
     asyncio.run(run())

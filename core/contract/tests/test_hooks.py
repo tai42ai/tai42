@@ -19,7 +19,7 @@ def _valid_register(**overrides: object) -> dict[str, object]:
         "name": "on-event",
         "topic": "events",
         "tool": "notify",
-        "execution_key": "k-fire",
+        "runs_as": "k-fire",
     }
     body.update(overrides)
     return body
@@ -101,7 +101,19 @@ def test_stored_params_inherit_the_charset_rule():
     from tai42_contract.hooks import HookParams
 
     with pytest.raises(ValidationError):
-        HookParams.model_validate(_valid_register(topic="a/b", execution_key_fingerprint="fp-fire"))
+        HookParams.model_validate(_valid_register(topic="a/b", runs_as_fingerprint="fp-fire"))
+
+
+def test_stored_params_carry_the_fingerprint_exactly_where_the_key_is():
+    from tai42_contract.hooks import HookParams
+
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        HookParams.model_validate(_valid_register(owner="alice"))
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        HookParams.model_validate(_valid_register(owner="alice", runs_as=None, runs_as_fingerprint="fp-fire"))
+    keyless = HookParams.model_validate(_valid_register(owner="alice", runs_as=None))
+    assert keyless.runs_as is None
+    assert keyless.runs_as_fingerprint is None
 
 
 def test_register_defaults_subject_to_none():
@@ -168,3 +180,13 @@ def test_a_state_subject_scope_accepts_a_session_target():
 
     assert StateSubject(target_kind="session", target_name="s-1", kind="person", key="p").target_kind == "session"
     assert SubjectCandidates(target_kind="session", target_name="s-1").target_kind == "session"
+
+
+def test_stored_params_name_their_owner_and_start_private_and_enabled():
+    from tai42_contract.hooks import HOOK_KIND, HookParams
+
+    with pytest.raises(ValidationError, match="a record of kind hook has no owner"):
+        HookParams.model_validate(_valid_register(runs_as=None))
+    params = HookParams.model_validate(_valid_register(owner="alice", runs_as=None))
+    assert (params.owner, params.visibility, params.enabled, params.shared_with) == ("alice", "private", True, None)
+    assert HookParams.ownership_kind is HOOK_KIND

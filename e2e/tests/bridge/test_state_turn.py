@@ -8,7 +8,7 @@ backend, the web + twilio channels):
 - a WEB participant on a normal (single-channel) tool target: the state's
   ``default_subject_kind`` is ``thread``, so the turn's ``state_merge`` — carrying no
   subject — lands the record under the participant's thread, and the write ledger records the
-  route's ``channel:web`` door with the turn id and the actor (the route's execution key). A
+  route's ``channel:web`` door with the turn id and the actor (the route's runs_as key). A
   SECOND participant on the same route writes its OWN record under a different thread.
 - a twilio participant on a MULTICHANNEL tool target: the state's ``default_subject_kind`` is
   ``person``, so the same door resolves the record onto the participant's person id (the
@@ -108,12 +108,12 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
 
     identity = uniq("l-web-site").replace("_", "-")
     route_name = uniq("l-web-route").replace("_", "-")
-    execution_key = uniq("l-web-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l-web-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=preset,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr=_PAYLOAD_EXPR,
@@ -138,16 +138,16 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
     assert record["data"]["last"] == marker_a
 
     # The write ledger carries the conversation door, the turn id, and the actor (the
-    # route's execution key the turn ran as) — none of it forgeable by the tool.
+    # route's runs_as key the turn ran as) — none of it forgeable by the tool.
     writes = (await api.get(f"{_record_path(state, subject)}/writes"))["items"]
     assert writes, "the conversation turn wrote no ledger row"
     origin = writes[0]["origin"]
     assert origin["door"] == "channel:web"
     # The actor is the turn's accountable principal (the participant's caller identity the
-    # attribution stamped), never the route's static execution key — the platform stamps
+    # attribution stamped), never the route's static runs_as key — the platform stamps
     # it, so the tool cannot forge who wrote.
     assert origin["actor"], origin
-    assert origin["actor"] != execution_key, origin
+    assert origin["actor"] != runs_as, origin
     assert origin["turn_id"], f"the conversation write recorded no turn id: {origin!r}"
     # The consumer the state tool stamped — the invoked tool's own name (the preset, or the
     # base ``state_merge`` when the preset dispatches under the base's identity).
@@ -178,13 +178,13 @@ async def test_multichannel_target_turn_keys_state_on_person(bridge: BridgeHarne
     # The target is multichannel, so the door carries a person candidate; the state's
     # default kind is ``person``, so the record keys on the person id, not the thread.
     await bridge.set_target_config(target_kind="tool", target_name=preset, multichannel=True)
-    execution_key = uniq("l-person-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l-person-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     route_name = uniq("l-person-route").replace("_", "-")
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=preset,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,

@@ -13,7 +13,6 @@ import json
 import pytest
 from starlette.requests import Request
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
 from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
@@ -25,6 +24,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 
+from .._fakes.caller_identity import bound_caller_identity
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from ..access_control.test_policy_store import _MemStore
 
@@ -97,11 +97,8 @@ def _req(payload: dict | None = None, *, path_params: dict | None = None, method
 
 
 async def _call(handler, caller_id: str, req: Request):
-    token = set_request_user_id(caller_id)
-    try:
+    with bound_caller_identity(caller_id):
         return await handler(req)
-    finally:
-        reset_request_user_id(token)
 
 
 def _body(resp):

@@ -119,7 +119,7 @@ class App:
 
 
 def install_app(monkeypatch, channel, *, missing: bool = False) -> None:
-    monkeypatch.setattr(instance_module, "app", App(channel, missing=missing))
+    monkeypatch.setattr(instance_module, "_app", App(channel, missing=missing))
 
 
 class InstantClock:

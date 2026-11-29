@@ -48,9 +48,13 @@ from tai42_skeleton.tools.state_binding import (
     merge_bindings,
     validate_and_attach_binding,
     validate_binding,
+    validate_restored_binding,
 )
 
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from ..template.test_resource_manager import _InMemoryStorage
 
@@ -226,11 +230,19 @@ class FakeResourceManager:
         return text.content
 
 
+# The stored files the by-id slots below name; the stored-id check asks their records.
+_BY_ID_PROVIDER = RecordingStorage(dict.fromkeys(("subj", "scope", "inj", "upd", "op", "broken-expr"), (b".", None)))
+
+
+@pytest.fixture(autouse=True)
+def _by_id_stored_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    install_stored_file_ownership(monkeypatch, HeldStoredFiles(_BY_ID_PROVIDER))
+
+
 def _storage(resource_manager: Any) -> SimpleNamespace:
-    """The app's storage facet: ``resource_manager``, and the provider the stored-id check asks,
-    holding the ids the by-id slots below name."""
-    provider = RecordingStorage(dict.fromkeys(("subj", "scope", "inj", "upd", "op", "broken-expr"), (b".", None)))
-    return SimpleNamespace(resource_manager=resource_manager, provider=provider)
+    """The app's storage facet: ``resource_manager``, and the provider holding the ids the by-id slots below name."""
+    return SimpleNamespace(resource_manager=resource_manager, provider=_BY_ID_PROVIDER)
 
 
 def _app(states: FakeStates, resources: dict[str, str] | None = None) -> Any:
@@ -1055,7 +1067,9 @@ def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
 
     registry = StorageRegistry()
     registry.register_storage(_Store)
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+    )
 
 
 async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_loudly() -> None:
@@ -1081,3 +1095,46 @@ async def test_inline_slot_that_cannot_be_rendered_fails_the_save_loudly() -> No
         match=r"state binding subject_expr for state 'status' is not a renderable template",
     ):
         await validate_and_attach_binding(app, b)
+
+
+# -- a restore asks the records only -----------------------------------------------------------
+
+
+class _NoRender:
+    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+        raise AssertionError(f"rendered {text!r}")
+
+
+def _private_slot_binding(subject: str = "x/subj") -> StateBinding:
+    return StateBinding(
+        states=[
+            StateAttach(
+                state="status",
+                subject_expr=TemplatedText(id=subject),
+                updates=[StateUpdate(jq=TemplatedText(content='{% include "x/upd" %}'))],
+            )
+        ]
+    )
+
+
+async def test_a_restored_binding_naming_another_maker_s_private_files_renders_none_and_attaches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.stored_file_ownership import stage_another_makers_private_file
+
+    stage_another_makers_private_file(monkeypatch, "x/subj")
+    from tai42_skeleton.storage import ownership as ownership_module
+
+    ownership_module._STORE.own("x/upd", "x")  # type: ignore[attr-defined]
+    states = FakeStates(attached={"status": []}, templates={})
+    app: Any = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=_NoRender(), provider=None))
+
+    with bound_caller_identity("root", is_admin=True):
+        with pytest.raises(ValueValidationError, match=r"stored id 'x/subj' at states\[0\]\.subject_expr is not"):
+            await validate_and_attach_binding(app, _private_slot_binding())
+        await validate_restored_binding(app, _private_slot_binding())
+
+    absent = _private_slot_binding("x/absent")
+    with bound_caller_identity("root", is_admin=True), pytest.raises(ValueValidationError, match="'x/absent'"):
+        await validate_restored_binding(app, absent)

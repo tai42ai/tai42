@@ -28,7 +28,7 @@ from tai42_contract.monitoring import SpanKind
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.monitoring import get_monitoring
-from tai42_skeleton.operations.errors import NotFoundError, PermissionDeniedError
+from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.states.context import state_context
 
 from . import runtime
@@ -270,7 +270,12 @@ class _Attempt:
         if hook is None:
             raise NotFoundError(f"hook {job.hook!r} on topic {job.topic!r} is no longer registered")
         link_scope: AbstractAsyncContextManager[Any] = (
-            bind_execution_identity(job.dispatch_key.execution_key, bound_fingerprint=job.dispatch_key.fingerprint)
+            bind_execution_identity(
+                job.dispatch_key.runs_as,
+                bound_fingerprint=job.dispatch_key.fingerprint,
+                door=job.door,
+                owner=job.dispatch_key.owner,
+            )
             if job.dispatch_key is not None
             else nullcontext()
         )
@@ -278,10 +283,6 @@ class _Attempt:
             if self.acted == "start":
                 await self._replay_start(hook)
             else:
-                mgr = runtime.manager()
-                if not await mgr._check_condition(hook, job.payload):
-                    await self._finish()
-                    return
                 await runtime.manager()._run_hook(
                     hook,
                     job.payload,
@@ -293,14 +294,12 @@ class _Attempt:
         await self._finish()
 
     async def _replay_start(self, hook: Any) -> None:
-        from tai42_skeleton.hooks.managers.base_hooks_manager import recorded_start
+        from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope, recorded_start
         from tai42_skeleton.operations.tool_runs import run_recorded
 
         start = self.start
         if start is None:
             raise ValueError(f"hook run {self.job.id} records a start but carries no start spec to replay")
-        if not hook.execution_key:
-            raise PermissionDeniedError(f"hook {hook.name!r} binds no execution key; refusing to fire")
         context_scope: AbstractContextManager[Any] = (
             state_context(start.state_context) if start.state_context is not None else nullcontext()
         )
@@ -308,7 +307,7 @@ class _Attempt:
         async def _on_act(act: VisitAct) -> None:
             await self._mark(act, start)
 
-        async with bind_execution_identity(hook.execution_key, bound_fingerprint=hook.execution_key_fingerprint):
+        async with hook_fire_scope(hook, self.job.door):
             with context_scope:
                 await tai42_app.interactions.visit(
                     target_name=start.tool,

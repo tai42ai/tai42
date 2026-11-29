@@ -82,63 +82,58 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
             "retry later or raise TAI_TOOL_RUNS_MAX_CONCURRENT_RUNS"
         )
 
-    # The owning identity of this run is always the caller's own id — each key is its
-    # own island. Stamped on the record and used to build the per-identity index. An
-    # unauthenticated caller leaves it None, so only the shared index is written.
-    user_id, _restricted = _pkg.request_identity()
-    owning_identity = user_id
+    # The owning identity of this run is the bound identity's own id — the key that acted, or
+    # the account — each key its own island: stamped on the record, the id the per-identity
+    # index is built on and the crash-resume re-drive rebuilds from. With no identity bound it
+    # is None, so only the shared index is written.
+    owning_identity, _restricted = _pkg.request_identity()
 
-    # An HTTP submit carries no execution identity, so an async-parking tool in the
-    # detached run could never rebind its continuation (a fire's submit inherits the
-    # fire's binding and is left untouched). Bind the caller's OWN key — the same
-    # rebuild the crash-resume re-drive uses, live grants and all — around the spawn so
-    # ``_spawn_supervisor`` captures it into the run's acting context; a key whose grants
-    # carry no authority binds nothing and the run has no subject context. The scope resets
-    # after the spawn, by which point the supervisor already captured the identity.
+    # The detached run inherits the execution identity the HTTP guard bound: ``_spawn_supervisor``
+    # captures it into the run's acting context.
     from tai42_contract.monitoring import RunAttribution
 
-    from tai42_skeleton.states.api_context import caller_execution_identity
+    from tai42_skeleton.access_control.user import acting_principal
     from tai42_skeleton.tools.attribution import reset_run_attribution, set_run_attribution
 
-    async with caller_execution_identity(owning_identity):
-        # Deposit the caller's identity as this run's attribution around the spawn so
-        # ``_spawn_supervisor`` captures it into the run's acting context: a runs-index row the
-        # detached dispatch registers (a preset target) is then born with a ``user_id`` rather
-        # than NULL. Reset after the spawn — already captured — exactly like the bind above.
-        attribution_token = (
-            set_run_attribution(RunAttribution(user_id=owning_identity)) if owning_identity is not None else None
-        )
+    # Deposit the caller's identity as this run's attribution around the spawn so
+    # ``_spawn_supervisor`` captures it into the run's acting context: a runs-index row the
+    # detached dispatch registers (a preset target) is then born with a ``user_id`` rather
+    # than NULL. Reset after the spawn — already captured.
+    attribution_token = (
+        set_run_attribution(RunAttribution(user_id=owning_identity)) if owning_identity is not None else None
+    )
 
-        # The detached run's context: the door this submit entered through, the submitted
-        # ``StateSubject`` (``None`` when it named none) and the caller — the SAME context the
-        # supervisor deposits around the run — so a crash-resume re-drive replays the run under it
-        # and its park indexes where the original's would have.
-        from tai42_skeleton.states.api_context import api_state_context_value, entered_door
+    # The detached run's context: the door this submit entered through, the submitted
+    # ``StateSubject`` (``None`` when it named none) and the acting principal — the SAME context the
+    # supervisor deposits around the run — so a crash-resume re-drive replays the run under it
+    # and its park indexes where the original's would have.
+    from tai42_skeleton.states.api_context import api_state_context_value, entered_door
 
-        submit_context = api_state_context_value(entered_door(), subject, owning_identity)
-        try:
-            async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
-                run_id = await reconcile.create_recorded_run(
-                    r,
-                    store,
-                    tool_name,
-                    user_id=owning_identity,
-                    arguments=arguments,
-                    extras=None,
-                    state_context=submit_context,
-                    crash_resume_eligible=True,
-                )
-            supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
-        except Exception:
-            # The record never became a live run (no supervisor owns the slot), so
-            # return the reserved slot here and re-raise loudly.
-            supervisor.release_active_slot()
-            raise
-        finally:
-            # Release the submit-scope attribution: the spawned supervisor already captured it
-            # into the run's acting context, and this request must not stay stamped past the submit.
-            if attribution_token is not None:
-                reset_run_attribution(attribution_token)
+    submit_context = api_state_context_value(entered_door(), subject, acting_principal())
+
+    try:
+        async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+            run_id = await reconcile.create_recorded_run(
+                r,
+                store,
+                tool_name,
+                user_id=owning_identity,
+                arguments=arguments,
+                extras=None,
+                state_context=submit_context,
+                crash_resume_eligible=True,
+            )
+        supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
+    except Exception:
+        # The record never became a live run (no supervisor owns the slot), so
+        # return the reserved slot here and re-raise loudly.
+        supervisor.release_active_slot()
+        raise
+    finally:
+        # Release the submit-scope attribution: the spawned supervisor already captured it
+        # into the run's acting context, and this request must not stay stamped past the submit.
+        if attribution_token is not None:
+            reset_run_attribution(attribution_token)
     return {"run_id": run_id}
 
 

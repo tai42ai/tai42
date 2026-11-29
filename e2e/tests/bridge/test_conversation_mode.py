@@ -72,17 +72,17 @@ def _transcript_path(route_name: str, thread_id: str) -> str:
 async def _web_route(
     bridge: BridgeHarness, uniq: Callable[[str], str], tag: str, *, initial_mode: str | None = None
 ) -> tuple[str, str]:
-    """Create a web conversation route on its own identity and execution key; returns
+    """Create a web conversation route on its own identity and runs_as key; returns
     ``(route name, our_identity)``. ``initial_mode`` names the route's default mode when the
     leg wants one other than ``agent``."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent=_AGENT,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         initial_mode=initial_mode,

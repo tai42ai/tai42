@@ -229,6 +229,17 @@ async def test_setup_mints_ids_when_absent(
     assert pg.principal(result["owner_user_id"]) is not None
 
 
+async def test_setup_with_the_deployment_id_as_owner_is_refused(
+    pg: FakeAccessControlPg, provider: _SpyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+) -> None:
+    with pytest.raises(ConflictError) as exc:
+        await setup_deployment(setup_token=_TOKEN, owner_user_id="deployment", owner_display_name="Owner")
+    assert exc.value.message == "principal id 'deployment' is the deployment's own; choose another id"
+    assert pg.principal("deployment") is None
+    assert provider.identities == {}
+    assert role_spy == []
+
+
 async def test_setup_409_once_a_principal_exists(
     pg: FakeAccessControlPg, provider: _SpyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
 ) -> None:

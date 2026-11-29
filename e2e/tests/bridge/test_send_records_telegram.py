@@ -60,12 +60,12 @@ async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
     fake = bridge.telegram
     identity = bridge.telegram_our_identity
     route_name = uniq("srtg-route").replace("_", "-")
-    execution_key = uniq("srtg-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("srtg-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="telegram",
         our_identity=identity,
     )

@@ -1,9 +1,9 @@
 """The api-door conversation profile with access control OFF.
 
 A stack that mounts the conversations router over a real redis conversations backend
-with NO auth adapter, so the api door resolves no caller from a request. The spec pins
-that the door still admits a turn — acting AS the platform's synthetic no-auth principal —
-rather than refusing it for want of an authenticated caller.
+with NO auth adapter, so a request carries no credential. The spec pins that the door still
+admits a turn — acting AS the ``deployment`` principal — rather than refusing it for want of an
+authenticated caller.
 
 Local stack-profile module: the builder reuses the shared manifest primitives from
 ``tai42_e2e.manifests`` (the ``_CORE_ROUTERS`` set, the probe/builtin tool entries, the

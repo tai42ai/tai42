@@ -195,13 +195,14 @@ async def test_an_api_door_turn_carries_none(env, monkeypatch):
 async def test_an_agent_turn_reads_the_window_through_start_expr(env, monkeypatch):
     channel = WindowChannel(OPEN)
     route = ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=OUR_IDENTITY,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         start_expr=TemplatedText(content="{user_message: {content: .message}, window: .turn.reply_window}"),
     )
     agent = WindowAgent()
@@ -293,13 +294,14 @@ async def _seed_intake(route) -> None:
 
 def _agent_reply_route() -> ChannelConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line",
         door="channel:twilio",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=OUR_IDENTITY,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_expr=TemplatedText(content="$turn.reply_window | tojson"),
     )
 

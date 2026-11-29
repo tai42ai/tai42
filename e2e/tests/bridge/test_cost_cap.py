@@ -76,7 +76,7 @@ async def test_over_cap_address_is_shed_with_one_slow_down_reply(
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         reply_texts=reply_texts,
@@ -118,7 +118,7 @@ async def test_global_ceiling_bounds_concurrent_turns(bridge: BridgeHarness, uni
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("l10b-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 

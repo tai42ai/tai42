@@ -54,11 +54,11 @@ def _transcript_path(route_name: str, thread_id: str, **query: object) -> str:
 
 async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
     route_name = uniq("l14-route").replace("_", "-")
-    execution_key = uniq("l14-exec")
+    runs_as = uniq("l14-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=execution_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent="tools_agent", runs_as=runs_as, channel="twilio", our_identity=identity
     )
     return route_name, identity
 

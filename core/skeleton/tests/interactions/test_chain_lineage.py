@@ -87,8 +87,8 @@ def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
     monkeypatch.setattr(authorization, "InteractionStore", lambda _prefix: w.store)
 
     @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = ""):
-        token = set_execution_identity(CallerIdentity(user_id=identity, execution_key_fingerprint=bound_fingerprint))
+    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
+        token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=bound_fingerprint))
         try:
             yield
         finally:
@@ -203,7 +203,7 @@ async def _park(
     ``answer_stage`` is the stage of a preset the asking run dispatched between its tool call and the ask.
     """
     tool_token = set_resume_continuation_tool(RESUME)
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), _chained(keys), stage_frame(answer_stage) if answer_stage else nullcontext():
             parked = await _ask()
@@ -377,7 +377,7 @@ async def test_a_park_raised_by_the_dispatcher_itself_under_its_own_routing_reco
     # The run's tool body asks directly under the routing it bound for its own call: no nested run
     # bound its continuation under that routing, so the call's key is not part of the park's lineage.
     tool_token = set_resume_continuation_tool(RESUME)
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), _chained(keys):
             own_call = set_chained_resume(_routing(INNER))

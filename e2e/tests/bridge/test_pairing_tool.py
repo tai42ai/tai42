@@ -4,7 +4,7 @@ A deployment opts the ``get_pairing_code`` builtin in through a manifest ``tools
 row (done on the bridge profile), then wires it as a tool-target route: the inbound payload
 maps to the tool's ``(channel, our_identity, sender)`` via ``start_expr``, and the tool
 result — ``{code, expires_at}`` and nothing else — maps to the reply via ``reply_expr``.
-No agent, no ``ask``: the tool runs directly under the route's execution key and its
+No agent, no ``ask``: the tool runs directly under the route's runs_as key and its
 return is delivered over the channel.
 
 The leg pins the whole contract: a route extracting ``.code`` delivers a well-formed pair
@@ -74,7 +74,7 @@ async def _tool_route(
     await bridge.create_tool_channel_route(
         route_name=tag,
         tool=_TOOL,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_PAYLOAD_EXPR,

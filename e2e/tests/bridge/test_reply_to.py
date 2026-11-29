@@ -135,12 +135,12 @@ async def _tool_route(
     An ask and a notify go from the channel's own sending identity, and only one route may hold
     a ``(channel, our_identity)`` pair, so each leg on that identity takes it in turn."""
     route_name = uniq("rt-route").replace("_", "-")
-    execution_key = uniq("rt-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("rt-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=tool,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel=channel,
         our_identity=identity,
         start_expr=start,
@@ -516,7 +516,7 @@ async def test_an_api_message_naming_an_earlier_message_carries_its_answer(
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool="e2e_record_and_reply",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=_quote_start(key),
     )

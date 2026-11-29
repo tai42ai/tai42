@@ -18,6 +18,7 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 from tai42_contract.states.models import (
     CompletedOrigin,
     StateSubject,
+    StateTemplateDocument,
     TemplateJqApplyResult,
     TemplateJqResult,
     WriteOrigin,
@@ -32,10 +33,10 @@ from tai42_kit.states.template_jq import (
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.templates import StateTemplate
 
-# ``(template, template_version, path, parameters, declarations, program_name)`` of a resolved program.
-ResolvedProgram = tuple[StateTemplate, int, list[str], dict[str, Any], dict[str, Any], str]
+# ``(template document, template_version, stored body, path, parameters, declarations, program_name)``
+# of a resolved program: selected over the stored documents, which needs no render.
+ResolvedProgram = tuple[StateTemplateDocument, int, dict[str, Any], list[str], dict[str, Any], dict[str, Any], str]
 
 
 class _TemplateJqMixin(_StatesServiceBase):
@@ -101,15 +102,19 @@ class _TemplateJqMixin(_StatesServiceBase):
         The candidates are the state's attached templates plus each ``declared`` template not attached
         on the state, taking part as if attached at ``[<template>]`` with empty parameters and
         declarations (a declared template that does not exist is a :class:`StateNotFoundError`);
-        :func:`select_template_jq` picks the program by its rules.
+        :func:`select_template_jq` picks the program by its rules over the stored template
+        documents, so the selection renders no fragment.
         """
         entry = await self._catalog.catalog_entry_at(state, version)
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        candidates: list[tuple[StateTemplate, int, list[str], dict[str, Any], dict[str, Any]]] = [
+        candidates: list[
+            tuple[StateTemplateDocument, int, dict[str, Any], list[str], dict[str, Any], dict[str, Any]]
+        ] = [
             (
-                await self._template_at(a.template, a.template_version, a.body),
+                StateTemplateDocument.model_validate(a.body),
                 a.template_version,
+                a.body,
                 list(a.path),
                 copy.deepcopy(a.parameters),
                 copy.deepcopy(a.declarations),
@@ -123,20 +128,30 @@ class _TemplateJqMixin(_StatesServiceBase):
             template_entry = await self._template_entry(template_name)
             if template_entry is None:
                 raise StateNotFoundError(f"no template {template_name!r}")
-            template = await self._template_at(template_name, template_entry.version, template_entry.body)
-            candidates.append((template, template_entry.version, [template_name], {}, {}))
+            candidates.append(
+                (
+                    StateTemplateDocument.model_validate(template_entry.body),
+                    template_entry.version,
+                    template_entry.body,
+                    [template_name],
+                    {},
+                    {},
+                )
+            )
         index, program_name = select_template_jq(
-            state, name, purpose, [(c[0].name, c[0].template_jq) for c in candidates]
+            state, name, purpose, [(c[0].name, dict(c[0].template_jq or {})) for c in candidates]
         )
-        template, template_version, path, parameters, declarations = candidates[index]
-        return template, template_version, path, parameters, declarations, program_name
+        document, template_version, body, path, parameters, declarations = candidates[index]
+        return document, template_version, body, path, parameters, declarations, program_name
 
     async def _bound_program(self, resolved: ResolvedProgram) -> BoundProgram:
         """The resolved program rendered from the rendered-template cache and bound to its attachment.
 
-        A body that cannot be fetched or rendered raises loudly.
+        The validated template is read here, where the program is bound to run. A body that cannot
+        be fetched or rendered raises loudly.
         """
-        template, version, path, parameters, declarations, program_name = resolved
+        document, version, body, path, parameters, declarations, program_name = resolved
+        template = await self._template_at(document.name, version, body)
         rendered = await self._rendered(template, version)
         return BoundProgram(
             template=template.name,

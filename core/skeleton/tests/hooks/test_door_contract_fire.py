@@ -16,11 +16,12 @@ from .._fakes.hook_runs import MarkRecorder
 
 def _hook(**exprs) -> HookParams:
     return HookParams(
+        owner="svc-key",
         name="h",
         topic="t",
         tool="noop",
-        execution_key="svc-key",
-        execution_key_fingerprint="fp",
+        runs_as="svc-key",
+        runs_as_fingerprint="fp",
         **exprs,
     )
 

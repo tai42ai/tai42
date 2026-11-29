@@ -65,7 +65,7 @@ def states_pg(monkeypatch) -> Iterator[FakeStatesPg]:
     monkeypatch.setattr(enqueue_module, "dispatch_pending_save", _no_dispatch)
     app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage())
     app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     fake.seed_declaration(_STATE, subject_kinds=["thread", "person"])
     with tai42_app.bound(app):
         yield fake

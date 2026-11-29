@@ -61,12 +61,12 @@ async def test_roundtrip_revives_links_with_their_stored_kwargs(
 
     # One recording hook on the topic (empty kwargs); each link carries its own
     # ``key``/``value`` so a fire's side effect identifies which link fired.
-    await register_record_hook(admin, topic, name=uniq("hook"), execution_key=exec_key, tool_kwargs={})
+    await register_record_hook(admin, topic, name=uniq("hook"), runs_as=exec_key, tool_kwargs={})
     permanent = await mint_link(
-        admin, topic, ttl_seconds=None, execution_key=exec_key, tool_kwargs={"key": rk_perm, "value": "permval"}
+        admin, topic, ttl_seconds=None, runs_as=exec_key, tool_kwargs={"key": rk_perm, "value": "permval"}
     )
     timed = await mint_link(
-        admin, topic, ttl_seconds=3600, execution_key=exec_key, tool_kwargs={"key": rk_timed, "value": "timedval"}
+        admin, topic, ttl_seconds=3600, runs_as=exec_key, tool_kwargs={"key": rk_timed, "value": "timedval"}
     )
 
     document = await _export(admin)
@@ -92,7 +92,7 @@ async def test_revocation_survives_a_pre_revocation_restore(
     stack = trigger_stack
     admin = stack.api(port=stack.port_a)
     topic = uniq("t").replace("_", "-")
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
 
     pre_revocation = await _export(admin)
     await admin.delete(f"/api/hooks/trigger-links/{link['name']}")
@@ -114,7 +114,7 @@ async def test_disaster_recovery_exported_tombstone_gates_a_later_record_restore
     stack = trigger_stack
     admin = stack.api(port=stack.port_a)
     topic = uniq("t").replace("_", "-")
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
 
     pre_revocation = await _export(admin)
     await admin.delete(f"/api/hooks/trigger-links/{link['name']}")
@@ -144,9 +144,9 @@ async def test_noop_reimport_does_not_self_tombstone(
     admin = stack.api(port=stack.port_a)
     topic = uniq("t").replace("_", "-")
     rkey = uniq("rec")
-    await register_record_hook(admin, topic, name=uniq("hook"), execution_key=exec_key, tool_kwargs={})
+    await register_record_hook(admin, topic, name=uniq("hook"), runs_as=exec_key, tool_kwargs={})
     link = await mint_link(
-        admin, topic, ttl_seconds=None, execution_key=exec_key, tool_kwargs={"key": rkey, "value": "still-fires"}
+        admin, topic, ttl_seconds=None, runs_as=exec_key, tool_kwargs={"key": rkey, "value": "still-fires"}
     )
 
     document = await _export(admin)
@@ -167,7 +167,7 @@ async def test_restore_skips_the_create_time_verifier_check(
     stack = trigger_stack
     admin = stack.api(port=stack.port_a)
     topic = uniq("t").replace("_", "-")
-    link = await mint_link(admin, topic, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, topic, ttl_seconds=None, runs_as=exec_key)
 
     # Bind a verifier AFTER minting; the binding lives in ``hooks:topic_verifiers``,
     # which the scoped wipe deliberately preserves.

@@ -17,7 +17,6 @@ from contextlib import contextmanager
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
 
@@ -43,6 +42,8 @@ from tai42_skeleton.operations.registry import operation_registry
 
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from ..access_control.test_policy_store import _MemStore
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 
@@ -131,13 +132,13 @@ _GRANTABLE_ARGS = {"mark": "m"}
 
 async def _run_as(key: str, tool: str, arguments: dict | None = None):
     """Dispatch ``tool`` through the real ``run_tool`` seam AS ``key``."""
-    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}"):
+    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}", door="schedule", owner=None):
         return await app.tools.run_tool(tool, arguments or {})
 
 
 async def _invoke_client_tool_as(key: str, tool: str, arguments: dict | None = None):
     """Resolve ``tool`` as a client tool and invoke it AS ``key`` — the agent-facing seam."""
-    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}"):
+    async with bind_execution_identity(key, bound_fingerprint=f"fp-{key}", door="schedule", owner=None):
         [client_tool] = await app.tools.get_client_tools([tool])
         return await client_tool.invoke(arguments or {})
 
@@ -287,12 +288,14 @@ def test_the_client_tool_seam_is_refused_while_the_operation_surface_rebuilds(ac
 
             with _rebuilding_operation_surface():
                 execution_probe.calls.clear()
-                async with bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+                async with bind_execution_identity(
+                    "k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None
+                ):
                     with pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
                         await handle.invoke({"target": "deploy", "mark": "m"})
                 assert execution_probe.calls == []
 
-            async with bind_execution_identity("k-admin", bound_fingerprint="fp-k-admin"):
+            async with bind_execution_identity("k-admin", bound_fingerprint="fp-k-admin", door="schedule", owner=None):
                 assert await handle.invoke({"target": "deploy", "mark": "m"}) == "fenced:deploy:m"
 
     asyncio.run(run())
@@ -387,7 +390,10 @@ def test_one_dispatch_decides_on_one_policy_snapshot(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
 
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-owned", bound_fingerprint="fp-k-owned"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-owned", bound_fingerprint="fp-k-owned", door="schedule", owner=None),
+        ):
             redis.version_reads = 0
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
             assert redis.version_reads == 1
@@ -429,7 +435,9 @@ def test_the_client_tool_seam_authorizes_an_extension_branch_by_its_full_name(ac
 
             app._tool_binding._tool_registry.register_extend_tool(tool_name=_FENCED_OP, extend_tool_name=branch_name)
 
-            async with bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+            async with bind_execution_identity(
+                "k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None
+            ):
                 [client_tool] = await app.tools.get_client_tools([branch_name])
                 assert client_tool.name == branch_name
                 with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
@@ -476,22 +484,24 @@ def test_a_hook_firing_a_fenced_operation_is_denied_under_a_non_admin_key(ac, ca
 
             await manager.register(
                 HookParams(
+                    owner="k-scoped",
                     name="escalate",
                     topic="t",
                     tool=_FENCED_OP,
                     tool_kwargs={"target": "deploy", "mark": "escalate"},
-                    execution_key="k-scoped",
-                    execution_key_fingerprint="fp-k-scoped",
+                    runs_as="k-scoped",
+                    runs_as_fingerprint="fp-k-scoped",
                 )
             )
             await manager.register(
                 HookParams(
+                    owner="k-admin",
                     name="operator",
                     topic="t",
                     tool=_FENCED_OP,
                     tool_kwargs={"target": "deploy", "mark": "operator"},
-                    execution_key="k-admin",
-                    execution_key_fingerprint="fp-k-admin",
+                    runs_as="k-admin",
+                    runs_as_fingerprint="fp-k-admin",
                 )
             )
 
@@ -580,12 +590,9 @@ def test_rolling_the_policy_back_denies_the_next_fire(monkeypatch: pytest.Monkey
             assert await _run_as("k-scoped", _GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
             version_before = await _stored_policy_version()
-            # The door is admin-only and resolves its principal from the request-scoped caller.
-            token = set_request_user_id("k-admin")
-            try:
+            # The door is admin-only and resolves its principal from the bound identity.
+            async with bind_execution_identity("k-admin", bound_fingerprint="fp-k-admin", door="api:auth", owner=None):
                 await api_keys_ops.rollback_policy("k-scoped", 1)
-            finally:
-                reset_request_user_id(token)
 
             # The ENFORCED row must carry the restored body and the version must be bumped;
             # advancing only the history pointer would leave the pre-rollback grants in force.
@@ -602,7 +609,10 @@ def test_de_scoping_the_key_denies_the_next_dispatch_of_a_fire_already_running(a
     # The bound identity carries NO scope set: scopes are re-derived live on every dispatch,
     # so a reduction lands mid-fire instead of waiting out the turn.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
             ac.policy("k-scoped")["scopes"] = [_KEPT_SCOPE]
@@ -617,7 +627,10 @@ def test_de_scoping_the_key_denies_the_next_dispatch_of_a_fire_already_running(a
 def test_de_scoping_the_owner_denies_the_next_dispatch_of_a_fire_already_running(ac) -> None:
     # The attenuation cap is equally live: re-applied on every dispatch, not only the first.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-owned", bound_fingerprint="fp-k-owned"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-owned", bound_fingerprint="fp-k-owned", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
             ac.policy("owner")["scopes"] = [_KEPT_SCOPE]
@@ -647,7 +660,10 @@ def test_deleting_the_key_denies_the_next_dispatch_of_a_fire_already_running(ac)
     # Revoking DELETES the policy row, and the bound identity is built once — only a store
     # read per dispatch can stop a key deleted mid-turn.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
             ac.policies.remove(ac.policy("k-scoped"))
@@ -663,13 +679,16 @@ def test_deleting_the_key_denies_the_next_CAPABILITY_dispatch_too(ac) -> None:
     # A capability tool takes no authority decision, but "no authority model" is not "no
     # liveness": a key deleted mid-turn must stop it on its next dispatch.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
 
             ac.policies.remove(ac.policy("k-scoped"))
             await policy_version.bump_policy_version()
 
-            with pytest.raises(PermissionDeniedError, match="execution key 'k-scoped' has no policy"):
+            with pytest.raises(PermissionDeniedError, match="key 'k-scoped' has no policy"):
                 await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"})
 
     asyncio.run(run())
@@ -678,13 +697,16 @@ def test_deleting_the_key_denies_the_next_CAPABILITY_dispatch_too(ac) -> None:
 def test_disabling_the_key_denies_the_next_CAPABILITY_dispatch_too(ac) -> None:
     # The other half of the liveness set, so the capability branch cannot drift to deletion only.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
 
             ac.policy("k-scoped")["policy_data"] = {"disabled": True}
             await policy_version.bump_policy_version()
 
-            with pytest.raises(PermissionDeniedError, match="execution key 'k-scoped' is disabled"):
+            with pytest.raises(PermissionDeniedError, match="key 'k-scoped' is disabled"):
                 await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"})
 
     asyncio.run(run())
@@ -695,7 +717,10 @@ def test_reminting_the_key_denies_the_next_OPERATION_dispatch_of_a_running_fire(
     # OPERATION branch must deny on the fingerprint mismatch, not authorize against the
     # reminted key's authority — the reminted "*" grants would otherwise clear the fence.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             # A matching fingerprint authorizes operations.
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
@@ -783,7 +808,10 @@ def test_a_hundred_nested_decisions_build_one_enforcer(monkeypatch: pytest.Monke
     monkeypatch.setattr(policy_module.PolicyEnforcer, "__init__", counting_init)
 
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             for _ in range(100):
                 assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
 
@@ -794,7 +822,10 @@ def test_a_hundred_nested_decisions_build_one_enforcer(monkeypatch: pytest.Monke
 def test_a_policy_edit_with_its_version_bump_lands_on_the_next_decision(ac) -> None:
     # The shared enforcer's cache is keyed on the live version, so a writer's bump is the revocation.
     async def run() -> None:
-        async with app.app_context(_manifest()), bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped"):
+        async with (
+            app.app_context(_manifest()),
+            bind_execution_identity("k-scoped", bound_fingerprint="fp-k-scoped", door="schedule", owner=None),
+        ):
             assert await app.tools.run_tool(_GRANTABLE_OP, _GRANTABLE_ARGS) == "read:m"
             assert policy_module.policy_enforcer(access_control_settings()) is policy_module.policy_enforcer(
                 access_control_settings()

@@ -11,7 +11,6 @@ import asyncio
 
 import pytest
 from starlette.applications import Starlette
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
@@ -24,6 +23,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
@@ -135,7 +135,7 @@ def test_the_auth_stack_opens_the_scope_before_authentication() -> None:
     stack: list[object] = [middleware.cls for middleware in AuthAdapter(AccessControlSettings()).get_middleware()]
 
     scope_at = stack.index(PolicyVersionScopeMiddleware)
-    assert scope_at < stack.index(AuthenticationMiddleware)
+    assert scope_at < stack.index(AccessDecisionMiddleware)
     assert scope_at < stack.index(ResourceGuardMiddleware)
 
 

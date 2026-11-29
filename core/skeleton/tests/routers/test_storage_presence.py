@@ -43,9 +43,6 @@ class _FakeStorage(Storage):
     async def delete(self, path: str) -> None:
         del self.objects[path]
 
-    async def delete_dir(self, path: str) -> None:
-        raise NotImplementedError
-
     async def stat(self, path: str) -> ObjectStat:
         return ObjectStat(content_type=None, size=len(self._get(path)))
 

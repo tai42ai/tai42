@@ -13,7 +13,7 @@ from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
-from .test_backend import _backend, _conn, _FakeVerifier
+from .test_backend import _backend, _conn, _decide, _FakeVerifier
 
 _DOOR = [
     ("POST", "/api/connectors/providers/discover"),
@@ -58,22 +58,22 @@ async def test_an_editor_is_refused_every_door_route(roles, method: str, path: s
     from tai42_skeleton.access_control.role_gate import DenialCause
 
     with pytest.raises(AuthorizationError) as denied:
-        await roles.authenticate(_conn({"Authorization": "Bearer ed"}, path=path, method=method))
+        await _decide(roles, _conn({"Authorization": "Bearer ed"}, path=path, method=method))
     assert denied.value.cause is DenialCause.HARD_FENCE
 
 
 @pytest.mark.parametrize(("method", "path"), _DOOR)
 async def test_an_administrator_passes_every_door_route(roles, method: str, path: str) -> None:
-    _creds, user = await roles.authenticate(_conn({"Authorization": "Bearer root"}, path=path, method=method))
+    _creds, user = await _decide(roles, _conn({"Authorization": "Bearer root"}, path=path, method=method))
     assert user.is_authenticated
 
 
 async def test_an_editor_still_reaches_the_connect_door_and_a_viewer_the_catalog(roles) -> None:
-    _creds, editor = await roles.authenticate(
-        _conn({"Authorization": "Bearer ed"}, path="/api/connectors/connections/start", method="POST")
+    _creds, editor = await _decide(
+        roles, _conn({"Authorization": "Bearer ed"}, path="/api/connectors/connections/start", method="POST")
     )
     assert editor.is_authenticated
-    _creds, viewer = await roles.authenticate(
-        _conn({"Authorization": "Bearer vw"}, path="/api/connectors/providers", method="GET")
+    _creds, viewer = await _decide(
+        roles, _conn({"Authorization": "Bearer vw"}, path="/api/connectors/providers", method="GET")
     )
     assert viewer.is_authenticated

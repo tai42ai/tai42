@@ -69,19 +69,19 @@ def _transcript_path(route_name: str, thread_id: str, **window: object) -> str:
 
 
 async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
-    """A fresh twilio-door route bound to its own execution key; returns
+    """A fresh twilio-door route bound to its own runs_as key; returns
     ``(route name, our_identity)``.
 
     Each spec gets its OWN deployment number: one ``(channel, our_identity)`` pair routes to
     exactly one route, so specs sharing this module-scoped stack must not share a number."""
     route_name = uniq("l13-route").replace("_", "-")
-    execution_key = uniq("l13-exec")
+    runs_as = uniq("l13-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )
@@ -89,17 +89,17 @@ async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> t
 
 
 async def _api_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> str:
-    """A fresh api-door route bound to its own execution key; returns the route name.
+    """A fresh api-door route bound to its own runs_as key; returns the route name.
 
     The api door composes the thread's address out of the authenticated caller's principal,
     so its thread ids carry a percent-encoded principal the read has to round-trip."""
     route_name = uniq("l13-api").replace("_", "-")
-    execution_key = uniq("l13-api-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l13-api-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_api_route(
         route_name=route_name,
         agent="tools_agent",
-        execution_key=execution_key,
+        runs_as=runs_as,
         callback_url=_UNREACHABLE_CALLBACK,
     )
     return route_name

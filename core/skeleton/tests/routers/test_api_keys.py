@@ -39,11 +39,11 @@ from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
 
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
@@ -1468,8 +1468,8 @@ def _authed_me_request(user_id: str, scopes: list[str], claims: dict) -> Request
 
 
 async def test_get_me_gate_off_returns_synthetic_total(store: _Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
-    # With the gate OFF the edge passes no identity, so the route answers a synthetic
-    # TOTAL projection: admin, ["*"], the __no_auth__ identity, and empty list fields.
+    # With the gate OFF the route answers the deployment principal's TOTAL projection:
+    # admin, ["*"], the ``deployment`` identity, and empty list fields.
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
     disabled = AccessControlSettings(enable=False, auth_providers=["redis"])
@@ -1477,7 +1477,7 @@ async def test_get_me_gate_off_returns_synthetic_total(store: _Fakes, monkeypatc
     resp = await api_keys.get_me(_req())
     assert resp.status_code == 200
     data = _body(resp)["data"]
-    assert data["user_id"] == "__no_auth__"
+    assert data["user_id"] == "deployment"
     assert data["admin"] is True
     assert data["scopes"] == ["*"]
     assert data["routes"] == []
@@ -1535,7 +1535,7 @@ _ACL_LINE = "stored id 'jq/acl' at condition is not a stored template"
 @pytest.fixture
 def acl_store(monkeypatch: pytest.MonkeyPatch) -> MappedStorage:
     storage = MappedStorage({})
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
+    install_held_stored_files(monkeypatch, storage)
     return storage
 
 

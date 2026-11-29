@@ -130,13 +130,14 @@ async def _owner_validator(route: Any, candidate: PresetBody | None) -> list[str
 
 def _route(route_name: str, target_name: str) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -161,7 +162,7 @@ def _wire(
 
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     # The write-chain helper lists routes through the conversations module's manager.
     import tai42_skeleton.conversations as conv_pkg
 

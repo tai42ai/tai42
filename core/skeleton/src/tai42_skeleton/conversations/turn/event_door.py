@@ -124,7 +124,7 @@ async def submit_event(
     """Run a structured event as a turn ON an existing thread of ``route_name``.
 
     The event enters the thread's FIFO exactly like an inbound message — reserve the thread
-    slot, persist a durable event record, run the tool target AS the route's execution key —
+    slot, persist a durable event record, run the tool target AS the route's runs_as key —
     and its answer is delivered by the TARGET route's door: a channel route texts the
     thread's address, an api route POSTs the route's signed callback (or returns the answer
     inline within ``wait_seconds`` while ``client_connected`` reports the caller still

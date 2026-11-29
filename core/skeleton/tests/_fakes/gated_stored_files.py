@@ -1,0 +1,58 @@
+"""The app's content store over a recording provider, its stored files' records in memory, access control on.
+
+A render by id meets the real use check (``StoredFileUses``) over the records a test
+stages, as the acting principal bound at the render.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.ownership import check as check_module
+from tai42_skeleton.storage.stored_files import StoredFileUses
+from tai42_skeleton.template import ResourceManager
+
+from .bus import FakeBus
+from .live_principals import every_owner_live
+from .ownership_check import set_ownership_gate
+from .recording_storage import RecordingStorage
+from .stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from .template_holders import app_held_by
+
+
+def stage_gated_stored_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    """Install the store and the real use check on the app, access control on; answer the records."""
+    provider = RecordingStorage()
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    monkeypatch.setattr(
+        instance.app,
+        "_resource_manager_cache",
+        ResourceManager(
+            provider,
+            on_evicted=instance.app._fire_template_evicted,
+            held_by=app_held_by,
+            stored_uses=StoredFileUses,
+        ),
+    )
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+
+    async def _readable(tags: Any) -> frozenset[str]:
+        return frozenset(tags)
+
+    set_ownership_gate(monkeypatch, enable=True)
+    monkeypatch.setattr(check_module, "readable_feature_tags", _readable)
+    every_owner_live(monkeypatch)
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+def stage_stored_file(
+    records: MemoryStoredFileOwnership, resource_id: str, text: str, *, owner: str, **fields: Any
+) -> None:
+    """Stage ``resource_id`` holding ``text`` as ``owner``'s stored file, with ``fields`` over the created defaults."""
+    provider = instance.app.storage.provider
+    assert isinstance(provider, RecordingStorage)
+    provider.put(resource_id, text.encode("utf-8"))
+    records.own(resource_id, owner, **fields)

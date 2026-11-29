@@ -42,7 +42,6 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
-from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_token_free_evaluable
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -226,8 +225,9 @@ async def check(
     if user_id is None:
         raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
 
-    # A background fire rather than a request; keys several terms of the shared tail.
-    is_execution_fire = get_execution_identity() is not None
+    # An identity the execution-identity builder built (it alone carries a fingerprint)
+    # rather than the request-scope caller; keys several terms of the shared tail.
+    is_execution_fire = caller_identity.key_fingerprint is not None
 
     # The one target every layer of the tail keys on — its canonical form, the SAME
     # ``.request.path`` the HTTP edge's jq reads — pinned to the operation's OWN registered
@@ -377,7 +377,7 @@ async def _resolve_principal_policies(
     claims: dict[str, Any] = dict(caller_identity.claims) if caller_identity.claims is not None else {}
     bound_fingerprint: str | None = None
     if is_execution_fire:
-        bound_fingerprint = caller_identity.execution_key_fingerprint
+        bound_fingerprint = caller_identity.key_fingerprint
         if bound_fingerprint is None:
             # An invariant breach: a gate-on execution identity always carries one — ""
             # for a fingerprint-less ACCOUNT principal (resolved by the ONE equality),
@@ -391,9 +391,9 @@ async def _resolve_principal_policies(
     except StandingDenied as denied:
         if denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
             # Imported at call time: the execution module imports this one.
-            from tai42_skeleton.authz.execution import execution_key_refusal
+            from tai42_skeleton.authz.execution import key_authority_refusal
 
-            raise execution_key_refusal(user_id, denied) from denied
+            raise key_authority_refusal(user_id, denied) from denied
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
     except Exception as exc:
         logger.warning("authz: policy/context fetch failed for %s — denying", user_id, exc_info=True)

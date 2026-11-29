@@ -46,8 +46,10 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import record as turn_record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
+from .._fakes.ownership_check import admit_every_use
 from .conftest import NO_REPLY_WINDOW, FakeManager, _connected, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
@@ -111,26 +113,28 @@ class _FakeTemplateApp:
 
 def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door=f"channel:{channel}",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
 def _api_route(route_name: str = "chat"):
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -154,11 +158,12 @@ def env(monkeypatch):
         monkeypatch.setattr(module, "client_ctx", ctx)
 
     @asynccontextmanager
-    async def _bind(execution_key, *, bound_fingerprint):
-        yield CallerIdentity(user_id=execution_key)
+    async def _bind(runs_as, *, bound_fingerprint, door, owner):
+        yield CallerIdentity(user_id=runs_as)
 
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _bind)
+
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
     async def _allow(identity, agent_name, **kwargs):
         return None
@@ -200,14 +205,15 @@ def _tool_route(
     start_expr: str | None = None,
 ):
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
         door="channel:twilio",
         target_kind="tool",
         target_name="pinger",
         start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
-        execution_key="svc",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -438,15 +444,16 @@ async def test_tool_payload_on_the_api_door_carries_the_person_and_composed_addr
     # composed client_address (percent-encoded principal / end-user id) as the sender.
     _seed_config(env, target_kind="tool", target_name="pinger")
     api_tool_route = ApiConversationRoute(
+        owner="svc",
         route_name="tool-api",
         door="api:conversations-messages",
         target_kind="tool",
         target_name="pinger",
         start_expr=TemplatedText(content="."),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
     seen: list[dict] = []
     _wire(monkeypatch, FakeManager(api_tool_route))

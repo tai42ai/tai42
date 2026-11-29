@@ -10,6 +10,7 @@ from typing import Any
 
 from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
@@ -20,6 +21,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets.authoring import (
     _combo_registry_error,
     _dry_run_bind_error,
@@ -31,6 +33,7 @@ from tai42_skeleton.operations.presets.authoring import (
 )
 from tai42_skeleton.operations.presets.create import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_NOUN
 from tai42_skeleton.operations.presets.models import PresetValidate
+from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.readers import (
     read_create_extensions,
     read_edit_extensions,
@@ -201,7 +204,7 @@ async def _verdict_bind_chain(
 @operation(
     summary="Validate a preset draft (dry-run)",
     tags=["presets"],
-    errors=[BadRequestError, NotSupportedError, OperationFailedError],
+    errors=[BadRequestError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetValidate,
     response_model=PresetValidateVerdict,
 )
@@ -227,7 +230,8 @@ async def validate_preset(
 
     CREATE mode when no preset named ``name`` exists, VERSION mode when one does
     (mode-resolved by a store lookup). Both verdicts return 200; only a malformed body is a
-    400.
+    400. VERSION mode is a dry run of the owner's new version: a preset out of the caller's
+    reach is a 404.
     """
     # Mode resolution needs the store; refuse cleanly on a store-less deploy exactly
     # as the create route does before anything else.
@@ -240,6 +244,8 @@ async def validate_preset(
         active = await store.get_active_body(name)
     except PresetNotFoundError:
         active = None
+    else:
+        await reached_preset(name, OwnershipAct.NEW_VERSION)
 
     if active is None:
         # CREATE mode — base_tool is required (mirrors create's own 400), and the

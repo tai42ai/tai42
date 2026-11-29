@@ -1,17 +1,16 @@
-"""The direct doors' state context and the opportunistic caller-identity bind they share.
+"""The direct doors' state context and the live-door scope they share.
 
 The synchronous run-tool door, the background submit run, the MCP ``tools/call`` edge and the agent-run
 SSE doors all deposit the same :class:`StateContext` under the door the request entered through, for a
-named subject, and opportunistically bind the caller's own execution identity, so an async park indexes
-under the caller's subject and a parking tool can rebind its continuation. Homed once here so the four
-doors cannot drift.
+named subject, with the acting principal of the identity the guard bound, so an async park indexes
+under the caller's subject. Homed once here so the four doors cannot drift.
 """
 
 from __future__ import annotations
 
 from tai42_contract.states import StateSubject
 
-from tai42_skeleton.states.api_context import api_state_context, caller_execution_identity
+from tai42_skeleton.states.api_context import api_state_context
 from tai42_skeleton.states.context import current_state_context
 
 
@@ -38,95 +37,38 @@ def test_api_state_context_without_a_subject_deposits_the_door_with_no_candidate
     assert current_state_context() is None
 
 
-async def test_caller_execution_identity_binds_and_resets(monkeypatch) -> None:
-    from tai42_skeleton.authz import execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    sentinel = object()
-
-    async def _fake_rebuild(key: str):
-        assert key == "alice"
-        return sentinel
-
-    monkeypatch.setattr(execution, "rebuild_execution_identity", _fake_rebuild)
-    assert get_execution_identity() is None
-    async with caller_execution_identity("alice"):
-        assert get_execution_identity() is sentinel
-    assert get_execution_identity() is None
-
-
-async def test_caller_execution_identity_no_key_binds_nothing(monkeypatch) -> None:
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    async with caller_execution_identity(None):
-        assert get_execution_identity() is None
-
-
-async def test_caller_execution_identity_does_not_clobber_an_existing_bind(monkeypatch) -> None:
-    from tai42_skeleton.authz.execution_identity import (
-        get_execution_identity,
-        reset_execution_identity,
-        set_execution_identity,
-    )
-
-    existing = object()
-    token = set_execution_identity(existing)  # type: ignore[arg-type]
-    try:
-        async with caller_execution_identity("alice"):
-            # An identity already bound is never rebuilt or replaced.
-            assert get_execution_identity() is existing
-    finally:
-        reset_execution_identity(token)
-
-
-async def test_caller_execution_identity_degrades_when_rebuild_raises(monkeypatch) -> None:
-    # A rebuild the infrastructure cannot answer degrades to the pre-bind behavior (unbound, the
-    # parking seam fail-closes loudly), logged — never a failed call.
-    from tai42_skeleton.authz import execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    async def _boom(key: str):
-        raise RuntimeError("infra down")
-
-    monkeypatch.setattr(execution, "rebuild_execution_identity", _boom)
-    async with caller_execution_identity("alice"):
-        assert get_execution_identity() is None
-    assert get_execution_identity() is None
-
-
-async def test_live_door_scope_binds_attributes_and_deposits_in_order(monkeypatch) -> None:
-    from tai42_skeleton.authz import execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
+def test_live_door_scope_attributes_the_key_and_deposits_the_principal() -> None:
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.states.api_context import live_door_scope
     from tai42_skeleton.tools.attribution import get_run_attribution
 
-    sentinel = object()
-
-    async def _fake_rebuild(key: str):
-        return sentinel
-
-    monkeypatch.setattr(execution, "rebuild_execution_identity", _fake_rebuild)
+    identity = CallerIdentity(user_id="key-1", principal="alice", key_fingerprint="fp-1")
     subject = StateSubject(target_kind="tool", target_name="n", kind="thread", key="k")
-    async with live_door_scope("api:tools", subject, "alice", attribute=True):
-        assert get_execution_identity() is sentinel
+    with execution_identity_scope(identity), live_door_scope("api:tools", subject, attribute=True):
         attribution = get_run_attribution()
         assert attribution is not None
-        assert attribution.user_id == "alice"
+        assert attribution.user_id == "key-1"
         ctx = current_state_context()
         assert ctx is not None
         assert (ctx.door, ctx.actor) == ("api:tools", "alice")
-    assert get_execution_identity() is None
     assert get_run_attribution() is None
     assert current_state_context() is None
 
 
-async def test_live_door_scope_without_attribution_leaves_it_unset() -> None:
+def test_live_door_scope_without_attribution_leaves_it_unset() -> None:
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.states.api_context import live_door_scope
     from tai42_skeleton.tools.attribution import get_run_attribution
 
-    async with live_door_scope("api:tools", None, None, attribute=True):
+    with live_door_scope("api:tools", None, attribute=True):
         assert get_run_attribution() is None
-    async with live_door_scope("api:tools", None, "alice", attribute=False):
+        ctx = current_state_context()
+        assert ctx is not None
+        assert ctx.actor is None
+    identity = CallerIdentity(user_id="alice", principal="alice", key_fingerprint="")
+    with execution_identity_scope(identity), live_door_scope("api:tools", None, attribute=False):
         assert get_run_attribution() is None
 
 

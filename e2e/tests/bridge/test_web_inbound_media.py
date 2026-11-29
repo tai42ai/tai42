@@ -83,7 +83,7 @@ async def _create_tool_web_route(web_media: BridgeHarness, uniq: Callable[[str],
     await web_media.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_PAYLOAD_EXPR.format(probe=probe),

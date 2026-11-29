@@ -100,7 +100,7 @@ def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncP
     # Stashed alongside the identity so the answer/expiry path rebinds the continuation
     # under the SAME fire authority the ask ran under; gate-off fires carry no
     # fingerprint, recorded as "" (the bind ignores it there).
-    continuation_fingerprint = identity.execution_key_fingerprint or ""
+    continuation_fingerprint = identity.key_fingerprint or ""
     # The parking turn's ambient state context, captured here inside that turn so the
     # resume re-deposits the original door's subject + write provenance.
     continuation_state_context = _current_state_context_for_park()

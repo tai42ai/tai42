@@ -15,8 +15,11 @@ from tai42_contract.presets import PresetBody
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
 from .._fakes.recording_storage import RecordingStorage
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 
 def test_rehydrate_reregisters_only_store_backed_presets(pg: FakeVersioningPg):
@@ -51,7 +54,9 @@ def test_rehydrate_quarantines_foreign_name(pg: FakeVersioningPg):
             # view, so seed through the generic store to model a name that only
             # BECAME a base tool after the preset was persisted.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await app.versioning.store.create("preset", "weather", body.model_dump())
+            await app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await mgr.rehydrate()  # app still boots — no raise
 
             assert mgr.is_quarantined("weather")
@@ -71,7 +76,9 @@ def test_rehydrate_quarantines_missing_base_tool(pg: FakeVersioningPg):
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
             await app.presets.store.create_preset(
-                PresetSpec(name="orphan", description="d", base_tool="gone_tool", fixed_kwargs={}), extensions=[]
+                PresetSpec(name="orphan", description="d", base_tool="gone_tool", fixed_kwargs={}),
+                extensions=[],
+                ownership=DEPLOYMENT_PRESET,
             )
             await mgr.rehydrate()
             assert mgr.is_quarantined("orphan")
@@ -89,7 +96,9 @@ def test_rehydrate_quarantines_preset_owned_base(pg: FakeVersioningPg):
             # — a preset may not be another preset's base, in EITHER load order.
             await _create_versioned("base_preset", "weather", {"units": "v"}, [])
             await app.presets.store.create_preset(
-                PresetSpec(name="chained", description="d", base_tool="base_preset", fixed_kwargs={}), extensions=[]
+                PresetSpec(name="chained", description="d", base_tool="base_preset", fixed_kwargs={}),
+                extensions=[],
+                ownership=DEPLOYMENT_PRESET,
             )
             await mgr.remove("base_preset")  # clear runtime state before the rehydrate
             await mgr.rehydrate()
@@ -112,7 +121,9 @@ def test_rehydrate_quarantines_a_base_derived_from_a_preset_in_every_load_order(
             await _create_versioned("mid", "weather", {"units": "v"}, [["exta"]])
             for name in ("aa_chained", "zz_chained"):
                 await app.presets.store.create_preset(
-                    PresetSpec(name=name, description="d", base_tool="mid_exta", fixed_kwargs={}), extensions=[]
+                    PresetSpec(name=name, description="d", base_tool="mid_exta", fixed_kwargs={}),
+                    extensions=[],
+                    ownership=DEPLOYMENT_PRESET,
                 )
 
             # A reload rehydrate, with ``mid`` and its branch still bound.
@@ -157,7 +168,9 @@ def test_quarantine_reason_readable_and_cleared(pg: FakeVersioningPg):
             mgr = app.preset_manager
             # A stored preset whose name is a live base tool quarantines on rehydrate.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await app.versioning.store.create("preset", "weather", body.model_dump())
+            await app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await mgr.rehydrate()
 
             assert mgr.is_quarantined("weather")
@@ -179,7 +192,9 @@ def test_quarantine_reason_bulk_reset_is_coherent(pg: FakeVersioningPg):
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
             await app.presets.store.create_preset(
-                PresetSpec(name="orphan", description="d", base_tool="gone_tool", fixed_kwargs={}), extensions=[]
+                PresetSpec(name="orphan", description="d", base_tool="gone_tool", fixed_kwargs={}),
+                extensions=[],
+                ownership=DEPLOYMENT_PRESET,
             )
             await mgr.rehydrate()
             assert "gone_tool" in (mgr.quarantine_reason("orphan") or "")
@@ -231,6 +246,7 @@ def test_rehydrate_quarantines_a_preset_whose_secret_reference_is_unset(pg: Fake
                     fixed_kwargs={"units": "!ENV ${TAI_TEST_ABSENT_SECRET}"},
                 ),
                 extensions=[],
+                ownership=DEPLOYMENT_PRESET,
             )
             with caplog.at_level(logging.ERROR, logger="tai42_skeleton.presets.manager"):
                 await mgr.rehydrate()
@@ -249,7 +265,7 @@ def test_rehydrate_quarantines_a_stored_name_that_violates_the_preset_name_law(p
             # A stored row whose name the preset-name law refuses (a path separator) reaches
             # rehydrate through the generic store, as a restored backup writes it.
             body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
-            await app.versioning.store.create("preset", "a/b", body.model_dump())
+            await app.versioning.store.create("preset", "a/b", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
             with caplog.at_level(logging.ERROR, logger="tai42_skeleton.presets.manager"):
                 await mgr.rehydrate()
 
@@ -275,7 +291,7 @@ def test_rehydrate_quarantines_an_output_schema_beside_a_shape_declaring_extensi
                 extensions=[["shaped"]],
                 output_schema={"type": "object", "properties": {}},
             )
-            await app.versioning.store.create("preset", "twice", body.model_dump())
+            await app.versioning.store.create("preset", "twice", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
             with caplog.at_level(logging.ERROR, logger="tai42_skeleton.presets.manager"):
                 await mgr.rehydrate()
 
@@ -320,7 +336,7 @@ def test_rehydrate_quarantines_a_stored_body_its_input_or_output_rules_refuse(
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
             body = PresetBody(base_tool="payload_echo", description="d", fixed_kwargs={"tag": "t1"}, **over)
-            await app.versioning.store.create("preset", "stored", body.model_dump())
+            await app.versioning.store.create("preset", "stored", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
             with caplog.at_level(logging.ERROR, logger="tai42_skeleton.presets.manager"):
                 await mgr.rehydrate()
 

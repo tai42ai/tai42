@@ -20,6 +20,7 @@ from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
+from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.template_slots import annotated_template_ids
 
 logger = logging.getLogger(__name__)
@@ -69,8 +70,11 @@ def schema_references(output_schema: Any, input_schema: Any) -> list[RegistryRef
     refs: list[RegistryReference] = []
     for site, value in (("output_schema", output_schema), ("input_schema", input_schema)):
         schema = _SCHEMA_SLOT.validate_python(value)
-        if isinstance(schema, TemplatedText) and schema.id is not None:
-            refs.append(RegistryReference("stored id", schema.id, "template", site))
+        if isinstance(schema, TemplatedText):
+            refs += [
+                RegistryReference("stored id", resource_id, "template", site)
+                for resource_id in stored_ids_named(schema)
+            ]
     return refs
 
 
@@ -369,13 +373,13 @@ async def _composed_origins(name: str, body: PresetBody) -> set[str]:
 
 
 async def _reference_maps(bodies: dict[str, PresetBody]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """The ``uses`` and ``used_by`` maps over the active preset population, built in one pass.
+    """The ``uses`` and ``used_by`` maps over ``bodies``, the active presets given, built in one pass.
 
-    ``uses[X]`` is the sorted OTHER preset names X's active body composes as tools, directly
-    or through one of their extension branch tools (:func:`_composed_origins`, intersected
-    with the population so base and foreign tools never appear); ``used_by[X]`` is the
-    sorted OTHER presets whose active bodies compose X. Self is never listed on either side.
-    Every population name is a key on both maps, empty when it has no references.
+    ``uses[X]`` is the sorted OTHER names of ``bodies`` X's active body composes as tools,
+    directly or through one of their extension branch tools (:func:`_composed_origins`,
+    intersected with ``bodies`` so base and foreign tools never appear); ``used_by[X]`` is the
+    sorted OTHER names of ``bodies`` whose active bodies compose X. Self is never listed on
+    either side. Every name of ``bodies`` is a key on both maps, empty when it has no references.
     """
     population = set(bodies)
     uses: dict[str, set[str]] = {name: set() for name in bodies}

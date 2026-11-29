@@ -8,7 +8,7 @@ run-tool op, background submit, hook/trigger dispatch, the agent run-tool bindin
 schedules, channel turns, chain/batch re-dispatch), so driving ``run_tool`` directly with a
 fenced tool and a stubbed caller proves the fence for all of them. Two doors reach the tool
 BODY without this seam and are covered separately: the MCP edge
-(``test_run_tier_fence_mcp.py``) and the agent tool-dispatch door
+(``test_dispatch_gate_mcp.py``) and the agent tool-dispatch door
 (the client-tool handle an in-process agent invokes — covered by ``test_client_tool_handle_*``
 below).
 """

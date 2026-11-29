@@ -82,7 +82,7 @@ def upload_template(
         typer.Option("--file", exists=True, dir_okay=False, readable=True, help="Local file whose content to upload."),
     ],
 ) -> None:
-    """Upload (create or overwrite) a template from a local file.
+    """Upload a template from a local file: a create, or the owner's edit.
 
     Example: ``tai templates upload prompts/greeting.md --file greeting.md``
     """
@@ -111,10 +111,10 @@ def delete_template(ctx: typer.Context, path: Annotated[str, typer.Argument(help
 def delete_template_dir(
     ctx: typer.Context, path: Annotated[str, typer.Argument(help="Template directory to delete.")]
 ) -> None:
-    """Delete every template under a directory.
+    """Delete the caller's templates under a directory.
 
-    A directory that matches no templates is a loud 404 (unlike ``delete``, which
-    is idempotent for an absent single key).
+    A directory holding none of the caller's templates is a loud 404, as ``delete`` is for
+    a path that names none.
 
     Example: ``tai templates delete-dir prompts/archive``
     """

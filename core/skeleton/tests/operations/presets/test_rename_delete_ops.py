@@ -19,6 +19,7 @@ from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from .conftest import _create, _manifest
 
 Event = tuple[str, ...]
@@ -456,7 +457,9 @@ def test_delete_conflicted_hard_delete_failure_reraises(pg, monkeypatch) -> None
         async with instance.app.app_context(_manifest()):
             # A stored preset whose NAME is a live tool rehydrates into quarantine.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 

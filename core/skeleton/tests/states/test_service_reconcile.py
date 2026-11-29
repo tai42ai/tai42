@@ -144,26 +144,6 @@ async def test_failed_attach_write_rolls_back_a_reconciler_write(
     assert "closed" not in view.data
 
 
-async def test_skip_reconcilers_runs_validators_but_not_reconcilers(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    calls: list[str] = []
-
-    async def _validator(state, template_doc, declarations, effective):
-        calls.append("validator")
-
-    async def _reconciler(ctx):
-        calls.append("reconciler")
-
-    svc.register_attach_validator(_validator)
-    svc.register_attach_reconciler(_reconciler)
-    decl_template = _template_doc(
-        "m", declarations={"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}}
-    )
-    await svc.put_template(decl_template, replace=False)
-    await svc.attach("alerts", "m", AttachBody(path=["sub"], declarations={"n": 1}), skip_reconcilers=True)
-    assert calls == ["validator"]
-
-
 async def test_reconciler_reads_its_own_in_flight_merge(svc: StatesService) -> None:
     # The record door's read/list_subjects run on the attach transaction, so a reconciler
     # sees the merge it just wrote (read-your-writes) before the attach commits.

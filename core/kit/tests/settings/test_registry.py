@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Annotated, ClassVar, cast
 
 import pytest
-from pydantic import AliasChoices, AliasPath, Field, SecretStr
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, SecretStr
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from tai42_contract.template import TemplatedText
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.settings import (
@@ -554,6 +555,52 @@ def test_optional_secretstr_stays_secret():
     assert field.secret is True
     assert field.key_material is False
     assert field.default is None
+
+
+def test_a_templated_text_field_is_marked_and_a_plain_field_is_not():
+    class PromptedSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="PROMPTED_")
+
+        prompt: TemplatedText | None = None
+        required_prompt: TemplatedText
+        note: str = "n"
+
+    assert _field("PromptedSettings", "prompt").templated_text is True
+    assert _field("PromptedSettings", "required_prompt").templated_text is True
+    assert _field("PromptedSettings", "note").templated_text is False
+
+
+def test_a_nested_group_reference_is_not_a_templated_text():
+    class PromptedChild(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="PROMPTEDCHILD_")
+
+        prompt: TemplatedText | None = None
+
+    class PromptedParent(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="PROMPTEDPARENT_")
+
+        child: PromptedChild = Field(default_factory=PromptedChild)
+
+    assert _field("PromptedParent", "child").templated_text is False
+    assert _field("PromptedChild", "prompt").templated_text is True
+
+
+class _Wrapped(BaseModel):
+    prompt: TemplatedText
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [list[TemplatedText], dict[str, TemplatedText], _Wrapped, _Wrapped | None, TemplatedText | list[TemplatedText]],
+    ids=["list", "dict", "model", "optional-model", "union-with-list"],
+)
+def test_a_templated_text_nested_in_another_shape_is_refused_at_registration(annotation):
+    with pytest.raises(ValueError, match=r"field 'prompts' .*templated text"):
+
+        class NestedPromptSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="NESTEDPROMPT_")
+
+            prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
 
 
 def test_reload_override_on_optional_field_is_honored():

@@ -15,6 +15,7 @@ from tai42_e2e.manifests.auth import (
     MCP_DOOR_USER_ID,
     build_accounts_fresh_stack,
     build_accounts_stack,
+    build_async_park_authz_stack,
     build_auth_stack,
     build_embed_prefix_stack,
     build_mcp_door_stack,
@@ -98,7 +99,11 @@ from tai42_e2e.manifests.core import (
     build_recycle_stack,
     build_replicas_stack,
 )
-from tai42_e2e.manifests.doors import build_doors_stack, build_plugin_doors_users_stack
+from tai42_e2e.manifests.doors import (
+    build_access_controlled_doors_stack,
+    build_doors_stack,
+    build_plugin_doors_users_stack,
+)
 from tai42_e2e.manifests.extensions import build_extensions_stack
 from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
@@ -148,7 +153,7 @@ from tai42_e2e.manifests.sandbox import (
     build_sandbox_local_stack,
     build_sandbox_stack,
 )
-from tai42_e2e.manifests.scheduling import build_door_schedule_stack, build_schedule_stack
+from tai42_e2e.manifests.scheduling import build_schedule_stack
 from tai42_e2e.manifests.seams import build_seams_seed_off_stack, build_seams_seed_stack, build_seams_stack
 from tai42_e2e.manifests.stripe import _STRIPE_TEST_SECRET_KEY, build_stripe_stack
 from tai42_e2e.manifests.studio import build_studio_setup_stack, build_studio_stack
@@ -231,6 +236,7 @@ __all__ = [
     "_probe_tools_entry",
     "_redis_feature_env",
     "_toolbox_tools_entry",
+    "build_access_controlled_doors_stack",
     "build_accounts_fresh_stack",
     "build_accounts_stack",
     "build_agent_async_park_stack",
@@ -238,6 +244,7 @@ __all__ = [
     "build_agents_redis_stack",
     "build_agents_stack",
     "build_api_router_stack",
+    "build_async_park_authz_stack",
     "build_async_park_stack",
     "build_auth_stack",
     "build_bare_stack",
@@ -253,7 +260,6 @@ __all__ = [
     "build_deep_agent_durable_stack",
     "build_default_router_stack",
     "build_discovered_connectors_stack",
-    "build_door_schedule_stack",
     "build_doors_stack",
     "build_embed_prefix_stack",
     "build_embed_stack",

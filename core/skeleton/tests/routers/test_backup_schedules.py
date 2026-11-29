@@ -4,7 +4,8 @@ The section carries the scheduling backend's ``backend_export_schedules`` rows v
 as the contract's ``ScheduleRecord`` and reads the ``backend_import_schedules`` result as
 a ``ScheduleImportReport``. The ``tai42_app.tools`` facet is faked: an unbound backend has
 neither tool, so ``run_tool`` raises the binding's real unknown-tool error and the router
-records it per-section; a bound backend round-trips the records.
+records it per-section; a bound backend round-trips the records. Access control is off, so a
+keyless row passes the ``runs_as`` write rule.
 """
 
 from __future__ import annotations
@@ -15,14 +16,24 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
+from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._fakes.stored_file_ownership import install_held_stored_files
+
 # These tests call the route handlers below the HTTP edge a request runs under.
 pytestmark = pytest.mark.usefixtures("http_edge")
+
+
+@pytest.fixture(autouse=True)
+def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
 
 def _post_req(payload: dict) -> Request:
@@ -45,7 +56,8 @@ def _json(resp) -> dict:
 
 class _FakeTools:
     """A tool registry where ``registered`` names run and return their queued
-    result; any other name raises the binding's unknown-tool ``RuntimeError``."""
+    result; any other name raises the binding's unknown-tool ``RuntimeError``. The import
+    runs only inside the platform's own schedule write."""
 
     def __init__(self, registered: dict[str, object] | None = None) -> None:
         self._registered = registered or {}
@@ -54,6 +66,8 @@ class _FakeTools:
     async def run_tool(self, key, arguments):
         if key not in self._registered:
             raise UnknownToolError(key)
+        if key == "backend_import_schedules":
+            assert in_platform_schedule_write()
         self.run_calls.append((key, arguments))
         return self._registered[key]
 
@@ -74,7 +88,15 @@ def _record(name: str, tool: str, kwargs: dict) -> dict:
         "args": [],
         "kwargs": kwargs,
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-        "enabled": True,
+        "paused": False,
+        "ownership": {
+            "owner": "deployment",
+            "visibility": "private",
+            "enabled": True,
+            "shared_with": None,
+            "transferred_by": None,
+            "transferred_at": None,
+        },
     }
 
 
@@ -198,6 +220,7 @@ def _patch_binding_validation(monkeypatch, error_for=None) -> list:
             raise error
 
     monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
+    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _validate_and_attach)
     return calls
 
 
@@ -255,9 +278,7 @@ async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_back
     from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
     from tests._fakes.recording_storage import MappedStorage
 
-    from tai42_skeleton.app import instance
-
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({"jq/held": "."}))
+    install_held_stored_files(monkeypatch, MappedStorage({"jq/held": "."}))
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
     missing = {"name": "bad", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/start"}}}}
@@ -306,7 +327,7 @@ async def test_a_document_that_is_not_a_row_list_is_forwarded_to_the_backend_unc
 
 
 async def test_an_export_that_is_not_schedule_records_is_a_section_error(monkeypatch):
-    legacy = [{"name": "nightly", "kwargs": {}, "schedule": {"__type__": "interval", "every": 60}, "enabled": True}]
+    legacy = [{"name": "nightly", "kwargs": {}, "schedule": {"__type__": "interval", "every": 60}, "paused": False}]
     _install(monkeypatch, _FakeTools({"backend_export_schedules": legacy}))
     doc = _json(await export_backup(_post_req({"sections": ["schedules"]})))
     assert "schedules" not in doc["sections"]
@@ -325,3 +346,22 @@ async def test_a_report_that_is_not_a_schedule_import_report_fails_the_section(m
     assert (
         "the scheduling backend's backend_import_schedules returned a report that is not ScheduleImportReport" in error
     )
+
+
+async def test_an_admin_s_restore_of_a_contract_naming_another_maker_s_private_file_reaches_the_backend(monkeypatch):
+    from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
+
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.stored_file_ownership import stage_another_makers_private_file
+
+    stage_another_makers_private_file(monkeypatch, "x/start")
+    tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
+    _install(monkeypatch, tools)
+    row = {"name": "held", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "x/start"}}}}
+
+    document = {"version": 1, "sections": {"schedules": [row]}}
+    with bound_caller_identity("root", is_admin=True):
+        data = _json(await import_backup(_post_req({"document": document, "sections": ["schedules"]})))["data"]
+
+    assert data["sections"]["schedules"]["errors"] == []
+    assert tools.run_calls == [("backend_import_schedules", {"schedules": [row], "mode": "skip"})]

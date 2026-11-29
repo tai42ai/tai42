@@ -39,12 +39,13 @@ from tai42_skeleton.access_control.management import (
     _has_identity_record,
     _identity_provider,
     api_key_state,
+    assert_principal_condition_shared,
     is_minted_policy,
 )
 from tai42_skeleton.access_control.policy_rows import refuse_disabled_claim_at_mint
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.utils.redis_typing import awaited
 
@@ -149,9 +150,7 @@ async def add_user_api_key(
     the documented recovery is ``revoke_api_key(user_id)`` then a fresh mint (the
     mint is NOT idempotent — a plain retry hits the duplicate guard).
     """
-    from tai42_skeleton.app import instance
-
-    await assert_templates_stored(instance.app.storage.provider, condition_template_refs(condition), ValueError)
+    await assert_templates_usable(condition_template_refs(condition), ValueError)
     provider = _identity_provider()
     store = access_control_store()
 
@@ -232,8 +231,10 @@ async def edit_user_payload(
 
     Returns the committed policy body on success, or ``None`` if ``user_id`` is not
     provisioned (a falsy sentinel the route's 404 guard tests). Raises ``ValueError``
-    if a supplied condition names a stored template id the store lacks (checked before any
-    write; a stored condition the edit does not supply is not read), if any supplied scope
+    if a supplied condition, on a key's row, names a stored id the acting principal may not use
+    (the key's own use of the file), or, on a principal's own row, names a stored id the records
+    lack or a stored file not shared with everyone (checked before any write; a stored condition
+    the edit does not supply is not read), if any supplied scope
     does not exist, or if the edit leaves the policy with neither a scope nor a condition
     (the message names the repair for a key or for a principal). A
     principal's own row is written under the last-admin guard: an edit that demotes the
@@ -241,10 +242,6 @@ async def edit_user_payload(
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written, ahead of
     the empty-policy refusal.
     """
-    if isinstance(condition, TemplatedText):
-        from tai42_skeleton.app import instance
-
-        await assert_templates_stored(instance.app.storage.provider, condition_template_refs(condition), ValueError)
     provider = _identity_provider()
     store = access_control_store()
 
@@ -258,9 +255,13 @@ async def edit_user_payload(
         updates["condition"] = condition.model_dump() if condition is not None else None
 
     if await store.get_principal(user_id) is not None:
+        if isinstance(condition, TemplatedText):
+            await assert_principal_condition_shared(user_id, condition)
         async with store.principal_guard_txn() as guard:
             policy = await guard.update_policy_fields(user_id, updates)
     else:
+        if isinstance(condition, TemplatedText):
+            await assert_templates_usable(condition_template_refs(condition), ValueError)
         policy = await store.update_policy_fields(user_id, updates)
     # No policy row → not provisioned. The description edit below is never attempted
     # for a user with no policy (its single existence signal this surface can read).
