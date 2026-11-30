@@ -12,6 +12,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, MediaI
 from tai42_contract.tools import current_call_chain
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.origin import get_interaction_origin
 from tai42_skeleton.interactions.store import InteractionStore
@@ -36,7 +37,7 @@ def build_request(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
-    audience: str | None,
+    addressee: Addressee | None,
     stored_media: list[MediaItem] | None,
     park_binding: AsyncParkBinding,
     mode: Literal["sync", "async"],
@@ -48,9 +49,9 @@ def build_request(
     """Build the durable ``InteractionRequest`` for the question.
 
     Carries its answer format + payload, the digression policy/notice, the deadline window,
-    the delivery channel/recipient/audience, the addressing (``to``/``payload``), the expiry
-    disposition, the stored media, and (for an async park) the resolved continuation binding
-    plus the run's captured delivery identity + address.
+    the delivery channel/recipient, the addressee (``audience`` and its kind), the addressing
+    (``to``/``payload``), the expiry disposition, the stored media, and (for an async park) the
+    resolved continuation binding plus the run's captured delivery identity + address.
     """
     return InteractionRequest(
         interaction_id=interaction_id,
@@ -74,7 +75,8 @@ def build_request(
         sensitive=sensitive,
         channel=channel,
         recipient=recipient,
-        audience=audience,
+        audience=addressee.principal if addressee is not None else None,
+        audience_kind=addressee.kind if addressee is not None else None,
         # Origin of the raising run (a background tool-run id), read from the
         # contextvar the run binds; None outside a bound tool run.
         origin=get_interaction_origin(),
@@ -129,7 +131,7 @@ async def persist_question(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
-    audience: str | None,
+    addressee: Addressee | None,
     media: list[MediaItem | dict[str, Any]] | None,
     mode: Literal["sync", "async"],
     expiry_at: Any,
@@ -181,7 +183,7 @@ async def persist_question(
             sensitive=sensitive,
             channel=channel,
             recipient=recipient,
-            audience=audience,
+            addressee=addressee,
             stored_media=stored_media,
             park_binding=park_binding,
             mode=mode,

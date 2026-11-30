@@ -125,6 +125,9 @@ class _FakePipeline:
     def ltrim(self, *a, **k):
         return self._dispatch("ltrim", a, k)
 
+    def lrange(self, *a, **k):
+        return self._dispatch("lrange", a, k)
+
     def expire(self, *a, **k):
         return self._dispatch("expire", a, k)
 

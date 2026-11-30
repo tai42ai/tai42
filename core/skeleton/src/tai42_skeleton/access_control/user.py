@@ -147,63 +147,16 @@ def restricted_identity() -> str | None:
     A restricted caller is a non-administrator's owned key: the bound identity's key acting as
     a principal other than itself, its admin verdict (:func:`is_admin_policy` on the
     owner-attenuated effective policy, carried on the identity) false. It sees and touches ONLY
-    the slice belonging to (addressed to) its OWN key — never its owner's, never a sibling
-    owned key's.
+    the slice its OWN key's acts wrote — never its owner's, never a sibling owned key's.
 
     ``None`` therefore covers an administrator, an account acting as itself, the deployment's
     own identity, the internal principal and no bound identity. This helper is the one
     definition of "restricted" the whole codebase shares.
     """
     identity = bound_identity()
-    if identity is None or identity.is_admin or identity.principal in (None, identity.user_id):
+    if identity is None or identity.is_admin:
         return None
-    return identity.user_id
-
-
-class CrossIdentityAudienceError(Exception):
-    """A RESTRICTED caller tried to address an ``audience`` other than its own identity.
-
-    The cross-identity inject/exfil attempt :func:`clamp_write_audience` rejects.
-
-    It is an AUTHORIZATION denial, NOT input validation: a write door (``notify_user``)
-    maps it to the same ``403``/``ForbiddenError`` the read-side answer door raises for
-    the symmetric cross-identity read denial, so both boundary violations surface as
-    403 — distinct from the blank-audience ``ValueError`` a door validates as a 400.
-    Kept as an access-control domain exception (not the operations-layer
-    ``ForbiddenError``) so this foundational module stays free of an upward operations
-    dependency; the door owns the mapping.
-    """
-
-
-def clamp_write_audience(audience: str | None) -> str | None:
-    """Scope the ``audience`` a write door may address to the caller's own slice.
-
-    The WRITE-side dual of the isolation read clamps, for a write door (``ask`` /
-    ``notify_user``).
-
-    A RESTRICTED caller (:func:`restricted_identity` returns a non-None id — an owned
-    key confined to its OWN slice) may address ONLY its own identity, so its writes
-    land exclusively in its own isolation slice — the write-side guarantee the read
-    clamps assume. ``audience is None`` is scoped to SELF (the owned key addresses its
-    own slice), ``audience == own id`` passes unchanged, and ANY OTHER identity is a
-    loud :class:`CrossIdentityAudienceError` (a cross-identity inject/exfil attempt
-    through another identity's slice) — an AUTHORIZATION denial the write doors map to
-    a ``403``, mirroring the read-side answer door, NOT the blank-audience
-    ``ValueError``/400. An UNRESTRICTED caller (admin / system / a top-level principal's
-    key / no bound principal at all) is returned unchanged — it may address any
-    identity, or broadcast with ``audience is None``.
-
-    Returns the audience the door must persist. A door runs its own blank-audience
-    validation first; this clamp is in addition to it.
-    """
-    own = restricted_identity()
-    if own is None:
-        return audience
-    if audience is None:
-        return own
-    if audience != own:
-        raise CrossIdentityAudienceError("a restricted caller may address only its own identity")
-    return audience
+    return acting_key()
 
 
 def request_identity() -> tuple[str | None, str | None]:

@@ -242,11 +242,19 @@ def test_interaction_audience_defaults_none_and_json_round_trips():
 
 
 def test_interaction_audience_explicit_json_round_trips():
-    # An explicit audience user_id serializes to JSON and reloads unchanged.
-    req = _interaction(audience="user-42")
-    assert req.audience == "user-42"
+    # An explicit audience and its kind serialize to JSON and reload unchanged.
+    req = _interaction(audience="user-42", audience_kind="service")
+    assert (req.audience, req.audience_kind) == ("user-42", "service")
     restored = InteractionRequest.model_validate_json(req.model_dump_json())
-    assert restored.audience == "user-42"
+    assert (restored.audience, restored.audience_kind) == ("user-42", "service")
+
+
+@pytest.mark.parametrize(
+    "fields", [{"audience": "user-42"}, {"audience_kind": "human"}], ids=["no-kind", "no-audience"]
+)
+def test_interaction_audience_kind_is_set_exactly_when_audience_is(fields: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="audience_kind is set exactly when audience is"):
+        _interaction(**fields)
 
 
 def test_interaction_recipient_defaults_none_and_json_round_trips():

@@ -54,6 +54,10 @@ from .conftest import (
     standing_person,
 )
 
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks")
+
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
 _PERSON_THREAD = person_thread_id(_PERSON)

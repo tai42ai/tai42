@@ -179,8 +179,8 @@ async def test_key_own_not_owner_interactions_two_siblings_under_one_owner(
 ) -> None:
     """The key-own-vs-owner pin for the INTERACTIONS seam. TWO keys minted under the SAME
     service owner share an owner claim but carry DIFFERENT own ids, so under the key-keyed
-    model each is its OWN island: an ask's audience clamps to the asker's OWN id, and only
-    that id (or the operator) may see/answer it. Sibling-2 — same owner — is a foreign
+    model each is its OWN island: an ask names its writer's principal as its audience, and only
+    the key that raised it (or the operator) may see/answer it. Sibling-2 — same owner — is a foreign
     identity: it never sees sibling-1's question and is a loud 403 at the answer door. The
     owner-keyed model would FAIL this: a shared owner would let sibling-2 read and answer
     sibling-1's addressed question."""
@@ -195,31 +195,33 @@ async def test_key_own_not_owner_interactions_two_siblings_under_one_owner(
     assert owned_1_id != owned_2_id
     port = owned_keys_stack.port_a
 
-    # Write-side foreign-audience denial: sibling-1 addressing an ask to a FOREIGN identity
-    # (including the shared owner and the sibling) is a loud cross-identity refusal at the
-    # tool door. Only its OWN id is addressable.
-    for foreign_audience in (owner_id, owned_2_id):
+    # The one write clamp: sibling-1 naming a principal outside its owner's person is refused
+    # at the tool door, and an id no principal bears — the sibling key's own id — names no
+    # principal. Its owner's principal is the one it may address.
+    other_owner_id = await create_service_owner(root, uniq)
+    refusals = {
+        other_owner_id: "a write may address only a principal of the writer's own person",
+        owned_2_id: f"audience {owned_2_id} names no principal",
+    }
+    for foreign_audience, text in refusals.items():
         async with owned_keys_stack.mcp(port=port, auth=owned_1_raw) as mcp:
             refused = await mcp.call_tool(
                 "ask",
                 {"question": uniq("foreign"), "audience": foreign_audience},
                 raise_on_error=False,
             )
-        assert refused.is_error, "a restricted caller must not address a foreign audience"
+        assert refused.is_error, "the clamp must refuse an audience outside the writer's person"
         refused_text = json.dumps([block.model_dump(mode="json") for block in (refused.content or [])])
-        assert "own identity" in refused_text, refused_text
+        assert text in refused_text, refused_text
 
     question = uniq("question")
-    # Positive acceptance: sibling-1 addresses this ask to its OWN id EXPLICITLY. The whole
-    # found-in-own-stream + answered-by-own-id flow below runs on it, proving an explicit
-    # own-id audience is accepted end-to-end.
-    ask_task = asyncio.create_task(_ask(owned_keys_stack, owned_1_raw, question, audience=owned_1_id))
+    # Positive acceptance: sibling-1 addresses this ask to its owner's principal EXPLICITLY, and
+    # the record keeps it as given.
+    ask_task = asyncio.create_task(_ask(owned_keys_stack, owned_1_raw, question, audience=owner_id))
     try:
         add = await _find_add(owned_keys_stack, port, owned_1_raw, question)
         interaction_id = add["interaction_id"]
-        # The add frame carries the addressed audience — sibling-1's OWN id, the value
-        # the ask clamped to — verbatim, so the attribution rides the stream present-value.
-        assert add["audience"] == owned_1_id
+        assert add["audience"] == owner_id
 
         # The SIBLING under the SAME owner never sees sibling-1's addressed question in
         # its pending list — isolation follows the own id, so a shared owner does NOT share a

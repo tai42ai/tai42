@@ -18,19 +18,19 @@ class ChannelsSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="CHANNELS_")
     env_prefix_owned: ClassVar[bool] = True
 
-    # Bound on the internal notifications sink feed (the list ``notify_user`` with
-    # no channel writes). The feed is a newest-first ring buffer: each write LTRIMs
-    # it to this many entries, keeping the newest N and evicting older ones by
-    # design, so the feed key cannot grow without limit. A deliberate, documented
-    # retention cap — not a silent truncation. Must be positive.
+    # Bound on every internal notifications feed — each reader's own and the
+    # deployment-wide one. A feed is a newest-first ring buffer: each push LTRIMs it to
+    # this many entries, keeping the newest N and evicting older ones by design, so a
+    # feed key cannot grow without limit. A deliberate, documented retention cap — not
+    # a silent truncation. Must be positive.
     notifications_feed_max: int = Field(default=1000, gt=0)
 
-    # Idle TTL (seconds) on a PER-AUDIENCE notifications feed key, refreshed on each
+    # Idle TTL (seconds) on a reader's own notifications feed key, refreshed on each
     # push (30d, mirroring the answer-record retention neighbor). A per-identity feed
-    # is minted one-per-distinct-audience and read non-destructively, so without an
+    # is minted one-per-distinct-reader and read non-destructively, so without an
     # expiry its key would accumulate forever; this bounds an idle identity's key.
-    # The shared feed key is deliberately NOT expired here — a TTL there could drop
-    # the operator inbox after a quiet period. Must be positive.
+    # The deployment-wide feed key is deliberately NOT expired — a TTL there could drop
+    # the administrators' inbox after a quiet period. Must be positive.
     notifications_feed_ttl_seconds: int = Field(default=30 * 86400, gt=0)
 
     # TTL (seconds) on a send-receipt index entry: the

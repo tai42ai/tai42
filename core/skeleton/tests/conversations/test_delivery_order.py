@@ -32,6 +32,9 @@ from tai42_skeleton.conversations.turn import outcome as outcome_module
 from .conftest import LuaEnv, _channel_route, create_record, send_records
 from .test_delivery_channel import FakeChannel, _FakeDeliveryApp, _parts_record
 
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = pytest.mark.usefixtures("sink_redis")
+
 _CHANNEL = "twilio"
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"

@@ -2,8 +2,8 @@
 
 A fire runs the hook as the link's runs_as key and leaves no run behind. Once that key is
 revoked, the next fire is still answered 200 (the event is kept), and its run is held as failed
-with ``unauthorized`` before the hook acted, reported to the operator feed, until an operator
-discards it.
+with ``unauthorized`` before the hook acted, reported in a deployment-wide notice its hook's owner
+also reads, until an operator discards it.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ async def test_a_fire_after_its_runs_as_key_is_revoked_is_held_failed_as_unautho
         feed = await admin.get("/api/notifications")
         return any(run["id"] in note["message"] for note in feed["notifications"])
 
-    await wait_for_async(notified, deadline=10.0, message=f"no operator notification names hook run {run['id']}")
+    await wait_for_async(notified, deadline=10.0, message=f"no deployment-wide notice names hook run {run['id']}")
 
     assert await admin.delete(f"/api/hook-runs/{run['id']}") == {"discarded": run["id"]}
     assert await _runs(admin, topic) == []

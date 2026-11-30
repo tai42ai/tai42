@@ -401,7 +401,7 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
             {},
         ),
         (
-            lambda: notifications_sink_module.read_notifications(),
+            lambda: notifications_sink_module.read_notifications("alice", deployment_wide=True),
             notifications_sink_module.NotificationSink,
             "read",
             [],

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.core import build_async_park_stack
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env
+from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -157,6 +159,20 @@ def build_runs_scope_stack(res: StackResources, variants: Variants) -> StackConf
         run_metrics=True,
         auth=True,
     )
+
+
+#: The person-feed stack's neutral members, by member id: a member of two principals and a member of one.
+PERSON_FEED_MEMBERS = {"e2e-feed-two": ["e2e-feed-pa", "e2e-feed-pb"], "e2e-feed-one": ["e2e-feed-pc"]}
+
+
+def build_person_feed_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The owned-keys stack with the neutral accounts provider owning ``PERSON_FEED_MEMBERS`` — the home
+    of a member's write addressed to another principal of their own person.
+
+    The members' principals are created through the principals door and act through keys the root
+    mints for them; the provider logs no one in."""
+    base = build_owned_keys_stack(res, variants)
+    return with_neutral_accounts(replace(base, name="person-feed"), PERSON_FEED_MEMBERS)
 
 
 def build_async_park_authz_stack(res: StackResources, variants: Variants) -> StackConfig:

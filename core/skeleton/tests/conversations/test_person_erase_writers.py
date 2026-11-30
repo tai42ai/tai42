@@ -56,7 +56,7 @@ _LINE_I2 = LINE.model_copy(update={"our_identity": _I2})
 
 
 @pytest.fixture
-async def world(lua_env, states_pg, interactions_parks, checkpoint_saver, monkeypatch) -> World:  # noqa: F811
+async def world(lua_env, states_pg, interactions_parks, sink_redis, checkpoint_saver, monkeypatch) -> World:  # noqa: F811
     world = World(lua_env=lua_env, states_pg=states_pg, parks=interactions_parks, saver=checkpoint_saver)
     world.install_channel(monkeypatch)
     return world

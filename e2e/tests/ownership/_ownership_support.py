@@ -1,10 +1,12 @@
 """The ownership set's principals and its table of owned kinds.
 
 A principal here is an editor-role account holding a seeded key: the key acts as its principal,
-and the set reads every act's owner against the account, never the key. Each owned kind is driven through
-its own family's routes — its create, its list (the caller's reach), its share and unshare —
-from one table, so every case runs on every kind the same way. Named ``_ownership_support`` so its
-basename never collides with another suite's helper module under prepend import mode.
+and the set reads every act's owner against the account, never the key. Where an accounts
+provider serves logins, a principal is signed in instead: its account session and a key it
+mints. Each owned kind is driven through its own family's routes — its create, its list (the
+caller's reach), its share and unshare — from one table, so every case runs on every kind the
+same way. Named ``_ownership_support`` so its basename never collides with another suite's helper
+module under prepend import mode.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_owned, provision_human
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 
@@ -46,6 +49,33 @@ def slug(uniq: Callable[[str], str], prefix: str) -> str:
 def out_of_reach(noun: str, name: str) -> str:
     """The refusal of an act on a record the caller may not reach."""
     return f"{noun} {name} is not yours or does not exist"
+
+
+@dataclass(frozen=True)
+class SignedInPerson:
+    """A signed-in principal: its account session and one key of its own."""
+
+    principal: str
+    account: ApiClient
+    key_id: str
+    key: ApiClient
+
+
+async def sign_in_person(stack: TaiStack, uniq: Callable[[str], str], *, role: str) -> SignedInPerson:
+    """Invite a ``role`` principal through the accounts provider, sign it in, and mint it a key of its own.
+
+    An administrator's ``*`` key is an administrator's key; a member's is a restricted key."""
+    root = stack.api(port=stack.port_a)
+    principal, session = await provision_human(stack, root, uniq, role=role)
+    account = root.with_token(session)
+    key_id, raw = await mint_owned(account, uniq, scopes=["*"] if role == "admin" else None)
+    return SignedInPerson(principal=principal, account=account, key_id=key_id, key=root.with_token(raw))
+
+
+async def notifications_with_message(reader: ApiClient, message: str) -> list[dict[str, Any]]:
+    """The records of ``reader``'s notifications feed whose message is ``message``."""
+    listing = (await reader.get("/api/notifications"))["notifications"]
+    return [record for record in listing if record["message"] == message]
 
 
 @dataclass(frozen=True)

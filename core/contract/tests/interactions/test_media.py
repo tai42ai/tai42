@@ -537,6 +537,7 @@ def test_media_orthogonal_to_every_answer_format(answer_format: AnswerFormat, fo
         sensitive=True,
         channel="telegram",
         audience="user-1",
+        audience_kind="human",
     )
     assert req.media is not None
     assert req.format_payload == format_payload

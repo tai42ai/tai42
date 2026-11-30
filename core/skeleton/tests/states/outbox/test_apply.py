@@ -139,14 +139,14 @@ async def test_a_deterministic_failure_fails_the_row_loudly_on_every_channel(
     notified: list[str] = []
     emitted: list[tuple[str, dict[str, Any]]] = []
 
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         notified.append(message)
 
     class _Hooks:
         async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
             emitted.append((topic, payload))
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: _Hooks())
     failed_before = outbox_metrics().failed.labels("records")._value.get()
     row = await bed.enqueue_refused()
@@ -178,10 +178,10 @@ async def test_a_reader_meeting_a_failing_save_on_the_serving_loop_is_refused_be
             await gate.wait()
             emitted.append(topic)
 
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         return None
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: _GatedHooks())
     monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: True)
     row = await bed.enqueue_refused()
@@ -202,10 +202,10 @@ async def test_off_the_serving_loop_the_failure_event_is_emitted_inline(
         async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
             emitted.append(topic)
 
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         return None
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: _Hooks())
     monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: False)
     row = await bed.enqueue_refused()

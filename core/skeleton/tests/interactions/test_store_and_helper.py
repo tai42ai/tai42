@@ -53,7 +53,7 @@ async def test_audience_round_trips_through_store(fake_redis):
     # and the pending list both preserve it, and it defaults to None (unaddressed) when
     # the field is absent from the stored record.
     store = InteractionStore("t:")
-    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice"})
+    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice", "audience_kind": "human"})
     unaddressed = _request("i2", "g2", store)
 
     await store.add(fake_redis, addressed, idle_ttl=100)
@@ -75,7 +75,7 @@ async def test_answered_removed_events_carry_audience(fake_redis):
     # filters those frames directly (no record left to read). An addressed question's
     # event names its audience; an unaddressed one omits the field (None).
     store = InteractionStore("t:")
-    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice"})
+    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice", "audience_kind": "human"})
     unaddressed = _request("i2", "g2", store)
     await store.add(fake_redis, addressed, idle_ttl=100)
     await store.add(fake_redis, unaddressed, idle_ttl=100)

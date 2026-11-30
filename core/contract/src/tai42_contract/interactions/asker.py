@@ -169,12 +169,11 @@ class Ask(Protocol):
         while the durable answered record keeps only the status. Use it for
         credentials or personal data.
 
-        ``audience`` is the identity (a user_id) the question is addressed
-        to: a restricted caller sees and answers ONLY questions addressed to its
-        own identity, while an unrestricted operator sees and may answer
-        everything. ``None`` leaves the question unaddressed (an operator/broadcast
-        question). It is an identity — a WHO — distinct from ``recipient`` (a
-        channel delivery address, a WHERE); both may be set together.
+        ``audience`` is the principal the question is addressed to; the write
+        clamp decides it by the asker's role (unset: a non-administrator's ask
+        addresses their own principal, an administrator's none). It is the
+        isolation axis — a WHO — distinct from ``recipient`` (a channel delivery
+        address, a WHERE); both may be set together.
 
         ``media`` is OPTIONAL display-only context rendered WITH the question in
         the inbox: images and links the human sees when reading the question.

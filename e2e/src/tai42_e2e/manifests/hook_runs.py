@@ -1,4 +1,4 @@
-"""The kept hook-run stack profiles: the webhook and trigger doors, the hook-run doors, the operator feed."""
+"""The kept hook-run stack profiles: the webhook and trigger doors, the hook-run doors, the notifications feed."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def _hook_runs_manifest() -> dict:
-    """The core routers plus the notifications doors the operator feed is read through, the
+    """The core routers plus the notifications doors the failed-run notice is read through, the
     builtin ``shared_secret`` verifier, and the probe tools; no backend and no projection."""
     return {
         "default_routers": "none",

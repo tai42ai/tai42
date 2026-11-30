@@ -7,7 +7,8 @@
   same store (on Redis a second instance; in memory the same one), and ``as_process`` makes this
   process claim under another claimer id, as a second process would.
 * ``world`` binds a fake ``tai42_app`` whose tools, ``$parked`` read and visit a test scripts.
-* ``notices`` records the operator notifications the loud path writes.
+* ``notices`` records the deployment-wide failed-run notices the loud path writes, which the hook's
+  owner also reads.
 * ``tool_runs_store`` turns the tool-run store on over an in-process fake.
 """
 
@@ -364,7 +365,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
 
 @pytest.fixture(autouse=True)
 def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The operator notifications the loud path writes, with a configured feed."""
+    """The deployment-wide failed-run notices the loud path writes, with a configured feed."""
     from tai42_skeleton.channels import notifications_sink
     from tai42_skeleton.interactions import settings as interactions_settings_module
 

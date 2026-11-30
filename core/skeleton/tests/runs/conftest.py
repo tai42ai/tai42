@@ -167,6 +167,9 @@ class _FakeCursor:
                         r["attempts"] = attempts.obj
                     r["cost_usd"], r["input_tokens"], r["output_tokens"] = cost_usd, input_tokens, output_tokens
                     self.rowcount = 1
+        elif norm.startswith("SELECT run_id, kind, door") and norm.endswith("FROM run_index WHERE run_id = %s"):
+            (run_id,) = params
+            self._all = [tuple(r[column] for column in _COLUMNS) for r in pg.rows if r["run_id"] == run_id]
         elif norm.startswith("SELECT run_id, kind, door"):
             matched = []
             for r in pg.rows:

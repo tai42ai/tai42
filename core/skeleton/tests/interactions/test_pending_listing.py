@@ -47,6 +47,7 @@ def _park(
         channel=channel,
         recipient=recipient,
         audience=audience,
+        audience_kind=None if audience is None else "human",
     )
 
 

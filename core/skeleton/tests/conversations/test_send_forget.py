@@ -44,6 +44,10 @@ from .conftest import (
 )
 from .test_delivery_channel import FakeChannel as ChunkChannel
 
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks")
+
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
 _THREAD = route_thread_id("line", _ADDRESS)

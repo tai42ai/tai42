@@ -6,8 +6,8 @@ backfill (COALESCE keeps a captured id, fills a NULL), the lifecycle-correlation
 later park id; a NULL is filled by the park's terminal write), the
 ``resumed_interactions`` list (default ``[]`` at START, the collected list at the
 terminal write, the NOT NULL column never nulled), the duplicate-``run_id`` guard, the
-filtered + paged list (newest-first, every filter dimension, and the time range), and
-the prune-by-cutoff.
+filtered + paged list (newest-first, every filter dimension, and the time range), the
+prune-by-cutoff, and the read of one run's row by its id.
 """
 
 from __future__ import annotations
@@ -302,3 +302,11 @@ async def test_a_trace_is_read_through_the_row_naming_it(pg, store):
     assert await store.reads_trace(RunScope(principal="bob", presets=("team",)), "t-alice") is False
     assert await store.reads_trace(_EVERY, "t-alice") is True
     assert await store.reads_trace(_EVERY, "t-unknown") is False
+
+
+async def test_a_run_s_row_is_read_by_its_id(pg, store):
+    await _seed(store, pg, "alice-run", principal="alice", key="k-alice")
+    row = await store.get("alice-run")
+    assert row is not None
+    assert (row.run_id, row.principal, row.key) == ("alice-run", "alice", "k-alice")
+    assert await store.get("unknown-run") is None

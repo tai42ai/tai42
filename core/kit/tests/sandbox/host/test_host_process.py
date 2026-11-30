@@ -9,6 +9,7 @@ import errno
 import logging
 import os
 import resource
+import select
 import signal
 import subprocess
 import threading
@@ -191,9 +192,10 @@ async def test_an_exit_with_stdin_unwritten_is_a_cut_only_while_a_reader_is_left
             os.close(read_end)
 
 
-# Past the output buffer's high-water mark, yet within what the buffer and one pipe hold, so the
-# child writes all of it and goes on while nobody reads.
-_PAST_THE_BUFFER = 160 * 1024
+# Past the output buffer's high-water mark by less than the least a pipe holds (POSIX: ``PIPE_BUF``),
+# so once the buffer stops reading, what it left fits in the pipe and the child writes all of it
+# while nobody reads, whatever the pipe's capacity on a loaded host.
+_PAST_THE_BUFFER = _OUTPUT_HIGH_WATER + select.PIPE_BUF - 1
 
 
 async def test_a_child_is_running_until_it_exits_with_no_process_left_holding_its_output() -> None:
@@ -201,7 +203,7 @@ async def test_a_child_is_running_until_it_exits_with_no_process_left_holding_it
     assert process.running
     process.close_stdin()
     await exited(process)
-    # Output the child wrote is still unread in its pipe: the child is over all the same.
+    # Output the child wrote is still unread: the child is over all the same.
     assert not process.running
     chunks = await drain(process)
     assert sum(len(chunk.data) for chunk in chunks) == _PAST_THE_BUFFER

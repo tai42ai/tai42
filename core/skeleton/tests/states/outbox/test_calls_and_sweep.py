@@ -70,10 +70,10 @@ async def test_a_failing_call_backs_off_then_fails_the_row_in_its_calls_phase(
 
     from tai42_skeleton.states.outbox import loud as loud_mod
 
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         return None
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     probe.raises = DeferredCallRefusedError("refused")
     row = await _calls_row(bed, ("echo", {}))
     await run_calls(bed.svc, row)
@@ -90,10 +90,10 @@ async def test_a_call_a_lapsed_claim_interrupted_is_re_run_only_when_resumable(
 ) -> None:
     from tai42_skeleton.states.outbox import loud as loud_mod
 
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         return None
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     probe.resume = resumable
     row = await _calls_row(bed, ("echo", {}))
     await execute(

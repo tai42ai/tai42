@@ -147,5 +147,5 @@ async def test_notify_unlisted_recipient_fails_closed(channel_case: ChannelCase,
 
     assert result.is_error
     assert f"is not on {case.allowlist_env}" in tool_content_text(result)
-    # Nothing sent, and notify stores nothing — plain absence, nothing to prune.
+    # Nothing sent; the refused send's feed record stays, written before the send.
     assert case.sends_matching(message) == []

@@ -122,7 +122,7 @@ async def _notified(api: ApiClient, run_id: str) -> None:
         feed = await api.get("/api/notifications")
         return any(run_id in note["message"] for note in feed["notifications"])
 
-    await wait_for_async(notified, deadline=10.0, message=f"no operator notification names hook run {run_id}")
+    await wait_for_async(notified, deadline=10.0, message=f"no deployment-wide notice names hook run {run_id}")
 
 
 def _records(stack: TaiStack, key: str) -> list[dict[str, Any]]:

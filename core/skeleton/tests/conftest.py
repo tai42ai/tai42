@@ -68,6 +68,7 @@ from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
 import tai42_skeleton.access_control.store as access_control_store
+import tai42_skeleton.channels.notifications_sink as notifications_sink
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
 import tai42_skeleton.db.locks as db_locks
@@ -177,6 +178,20 @@ async def serving_here(monkeypatch: pytest.MonkeyPatch) -> asyncio.AbstractEvent
 @pytest.fixture
 def fake_redis() -> FakeRedis:
     return FakeRedis()
+
+
+@pytest.fixture
+def sink_redis(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> FakeRedis:
+    """The in-app notifications feed on ``fake_redis``, its interactions store configured so the
+    feed write's OFF guard passes (only that gate reads the env; the fake connection stands in)."""
+    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+
+    @asynccontextmanager
+    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
+        yield fake_redis
+
+    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
+    return fake_redis
 
 
 @pytest.fixture

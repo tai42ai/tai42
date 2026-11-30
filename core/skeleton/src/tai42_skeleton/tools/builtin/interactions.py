@@ -98,10 +98,10 @@ async def ask(
             operator allowlist and refuses an unlisted address. Omit to use
             the channel's operator-configured default recipient. Requires
             ``channel`` — an address is meaningless without one.
-        audience: The identity (user_id) this question is addressed to; a
-            restricted identity sees/answers only questions addressed to it.
-            Leave unset for an operator/broadcast question. Distinct from
-            ``recipient``, which is a channel delivery address, not an identity.
+        audience: The principal this question is addressed to. Left unset, a
+            non-administrator's question is addressed to their own principal and
+            an administrator's to the administrators. Distinct from
+            ``recipient``, which is a channel delivery address, not a principal.
         media: Optional display-only images and links shown WITH the question in
             the Studio inbox; each item is an object
             ``{"kind": "image"|"link", "url": ..., "caption": ...?}``. For an
@@ -194,10 +194,10 @@ async def ask(
         InteractionLimitError: Too many questions are already open (the
             ``max_concurrent`` guard tripped).
         ValueError: The ``answer_format``, its argument combination, the
-            ``channel`` combination, or the ``audience`` (blank) is invalid.
-        CrossIdentityAudienceError: A restricted caller addressed an ``audience``
-            other than its own identity — a loud cross-identity authorization
-            denial (the write-side mirror of the answer door's 403).
+            ``channel`` combination, or the ``audience`` (blank, or naming no
+            principal: ``audience <id> names no principal``) is invalid.
+        AudienceOutsidePersonError: A non-administrator addressed a principal
+            outside their own person.
         RuntimeError: An ``external`` question (or one bound to a ``channel``)
             was asked without ``TAI_PUBLIC_BASE_URL`` configured.
     """

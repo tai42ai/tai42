@@ -183,10 +183,12 @@ async def ask(
     the answering reply quoted (``None`` when it quoted none), and the answer's ``params``.
     Raises ``InteractionTimeoutError`` on expiry, ``InteractionLimitError`` when
     the ``max_concurrent`` guard trips, ``ValueError`` for a bad format/argument
-    combination or a blank ``audience``, ``CrossIdentityAudienceError`` when a
-    RESTRICTED caller addresses another identity (a loud cross-identity authorization
-    denial), and ``RuntimeError`` when an external question is asked without
-    ``TAI_PUBLIC_BASE_URL``. Invalid ``media`` raises
+    combination or a blank ``audience``,
+    :class:`~tai42_skeleton.access_control.write_audience.UnknownAudienceError` (a
+    ``ValueError``) for an ``audience`` no principal bears,
+    :class:`~tai42_skeleton.access_control.write_audience.AudienceOutsidePersonError` when a
+    non-administrator addresses a principal outside their own person, and ``RuntimeError``
+    when an external question is asked without ``TAI_PUBLIC_BASE_URL``. Invalid ``media`` raises
     ``pydantic.ValidationError`` when the ``InteractionRequest`` is built, before
     any state is written.
 
@@ -261,12 +263,11 @@ async def ask(
     (the ladder's authoritative read). It takes effect only on a channel-delivered
     ask; an inbox-only ask records it but never reaches the ladder.
 
-    ``audience`` is the identity (a user_id) the question is addressed to:
-    a restricted identity sees and answers ONLY questions addressed to it, while an
-    unrestricted operator sees and may answer everything. Leave it unset for an
-    operator/broadcast question. It is the isolation axis — a WHO, distinct from
+    ``audience`` is the principal the question is addressed to; the write clamp decides it by
+    the asker's role (unset: a non-administrator's ask addresses their own principal, an
+    administrator's none) and the record carries its kind beside it. It is the isolation axis — a WHO, distinct from
     ``recipient`` (a channel delivery address — a WHERE) — and the two may be set
-    together (address the question to identity A AND deliver it over a channel).
+    together (address the question to principal A AND deliver it over a channel).
 
     ``media`` is optional display content rendered WITH the question — a list of
     ``MediaItem`` (or their dict form) each ``{"kind": "image"|"link", "url",
@@ -342,7 +343,7 @@ async def ask(
     unanswered: ``"kill"`` (the default) tears the whole run chain down; ``"resume"`` resumes the
     continuation with the expiry marker. Read only for an async park.
     """
-    validation = validate.validate_ask_arguments(
+    validation = await validate.validate_ask_arguments(
         question,
         answer_format=answer_format,
         options=options,
@@ -364,7 +365,7 @@ async def ask(
     )
     fmt = validation.fmt
     schema = validation.schema
-    audience = validation.audience
+    addressee = validation.addressee
 
     # The ask reads its settings through the cached accessor at each use and keeps none across an
     # await: a sync ask blocks for its answer, and a configuration reload in the meantime retires
@@ -449,7 +450,7 @@ async def ask(
         sensitive=sensitive,
         channel=channel,
         recipient=recipient,
-        audience=audience,
+        addressee=addressee,
         media=media,
         mode=mode,
         expiry_at=expiry_at,

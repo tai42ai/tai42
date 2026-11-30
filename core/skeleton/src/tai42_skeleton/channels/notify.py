@@ -12,16 +12,13 @@ channel that cannot notify).
 medium; with ``channel=None`` it is recorded to the internal notifications sink
 (the Studio inbox reads it back), so nothing is ever silently dropped.
 
-``audience`` is the IDENTITY (a user_id) whose in-app inbox shows the
-message — distinct from ``recipient`` (a channel delivery address). It is honored
-even when a channel is set: an ``audience``-addressed call records the in-app entry
-(shared + per-identity feed) REGARDLESS of whether a channel also delivers it, so
-``notify_user(channel="sms", recipient=…, audience=A)`` both pushes to SMS AND lands
-in A's in-app feed (matching ``ask``, which always persists). An UNRESTRICTED
-caller's channel send with no audience stores nothing; a RESTRICTED caller's audience
-is clamped to its OWN identity, so its channel send ALWAYS records to its own feed too
-(in addition to the channel push) — a channel send storing nothing is the unrestricted-caller
-case only.
+``audience`` is the PRINCIPAL whose in-app inbox shows the message — distinct from
+``recipient`` (a channel delivery address). The one write clamp decides it by the writer's
+role: a non-administrator's send with none is addressed to their own principal, an
+administrator's (or the platform's own) is deployment-wide. Every send records the in-app
+entry REGARDLESS of whether a channel also delivers it, so
+``notify_user(channel="sms", recipient=…, audience=A)`` both pushes to SMS AND lands in A's
+in-app feed (matching ``ask``, which always persists).
 """
 
 from __future__ import annotations
@@ -54,7 +51,8 @@ from tai42_contract.interactions.models import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.access_control.user import clamp_write_audience
+from tai42_skeleton.access_control.user import acting_key, acting_principal
+from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.capabilities import check_channel_part, unsupported_capability
 from tai42_skeleton.channels.notifications_sink import record_notification
 from tai42_skeleton.channels.registry import resolve_channel
@@ -155,21 +153,17 @@ def _validate_channel_form_extras(
         check_form_wording_fields(schema, data, wording.form.fields)
 
 
-async def _prepare_channel_media(media: list[Any], settings: Any) -> list[MediaItem]:
-    """Rewrite the send's media for a channel, mirroring the ask path (``substitute_media``).
+async def _prepare_channel_media(items: list[MediaItem], settings: Any) -> list[MediaItem]:
+    """Rewrite the send's validated media for a channel, mirroring the ask path (``substitute_media``).
 
-    The operation door hands plain dicts, so coerce each to
-    ``MediaItem`` ONCE up front (the contract shape validation raising loudly on bad
-    input, a ``ValueError`` the door maps to a 400). Then: a ``data:`` image is stored by
-    reference and its url swapped for an ABSOLUTE served reference, and an ALREADY-STORED
-    same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, ANY media kind) is made
+    A ``data:`` image is stored by reference and its url swapped for an ABSOLUTE served
+    reference, and an ALREADY-STORED same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, ANY media kind) is made
     absolute against ``TAI_PUBLIC_BASE_URL`` — both because a channel vendor fetches media
     from its OWN servers, so a relative same-origin url is unfetchable off-origin. A
     ``data:`` image with no public base is a loud ``ChannelInputError`` naming the setting
     (the door maps it to a 400), never a silent drop. Redis is touched only when a rewrite
     is actually needed, so a plain https-media send still needs no Redis.
     """
-    items = [item if isinstance(item, MediaItem) else MediaItem.model_validate(item) for item in media]
     has_data_image = any(item.kind is MediaKind.IMAGE and item.url.startswith("data:image/") for item in items)
     base_url = public_base_url_settings().base_url
     if has_data_image and base_url is None:
@@ -184,17 +178,19 @@ async def _prepare_channel_media(media: list[Any], settings: Any) -> list[MediaI
     return items
 
 
-async def _record_feed(notification: ChannelNotification, audience: str | None) -> None:
-    """Write the in-app feed record (shared + per-identity feed) from a validated ``ChannelNotification``.
+async def _record_feed(notification: ChannelNotification, address: Addressee | None) -> None:
+    """Write the in-app feed record from a validated ``ChannelNotification``, as the acting principal and key.
 
-    The single home for the field mapping the sink path and the addressed-channel
+    The single home for the field mapping the sink path and the channel
     path share — the record carries the same rich fields the channel receives
-    (feed parity).
+    (feed parity), ``media`` as the caller gave it.
     """
     await record_notification(
         notification.message,
         recipient=notification.recipient,
-        audience=audience,
+        address=address,
+        owner=acting_principal(),
+        key=acting_key(),
         media=notification.media,
         template=notification.template,
         options=notification.options,
@@ -217,7 +213,7 @@ async def _send_with_telemetry(
     The send is a ``notify`` send record of the conversation its participant is in (written
     before the send, completed from its outcome); a send outside any conversation goes out
     unrecorded. The pre-send address is the channel's ``resolve_address``, which refuses an
-    unresolvable target before anything is written or sent.
+    unresolvable target before the send and its send record, after the feed write.
 
     Tier 1: one structured ``send:<channel>`` span around the single send seam (a no-op
     outside an ambient trace); on failure the span is marked ERROR with the typed detail and
@@ -305,11 +301,10 @@ async def notify_user(
     default recipient. With ``channel=None`` it is stored verbatim on the sink
     record. A set value must be a non-blank string.
 
-    ``audience`` is the IDENTITY (a user_id) whose in-app inbox shows this,
-    distinct from ``recipient``. When set, the in-app record is written (shared +
-    per-identity feed) REGARDLESS of whether a channel also delivers the message —
-    so an addressed notification lands in the identity's feed even on the channel
-    path. A blank value is rejected.
+    ``audience`` is the PRINCIPAL whose in-app inbox shows this, distinct from
+    ``recipient``; the write clamp addresses an unset one by the writer's role. The in-app
+    record is written REGARDLESS of whether a channel also delivers the message. A blank
+    value, or one naming no principal, is rejected.
 
     ``media``, ``template``, ``options``, ``location``, ``sections``, ``header`` and
     ``footer`` are OPTIONAL richer-send forms — FULL parity with the turn answer path's
@@ -318,9 +313,10 @@ async def notify_user(
     ``schema`` excludes both; ``header``/``footer`` require a choice surface; ``template`` is
     the standalone out-of-window send exclusive with every other content/interactive field;
     ``options``/``sections`` may each combine with ``media``/``location``). On a NAMED channel
-    they are threaded onto the ``ChannelNotification`` the channel receives — and an
-    ``audience``-addressed channel send stores them on the in-app feed record too, so the feed
-    shows the same rich content the channel delivered; on the INTERNAL sink (``channel=None``)
+    they are threaded onto the ``ChannelNotification`` the channel receives — and stored on
+    the in-app feed record too, so the feed shows the same rich content the channel delivered,
+    ``media`` as the caller gave it (the channel is handed it rewritten to absolute served
+    references, which expire while the record stays); on the INTERNAL sink (``channel=None``)
     they are STORED on the feed record and returned by the read doors (rendering them, media
     included, is the host inbox's own surface).
     On the channel path a channel advertises support with the OPTIONAL class attributes
@@ -352,9 +348,9 @@ async def notify_user(
     hook with ``message`` as the question — so a form the channel could never render is
     refused up front, never sent half-broken. The contract enforces schema/template and
     schema/options mutual exclusivity (one message, one interactive surface) and requires a
-    non-blank ``message`` (a form needs a prompt); schema may combine with media. An
-    ``audience``-addressed channel send stores the schema on the in-app feed record too
-    (feed parity with the other rich fields).
+    non-blank ``message`` (a form needs a prompt); schema may combine with media. A channel
+    send stores the schema on the in-app feed record too (feed parity with the other rich
+    fields).
 
     ``data`` and ``pages`` are the ask-less form's per-send extras over ``schema`` — the same
     ``FormData``/``FormPage`` an ask carries: ``data`` prefills top-level properties (``values``)
@@ -366,8 +362,8 @@ async def notify_user(
     it by the ONE validator the ask door runs (``check_form_data`` / ``check_form_pages``): a
     prefill against an unknown/ill-typed property, a per-send option list on a non-string property,
     or a page that omits/duplicates a property raises ``ValueError`` (→ 400) before the send. On a
-    named channel they thread onto the ``ChannelNotification`` the channel receives, and an
-    ``audience``-addressed send stores them on the in-app feed record too (feed parity).
+    named channel they thread onto the ``ChannelNotification`` the channel receives, and are
+    stored on the in-app feed record too (feed parity).
 
     ``form_tag`` is the caller-set opaque per-send correlation for the form: the channel carries
     it with the form and hands it back BESIDE the submission on accept. It rides ONLY a form send,
@@ -384,7 +380,7 @@ async def notify_user(
     only on the surface that draws it (a form ``schema``, a flat ``options`` list, or a sectioned
     ``sections`` list), the shared composition rule refusing any member on a notification with no
     such surface. It threads onto the ``ChannelNotification`` the channel receives and is recorded
-    on the in-app feed (feed parity) for an ``audience``-addressed send.
+    on the in-app feed (feed parity).
 
     The notification carries no ``sender_identity`` — that field is the conversation
     bridge's — so the channel sends from its own configured identity.
@@ -401,9 +397,8 @@ async def notify_user(
     contract refuses (a present-but-empty list/dict, an over-cap value, options or a schema on a
     media-only send, or the mutually
     exclusive media+template / options+template / schema+template / schema+options);
-    ``CrossIdentityAudienceError`` when a
-    restricted caller addresses another identity (a cross-identity authorization denial
-    the operation door maps to a 403);
+    ``AudienceOutsidePersonError`` when a non-administrator addresses a principal outside
+    their own person (the operation door maps it to a 403);
     ``NotImplementedError`` when a channel cannot notify or does not advertise the
     ``media``/``template``/``options``/``schema`` capability; ``ChannelDeliveryError`` when a
     channel
@@ -427,12 +422,6 @@ async def notify_user(
     # platform data, not caller input, so it needs no cap.
     if audience is not None and len(audience) > NOTIFICATION_ADDRESS_MAX_CHARS:
         raise ValueError(f"audience must be at most {NOTIFICATION_ADDRESS_MAX_CHARS} characters, got {len(audience)}")
-    # Write-side isolation clamp — before any record is written. A restricted caller
-    # may address only its own feed: an unset audience is scoped to its own identity,
-    # and any other identity is rejected loudly (cross-identity injection). An unrestricted
-    # caller is unchanged. The cross-identity rejection is an authorization denial the
-    # operation door maps to a 403 (the write-side mirror of the read door).
-    audience = clamp_write_audience(audience)
     # Coerce the per-send extras to their typed models once, so the feed record and the deep
     # form check below both work on one typed shape.
     data, pages, wording = _coerce_form_extras(data, pages, wording)
@@ -453,7 +442,7 @@ async def notify_user(
         # / options-vs-template exclusivity all raise here as a pydantic ``ValidationError`` (a
         # ``ValueError`` the operation door maps to a 400), before any feed write. Media is
         # stored RAW — a ``data:`` image renders directly under the inbox CSP — and is NOT
-        # substituted to a served reference here: the shared feed key carries no TTL, so an
+        # substituted to a served reference here: the deployment-wide feed key carries no TTL, so an
         # inline image can never outlive a served-media key the way a bounded interaction
         # record's substituted reference is kept alive by its group horizon.
         sink_notification = ChannelNotification(
@@ -471,7 +460,7 @@ async def notify_user(
             form_tag=form_tag,
             wording=wording,
         )
-        await _record_feed(sink_notification, audience)
+        await _record_feed(sink_notification, await clamp_write_audience(audience))
         return []
     channel_obj = resolve_channel(channel)
     # Capability gate, form validation and media rewrite all run BEFORE the feed record:
@@ -491,8 +480,9 @@ async def notify_user(
     check_channel_part(channel_obj, message=message, template=template, schema=schema)
     if schema is not None:
         _validate_channel_form_extras(schema, data, pages, wording)
-    if media is not None:
-        media = await _prepare_channel_media(media, interactions_settings())
+    # The one write clamp reads the addressee's principal row, so it runs once every
+    # argument and capability check passed, and before any store write or send.
+    address = await clamp_write_audience(audience)
     # Construct (and thereby validate) the notification BEFORE the in-app feed record.
     # The contract's exclusivity validators (media+template, options+template) and the
     # present-but-empty ``media``/``options`` validators raise here as a pydantic
@@ -515,14 +505,16 @@ async def notify_user(
         form_tag=form_tag,
         wording=wording,
     )
-    # An addressed notification lands in the identity's in-app feed even on the
-    # channel path, matching ``ask`` (which always persists). After the clamp a
-    # restricted caller always has an audience here (scoped to its own identity), so
-    # its channel send records to its own feed too; only an unrestricted caller's send
-    # with no audience stores nothing. The record carries the SAME rich fields the
-    # channel receives (feed parity with the sink path) — for media that is the
-    # post-substitution value, so a ``data:`` image is recorded as the served absolute
-    # reference the channel was handed, one value for both surfaces.
-    if audience is not None:
-        await _record_feed(notification, audience)
-    return await _send_with_telemetry(channel_obj, channel, notification, recipient)
+    # The channel is handed the media rewritten for an off-origin fetch; the rewrite's
+    # refusals also precede the feed write.
+    channel_notification = notification
+    if notification.media is not None:
+        channel_media = await _prepare_channel_media(notification.media, interactions_settings())
+        channel_notification = notification.model_copy(update={"media": channel_media})
+    # The notification lands in the in-app feed even on the channel path, matching ``ask``
+    # (which always persists), on the feed its address gives as the sink path's does. The
+    # record carries the rich fields the channel receives, with ``media`` as the caller gave
+    # it, as the sink path stores it: a served reference minted for the channel expires
+    # while the record stays.
+    await _record_feed(notification, address)
+    return await _send_with_telemetry(channel_obj, channel, channel_notification, recipient)

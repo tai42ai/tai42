@@ -27,6 +27,7 @@ class OutboxMetrics:
     retried: Counter
     lock_waits: Counter
     notify_failures: Counter
+    notice_reader_lookup_failures: Counter
     sweep_errors: Counter
     drain_waits: Counter
     drain_wait_seconds: Histogram
@@ -67,6 +68,11 @@ def outbox_metrics() -> OutboxMetrics:
                 ),
                 notify_failures=Counter(
                     "tai42_state_outbox_notify_failures", "Failed-save notifications that could not be written."
+                ),
+                notice_reader_lookup_failures=Counter(
+                    "tai42_state_outbox_notice_reader_lookup_failures",
+                    "Failed-save notifications whose run could not be read, "
+                    "whether or not the notice was then written.",
                 ),
                 sweep_errors=Counter("tai42_state_outbox_sweep_errors", "Outbox sweep passes that raised."),
                 drain_waits=Counter(

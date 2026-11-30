@@ -432,7 +432,9 @@ def test_reply_ttl_clamps_past_deadline(wired):
 
 async def test_callback_answers_addressed_external_regardless_of_audience(wired):
     # The unauth ticket callback is NOT audience-gated: the ticket is the capability.
-    req = _external_request(wired.store, iid="ext", gid="gext").model_copy(update={"audience": "alice"})
+    req = _external_request(wired.store, iid="ext", gid="gext").model_copy(
+        update={"audience": "alice", "audience_kind": "human"}
+    )
     await wired.store.add(wired.fake, req, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
     # No caller identity bound — an external answerer holds only the ticket.
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"approved":true}'))
@@ -933,7 +935,9 @@ def test_add_data_attribution_is_conditional(wired):
     assert "origin" not in bare
     assert "audience" not in bare
 
-    attributed = base.model_copy(update={"recipient": "+15550001111", "origin": "run-xyz", "audience": "alice"})
+    attributed = base.model_copy(
+        update={"recipient": "+15550001111", "origin": "run-xyz", "audience": "alice", "audience_kind": "human"}
+    )
     data = _add_data(attributed)
     # A delivery address rides as-is, unmasked, on this authed operator feed.
     assert data["recipient"] == "+15550001111"
@@ -944,7 +948,9 @@ def test_add_data_attribution_is_conditional(wired):
 def test_add_data_attribution_leaves_verifier_strip_intact(wired):
     # Attribution keys are additive: a verifier-bound external question still
     # strips its verifier and flags server_verified alongside the audience key.
-    req = _external_request(wired.store, "iva", "gva", verifier=_BINDING).model_copy(update={"audience": "alice"})
+    req = _external_request(wired.store, "iva", "gva", verifier=_BINDING).model_copy(
+        update={"audience": "alice", "audience_kind": "human"}
+    )
     data = _add_data(req)
     assert "verifier" not in (data["format_payload"] or {})
     assert data["server_verified"] is True

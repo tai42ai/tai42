@@ -51,6 +51,7 @@ def _reacting_req(
         created_at=now,
         timeout_at=future,
         audience=audience,
+        audience_kind=None if audience is None else "human",
         **overrides,
     )
 

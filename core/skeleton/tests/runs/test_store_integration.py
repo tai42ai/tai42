@@ -5,7 +5,7 @@ and keeps a captured id; ``interaction_id`` is first-set-wins), the inclusive
 ``timestamptz`` range filters with real tz-aware bounds, the deterministic newest-first
 paging with the ``run_id`` tiebreak on equal ``started_at``, the reader's scope and its
 whole-or-facts read in the one list statement, the trace read through its row, the
-``run_index_kind_check`` CHECK, and the prune-by-cutoff — SQL behavior a fake only
+``run_index_kind_check`` CHECK, the read of one run's row by its id, and the prune-by-cutoff — SQL behavior a fake only
 approximates.
 
 It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
@@ -273,3 +273,12 @@ async def test_the_usage_figures_round_trip(store: tuple[PostgresRunIndexStore, 
     await s.update_outcome(run, "success", _iso(1), usage=TokenUsage(input_tokens=40, output_tokens=9, cost_usd=0.5))
     [row] = await _rows(s, RunIndexFilter(preset=token))
     assert (row.input_tokens, row.output_tokens, row.cost_usd) == (40, 9, 0.5)
+
+
+async def test_a_run_s_row_is_read_by_its_id(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    await _start(s, token, f"{token}-a", principal="alice", key="k-alice")
+    row = await s.get(f"{token}-a")
+    assert row is not None
+    assert (row.run_id, row.principal, row.key, row.preset_name) == (f"{token}-a", "alice", "k-alice", token)
+    assert await s.get(f"{token}-unknown") is None

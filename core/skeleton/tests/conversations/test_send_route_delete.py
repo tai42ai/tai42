@@ -36,6 +36,9 @@ from .conftest import (
     send_records,
 )
 
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = pytest.mark.usefixtures("sink_redis")
+
 _ADDRESS = "+15550002222"
 _THREAD = route_thread_id("line", _ADDRESS)
 

@@ -155,8 +155,10 @@ async def first_pid(process: HostProcess) -> int:
 
 
 async def exited(process: HostProcess) -> None:
-    while process.returncode is None:
-        await asyncio.sleep(0.01)
+    """Wait for the child's exit; raises ``TimeoutError`` past ``PROMPT_SECONDS``."""
+    async with asyncio.timeout(PROMPT_SECONDS):
+        while process.returncode is None:
+            await asyncio.sleep(0.01)
 
 
 # What a write into the child's stdin raises once its exit closed it: a write pending at the exit,

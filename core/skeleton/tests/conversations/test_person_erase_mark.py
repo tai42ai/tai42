@@ -26,6 +26,10 @@ from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
 from .conftest import FakeChannel, LuaEnv, _channel_route, create_record, pause_call, send_records, standing_person
 
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks")
+
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
 _IDENTITY = "+15550001111"

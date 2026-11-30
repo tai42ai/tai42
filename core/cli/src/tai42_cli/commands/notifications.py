@@ -1,9 +1,9 @@
 """``tai notifications`` — read the internal notifications feed and send a notification.
 
-Thin wrappers over the authed ``/api/notifications`` routes: ``list`` reads the
-deployment's internal notifications feed — channel-less sends plus any
-audience-addressed notification, recorded even when a channel also delivers it —
-newest-first (the feed is a bounded ring buffer written by the sink); ``notify``
+Thin wrappers over the authed ``/api/notifications`` routes: ``list`` reads, as the
+caller, what they may read of the internal notifications feed — their principal's
+records (a restricted key: the records of its own acts) and, for an administrator, the
+deployment-wide ones — newest-first; ``notify``
 sends a human a one-way, fire-and-forget message on a named channel or (channel
 omitted) into the sink.
 """
@@ -27,7 +27,7 @@ app = typer.Typer(
 @app.command("list")
 @covers(("GET", "/api/notifications"))
 def list_notifications(ctx: typer.Context) -> None:
-    """List the internal notifications, newest-first.
+    """List the internal notifications the caller may read, newest-first.
 
     Example: ``tai notifications list``
     """

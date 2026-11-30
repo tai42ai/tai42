@@ -1,12 +1,13 @@
 """Ownership with access control off: the one principal is ``deployment``, which holds no key.
 
-Over ``doors_stack`` (access control off), on each core owned kind driven through its own routes
-with no credential:
+Over ``doors_stack`` (access control off), with no credential:
 
-- a create is owned by the ``deployment`` principal and private;
+- on each core owned kind driven through its own routes, a create is owned by the ``deployment`` principal and private;
 - a fire-later create naming ``runs_as`` is refused ``400 runs_as names a key the owner does not
   hold``, and one naming none is admitted with ``runs_as`` absent on the record — the record runs
-  as the deployment.
+  as the deployment;
+- a note naming ``deployment`` lands on its feed and is read by it, and one naming any other id is
+  refused ``400 audience <id> names no principal``.
 """
 
 from __future__ import annotations
@@ -18,7 +19,14 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.stack import TaiStack
 
-from ._ownership_support import FIRE_LATER_KINDS, OWNED_KINDS, SCHEDULES, OwnedKindDoors, slug
+from ._ownership_support import (
+    FIRE_LATER_KINDS,
+    OWNED_KINDS,
+    SCHEDULES,
+    OwnedKindDoors,
+    notifications_with_message,
+    slug,
+)
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -94,3 +102,19 @@ async def test_a_schedule_created_naming_no_runs_as_carries_none(
         detail = (await mcp.call_tool("backend_get_schedule", {"name": name})).data
     assert detail["owner"] == DEPLOYMENT_PRINCIPAL, detail
     assert _SCHEDULE_RUNS_AS_ARG not in detail["kwargs"], detail
+
+
+async def test_a_note_naming_the_deployment_lands_on_its_feed_and_another_id_is_refused(
+    doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = doors_stack.api()
+    message = uniq("to-deployment")
+
+    await api.post("/api/notifications", json={"message": message, "audience": DEPLOYMENT_PRINCIPAL})
+
+    (record,) = await notifications_with_message(api, message)
+    assert record["audience"] == DEPLOYMENT_PRINCIPAL, record
+    other = uniq("other")
+    refused = await api.request_raw("POST", "/api/notifications", json={"message": uniq("refused"), "audience": other})
+    assert refused.status_code == 400, refused.text
+    assert f"audience {other} names no principal" in refused.text

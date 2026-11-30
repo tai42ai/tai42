@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from tai42_skeleton.states.outbox.apply import apply_row, on_serving_loop, run_calls, spawn_tracked
-from tai42_skeleton.states.outbox.loud import notify_operators
+from tai42_skeleton.states.outbox.loud import notify_failed_save
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.outbox.models import OutboxRow
 from tai42_skeleton.states.service.base import _StatesServiceBase
@@ -74,7 +74,9 @@ class _PendingSavesMixin(_StatesServiceBase):
             return None
         outbox_metrics().discarded.inc()
         logger.warning("states outbox: pending save %s discarded by %s", row_id, principal or "-")
-        await notify_operators(
-            f"Pending state save {row_id} was discarded; its writes and calls will never be applied.", save_id=row_id
+        await notify_failed_save(
+            f"Pending state save {row_id} was discarded; its writes and calls will never be applied.",
+            save_id=row_id,
+            run_id=discarded.run_id,
         )
         return discarded

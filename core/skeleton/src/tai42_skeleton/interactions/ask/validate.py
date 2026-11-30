@@ -1,7 +1,7 @@
 """Up-front argument/combo validation for ``ask``.
 
 Reject every bad argument combination and resolve the derived values (``fmt``, ``channel_obj``,
-clamped ``audience``, normalized ``schema``) before any state is written.
+the addressee the write clamp resolves, normalized ``schema``) before any state is written.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tai42_contract.channels import Channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AnswerFormat, check_addressing, check_ask_timing
 
-from tai42_skeleton.access_control.user import clamp_write_audience
+from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
@@ -31,19 +31,19 @@ class AskValidation:
     """The resolved outcome of the up-front validation.
 
     The parsed answer format, whether it is the external format, the resolved channel object
-    (reused by delivery), the write-clamped audience, the normalized schema, and the validated
-    verifier binding.
+    (reused by delivery), the addressee the write clamp resolved (``None``: deployment-wide), the
+    normalized schema, and the validated verifier binding.
     """
 
     fmt: AnswerFormat
     is_external: bool
     channel_obj: Channel | None
-    audience: str | None
+    addressee: Addressee | None
     schema: type[BaseModel] | dict[str, Any] | None
     verifier: TopicVerifierBinding | None
 
 
-def validate_ask_arguments(
+async def validate_ask_arguments(
     question: str,
     *,
     answer_format: str,
@@ -66,8 +66,7 @@ def validate_ask_arguments(
 ) -> AskValidation:
     """Reject every bad argument/combo before any state; resolve the derived values.
 
-    Resolves ``fmt``, ``channel_obj``, the write-clamped ``audience`` and the normalized
-    ``schema``.
+    Resolves ``fmt``, ``channel_obj``, the write-clamped addressee and the normalized ``schema``.
     """
     check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format)
     fmt = _validate_timing_and_format(
@@ -87,8 +86,6 @@ def validate_ask_arguments(
     # ``notify_user`` guard so both surfaces reject it identically.
     if audience is not None and (not isinstance(audience, str) or not audience.strip()):
         raise ValueError("audience must be a non-empty identity")
-    # Write-side isolation clamp: a restricted caller may address only its own slice.
-    audience = clamp_write_audience(audience)
     channel_obj, schema = _validate_channel_args(
         channel, link, verifier, fmt, schema, question, recipient, reaction_tool
     )
@@ -98,8 +95,10 @@ def validate_ask_arguments(
         # before any state is written.
         schema = normalize_schema(schema)
         check_answer_schema_rules(schema)
+    # The clamp reads the addressee's principal row, so it runs once every argument check passed.
+    addressee = await clamp_write_audience(audience)
     return AskValidation(
-        fmt=fmt, is_external=is_external, channel_obj=channel_obj, audience=audience, schema=schema, verifier=binding
+        fmt=fmt, is_external=is_external, channel_obj=channel_obj, addressee=addressee, schema=schema, verifier=binding
     )
 
 

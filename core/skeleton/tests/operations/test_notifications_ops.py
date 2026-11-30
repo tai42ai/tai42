@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import cast
 
 import pytest
@@ -55,6 +55,7 @@ from tai42_skeleton.operations import notifications as notifications_ops
 from tai42_skeleton.operations.projection import _make_tool, project_operations
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.principal_rows import principal_rows
 from .._helpers import set_public_base_url
 
 
@@ -66,6 +67,11 @@ def _interactions_store_configured(monkeypatch):
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
 
 
+@pytest.fixture(autouse=True)
+def _principals(monkeypatch: pytest.MonkeyPatch) -> None:
+    principal_rows(monkeypatch, {"alice": "human", "bob": "human", "root": "human", "robot": "service"})
+
+
 @contextmanager
 def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
     """Bind a RESTRICTED owned-key caller isolated to its OWN id ``own_id``. The owner
@@ -75,19 +81,6 @@ def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
     owner_claim = owner if owner is not None else f"owner-of-{own_id}"
     with bound_caller_identity(own_id, owner=owner_claim):
         yield
-
-
-@pytest.fixture
-def sink_redis(monkeypatch, fake_redis):
-    """Point the internal notifications sink's Redis at the shared fake so the real
-    helper's ``channel=None`` writes land somewhere readable back in the test."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
-    return fake_redis
 
 
 class _RichChannel(AddressingChannel):
@@ -367,7 +360,7 @@ async def test_notify_user_data_image_without_public_base_url_is_400(monkeypatch
         app._channel_registry.reset()
 
 
-async def test_notify_user_dict_media_substituted_end_to_end(monkeypatch, fake_redis) -> None:
+async def test_notify_user_dict_media_substituted_end_to_end(monkeypatch, fake_redis, sink_redis) -> None:
     # The HTTP door hands the op ``media`` as plain dicts (``model_dump`` of the validated
     # body); this drives the op with dicts, as that door does, all the way through the REAL
     # seam. A dict data:image is stored by reference and the channel receives an ABSOLUTE
@@ -653,36 +646,9 @@ async def test_notify_user_capability_gap_maps_not_implemented_to_501(monkeypatc
         )
 
 
-# -- write-side isolation clamp: a restricted caller touches ONLY its own feed ----
+# -- the one write clamp on the note's door -----------------------------------
 # Exercised end-to-end through the operation door over the REAL channels helper +
 # sink (no monkeypatched helper), so the clamp is proven on the operation surface.
-
-
-async def test_restricted_notify_rejects_other_identity_as_403(sink_redis) -> None:
-    # A restricted bob addressing alice is a cross-identity injection: the helper's
-    # loud CrossIdentityAudienceError surfaces as a 403 authorization denial (the
-    # write-side mirror of the read door's ForbiddenError, NOT a 400 bad request) and
-    # NOTHING lands in alice's feed (or the shared feed) — the exfil/inject path is
-    # closed at the write door.
-    with _restricted("bob"), pytest.raises(ForbiddenError, match="may address only its own identity"):
-        await notifications_ops.notify_user("hi alice", audience="alice")
-
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
-
-
-async def test_restricted_notify_rejects_own_owner_as_403(sink_redis) -> None:
-    # Under key-keyed isolation each key is its own island: the caller's OWN OWNER is
-    # a FOREIGN write target, no longer a privileged one. A restricted bob (own id
-    # bob, owner-claim alice) addressing its owner alice is rejected exactly like any
-    # other cross-identity inject — a loud 403 — and NOTHING lands in alice's (the
-    # owner's) feed or the shared feed. This pins that the owner lost its former write
-    # privilege; an owner-privileged write model would let this through.
-    with _restricted("bob", owner="alice"), pytest.raises(ForbiddenError, match="may address only its own identity"):
-        await notifications_ops.notify_user("hi owner", audience="alice")
-
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
 
 
 class _RecordingChannel(AddressingChannel):
@@ -701,82 +667,93 @@ class _RecordingChannel(AddressingChannel):
         return self.outcome(notification, [])
 
 
-async def test_restricted_notify_channel_path_rejects_other_identity_as_403(sink_redis) -> None:
-    # The clamp fires on the CHANNEL path too, BEFORE the channel is resolved: a
-    # restricted bob addressing alice over a channel is rejected as a 403 and NOTHING
-    # leaks — the recording channel is never touched AND alice's feed stays empty. This
-    # pins the clamp OUTSIDE the ``if channel is None`` branch: a sink-only clamp would
-    # skip the channel path, deliver to the channel, and write alice's feed.
+@pytest.mark.parametrize("writer", [{"user_id": "bob"}, {"user_id": "k-bob", "owner": "bob"}], ids=["account", "key"])
+@pytest.mark.parametrize("channel", [None, "fake"], ids=["sink", "channel"])
+async def test_a_member_naming_another_person_is_a_403_before_any_write_or_send(
+    sink_redis, writer: dict, channel: str | None
+) -> None:
     app._channel_registry.reset()
-    channel = _RecordingChannel()
-    tai42_app.channels.register("fake", channel)
-    try:
-        with _restricted("bob"), pytest.raises(ForbiddenError, match="may address only its own identity"):
-            await notifications_ops.notify_user("hi alice", channel="fake", audience="alice")
-    finally:
-        app._channel_registry.reset()
-
-    assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
-
-
-async def test_restricted_notify_channel_path_rejects_own_owner_as_403(sink_redis) -> None:
-    # The owner is a FOREIGN target on the CHANNEL path too: a restricted bob (owner
-    # alice) addressing its owner alice over a channel is rejected as a 403 BEFORE the
-    # channel is resolved — the recording channel is never touched AND alice's feed
-    # stays empty. Under key-keyed isolation the owner holds no channel-write privilege.
-    app._channel_registry.reset()
-    channel = _RecordingChannel()
-    tai42_app.channels.register("fake", channel)
+    recording = _RecordingChannel()
+    tai42_app.channels.register("fake", recording)
     try:
         with (
-            _restricted("bob", owner="alice"),
-            pytest.raises(ForbiddenError, match="may address only its own identity"),
+            bound_caller_identity(**writer),
+            pytest.raises(ForbiddenError, match="a write may address only a principal of the writer's own person"),
         ):
-            await notifications_ops.notify_user("hi owner", channel="fake", audience="alice")
+            await notifications_ops.notify_user("hi alice", channel=channel, audience="alice")
     finally:
         app._channel_registry.reset()
 
-    assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert recording.notifications == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=True) == []
 
 
-async def test_restricted_notify_scopes_unset_audience_to_self(sink_redis) -> None:
-    # An unset audience is scoped to the restricted caller's OWN feed (its own id),
-    # never its owner's.
-    with _restricted("bob"):
+@pytest.mark.parametrize(
+    "writer",
+    [{"user_id": "root", "is_admin": True}, {"user_id": "k-bob", "owner": "bob"}],
+    ids=["administrator", "member-key"],
+)
+async def test_an_audience_naming_no_principal_is_a_400(sink_redis, writer: dict) -> None:
+    with bound_caller_identity(**writer), pytest.raises(BadRequestError, match="audience ghost names no principal"):
+        await notifications_ops.notify_user("hi", audience="ghost")
+
+
+async def test_a_member_key_s_unaddressed_note_lands_on_its_principal_and_its_own_feed(sink_redis) -> None:
+    with _restricted("k-bob", owner="bob"):
         await notifications_ops.notify_user("status")
 
-    own = await notifications_sink.read_notifications(audience="bob")
-    assert len(own) == 1
-    assert own[0]["audience"] == "bob"
-    # Nothing leaked into another identity's feed.
-    assert await notifications_sink.read_notifications(audience="alice") == []
+    (record,) = await notifications_sink.read_notifications("bob", deployment_wide=False)
+    assert (record["audience"], record["owner"], record["key"]) == ("bob", "bob", "k-bob")
+    assert await notifications_sink.read_notifications("k-bob", deployment_wide=False) == [record]
 
 
-async def test_unrestricted_notify_may_address_any_identity(sink_redis) -> None:
-    # An unrestricted caller (no bound owner claim) is NOT clamped — it may address
-    # any identity.
-    await notifications_ops.notify_user("hi alice", audience="alice")
+async def test_an_administrator_may_address_any_principal(sink_redis) -> None:
+    with bound_caller_identity("root", is_admin=True):
+        await notifications_ops.notify_user("hi alice", audience="alice")
 
-    own = await notifications_sink.read_notifications(audience="alice")
-    assert len(own) == 1
-    assert own[0]["audience"] == "alice"
+    (record,) = await notifications_sink.read_notifications("alice", deployment_wide=False)
+    assert (record["audience"], record["owner"]) == ("alice", "root")
 
 
-# -- list_notifications -------------------------------------------------------
+# -- list_notifications: the read per principal --------------------------------
 
 
-async def test_list_notifications_returns_sink_records(monkeypatch: pytest.MonkeyPatch) -> None:
-    records = [{"id": "2", "message": "b"}, {"id": "1", "message": "a"}]
+async def _write(writer: dict | None, message: str, audience: str | None = None) -> None:
+    if writer is None:
+        await notifications_ops.notify_user(message, audience=audience)
+        return
+    with bound_caller_identity(**writer):
+        await notifications_ops.notify_user(message, audience=audience)
 
-    async def _read(audience: str | None = None) -> list:
-        return records
 
-    monkeypatch.setattr(notifications_ops, "read_notifications", _read)
-    assert await notifications_ops.list_notifications() == {"notifications": records}
+async def _read_as(**reader) -> list[str]:
+    with bound_caller_identity(**reader):
+        listing = await notifications_ops.list_notifications()
+    return [record["message"] for record in listing["notifications"]]
+
+
+async def test_each_caller_reads_only_what_the_one_check_lets_them(sink_redis) -> None:
+    await _write({"user_id": "bob"}, "bob-account")
+    await _write({"user_id": "k-bob", "owner": "bob"}, "bob-key")
+    await _write({"user_id": "root", "is_admin": True}, "admin-broadcast")
+    await _write({"user_id": "root", "is_admin": True}, "for-alice", audience="alice")
+    await _write({"user_id": "root", "is_admin": True}, "for-robot", audience="robot")
+
+    # The member reads what they wrote, through the account, newest-first.
+    assert await _read_as(user_id="bob") == ["bob-key", "bob-account"]
+    # The member's restricted key reads what its own acts wrote and nothing else of theirs.
+    assert await _read_as(user_id="k-bob", owner="bob") == ["bob-key"]
+    # The addressee reads what is addressed to them, nothing deployment-wide.
+    assert await _read_as(user_id="alice") == ["for-alice"]
+    # An administrator reads their own feed and the deployment-wide one — the service
+    # principal's record among it — and never another person's records.
+    assert await _read_as(user_id="root", is_admin=True) == ["for-robot", "for-alice", "admin-broadcast"]
+    assert await _read_as(user_id="other-admin", is_admin=True) == ["for-robot", "admin-broadcast"]
+
+
+async def test_the_read_needs_a_bound_principal(sink_redis) -> None:
+    with pytest.raises(RuntimeError, match="none is bound"):
+        await notifications_ops.list_notifications()
 
 
 # -- projection ---------------------------------------------------------------
@@ -830,11 +807,15 @@ async def test_notify_user_off_when_store_unconfigured_raises_not_supported(monk
     assert exc_info.value.extra["code"] == "interactions-not-configured"
 
 
-async def test_notify_user_off_restricted_channel_send_refuses_before_delivery(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "writer",
+    [{"user_id": "k-bob", "owner": "bob"}, {"user_id": "root", "is_admin": True}, None],
+    ids=["member", "administrator", "platform"],
+)
+async def test_notify_user_off_channel_send_refuses_before_delivery(
+    monkeypatch: pytest.MonkeyPatch, writer: dict | None
 ) -> None:
-    # A restricted (owned-key) caller's audience is clamped to its own identity, so its
-    # channel send ALWAYS records to the in-app feed too. With the interactions store
+    # Every channel send records to the in-app feed too, so with the interactions store
     # OFF that feed write refuses with the named 501 at the boundary guard BEFORE the
     # channel is notified — no phantom feed entry, no partial delivery. This pins the
     # gate at the store-access choke point, not only the channel-less path.
@@ -844,7 +825,10 @@ async def test_notify_user_off_restricted_channel_send_refuses_before_delivery(
     channel = _RecordingChannel()
     tai42_app.channels.register("fake", channel)
     try:
-        with _restricted("bob"), pytest.raises(NotSupportedError) as exc_info:
+        with (
+            bound_caller_identity(**writer) if writer is not None else nullcontext(),
+            pytest.raises(NotSupportedError) as exc_info,
+        ):
             await notifications_ops.notify_user("status", channel="fake")
     finally:
         app._channel_registry.reset()
@@ -852,23 +836,3 @@ async def test_notify_user_off_restricted_channel_send_refuses_before_delivery(
     assert exc_info.value.extra["code"] == "interactions-not-configured"
     # The channel was NEVER notified — the refuse fires before delivery.
     assert channel.notifications == []
-
-
-async def test_notify_user_off_unrestricted_channel_send_no_audience_delivers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An unrestricted caller's channel send with no audience never touches the in-app
-    # feed, so it delivers normally even with the store OFF — the boundary guard is
-    # reached only when a feed write actually happens.
-    monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
-    monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
-    app._channel_registry.reset()
-    channel = _RecordingChannel()
-    tai42_app.channels.register("fake", channel)
-    try:
-        result = await notifications_ops.notify_user("hi", channel="fake")
-    finally:
-        app._channel_registry.reset()
-
-    assert result == "notification sent via 'fake'"
-    assert len(channel.notifications) == 1

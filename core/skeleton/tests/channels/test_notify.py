@@ -42,6 +42,7 @@ from tai42_contract.interactions.models import (
 )
 from tests._helpers import AddressingChannel
 
+from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError, UnknownAudienceError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels import notify as notify_module
@@ -49,6 +50,8 @@ from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.interactions import media as media_module
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.principal_rows import principal_rows
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._helpers import set_public_base_url
 
@@ -140,6 +143,12 @@ class CannotNotifyChannel(AddressingChannel):
         raise NotImplementedError
 
 
+@pytest.fixture(autouse=True)
+def _principals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Access control on over two persons' principals and one service principal."""
+    return principal_rows(monkeypatch, {"alice": "human", "bob": "human", "robot": "service"})
+
+
 @pytest.fixture
 def register_channel():
     """Yield a registrar that installs a channel under a name; the registry is
@@ -157,7 +166,7 @@ def register_channel():
 # -- the send -------------------------------------------------------------------
 
 
-async def test_notify_sends_through_the_named_channel(register_channel):
+async def test_notify_sends_through_the_named_channel(register_channel, sink_redis):
     channel = register_channel("fake", RecordingChannel())
 
     await notify_user("Deploy finished", channel="fake")
@@ -165,7 +174,7 @@ async def test_notify_sends_through_the_named_channel(register_channel):
     assert channel.notifications == [ChannelNotification(message="Deploy finished", recipient=None)]
 
 
-async def test_notify_forwards_recipient_verbatim(register_channel):
+async def test_notify_forwards_recipient_verbatim(register_channel, sink_redis):
     channel = register_channel("fake", RecordingChannel())
 
     await notify_user("Ping", channel="fake", recipient="123456")
@@ -173,7 +182,7 @@ async def test_notify_forwards_recipient_verbatim(register_channel):
     assert channel.notifications == [ChannelNotification(message="Ping", recipient="123456")]
 
 
-async def test_notify_sends_from_the_channels_own_identity(register_channel):
+async def test_notify_sends_from_the_channels_own_identity(register_channel, sink_redis):
     # The helper builds a notification with no sender_identity, so the channel sends
     # from its configured identity.
     channel = register_channel("fake", RecordingChannel())
@@ -184,7 +193,7 @@ async def test_notify_sends_from_the_channels_own_identity(register_channel):
     assert channel.notifications[0].sender_identity is None
 
 
-async def test_notify_returns_channel_outbound_ids(register_channel):
+async def test_notify_returns_channel_outbound_ids(register_channel, sink_redis):
     # A channel that returns outbound ids: the helper surfaces the medium-assigned
     # ids (one per split part) so a later delivery receipt can be correlated back.
     register_channel("ids", IdReturningChannel(["m1", "m2"]))
@@ -192,7 +201,7 @@ async def test_notify_returns_channel_outbound_ids(register_channel):
     assert await notify_user("split message", channel="ids") == ["m1", "m2"]
 
 
-async def test_notify_outcome_without_ids_yields_empty_id_list(register_channel):
+async def test_notify_outcome_without_ids_yields_empty_id_list(register_channel, sink_redis):
     # A channel whose outcome carries no outbound ids yields an EMPTY id set: an accepted
     # send with no correlatable id, never an error.
     register_channel("no-ids", RecordingChannel())
@@ -207,7 +216,7 @@ _IMAGE = MediaItem(kind=MediaKind.IMAGE, url="https://example.com/photo.png", ca
 _TEMPLATE = ChannelTemplate(name="status_update", language="en_US", parameters={"body": ["A-42"]})
 
 
-async def test_notify_threads_media_to_a_capable_channel(register_channel):
+async def test_notify_threads_media_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("here it is", channel="rich", media=[_IMAGE])
@@ -215,7 +224,7 @@ async def test_notify_threads_media_to_a_capable_channel(register_channel):
     assert channel.notifications == [ChannelNotification(message="here it is", media=[_IMAGE])]
 
 
-async def test_notify_threads_template_to_a_capable_channel(register_channel):
+async def test_notify_threads_template_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("your item is done", channel="rich", template=_TEMPLATE)
@@ -241,7 +250,7 @@ async def test_template_to_channel_without_capability_is_not_implemented(registe
     assert channel.notifications == []
 
 
-async def test_notify_calls_the_channels_validate_template_hook(register_channel):
+async def test_notify_calls_the_channels_validate_template_hook(register_channel, sink_redis):
     # A neutral channel's OPTIONAL validate_template hook receives the template before the send, so
     # the declaring channel validates its OWN opaque parameters — the platform never looks inside.
     channel = register_channel("tpl", TemplateHookChannel())
@@ -263,7 +272,7 @@ async def test_validate_template_hook_refuses_unmappable_parameters_before_send(
     assert channel.notifications == []
 
 
-async def test_notify_threads_options_to_a_capable_channel(register_channel):
+async def test_notify_threads_options_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("pick one", channel="rich", options=[ReplyOption(text="Item A"), ReplyOption(text="Item B")])
@@ -273,7 +282,7 @@ async def test_notify_threads_options_to_a_capable_channel(register_channel):
     ]
 
 
-async def test_notify_threads_options_with_media_to_a_capable_channel(register_channel):
+async def test_notify_threads_options_with_media_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("a card with a list", channel="rich", media=[_IMAGE], options=[ReplyOption(text="Item A")])
@@ -283,7 +292,7 @@ async def test_notify_threads_options_with_media_to_a_capable_channel(register_c
     ]
 
 
-async def test_media_only_notify_sends_blank_message_with_media(register_channel):
+async def test_media_only_notify_sends_blank_message_with_media(register_channel, sink_redis):
     # The contract admits a blank message exactly when media carries the content (a
     # caption-less image); the door mirrors that rule rather than refusing blank outright.
     channel = register_channel("rich", RichChannel())
@@ -297,7 +306,7 @@ async def test_media_only_notify_records_to_sink(sink_redis):
     # The sink path admits the same media-only shape: a blank message stored with its media.
     await notify_user("", media=[_IMAGE])
 
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert len(records) == 1
     assert records[0]["message"] == ""
     assert records[0]["media"] == [_IMAGE.model_dump(mode="json")]
@@ -333,8 +342,8 @@ async def test_options_capability_guard_fires_before_the_feed_record(register_ch
         await notify_user("pick one", channel="plain", options=[ReplyOption(text="Item A")], audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_options_and_template_mutual_exclusion_leaves_no_phantom_feed_entry(register_channel, sink_redis):
@@ -349,8 +358,8 @@ async def test_options_and_template_mutual_exclusion_leaves_no_phantom_feed_entr
         )
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_capability_guard_fires_before_the_feed_record(register_channel, sink_redis):
@@ -363,8 +372,8 @@ async def test_capability_guard_fires_before_the_feed_record(register_channel, s
         await notify_user("photo", channel="plain", media=[_IMAGE], audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_capability_guard_fires_before_the_feed_record_template(register_channel, sink_redis):
@@ -377,8 +386,8 @@ async def test_capability_guard_fires_before_the_feed_record_template(register_c
         await notify_user("hi", channel="plain", template=_TEMPLATE, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_mutual_exclusion_refusal_leaves_no_phantom_feed_entry(register_channel, sink_redis):
@@ -392,8 +401,8 @@ async def test_mutual_exclusion_refusal_leaves_no_phantom_feed_entry(register_ch
         await notify_user("x", channel="rich", media=[_IMAGE], template=_TEMPLATE, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_empty_media_list_refusal_leaves_no_phantom_feed_entry(register_channel, sink_redis):
@@ -407,8 +416,8 @@ async def test_empty_media_list_refusal_leaves_no_phantom_feed_entry(register_ch
         await notify_user("x", channel="rich", media=[], audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_media_with_channel_none_stored_on_sink(sink_redis):
@@ -416,7 +425,7 @@ async def test_media_with_channel_none_stored_on_sink(sink_redis):
     # rather than refusing it, so media with no named channel lands on the feed record for
     # the inbox to render — serialized as MediaItem dicts.
     await notify_user("photo", media=[_IMAGE])
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert len(records) == 1
     assert records[0]["media"] == [_IMAGE.model_dump(mode="json")]
     assert records[0]["template"] is None
@@ -425,14 +434,14 @@ async def test_media_with_channel_none_stored_on_sink(sink_redis):
 
 async def test_template_with_channel_none_stored_on_sink(sink_redis):
     await notify_user("hi", template=_TEMPLATE)
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert records[0]["template"] == _TEMPLATE.model_dump(mode="json")
     assert records[0]["media"] is None
 
 
 async def test_options_with_channel_none_stored_on_sink(sink_redis):
     await notify_user("pick one", options=[ReplyOption(text="Item A"), ReplyOption(text="Item B")])
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert records[0]["options"] == [
         ReplyOption(text="Item A").model_dump(mode="json"),
         ReplyOption(text="Item B").model_dump(mode="json"),
@@ -444,7 +453,7 @@ async def test_media_and_template_mutually_exclusive_on_sink(sink_redis):
     # validates through refuses media+template, and nothing is recorded.
     with pytest.raises(ValueError, match="mutually exclusive"):
         await notify_user("both", media=[_IMAGE], template=_TEMPLATE)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 # -- location / sections / header / footer: full answer-path vocabulary parity ---------
@@ -455,7 +464,7 @@ _SECTION = OptionSection(title="Choose an item", rows=[ReplyOption(text="Item A"
 _HEADER = MediaItem(kind=MediaKind.IMAGE, url="https://example.com/banner.png")
 
 
-async def test_notify_threads_location_to_a_capable_channel(register_channel):
+async def test_notify_threads_location_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("we are here", channel="rich", location=_LOCATION)
@@ -463,7 +472,7 @@ async def test_notify_threads_location_to_a_capable_channel(register_channel):
     assert channel.notifications == [ChannelNotification(message="we are here", location=_LOCATION)]
 
 
-async def test_location_only_notify_sends_blank_message_with_location(register_channel):
+async def test_location_only_notify_sends_blank_message_with_location(register_channel, sink_redis):
     # The contract admits a blank message when a location carries the content (a bare pin),
     # exactly as it does for a media-only send.
     channel = register_channel("rich", RichChannel())
@@ -492,11 +501,11 @@ async def test_location_capability_guard_fires_before_the_feed_record(register_c
         await notify_user("here", channel="plain", location=_LOCATION, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
-async def test_notify_threads_sections_to_a_capable_channel(register_channel):
+async def test_notify_threads_sections_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("pick a row", channel="rich", sections=[_SECTION])
@@ -514,7 +523,7 @@ async def test_sections_to_channel_without_capability_is_not_implemented(registe
     assert channel.notifications == []
 
 
-async def test_notify_threads_header_and_footer_ungated_on_a_choice_surface(register_channel):
+async def test_notify_threads_header_and_footer_ungated_on_a_choice_surface(register_channel, sink_redis):
     # header/footer COMPOSE an interactive message (they require options/sections) and ride the
     # choice surface's own capability — NO gate of their own, mirroring delivery.py. A channel
     # advertising interactive support receives them alongside the options.
@@ -548,8 +557,8 @@ async def test_options_and_sections_mutual_exclusion_leaves_no_phantom_feed_entr
         await notify_user("x", channel="rich", options=[ReplyOption(text="A")], sections=[_SECTION], audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_location_sections_header_footer_stored_on_sink(sink_redis):
@@ -558,7 +567,7 @@ async def test_location_sections_header_footer_stored_on_sink(sink_redis):
     await notify_user("we are here", location=_LOCATION)
     await notify_user("pick a row", sections=[_SECTION], header=_HEADER, footer="ps")
 
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert records[1]["location"] == _LOCATION.model_dump(mode="json")
     assert records[1]["sections"] is None
     assert records[0]["sections"] == [_SECTION.model_dump(mode="json")]
@@ -585,7 +594,7 @@ async def test_notify_refuses_a_form_property_named_proto_on_a_channel(register_
     assert channel.notifications == []
 
 
-async def test_notify_threads_schema_to_a_capable_channel(register_channel):
+async def test_notify_threads_schema_to_a_capable_channel(register_channel, sink_redis):
     channel = register_channel("rich", RichChannel())
 
     await notify_user("fill this in", channel="rich", schema=_FORM_SCHEMA)
@@ -608,7 +617,7 @@ async def test_notify_threads_form_wording_to_channel_and_feed(register_channel,
     )
 
     assert channel.notifications == [ChannelNotification(message="fill this in", schema=_FORM_SCHEMA, wording=wording)]
-    records = await notifications_sink.read_notifications(audience="alice")
+    records = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(records) == 1
     assert records[0]["wording"]["form"]["open"] == "Fill in"
     assert records[0]["wording"]["form"]["back"] == "Go back"
@@ -645,7 +654,7 @@ async def test_notify_threads_choice_wording_to_channel_and_feed(register_channe
     assert channel.notifications[0].wording is not None
     assert channel.notifications[0].wording.choice is not None
     assert channel.notifications[0].wording.choice.label == "Choose one"
-    records = await notifications_sink.read_notifications(audience="alice")
+    records = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert records[0]["wording"]["choice"]["label"] == "Choose one"
 
 
@@ -668,8 +677,8 @@ async def test_schema_capability_guard_fires_before_the_feed_record(register_cha
         await notify_user("fill this in", channel="plain", schema=_FORM_SCHEMA, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_schema_outside_the_channel_subset_is_rejected(register_channel, sink_redis):
@@ -683,8 +692,8 @@ async def test_schema_outside_the_channel_subset_is_rejected(register_channel, s
         await notify_user("fill this in", channel="rich", schema=nested, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 _TIMED_RANGE_PROPS = {
@@ -719,7 +728,7 @@ async def test_a_broken_time_of_is_rejected(register_channel, sink_redis, proper
         await notify_user("fill this in", channel="rich", schema=schema, pages=pages, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
 
 
 async def test_schema_breaking_the_json_schema_rules_is_rejected(register_channel, sink_redis):
@@ -732,7 +741,7 @@ async def test_schema_breaking_the_json_schema_rules_is_rejected(register_channe
         await notify_user("fill this in", channel="rich", schema=broken, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
 
 
 async def test_schema_carrying_a_number_that_is_not_finite_is_rejected(register_channel, sink_redis):
@@ -748,7 +757,7 @@ async def test_schema_carrying_a_number_that_is_not_finite_is_rejected(register_
         await notify_user("fill this in", channel="rich", schema=broken, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
 
 
 async def test_schema_carrying_a_reference_to_nowhere_is_rejected(register_channel, sink_redis):
@@ -767,7 +776,7 @@ async def test_schema_carrying_a_reference_to_nowhere_is_rejected(register_chann
         await notify_user("fill this in", channel="rich", schema=broken, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
 
 
 async def test_schema_channel_hook_refusal_is_rejected(register_channel, sink_redis):
@@ -781,11 +790,11 @@ async def test_schema_channel_hook_refusal_is_rejected(register_channel, sink_re
         await notify_user("fill this in", channel="hooky", schema=reserved, audience="alice")
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
-async def test_schema_channel_hook_receives_the_message_as_the_question(register_channel):
+async def test_schema_channel_hook_receives_the_message_as_the_question(register_channel, sink_redis):
     # The notify door reuses the ask-time hook with the notification's MESSAGE as the
     # question (the form's prompt), so one declared method covers both surfaces.
     channel = register_channel("hooky", FormHookChannel())
@@ -808,8 +817,8 @@ async def test_schema_and_options_mutual_exclusion_leaves_no_phantom_feed_entry(
         )
 
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications(audience="alice") == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_schema_with_channel_none_is_refused(sink_redis):
@@ -818,7 +827,7 @@ async def test_schema_with_channel_none_is_refused(sink_redis):
     # records nothing — never a feed entry carrying a form nobody can submit.
     with pytest.raises(ValueError, match="needs a named channel"):
         await notify_user("fill this in", schema=_FORM_SCHEMA)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_channel_send_with_audience_records_schema_on_feed(register_channel, sink_redis):
@@ -829,7 +838,7 @@ async def test_channel_send_with_audience_records_schema_on_feed(register_channe
     await notify_user("fill this in", channel="rich", schema=_FORM_SCHEMA, audience="alice")
 
     assert channel.notifications == [ChannelNotification(message="fill this in", schema=_FORM_SCHEMA)]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["schema"] == _FORM_SCHEMA
     assert own[0]["template"] is None
@@ -845,7 +854,7 @@ _FORM_DATA = FormData(
 _FORM_PAGES = [FormPage(title="You", fields=["name"])]
 
 
-async def test_notify_threads_form_data_and_pages_to_a_capable_channel(register_channel):
+async def test_notify_threads_form_data_and_pages_to_a_capable_channel(register_channel, sink_redis):
     # A form notification carrying per-send prefill/options (data) and a stepped layout
     # (pages) reaches the channel's notify with BOTH on its ChannelNotification.
     channel = register_channel("rich", RichChannel())
@@ -857,7 +866,7 @@ async def test_notify_threads_form_data_and_pages_to_a_capable_channel(register_
     ]
 
 
-async def test_notify_coerces_form_data_and_pages_from_dicts(register_channel):
+async def test_notify_coerces_form_data_and_pages_from_dicts(register_channel, sink_redis):
     # A direct caller may pass plain dicts; the helper coerces each to the typed model once,
     # so the channel receives the same FormData/FormPage the operation door hands typed.
     channel = register_channel("rich", RichChannel())
@@ -922,14 +931,14 @@ async def test_form_data_on_the_sink_path_is_refused(sink_redis):
     # the contract's presence rule and raises loudly (→ 400) — no phantom feed entry.
     with pytest.raises(ValueError, match="no schema carries no form data"):
         await notify_user("hi", data=_FORM_DATA)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_form_pages_on_the_sink_path_is_refused(sink_redis):
     # Same for pages on the sink path — refused loudly before any feed write.
     with pytest.raises(ValueError, match="no schema carries no form pages"):
         await notify_user("hi", pages=_FORM_PAGES)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_channel_send_with_audience_records_form_data_and_pages_on_feed(register_channel, sink_redis):
@@ -949,14 +958,14 @@ async def test_channel_send_with_audience_records_form_data_and_pages_on_feed(re
     assert channel.notifications == [
         ChannelNotification(message="fill this in", schema=_FORM_SCHEMA, data=_FORM_DATA, pages=_FORM_PAGES)
     ]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["schema"] == _FORM_SCHEMA
     assert own[0]["data"] == _FORM_DATA.model_dump(mode="json")
     assert own[0]["pages"] == [page.model_dump(mode="json") for page in _FORM_PAGES]
 
 
-async def test_notify_threads_form_tag_to_a_capable_channel(register_channel):
+async def test_notify_threads_form_tag_to_a_capable_channel(register_channel, sink_redis):
     # A form notification carrying a caller-set opaque per-send tag reaches the channel's
     # notify with form_tag on its ChannelNotification, so the channel carries it with the form.
     channel = register_channel("rich", RichChannel())
@@ -992,7 +1001,7 @@ async def test_form_tag_on_the_sink_path_is_refused(sink_redis):
     # contract's presence rule and raises loudly (→ 400) — no phantom feed entry.
     with pytest.raises(ValueError, match="no schema carries no form tag"):
         await notify_user("hi", form_tag="ref-42")
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_form_tag_is_not_written_to_the_in_app_feed(register_channel, sink_redis):
@@ -1006,7 +1015,7 @@ async def test_form_tag_is_not_written_to_the_in_app_feed(register_channel, sink
     assert channel.notifications == [
         ChannelNotification(message="fill this in", schema=_FORM_SCHEMA, form_tag="ref-42")
     ]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["schema"] == _FORM_SCHEMA
     assert "form_tag" not in own[0]
@@ -1018,7 +1027,7 @@ async def test_form_tag_is_not_written_to_the_in_app_feed(register_channel, sink
 _DATA_PNG = "data:image/png;base64," + base64.b64encode(bytes.fromhex("89504e470d0a1a0a")).decode()
 
 
-async def test_notify_data_image_substituted_to_absolute_url(register_channel, monkeypatch, fake_redis):
+async def test_notify_data_image_substituted_to_absolute_url(register_channel, sink_redis, monkeypatch, fake_redis):
     # A data:image on a channel send is stored by reference BEFORE the send: the channel
     # receives an ABSOLUTE served url (a vendor fetches it from its own servers), never
     # the inline bytes. The substitution lives in this shared seam, so every caller of it
@@ -1040,7 +1049,34 @@ async def test_notify_data_image_substituted_to_absolute_url(register_channel, m
     assert forwarded[0].url == "https://box.example" + MEDIA_ROUTE_PREFIX + "N" * 43
 
 
-async def test_notify_data_image_http_localhost_base_validates_end_to_end(register_channel, monkeypatch, fake_redis):
+async def test_channel_send_records_the_data_image_as_given_on_the_feed(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
+    # The channel is handed the served reference, whose key expires; the feed record outlives
+    # it, so the record keeps the inline image the caller gave.
+    channel = register_channel("rich", RichChannel())
+    set_public_base_url(monkeypatch, "https://box.example")
+
+    @asynccontextmanager
+    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
+        yield fake_redis
+
+    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
+
+    with bound_caller_identity("root", is_admin=True):
+        await notify_user("hi", channel="rich", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)])
+
+    forwarded = channel.notifications[0].media
+    assert forwarded is not None
+    assert forwarded[0].url == "https://box.example" + MEDIA_ROUTE_PREFIX + "N" * 43
+    (record,) = await notifications_sink.read_notifications("nobody", deployment_wide=True)
+    assert record["media"][0]["url"] == _DATA_PNG
+
+
+async def test_notify_data_image_http_localhost_base_validates_end_to_end(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
     # With an http://127.0.0.1 public base (the local-dev/e2e stack), the absolute
     # served url the seam mints must validate inside ChannelNotification and reach the
     # channel — the contract admits the absolute http(s) served-reference form.
@@ -1061,7 +1097,9 @@ async def test_notify_data_image_http_localhost_base_validates_end_to_end(regist
     assert forwarded[0].url == "http://127.0.0.1:8000" + MEDIA_ROUTE_PREFIX + "N" * 43
 
 
-async def test_notify_relative_route_ref_absolutized_for_the_channel(register_channel, monkeypatch, fake_redis):
+async def test_notify_relative_route_ref_absolutized_for_the_channel(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
     # An ALREADY-STORED same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, any kind —
     # here a document served by id, not a data: image) reaches an external channel RELATIVE and
     # unfetchable unless absolutized. The notify path absolutizes it against the public base url
@@ -1085,12 +1123,21 @@ async def test_notify_relative_route_ref_absolutized_for_the_channel(register_ch
     assert forwarded[0].filename == "receipt.pdf"
 
 
-async def test_notify_relative_route_ref_passes_through_when_no_public_base_url(register_channel, monkeypatch):
+async def test_notify_relative_route_ref_passes_through_when_no_public_base_url(
+    register_channel, sink_redis, monkeypatch
+):
     # With no public base url (an inbox-only deployment) a relative route reference passes
-    # through UNCHANGED — the pre-existing behavior, and no Redis is opened for it (the fixture
-    # provides no client_ctx, so a store access would raise).
+    # through UNCHANGED and no media store is opened for it: the seam's client_ctx raises on
+    # any open, while the feed write goes through sink_redis's own client.
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, None)
+
+    @asynccontextmanager
+    async def _no_store(client_cls, settings=None, *, fresh=False, **kwargs):
+        raise AssertionError("the media store was opened")
+        yield
+
+    monkeypatch.setattr(notify_module, "client_ctx", _no_store)
 
     route_ref = MediaItem(kind=MediaKind.DOCUMENT, url=MEDIA_ROUTE_PREFIX + "d" * 43, filename="receipt.pdf")
     await notify_user("your receipt", channel="rich", media=[route_ref])
@@ -1112,7 +1159,9 @@ async def test_notify_data_image_without_public_base_url_raises(register_channel
     assert channel.notifications == []
 
 
-async def test_notify_dict_media_coerced_and_data_image_substituted(register_channel, monkeypatch, fake_redis):
+async def test_notify_dict_media_coerced_and_data_image_substituted(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
     # The operation door hands this seam ``media`` as plain dicts (``model_dump`` of the
     # validated request body), so the seam must coerce them to MediaItem before any
     # ``.kind``/``.url`` inspection. A dict data:image is stored by reference and the
@@ -1149,14 +1198,14 @@ async def test_notify_dict_media_coerced_and_data_image_substituted(register_cha
 # -- loud failures: every error propagates, nothing is swallowed -----------------
 
 
-async def test_delivery_failure_propagates(register_channel):
+async def test_delivery_failure_propagates(register_channel, sink_redis):
     register_channel("boom", FailingChannel())
 
     with pytest.raises(ChannelDeliveryError, match="provider unreachable"):
         await notify_user("hello", channel="boom")
 
 
-async def test_cannot_notify_channel_surfaces_not_implemented(register_channel):
+async def test_cannot_notify_channel_surfaces_not_implemented(register_channel, sink_redis):
     # The contract protocol's default ``notify`` body raises NotImplementedError;
     # a channel that cannot notify surfaces exactly that — present and loud,
     # never a silent no-op.
@@ -1169,22 +1218,6 @@ async def test_cannot_notify_channel_surfaces_not_implemented(register_channel):
 # -- loud validation: rejected before any send -----------------------------------
 
 
-@pytest.fixture
-def sink_redis(monkeypatch, fake_redis):
-    """Point the internal sink's Redis at the shared fake so ``channel=None``
-    writes land somewhere readable back in the test, and configure the interactions
-    store so the feed write's OFF guard passes (only the presence gate reads the env;
-    the fake connection still stands in)."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
-    return fake_redis
-
-
 async def test_channel_none_records_to_sink(register_channel, sink_redis):
     channel = register_channel("fake", RecordingChannel())
 
@@ -1192,7 +1225,7 @@ async def test_channel_none_records_to_sink(register_channel, sink_redis):
 
     # It routes to the internal sink, not to any registered channel.
     assert channel.notifications == []
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert len(records) == 1
     assert records[0]["message"] == "build passed"
     assert records[0]["recipient"] is None
@@ -1203,7 +1236,7 @@ async def test_channel_none_records_to_sink(register_channel, sink_redis):
 async def test_channel_none_stores_recipient(sink_redis):
     await notify_user("ping", recipient="ops")
 
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert records[0]["recipient"] == "ops"
 
 
@@ -1217,7 +1250,7 @@ async def test_channel_none_returns_empty_id_list(sink_redis):
 async def test_channel_none_blank_recipient_rejected(sink_redis, bad_recipient):
     with pytest.raises(ValueError, match="must be a non-empty address"):
         await notify_user("hello", recipient=bad_recipient)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_channel_none_message_at_cap_records(sink_redis):
@@ -1227,7 +1260,7 @@ async def test_channel_none_message_at_cap_records(sink_redis):
 
     await notify_user(at_cap)
 
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert len(records) == 1
     assert records[0]["message"] == at_cap
 
@@ -1239,7 +1272,7 @@ async def test_channel_none_over_cap_message_rejected(sink_redis):
 
     with pytest.raises(ValueError, match="message must be at most"):
         await notify_user(over_cap)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 # -- recipient & audience length caps: bounded on both paths, both fields --------
@@ -1252,7 +1285,7 @@ async def test_channel_none_recipient_at_cap_records(sink_redis):
 
     await notify_user("hi", recipient=at_cap)
 
-    records = await notifications_sink.read_notifications()
+    records = await notifications_sink.read_notifications("nobody", deployment_wide=True)
     assert records[0]["recipient"] == at_cap
 
 
@@ -1263,15 +1296,16 @@ async def test_channel_none_over_cap_recipient_rejected(sink_redis):
 
     with pytest.raises(ValueError, match="address must be at most"):
         await notify_user("hi", recipient=over_cap)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
-async def test_channel_none_audience_at_cap_records(sink_redis):
+async def test_channel_none_audience_at_cap_records(sink_redis, monkeypatch):
     at_cap = "x" * NOTIFICATION_ADDRESS_MAX_CHARS
+    principal_rows(monkeypatch, {at_cap: "human"})
 
     await notify_user("hi", audience=at_cap)
 
-    own = await notifications_sink.read_notifications(audience=at_cap)
+    own = await notifications_sink.read_notifications(at_cap, deployment_wide=False)
     assert len(own) == 1
     assert own[0]["audience"] == at_cap
 
@@ -1283,10 +1317,10 @@ async def test_channel_none_over_cap_audience_rejected(sink_redis):
 
     with pytest.raises(ValueError, match="audience must be at most"):
         await notify_user("hi", audience=over_cap)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
-async def test_channel_recipient_at_cap_forwarded(register_channel):
+async def test_channel_recipient_at_cap_forwarded(register_channel, sink_redis):
     channel = register_channel("fake", RecordingChannel())
     at_cap = "x" * NOTIFICATION_ADDRESS_MAX_CHARS
 
@@ -1306,14 +1340,15 @@ async def test_channel_over_cap_recipient_rejected(register_channel):
     assert channel.notifications == []
 
 
-async def test_channel_audience_at_cap_records_and_sends(register_channel, sink_redis):
+async def test_channel_audience_at_cap_records_and_sends(register_channel, sink_redis, monkeypatch):
     channel = register_channel("fake", RecordingChannel())
     at_cap = "x" * NOTIFICATION_ADDRESS_MAX_CHARS
+    principal_rows(monkeypatch, {at_cap: "human"})
 
     await notify_user("hi", channel="fake", audience=at_cap)
 
     assert channel.notifications == [ChannelNotification(message="hi", recipient=None)]
-    own = await notifications_sink.read_notifications(audience=at_cap)
+    own = await notifications_sink.read_notifications(at_cap, deployment_wide=False)
     assert len(own) == 1
     assert own[0]["audience"] == at_cap
 
@@ -1327,7 +1362,7 @@ async def test_channel_over_cap_audience_rejected(register_channel, sink_redis):
     with pytest.raises(ValueError, match="audience must be at most"):
         await notify_user("hi", channel="fake", audience=over_cap)
     assert channel.notifications == []
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 # -- audience: the in-app identity axis, honored even on the channel path --------
@@ -1341,7 +1376,7 @@ async def test_channel_with_audience_records_in_app_and_sends(register_channel, 
     await notify_user("done", channel="fake", recipient="123", audience="alice")
 
     assert channel.notifications == [ChannelNotification(message="done", recipient="123")]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["message"] == "done"
     assert own[0]["audience"] == "alice"
@@ -1360,7 +1395,7 @@ async def test_channel_send_with_audience_records_rich_fields_on_feed(register_c
     assert channel.notifications == [
         ChannelNotification(message="pick one", media=[_IMAGE], options=[ReplyOption(text="Item A")])
     ]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["media"] == [_IMAGE.model_dump(mode="json")]
     assert own[0]["options"] == [ReplyOption(text="Item A").model_dump(mode="json")]
@@ -1373,36 +1408,102 @@ async def test_channel_send_with_audience_records_template_on_feed(register_chan
     await notify_user("your item is done", channel="rich", template=_TEMPLATE, audience="alice")
 
     assert channel.notifications == [ChannelNotification(message="your item is done", template=_TEMPLATE)]
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["template"] == _TEMPLATE.model_dump(mode="json")
     assert own[0]["media"] is None
 
 
-async def test_channel_without_audience_stores_nothing(register_channel, sink_redis):
-    # A plain channel send with no audience records nothing.
-    register_channel("fake", RecordingChannel())
+async def test_an_administrator_s_channel_send_without_audience_is_deployment_wide(register_channel, sink_redis):
+    channel = register_channel("fake", RecordingChannel())
 
-    await notify_user("plain", channel="fake")
+    with bound_caller_identity("root", is_admin=True):
+        await notify_user("to all", channel="fake")
 
-    assert await notifications_sink.read_notifications() == []
+    assert channel.notifications == [ChannelNotification(message="to all")]
+    (record,) = await notifications_sink.read_notifications("nobody", deployment_wide=True)
+    assert (record["message"], record["audience"], record["owner"]) == ("to all", None, "root")
 
 
-async def test_channel_none_with_audience_writes_the_per_identity_feed(sink_redis):
+async def test_a_platform_channel_send_without_audience_is_deployment_wide(register_channel, sink_redis):
+    channel = register_channel("fake", RecordingChannel())
+
+    await notify_user("from the platform", channel="fake")
+
+    assert channel.notifications == [ChannelNotification(message="from the platform")]
+    (record,) = await notifications_sink.read_notifications("nobody", deployment_wide=True)
+    assert (record["message"], record["audience"], record["owner"]) == ("from the platform", None, None)
+
+
+async def test_channel_none_with_audience_lands_on_the_addressee_s_feed_alone(sink_redis):
     await notify_user("hi", audience="alice")
 
-    own = await notifications_sink.read_notifications(audience="alice")
+    own = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert len(own) == 1
     assert own[0]["audience"] == "alice"
-    # It is also on the shared feed (operators still see it).
-    assert len(await notifications_sink.read_notifications()) == 1
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
+
+
+@pytest.mark.parametrize(
+    ("writer", "key"),
+    [({"user_id": "bob"}, None), ({"user_id": "k-bob", "owner": "bob"}, "k-bob")],
+    ids=["account", "key"],
+)
+async def test_a_member_s_unaddressed_note_lands_on_their_principal_from_either_binding(
+    sink_redis, writer: dict, key: str | None
+):
+    with bound_caller_identity(**writer):
+        await notify_user("mine")
+
+    (record,) = await notifications_sink.read_notifications("bob", deployment_wide=False)
+    assert (record["audience"], record["owner"], record["key"], record["about"]) == ("bob", "bob", key, None)
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
+    if key is not None:
+        assert await notifications_sink.read_notifications(key, deployment_wide=False) == [record]
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [{"user_id": "root", "is_admin": True}, {"user_id": "k-root", "owner": "root", "is_admin": True}],
+    ids=["account", "key"],
+)
+async def test_an_administrator_s_unaddressed_note_is_deployment_wide_from_either_binding(sink_redis, writer: dict):
+    with bound_caller_identity(**writer):
+        await notify_user("to all")
+
+    (record,) = await notifications_sink.read_notifications("nobody", deployment_wide=True)
+    assert (record["audience"], record["owner"]) == (None, "root")
+
+
+async def test_a_note_to_a_service_principal_lands_deployment_wide_keeping_its_audience(sink_redis):
+    with bound_caller_identity("root", is_admin=True):
+        await notify_user("for the robot", audience="robot")
+
+    (record,) = await notifications_sink.read_notifications("nobody", deployment_wide=True)
+    assert record["audience"] == "robot"
+    assert await notifications_sink.read_notifications("robot", deployment_wide=False) == []
+
+
+@pytest.mark.parametrize("writer", [{"user_id": "bob"}, {"user_id": "k-bob", "owner": "bob"}], ids=["account", "key"])
+async def test_a_member_s_note_to_another_person_is_refused_before_any_write(sink_redis, writer: dict):
+    with bound_caller_identity(**writer), pytest.raises(AudienceOutsidePersonError):
+        await notify_user("hi", audience="alice")
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+
+
+async def test_a_note_naming_no_principal_is_refused_before_any_write(sink_redis, register_channel):
+    channel = register_channel("fake", RecordingChannel())
+    with pytest.raises(UnknownAudienceError, match="audience ghost names no principal"):
+        await notify_user("hi", channel="fake", audience="ghost")
+    assert channel.notifications == []
+    assert await notifications_sink.read_notifications("ghost", deployment_wide=False) == []
 
 
 @pytest.mark.parametrize("bad_audience", ["", "   "])
 async def test_blank_audience_rejected(sink_redis, bad_audience):
     with pytest.raises(ValueError, match="audience must be a non-empty identity"):
         await notify_user("hello", audience=bad_audience)
-    assert await notifications_sink.read_notifications() == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
 
 
 async def test_unknown_channel_rejected(register_channel):
@@ -1455,7 +1556,7 @@ def recording_backend(monkeypatch):
     reset_monitoring()
 
 
-async def test_notify_emits_send_span_and_indexes_ids(register_channel, recording_backend):
+async def test_notify_emits_send_span_and_indexes_ids(register_channel, sink_redis, recording_backend):
     recording_backend.writer.active_trace_id = "trace-1"
     recording_backend.writer.next_span_id = "span-7"
     register_channel("ids", IdReturningChannel(["m1", "m2"]))
@@ -1474,7 +1575,7 @@ async def test_notify_emits_send_span_and_indexes_ids(register_channel, recordin
 
 
 async def test_notify_index_failure_does_not_fail_the_send_or_taint_the_span(
-    register_channel, recording_backend, monkeypatch, caplog
+    register_channel, sink_redis, recording_backend, monkeypatch, caplog
 ):
     # The tier-2 index write is best-effort telemetry AFTER the provider ACCEPTED the send:
     # an interactions-Redis outage there must never raise a FALSE send failure (which could
@@ -1501,7 +1602,7 @@ async def test_notify_index_failure_does_not_fail_the_send_or_taint_the_span(
     assert any("send-receipt indexing failed" in record.message for record in caplog.records)
 
 
-async def test_notify_failure_marks_error_span_and_reraises(register_channel, recording_backend):
+async def test_notify_failure_marks_error_span_and_reraises(register_channel, sink_redis, recording_backend):
     recording_backend.writer.active_trace_id = "trace-1"
     register_channel("boom", FailingChannel())
 
@@ -1515,7 +1616,7 @@ async def test_notify_failure_marks_error_span_and_reraises(register_channel, re
     assert recording_backend.indexed == []
 
 
-async def test_notify_no_trace_emits_no_span_and_no_index(register_channel, recording_backend):
+async def test_notify_no_trace_emits_no_span_and_no_index(register_channel, sink_redis, recording_backend):
     recording_backend.writer.active_trace_id = None
     register_channel("ids", IdReturningChannel(["m1"]))
 

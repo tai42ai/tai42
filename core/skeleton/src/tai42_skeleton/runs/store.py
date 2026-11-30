@@ -59,6 +59,8 @@ _LIST_SQL = (
     "ORDER BY started_at DESC, run_id DESC LIMIT %(limit)s OFFSET %(offset)s"
 )
 
+_GET_SQL = f"SELECT {_COLUMNS} FROM run_index WHERE run_id = %s"  # noqa: S608 -- constant fragment
+
 # Whether a row naming the trace is one the reader reads whole.
 _TRACE_READ_SQL = f"SELECT 1 FROM run_index WHERE trace_id = %(trace_id)s AND {_WHOLE} LIMIT 1"  # noqa: S608 -- constant fragment
 
@@ -200,6 +202,13 @@ class PostgresRunIndexStore:
             await cur.execute(_LIST_SQL, params)
             rows = await cur.fetchall()
         return [ScopedRunRow(row=_row(r[:-1]), whole=bool(r[-1])) for r in rows]
+
+    async def get(self, run_id: str) -> RunRow | None:
+        """The row of run ``run_id``; ``None`` when the index holds none."""
+        async with self._cursor() as cur:
+            await cur.execute(_GET_SQL, (run_id,))
+            row = await cur.fetchone()
+        return _row(row) if row is not None else None
 
     async def reads_trace(self, scope: RunScope, trace_id: str) -> bool:
         """Whether a row naming ``trace_id`` is one ``scope`` reads whole."""

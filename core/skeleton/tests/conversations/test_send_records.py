@@ -54,6 +54,9 @@ from .conftest import (
     standing_person,
 )
 
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = pytest.mark.usefixtures("sink_redis")
+
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
 

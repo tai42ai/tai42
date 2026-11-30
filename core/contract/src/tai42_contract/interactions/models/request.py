@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
 from tai42_contract.interactions.continuation import DeliveryAddress
 from tai42_contract.interactions.models.form_dates import check_form_date_rules
@@ -259,12 +260,14 @@ class InteractionRequest(BaseModel):
     # attributes a pending question and lets programmatic answering bind it to
     # the originating run. A set value is a non-blank string.
     origin: str | None = None
-    # Identity (a user_id) the interaction is scoped to: a restricted caller sees
-    # and answers only questions addressed to its own identity. This is the
-    # isolation axis, distinct from ``channel``/``reply_to`` delivery addressing
-    # — it is a who, not a where. None means the question is unaddressed
-    # (an operator/broadcast question every unrestricted caller may see).
+    # The principal the question is addressed to; the write clamp decides it by
+    # the asker's role (unset: a non-administrator's ask addresses their own
+    # principal, an administrator's none). This is the isolation axis, distinct
+    # from ``channel``/``reply_to`` delivery addressing — it is a who, not a where.
     audience: str | None = None
+    # The kind of the principal ``audience`` names, resolved by the write clamp from that
+    # principal's row at the write; None exactly where ``audience`` is.
+    audience_kind: PrincipalKind | None = None
     # Display-only media shown WITH the question: images and links the human sees when
     # reading it. It never becomes part of the answer. It renders in the inbox AND, on a
     # channel-delivered ask, is forwarded on ``ChannelDelivery.media`` to the channel plugin
@@ -403,6 +406,12 @@ class InteractionRequest(BaseModel):
         if value.tzinfo is None:
             raise ValueError("datetime must be timezone-aware (UTC)")
         return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _check_audience_kind(self) -> InteractionRequest:
+        if (self.audience is None) != (self.audience_kind is None):
+            raise ValueError("audience_kind is set exactly when audience is")
+        return self
 
     @model_validator(mode="after")
     def _check_payload(self) -> InteractionRequest:

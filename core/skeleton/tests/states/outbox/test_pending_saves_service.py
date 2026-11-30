@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from tai42_skeleton.channels.notifications_sink import NotificationSubject
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.service import pending_saves as pending_mod
 
@@ -15,12 +16,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 
 @pytest.fixture
-def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The operator notifications written, without an interactions store."""
-    messages: list[str] = []
+def notified(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, NotificationSubject | None]]:
+    """The notices of failed saves written, each with its subject, without an interactions store."""
+    messages: list[tuple[str, NotificationSubject | None]] = []
 
-    async def _record(message: str) -> None:
-        messages.append(message)
+    async def _record(message: str, *, subject: NotificationSubject | None = None) -> None:
+        messages.append((message, subject))
 
     from tai42_skeleton.channels import notifications_sink
     from tai42_skeleton.interactions import settings as interactions_settings
@@ -82,7 +83,7 @@ async def test_a_retry_of_a_save_that_is_not_failed_requeues_nothing(bed: Outbox
 
 
 async def test_a_discard_drops_a_failed_save_for_good_and_tells_the_operators(
-    bed: OutboxBed, notified: list[str], caplog: pytest.LogCaptureFixture
+    bed: OutboxBed, notified: list[tuple[str, NotificationSubject | None]], caplog: pytest.LogCaptureFixture
 ) -> None:
     row_id = await bed.enqueue(bed.write(bed.subject(), [{"op": "set", "path": ["n"], "value": 1}]))
     await bed.fail(row_id)
@@ -95,12 +96,20 @@ async def test_a_discard_drops_a_failed_save_for_good_and_tells_the_operators(
     assert await bed.status(row_id) is None
     assert discarded._value.get() == before + 1
     assert f"pending save {row_id} discarded by ops-key" in caplog.text
-    assert notified == [f"Pending state save {row_id} was discarded; its writes and calls will never be applied."]
+    # The save names the run it was staged in, which the runs index does not hold: no reader of its own.
+    assert notified == [
+        (
+            f"Pending state save {row_id} was discarded; its writes and calls will never be applied.",
+            NotificationSubject.run(bed.state, principal=None, key=None),
+        )
+    ]
     # The record write was never applied.
     assert await bed.svc.read(bed.state, bed.subject()) is None
 
 
-async def test_a_discard_of_a_save_that_is_not_failed_drops_nothing(bed: OutboxBed, notified: list[str]) -> None:
+async def test_a_discard_of_a_save_that_is_not_failed_drops_nothing(
+    bed: OutboxBed, notified: list[tuple[str, NotificationSubject | None]]
+) -> None:
     row_id = await bed.enqueue(bed.write(bed.subject(), [{"op": "set", "path": ["n"], "value": 1}]))
     assert await bed.svc.discard_pending_save(row_id, principal=None) is None
     assert await bed.status(row_id) == "pending"

@@ -1,6 +1,6 @@
 """The isolated operation doors under a background FIRE.
 
-Every isolated surface consumes ``request_identity`` / ``clamp_write_audience``, so a
+Every isolated surface reads the bound identity — ``request_identity``, ``clamp_write_audience`` — so a
 fire must reach them as the key it is authorized as. Each test binds a FOREIGN triggering
 caller's request-scope vars alongside the fire — a ``BackgroundTask`` really does run
 inside the triggering request's context — and the doors must still isolate as the key.
@@ -24,6 +24,7 @@ from tai42_skeleton.access_control.request_scopes import (
     reset_request_identity_claims,
     set_request_identity_claims,
 )
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notifications_sink
@@ -38,6 +39,7 @@ from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.principal_rows import principal_rows
 from .._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
 
 KEY = "k-fire"
@@ -204,6 +206,7 @@ async def _seed_question(interactions_wired, interaction_id: str, audience: str)
             created_at=now,
             timeout_at=now + timedelta(seconds=60),
             audience=audience,
+            audience_kind="human",
         ),
         idle_ttl=86400,
     )
@@ -239,54 +242,46 @@ async def test_ownerless_fire_may_answer_any_question(interactions_wired) -> Non
 # -- read clamp + write clamp: notifications ----------------------------------
 
 
-@pytest.fixture
-def sink_redis(monkeypatch, fake_redis):
-    """Point the internal notifications sink's Redis at the shared fake so the real
-    helper's writes land somewhere readable back in the test."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
-    return fake_redis
+@pytest.fixture(autouse=True)
+def _principals(monkeypatch: pytest.MonkeyPatch) -> None:
+    principal_rows(monkeypatch, {OWNER: "human", KEY: "human", RINGER: "human", "victim": "human"})
 
 
-async def test_owned_fire_notifies_only_its_own_feed(sink_redis) -> None:
-    # The write clamp scopes an unset audience to the KEY's feed and rejects every other
-    # identity, the triggering caller and the key's owner included.
+async def test_owned_fire_writes_as_its_key_addressed_to_its_principal(sink_redis) -> None:
+    # The write clamp reads the fire's principal, never the triggering caller: an unset
+    # audience addresses the key's principal, and every principal outside that person is refused.
     with _fire(owned=True):
         await notifications_ops.notify_user("status")
-        for foreign in (RINGER, OWNER, "victim"):
-            with pytest.raises(ForbiddenError, match="may address only its own identity"):
+        for foreign in (RINGER, "victim"):
+            with pytest.raises(ForbiddenError, match="writer's own person"):
                 await notifications_ops.notify_user("hi", audience=foreign)
 
-    own = await notifications_sink.read_notifications(audience=KEY)
-    assert [record["audience"] for record in own] == [KEY]
-    for foreign in (RINGER, OWNER, "victim"):
-        assert await notifications_sink.read_notifications(audience=foreign) == []
+    (record,) = await notifications_sink.read_notifications(KEY, deployment_wide=False)
+    assert (record["audience"], record["owner"], record["key"]) == (OWNER, OWNER, KEY)
+    for foreign in (RINGER, "victim"):
+        assert await notifications_sink.read_notifications(foreign, deployment_wide=False) == []
 
 
-async def test_owned_fire_lists_only_its_own_feed(sink_redis) -> None:
-    await notifications_sink.record_notification("for the key", audience=KEY)
-    await notifications_sink.record_notification("for the ringer", audience=RINGER)
+async def test_owned_fire_lists_only_the_records_of_its_key(sink_redis) -> None:
+    owner = Addressee(principal=OWNER, kind="human")
+    await notifications_sink.record_notification("by the key", address=owner, owner=OWNER, key=KEY)
+    await notifications_sink.record_notification("for the owner", address=owner)
+    await notifications_sink.record_notification("by the ringer", address=owner, owner=OWNER, key=RINGER)
 
     with _fire(owned=True):
         listed = (await notifications_ops.list_notifications())["notifications"]
 
-    assert [record["message"] for record in listed] == ["for the key"]
+    assert [record["message"] for record in listed] == ["by the key"]
 
 
-async def test_ownerless_fire_is_unclamped_and_reads_the_shared_feed(sink_redis) -> None:
-    # An ownerless key is unrestricted: it may address any identity and reads the shared
-    # feed — the fire is neither confined to nor attributed to the triggering caller.
-    await notifications_sink.record_notification("for the ringer", audience=RINGER)
+async def test_ownerless_fire_reads_and_writes_as_its_own_principal(sink_redis) -> None:
+    # A key acting as itself reads its own principal's feed, never the triggering caller's.
+    await notifications_sink.record_notification("for the ringer", address=Addressee(principal=RINGER, kind="human"))
 
     with _fire(owned=False):
-        await notifications_ops.notify_user("hi victim", audience="victim")
+        await notifications_ops.notify_user("mine")
+        with pytest.raises(ForbiddenError, match="writer's own person"):
+            await notifications_ops.notify_user("hi victim", audience="victim")
         listed = (await notifications_ops.list_notifications())["notifications"]
 
-    assert [record["audience"] for record in await notifications_sink.read_notifications(audience="victim")] == [
-        "victim"
-    ]
-    assert {record["message"] for record in listed} == {"for the ringer", "hi victim"}
+    assert [(record["message"], record["audience"], record["key"]) for record in listed] == [("mine", KEY, None)]

@@ -10225,8 +10225,43 @@
         "title": "MyLimits",
         "type": "object"
       },
+      "NotificationAboutRecord": {
+        "additionalProperties": false,
+        "description": "A notice about a record of a registered kind: the kind's key and the record's name.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "NotificationAboutRecord",
+        "type": "object"
+      },
+      "NotificationAboutRun": {
+        "additionalProperties": false,
+        "description": "A notice about a run: the runs index's row id.",
+        "properties": {
+          "run": {
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "NotificationAboutRun",
+        "type": "object"
+      },
       "NotificationListing": {
-        "description": "The internal notifications feed, newest-first (empty on an unconfigured store).",
+        "description": "What the caller may read of the internal notifications feed, newest-first (empty on an unconfigured store).",
         "properties": {
           "notifications": {
             "items": {
@@ -10243,8 +10278,23 @@
         "type": "object"
       },
       "NotificationRecord": {
-        "description": "One stored internal-sink notification.\n\n``recipient``/``audience`` and the richer-send forms\n(``media``/``template``/``options``/``location``/``sections``/``header``/\n``footer``/``schema``) are ``null`` on a plain record; ``schema`` (an open\nanswer-schema object) rides only from the channel path's feed write.\n``id``/``created_at`` are server-minted.",
+        "description": "One stored internal-sink notification.\n\n``audience`` is the principal it is addressed to, ``owner`` the acting principal of its\nwrite and ``key`` the key the write acted as — both ``null`` on the platform's own\nnotices — and ``about`` the thing it names, ``null`` where it names none.\n``recipient`` and the richer-send forms\n(``media``/``template``/``options``/``location``/``sections``/``header``/\n``footer``/``schema``/``data``/``pages``/``wording``) are ``null`` on a plain\nrecord; ``schema`` (an open answer-schema object) and the form's ``data`` and\n``pages`` ride only from the channel path's feed write.\n``created_at`` is server-minted, and ``id`` too unless the writer gave one.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationAboutRecord"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationAboutRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "About"
+          },
           "audience": {
             "anyOf": [
               {
@@ -10260,6 +10310,17 @@
           "created_at": {
             "title": "Created At",
             "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormData"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "footer": {
             "anyOf": [
@@ -10287,6 +10348,18 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
           },
           "location": {
             "anyOf": [
@@ -10347,6 +10420,33 @@
             "default": null,
             "title": "Options"
           },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FormPage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pages"
+          },
           "recipient": {
             "anyOf": [
               {
@@ -10388,6 +10488,17 @@
               }
             ],
             "default": null
+          },
+          "wording": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Wording"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -10405,7 +10516,7 @@
       },
       "NotifyUser": {
         "additionalProperties": false,
-        "description": "A notification to send.\n\nThe ``message`` text, an optional named ``channel`` that carries it (omit to record to the internal sink),\nan optional per-call ``recipient`` delivery address, and an optional ``audience`` identity whose in-app\ninbox shows it (honored even with a channel set; distinct from ``recipient``).",
+        "description": "A notification to send.\n\nThe ``message`` text, an optional named ``channel`` that carries it (omit to record to the internal sink),\nan optional per-call ``recipient`` delivery address, and an optional ``audience`` principal whose in-app\ninbox shows it (honored even with a channel set; distinct from ``recipient``).",
         "properties": {
           "audience": {
             "anyOf": [
@@ -10417,7 +10528,7 @@
               }
             ],
             "default": null,
-            "description": "The identity (user_id) whose in-app inbox shows this (honored even with a channel set); leave unset for an operator/broadcast notification. Distinct from recipient, which is a channel delivery address.",
+            "description": "The principal whose in-app inbox shows this (honored even with a channel set). Left unset, a non-administrator's notification is addressed to their own principal and an administrator's is deployment-wide. Distinct from recipient, which is a channel delivery address.",
             "title": "Audience"
           },
           "channel": {
@@ -37019,7 +37130,7 @@
     },
     "/api/notifications": {
       "get": {
-        "description": "List internal notifications, newest-first.\n\nA RESTRICTED caller reads its OWN per-identity feed (complete within its own\nbound — never truncated by other identities' volume, never a broadcast); an\nUNRESTRICTED caller reads the shared feed unchanged (the operator view).",
+        "description": "List the internal notifications the caller may read, newest-first, each ``id`` once.\n\nA restricted key reads its own feed — the records its own acts wrote and those about a run it\nran; every other caller reads its principal's feed — the records it wrote, those addressed to\nit and those about a thing it owns — and an administrator the deployment-wide feed beside it.",
         "operationId": "get_api_notifications",
         "responses": {
           "200": {
@@ -37062,7 +37173,7 @@
         ]
       },
       "post": {
-        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a restricted caller addressing another identity (cross-identity denial) → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to an identity's feed; it is honored\neven when a channel also delivers the message (channel push AND in-app record).\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nconversation bridge sets on the notification it builds to answer a route; a caller may\nnot supply it here and a set value is rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
+        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nconversation bridge sets on the notification it builds to answer a route; a caller may\nnot supply it here and a set value is rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
         "operationId": "post_api_notifications",
         "requestBody": {
           "content": {

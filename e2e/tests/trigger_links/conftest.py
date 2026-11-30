@@ -7,7 +7,7 @@ needs) in the REPLICAS topology (a sibling port for the cross-replica fire),
 with the redis hooks backend (trigger links 501 in-memory by design), the
 webhook-verifier lifecycle modules (the verifier bind validates the verifier NAME
 against the registry), the backup router (the round-trip legs), the notifications
-router (the operator feed a failed hook run is reported to), and the
+router (the deployment-wide feed a failed hook run is reported to), and the
 ``trigger_*`` rate-limit family raised high so the whole suite firing from one
 localhost bucket never trips the default-ON limiter.
 
@@ -59,7 +59,7 @@ def build_trigger_links_stack(res: StackResources, variants: Variants) -> StackC
 
     Only additive over ``build_accounts_stack``: the verifier modules the verifier bind
     validates against, the backup router the round-trip legs export/import through,
-    the notifications router the operator feed is read through, and the raised
+    the notifications router the failed-run notice is read through, and the raised
     trigger family so the suite's many fires share one localhost bucket without
     tripping the default limiter. No shared builder is mutated."""
     base = build_accounts_stack(res, variants)

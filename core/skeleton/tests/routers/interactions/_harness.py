@@ -163,6 +163,7 @@ def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None) 
         created_at=now,
         timeout_at=now + timedelta(seconds=60),
         audience=audience,
+        audience_kind=None if audience is None else "human",
     )
 
 
@@ -348,6 +349,7 @@ def _media_request(
         timeout_at=now + timedelta(seconds=budget),
         media=media,
         audience=audience,
+        audience_kind=None if audience is None else "human",
     )
 
 
@@ -471,4 +473,5 @@ def _async_park(store, *, iid="p1", gid="pg", channel=None, recipient=None, audi
         channel=channel,
         recipient=recipient,
         audience=audience,
+        audience_kind=None if audience is None else "human",
     )

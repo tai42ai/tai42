@@ -7,15 +7,13 @@ principal and the deployment's own principal are no person's.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
-from tai42_contract.accounts import AccountsProvider, MemberEntry
-from tai42_contract.errors import UnavailableError
+from tai42_contract.accounts import MemberEntry
 
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.accounts_members import member_claiming, member_listed_as
 from tai42_skeleton.operations.errors import NotFoundError
 
 
@@ -39,32 +37,9 @@ class PersonNotFoundError(NotFoundError):
         super().__init__(f"person {person} does not exist")
 
 
-async def _one_member(
-    answers_of: Callable[[AccountsProvider], Awaitable[Iterable[MemberEntry]]], refusal: str
-) -> Person | None:
-    """The member the active accounts providers' answers name, or ``None`` when none answers.
-
-    Every active provider is asked once; two answering is refused with ``refusal`` and their
-    names, never the first taken.
-    """
-    found = [(name, entry) for name, provider in active_accounts_providers() for entry in await answers_of(provider)]
-    if len(found) > 1:
-        names = ", ".join(name for name, _ in found)
-        raise UnavailableError(f"{refusal}: {names}")
-    if not found:
-        return None
-    entry = found[0][1]
-    return Person(key=entry.id, principal_ids=tuple(entry.principal_ids))
-
-
-async def _claiming_member(principal_id: str) -> Person | None:
-    """The member the one accounts provider owning ``principal_id`` answers, or ``None`` when none owns it."""
-
-    async def claim_of(provider: AccountsProvider) -> tuple[MemberEntry, ...]:
-        member = await provider.member_of(principal_id)
-        return () if member is None else (member,)
-
-    return await _one_member(claim_of, f"principal {principal_id} is claimed by two accounts providers")
+def _person_of_member(member: MemberEntry | None) -> Person | None:
+    """The person a member is, or ``None`` for no member."""
+    return None if member is None else Person(key=member.id, principal_ids=tuple(member.principal_ids))
 
 
 async def _is_human_principal(principal_id: str) -> bool | None:
@@ -75,7 +50,7 @@ async def _is_human_principal(principal_id: str) -> bool | None:
 
 async def person_of_principal(principal_id: str) -> Person:
     """The person ``principal_id`` belongs to; an id no principal bears raises :class:`PersonNotFoundError`."""
-    member = await _claiming_member(principal_id)
+    member = _person_of_member(await member_claiming(principal_id))
     if member is not None:
         return member
     unclaimed = Person(key=None, principal_ids=(principal_id,))
@@ -85,15 +60,6 @@ async def person_of_principal(principal_id: str) -> Person:
     if human is None:
         raise PersonNotFoundError(principal_id)
     return Person(key=principal_id, principal_ids=(principal_id,)) if human else unclaimed
-
-
-async def _member_by_id(member_id: str) -> Person | None:
-    """The member some active accounts provider lists under ``member_id``, or ``None``."""
-
-    async def listed_as(provider: AccountsProvider) -> list[MemberEntry]:
-        return [entry for entry in (await provider.list_members()).members if entry.id == member_id]
-
-    return await _one_member(listed_as, f"member {member_id} is listed by two accounts providers")
 
 
 async def person_named(person: str) -> Person:
@@ -106,7 +72,7 @@ async def person_named(person: str) -> Person:
     try:
         resolved = await person_of_principal(person)
     except PersonNotFoundError:
-        member = await _member_by_id(person)
+        member = _person_of_member(await member_listed_as(person))
         if member is None:
             raise
         return member
