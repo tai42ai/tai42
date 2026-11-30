@@ -89,47 +89,22 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
     "/api/hooks": (set(), {"topic"}, set()),
     "/api/connectors/connections": (set(), {"health", "limit"}, set()),
     "/api/observability/metrics": (set(), {"from", "to", "granularity"}, set()),
-    "/api/observability/runs": (
+    "/api/runs": (
         set(),
-        {
-            "from",
-            "to",
-            "tags",
-            "status",
-            "user",
-            "session",
-            "version",
-            "minCost",
-            "maxCost",
-            "minTokens",
-            "maxTokens",
-            "minLatencyMs",
-            "maxLatencyMs",
-            "sort",
-            "dir",
-            "page",
-            "pageSize",
-        },
+        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "page", "pageSize"},
         set(),
     ),
-    "/api/observability/runs/export": (
+    "/api/runs/export": (
         set(),
         {
+            "preset",
+            "version",
+            "principal",
+            "session",
+            "interaction",
+            "outcome",
             "from",
             "to",
-            "tags",
-            "status",
-            "user",
-            "session",
-            "version",
-            "minCost",
-            "maxCost",
-            "minTokens",
-            "maxTokens",
-            "minLatencyMs",
-            "maxLatencyMs",
-            "sort",
-            "dir",
             "format",
         },
         set(),
@@ -196,10 +171,8 @@ def test_required_id_query_params_forbid_what_their_door_refuses(
 # generated client offers no choices and cannot refuse a typo before the round trip.
 _CLOSED_QUERY_VALUE_SETS: dict[tuple[str, str, str], list[str]] = {
     ("/api/observability/metrics", "get", "granularity"): ["hour", "day", "week"],
-    ("/api/observability/runs", "get", "status"): ["error", "success"],
-    ("/api/observability/runs", "get", "sort"): ["createdAt", "cost", "latencyMs", "totalTokens"],
-    ("/api/observability/runs", "get", "dir"): ["asc", "desc"],
-    ("/api/observability/runs/export", "get", "format"): ["csv", "json"],
+    ("/api/runs", "get", "outcome"): ["running", "success", "error", "parked", "aborted"],
+    ("/api/runs/export", "get", "format"): ["csv", "json"],
     ("/api/connectors/connections", "get", "health"): ["healthy", "reconnect_required", "refresh_failing"],
     ("/api/conversations/{route_name}/transcript", "get", "order"): ["asc", "desc"],
 }
@@ -225,9 +198,9 @@ def test_no_query_parameter_publishes_a_nullable_schema(spec: dict) -> None:
                 assert {"type": "null"} not in schema.get("anyOf", []), where
                 assert not ("default" in schema and schema["default"] is None), where
     # Not vacuous: an optional param that pydantic renders as ``T | None`` publishes plain ``T``.
-    (tags,) = [p for p in spec["paths"]["/api/observability/runs"]["get"]["parameters"] if p["name"] == "tags"]
-    assert tags["required"] is False
-    assert tags["schema"]["type"] == "string"
+    (preset,) = [p for p in spec["paths"]["/api/runs"]["get"]["parameters"] if p["name"] == "preset"]
+    assert preset["required"] is False
+    assert preset["schema"]["type"] == "string"
 
 
 def test_query_parameters_describe_at_the_parameter_not_in_the_schema(spec: dict) -> None:

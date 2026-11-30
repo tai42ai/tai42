@@ -47,7 +47,7 @@ def _dangling_refs(document: dict) -> list[str]:
 def test_runs_export_documents_both_csv_and_json_download(spec: dict) -> None:
     # The runs export serves either a CSV body or a JSON download from one GET, so
     # its 200 lists both content types rather than being pinned to CSV alone.
-    content = spec["paths"]["/api/observability/runs/export"]["get"]["responses"]["200"]["content"]
+    content = spec["paths"]["/api/runs/export"]["get"]["responses"]["200"]["content"]
     assert "text/csv" in content
     assert "application/octet-stream" in content
 
@@ -688,7 +688,8 @@ def _enum_of(spec: dict, schema: dict) -> list[str]:
         ("TranscriptEnvelope", "order", ["asc", "desc"]),
         ("FoldReport", "mode", ["switch", "merge"]),
         ("MetricsResult", "granularity", ["hour", "day", "week"]),
-        ("ObservabilityRunView", "status", ["error", "success"]),
+        ("RunView", "kind", ["tool", "model-call", "turn"]),
+        ("RunView", "outcome", ["running", "success", "error", "parked", "aborted"]),
         ("PrincipalRef", "kind", ["human", "service"]),
         ("ThreadSummaryRow", "last_delivery_status", [status.value for status in DeliveryStatus]),
         ("ConversationConfigSetResult", "target_kind", ["agent", "session", "tool"]),

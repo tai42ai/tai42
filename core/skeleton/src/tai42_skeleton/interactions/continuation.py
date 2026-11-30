@@ -149,11 +149,15 @@ def continuation_state(park_context: StateContext | None) -> StateContext:
     """The context a park's continuation work runs under: the park's captured context under the ``continuation`` door.
 
     The park's candidates, thread, actor, turn and inbound are kept; a park that captured no
-    context resumes with no subject, no thread and no actor.
+    context resumes with no subject, no thread and no actor. ``run`` is the ambient context's, never
+    the park's: only an outermost dispatch deposits it, so work done inside an open dispatch names
+    that dispatch's row.
     """
+    ambient = current_state_context()
+    run = ambient.run if ambient is not None else None
     if park_context is None:
-        return StateContext(door=CONTINUATION_DOOR.name, candidates=None, thread=None)
-    return park_context.model_copy(update={"door": CONTINUATION_DOOR.name})
+        return StateContext(door=CONTINUATION_DOOR.name, candidates=None, thread=None, run=run)
+    return park_context.model_copy(update={"door": CONTINUATION_DOOR.name, "run": run})
 
 
 @asynccontextmanager

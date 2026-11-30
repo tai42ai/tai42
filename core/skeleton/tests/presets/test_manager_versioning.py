@@ -17,7 +17,7 @@ from tai42_skeleton.tools.binding import UnknownToolError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 def test_spec_map_serves_active_baked_kwargs(pg: FakeVersioningPg):

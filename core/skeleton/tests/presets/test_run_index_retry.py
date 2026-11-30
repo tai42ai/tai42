@@ -31,7 +31,7 @@ from tai42_skeleton.manifest import Manifest
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ..versioning.conftest import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _FIXTURES_MODULE = "tests.presets._retry_fixtures"
 
@@ -56,14 +56,23 @@ class _SpyStore:
         self.terminals: list[dict] = []
 
     async def insert_start(
-        self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+        self, run_id, *, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, started_at
     ):
         self.starts.append({"run_id": run_id, "preset_name": preset_name})
 
     async def update_outcome(
-        self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+        self,
+        run_id,
+        outcome,
+        ended_at,
+        *,
+        trace_id=None,
+        interaction_id=None,
+        resumed_interactions=None,
+        attempts=None,
+        usage=None,
     ):
-        self.terminals.append({"run_id": run_id, "outcome": outcome})
+        self.terminals.append({"run_id": run_id, "outcome": outcome, "attempts": attempts})
 
 
 async def _register(name: str, base_tool: str, fixed_kwargs: dict) -> None:
@@ -129,16 +138,18 @@ def test_exhausted_preset_dispatch_is_one_error_row(pg: FakeVersioningPg, spy_st
     assert [t["outcome"] for t in spy_store.terminals] == ["error"]
 
 
-def test_direct_base_tool_dispatch_retries_without_a_run_row(pg: FakeVersioningPg, spy_store: _SpyStore, no_sleep):
+def test_direct_base_tool_dispatch_retries_as_one_run_row_recording_each_attempt(
+    pg: FakeVersioningPg, spy_store: _SpyStore, no_sleep
+):
     async def run() -> int:
         async with app.app_context(_manifest()):
-            # A raw (non-preset) tool call: retried under its declared policy,
-            # still never a runs-index row (unchanged raw-call posture).
+            # A plain (non-preset) tool call: retried under its declared policy, one row.
             result = await app.tools.run_tool("flaky_fetch", {"city": "y"})
             assert result == {"city": "y", "attempts": 3}
             return len(_live_calls())
 
     body_calls = asyncio.run(run())
     assert body_calls == 3
-    assert spy_store.starts == []
-    assert spy_store.terminals == []
+    assert [s["preset_name"] for s in spy_store.starts] == [None]
+    assert [t["outcome"] for t in spy_store.terminals] == ["success"]
+    assert [a["outcome"] for a in spy_store.terminals[0]["attempts"]] == ["error", "error", "success"]

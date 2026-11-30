@@ -12,8 +12,11 @@ the store leans on:
 * ``UPDATE ... resumed_interactions = COALESCE(%s::jsonb, resumed_interactions)`` sets
   the list the terminal write carries and keeps the START default (``[]``) on a NULL
   arg, so the NOT NULL column is never nulled; the START insert leaves it at the default;
-* the static optional-filter list reads the params in the store's fixed order and
-  pages newest-first with a ``run_id`` tiebreak.
+* the scoped list reads its named params: the rows the reader reads whole (every row, a
+  restricted key's own, an unrestricted reader's own) and, for an unrestricted reader, the
+  rows of the presets it reads; a filter on a field only a whole read shows matches only a
+  row read whole; newest-first with a ``run_id`` tiebreak;
+* ``UPDATE ... attempts = COALESCE(%s::jsonb, attempts)`` likewise sets the attempts.
 
 Timestamps written as ISO strings are parsed to ``datetime`` so range filters, order,
 and the prune cutoff compare as the real ``timestamptz`` column would; reads yield
@@ -39,6 +42,41 @@ def _dt(value: Any) -> Any:
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 
 
+# The columns the store's list statement selects, in its order.
+_COLUMNS = (
+    "run_id",
+    "kind",
+    "door",
+    "principal",
+    "key",
+    "preset_name",
+    "preset_version",
+    "trace_id",
+    "session_id",
+    "turn",
+    "interaction_id",
+    "outcome",
+    "started_at",
+    "ended_at",
+    "cost_usd",
+    "input_tokens",
+    "output_tokens",
+    "attempts",
+    "calls",
+    "connections",
+    "resumed_interactions",
+)
+
+
+def _reads_whole(row: dict, params: dict) -> bool:
+    """The store's whole-read predicate: every row, the rows a restricted key is, or an unrestricted reader's own."""
+    if params["every"]:
+        return True
+    if params["key"] is not None:
+        return row["key"] == params["key"]
+    return params["principal"] is not None and row["principal"] == params["principal"]
+
+
 class _FakeCursor:
     def __init__(self, pg: FakeRunIndexPg) -> None:
         self._pg = pg
@@ -51,7 +89,7 @@ class _FakeCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: tuple = ()) -> None:
+    async def execute(self, sql: str, params: Any = ()) -> None:
         norm = " ".join(sql.split())
         pg = self._pg
         pg.executed.append(norm)
@@ -59,28 +97,60 @@ class _FakeCursor:
         self.rowcount = 0
 
         if norm.startswith("INSERT INTO run_index"):
-            run_id, preset_name, preset_version, trace_id, user_id, session_id, interaction_id, started_at = params
+            (
+                run_id,
+                kind,
+                door,
+                principal,
+                key,
+                preset_name,
+                preset_version,
+                trace_id,
+                interaction_id,
+                started_at,
+            ) = params
             if any(r["run_id"] == run_id for r in pg.rows):
                 raise UniqueViolation("duplicate run_id")
             pg.rows.append(
                 {
                     "run_id": run_id,
+                    "kind": kind,
+                    "door": door,
+                    "principal": principal,
+                    "key": key,
                     "preset_name": preset_name,
                     "preset_version": preset_version,
                     "trace_id": trace_id,
-                    "user_id": user_id,
-                    "session_id": session_id,
+                    "session_id": None,
+                    "turn": None,
                     "interaction_id": interaction_id,
                     "outcome": "running",
                     "started_at": _dt(started_at),
                     "ended_at": None,
-                    # The `resumed_interactions JSONB NOT NULL DEFAULT '[]'` column is left at its
-                    # default by the START insert (the SQL never names it).
+                    "cost_usd": None,
+                    "input_tokens": None,
+                    "output_tokens": None,
+                    # The JSONB NOT NULL DEFAULT '[]' columns are left at their default by the
+                    # START insert (the SQL never names them).
+                    "attempts": [],
+                    "calls": [],
+                    "connections": [],
                     "resumed_interactions": [],
                 }
             )
         elif norm.startswith("UPDATE run_index SET"):
-            outcome, ended_at, trace_id, interaction_id, resumed_interactions, run_id = params
+            (
+                outcome,
+                ended_at,
+                trace_id,
+                interaction_id,
+                resumed_interactions,
+                attempts,
+                cost_usd,
+                input_tokens,
+                output_tokens,
+                run_id,
+            ) = params
             for r in pg.rows:
                 if r["run_id"] == run_id:
                     r["outcome"] = outcome
@@ -89,52 +159,38 @@ class _FakeCursor:
                         r["trace_id"] = trace_id
                     if r["interaction_id"] is None:  # COALESCE(interaction_id, %s) — first-set wins
                         r["interaction_id"] = interaction_id
-                    if resumed_interactions is not None:  # COALESCE(%s::jsonb, resumed_interactions)
-                        # The store wraps the list in psycopg's ``Json`` adapter; the fake reads
-                        # the underlying list back, as real Postgres returns a parsed list.
+                    # COALESCE(%s::jsonb, column): the store wraps a list in psycopg's ``Json``
+                    # adapter; the fake reads the underlying list back, as Postgres returns it parsed.
+                    if resumed_interactions is not None:
                         r["resumed_interactions"] = resumed_interactions.obj
+                    if attempts is not None:
+                        r["attempts"] = attempts.obj
+                    r["cost_usd"], r["input_tokens"], r["output_tokens"] = cost_usd, input_tokens, output_tokens
                     self.rowcount = 1
-        elif norm.startswith("SELECT run_id, preset_name, preset_version"):
-            preset = params[0]
-            version = params[2]
-            user = params[4]
-            session = params[6]
-            interaction = params[8]
-            outcome = params[10]
-            t0 = params[12]
-            t1 = params[14]
-            limit = params[16]
-            offset = params[17]
-            matched = [
-                r
-                for r in pg.rows
-                if (preset is None or r["preset_name"] == preset)
-                and (version is None or r["preset_version"] == version)
-                and (user is None or r["user_id"] == user)
-                and (session is None or r["session_id"] == session)
-                and (interaction is None or r["interaction_id"] == interaction)
-                and (outcome is None or r["outcome"] == outcome)
-                and (t0 is None or r["started_at"] >= t0)
-                and (t1 is None or r["started_at"] <= t1)
-            ]
-            matched.sort(key=lambda r: (r["started_at"], r["run_id"]), reverse=True)
-            window = matched[offset : offset + limit]
-            self._all = [
-                (
-                    r["run_id"],
-                    r["preset_name"],
-                    r["preset_version"],
-                    r["trace_id"],
-                    r["user_id"],
-                    r["session_id"],
-                    r["interaction_id"],
-                    r["outcome"],
-                    r["started_at"],
-                    r["ended_at"],
-                    r["resumed_interactions"],
-                )
-                for r in window
-            ]
+        elif norm.startswith("SELECT run_id, kind, door"):
+            matched = []
+            for r in pg.rows:
+                whole = _reads_whole(r, params)
+                if not (whole or (params["key"] is None and r["preset_name"] in params["presets"])):
+                    continue
+                if not (
+                    (params["preset"] is None or r["preset_name"] == params["preset"])
+                    and (params["version"] is None or (whole and r["preset_version"] == params["version"]))
+                    and (params["f_principal"] is None or (whole and r["principal"] == params["f_principal"]))
+                    and (params["session"] is None or (whole and r["session_id"] == params["session"]))
+                    and (params["interaction"] is None or (whole and r["interaction_id"] == params["interaction"]))
+                    and (params["outcome"] is None or r["outcome"] == params["outcome"])
+                    and (params["t0"] is None or r["started_at"] >= params["t0"])
+                    and (params["t1"] is None or r["started_at"] <= params["t1"])
+                ):
+                    continue
+                matched.append((r, whole))
+            matched.sort(key=lambda pair: (pair[0]["started_at"], pair[0]["run_id"]), reverse=True)
+            window = matched[params["offset"] : params["offset"] + params["limit"]]
+            self._all = [(*(r[column] for column in _COLUMNS), whole) for r, whole in window]
+        elif norm.startswith("SELECT 1 FROM run_index WHERE trace_id ="):
+            hit = any(r["trace_id"] == params["trace_id"] and _reads_whole(r, params) for r in pg.rows)
+            self._all = [(1,)] if hit else []
         elif norm.startswith("DELETE FROM run_index WHERE started_at <"):
             (cutoff,) = params
             keep = [r for r in pg.rows if not (r["started_at"] < cutoff)]
@@ -145,6 +201,9 @@ class _FakeCursor:
 
     async def fetchall(self) -> list:
         return self._all
+
+    async def fetchone(self) -> Any:
+        return self._all[0] if self._all else None
 
 
 class _FakeConn:

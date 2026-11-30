@@ -25,7 +25,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _MODULE = "tests.agent._pause_declaration_fixtures"
 
@@ -141,12 +141,32 @@ def test_a_preset_over_a_parking_kind_records_parked_at_the_mcp_edge(
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 

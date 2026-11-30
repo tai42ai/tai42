@@ -31,6 +31,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
 import tai42_skeleton.operations.tool_runs as _pkg
+from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.authz.execution_identity import (
     get_execution_identity,
@@ -44,6 +45,7 @@ from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.binding import ToolResultEncodingError, find_lone_surrogate
+from tai42_skeleton.tools.run_admission import detached_submit_run
 
 from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
 from .store import ToolRunStore
@@ -182,16 +184,14 @@ class _SupervisedRunContext:
       the caller bound none: an unauthenticated submit, or a rebuild that carried no authority);
     * ``secret_capable`` — whether the run may read host secrets (the ``action=secret`` fence),
       the capability the spawning caller carried;
-    * ``run_attribution`` — the attribution the run's trace is tagged with (``None`` when none);
-    * ``acting`` — the ``(user_id, restricted)`` the run records as its principal, the value the
-      spawning caller resolved (:func:`request_identity`), so the run is attributed to the acting
-      key rather than to whatever principal happens to be ambient at dispatch time.
+    * ``run_attribution`` — the attribution the run's trace is tagged with (``None`` when none).
+
+    The principal and key the run records are the rebound execution identity's.
     """
 
     execution_identity: CallerIdentity | None
     secret_capable: bool
     run_attribution: RunAttribution | None
-    acting: tuple[str | None, str | None]
 
     @classmethod
     def capture(cls) -> _SupervisedRunContext:
@@ -200,7 +200,6 @@ class _SupervisedRunContext:
             execution_identity=get_execution_identity(),
             secret_capable=caller_may_read_secrets(),
             run_attribution=get_run_attribution(),
-            acting=_pkg.request_identity(),
         )
 
     @contextmanager
@@ -222,6 +221,12 @@ class _SupervisedRunContext:
             reset_execution_identity(identity_token)
 
 
+async def _run_submitted(tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any]) -> Any:
+    """Dispatch a background submit's tool as the submit's detached run, which its door starts as ``tool-submit``."""
+    with detached_submit_run():
+        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras)
+
+
 def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext) -> None:
     """Detach the task that runs ``tool_name`` and persists its outcome, as a fresh root of execution.
 
@@ -229,9 +234,9 @@ def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], su
     of the submitting caller's ambient run scope. The facts the run acts under are captured HERE, in
     the submitting caller's context, and passed as ``acting_context`` so :func:`_supervise` can
     rebind them for the dispatch it makes long after the submitting fire released its binding — the
-    bound execution identity that authorizes the dispatch, whether that identity may read secrets,
-    the run attribution its trace carries, and the acting ``(user_id, restricted)`` it records as its
-    principal (see :class:`_SupervisedRunContext`).
+    bound execution identity that authorizes the dispatch and that the run records as its principal
+    and key, whether that identity may read secrets, and the run attribution its trace carries (see
+    :class:`_SupervisedRunContext`).
 
     ``submit_context`` is the submit door's :class:`StateContext` — its door, its named subject
     (``None`` when it named none) and its caller: the detached run runs under it, so a tool that
@@ -399,9 +404,10 @@ async def _supervise(
                             # Both inline callers reach this branch, and neither opens a second visit
                             # here: the hook/trigger fire runs INSIDE the hook door's OWN visit (that
                             # visit's start IS this run), and the crash-resume re-drive replays a
-                            # recorded fire under the SAME state context that fire ran under, deposited
-                            # around this call by the reconciler. A visit here would nest a visit inside
-                            # a visit — the already-deposited ambient context owns the run. Run the tool
+                            # lost background submit under the SAME state context that submit ran under,
+                            # as its detached run, both deposited around this call by the reconciler. A
+                            # visit here would nest a visit inside a visit — the already-deposited ambient
+                            # context owns the run. Run the tool
                             # under that context and normalise the raw return the SAME way the visit
                             # does, so the record carries the one park-answer shape both direct doors
                             # return.
@@ -419,9 +425,7 @@ async def _supervise(
                                     target_name=tool_name,
                                     cancel=[],
                                     resume=[],
-                                    start=lambda started_extras: tai42_app.tools.run_tool(
-                                        tool_name, arguments, offload_sync=True, extras=started_extras
-                                    ),
+                                    start=lambda started_extras: _run_submitted(tool_name, arguments, started_extras),
                                     extras=extras or {},
                                     receives_outcome=False,
                                 )
@@ -566,10 +570,8 @@ async def run_recorded(
         return
 
     store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    # The owning identity is the fire's own bound key — request_identity reads it from the
-    # bound execution identity — so the record is attributed and per-identity indexed
-    # exactly as a restricted submit's is.
-    user_id, _restricted = _pkg.request_identity()
+    # The record's principal and key are the fire's own bound identity's, so the record is
+    # attributed and per-identity indexed exactly as a submit's is.
     # Create the detached record through the ONE shared seam both detached-record doors call:
     # it reads the generic crash-resume flag off the tool's registration meta and stores the
     # re-drive inputs (arguments, door extras, and — for a crash-resume run — the fire's ambient
@@ -580,7 +582,8 @@ async def run_recorded(
             r,
             store,
             tool_name,
-            user_id=user_id,
+            principal=acting_principal(),
+            key=acting_key(),
             arguments=arguments,
             extras=extras,
             state_context=current_state_context(),

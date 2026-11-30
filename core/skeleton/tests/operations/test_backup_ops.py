@@ -452,7 +452,7 @@ async def test_a_projected_env_restore_whose_roll_owes_the_writers_exit_runs_it_
     registered: dict[str, object] = {}
 
     class _Tools:
-        def tool(self, *, force, name, tags, annotations):  # type: ignore[no-untyped-def]
+        def tool(self, *, force, name, tags, annotations, meta):  # type: ignore[no-untyped-def]
             def decorator(func):  # type: ignore[no-untyped-def]
                 registered[name] = func
                 return func

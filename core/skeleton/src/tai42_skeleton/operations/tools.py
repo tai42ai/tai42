@@ -143,9 +143,12 @@ def _tool_schema(tool: Tool) -> dict[str, object]:
 
 @operation(summary="List the registered tool names", tags=["tools"], response_model=StringListResponse)
 async def list_tools() -> list[str]:
-    """The sorted registered tool names."""
+    """The sorted registered tool names the caller's reach admits at the tool gate."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
     tools = await tai42_app.tools.get_tools()
-    return sorted(tools.keys())
+    return sorted(await tools_in_reach(instance.app, tools))
 
 
 @operation(

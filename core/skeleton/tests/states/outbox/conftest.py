@@ -15,7 +15,7 @@ from typing import Any, LiteralString
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.states.models import StateBatchWrite, StateDeclaration, StateSubject, WriteOrigin
+from tai42_contract.states.models import StateBatchWrite, StateContext, StateDeclaration, StateSubject, WriteOrigin
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
@@ -24,6 +24,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox import drain as drain_mod
@@ -72,13 +73,19 @@ class OutboxBed:
         )
 
     async def enqueue(self, *writes: StateBatchWrite, calls: tuple[tuple[str, dict[str, Any]], ...] = ()) -> int:
-        """Stage ``writes`` (one batch per write) and ``calls`` in a unit and commit it; the held-back row id."""
-        async with self.svc.open_unit() as unit:
-            for write in writes:
-                await unit.stage([write])
-            for target, arguments in calls:
-                await unit.defer_call(target, arguments, run_id=self.state)
-            result = await unit.commit()
+        """Stage ``writes`` (one batch per write) and ``calls`` in a unit and commit it; the held-back row id.
+
+        The unit commits inside a run named after the bed's state, so the row names that run and the
+        teardown finds a calls-only row by it.
+        """
+        ambient = current_state_context() or StateContext(door="api:tools", candidates=None, thread=None)
+        with state_context(ambient.model_copy(update={"run": self.state})):
+            async with self.svc.open_unit() as unit:
+                for write in writes:
+                    await unit.stage([write])
+                for target, arguments in calls:
+                    await unit.defer_call(target, arguments)
+                result = await unit.commit()
         if result.outbox_id is None:
             raise AssertionError("the unit enqueued nothing")
         return int(result.outbox_id)

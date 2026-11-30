@@ -45,6 +45,7 @@ from tai42_skeleton.tools import (
     ToolRefsRegistry,
     ToolRegistry,
     ToolRetryRegistry,
+    ToolRunKindRegistry,
     ToolTierRegistry,
 )
 from tai42_skeleton.tools.binding import ToolBinding
@@ -192,22 +193,12 @@ class ServingCore:
         # Tool-edge authorization for projected operations, on the main server AND (in
         # ``_build_sub_app``) every sub-MCP mount.
         self._fast_mcp.add_middleware(AuthzMiddleware(app))
-        # The dispatch gate for this MCP edge: an MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that gates the in-process doors,
-        # so this edge enforces the same gate (the preset's use, then the tier fence). Added
-        # before the dispatch scope so a refused call never opens a window.
-        from tai42_skeleton.tools.dispatch_gate import DispatchGateMiddleware
+        # The MCP ``tools/call`` adapter: every call goes through the ``run_tool`` seam (the
+        # gate, the door admission, the runs-index row, the authorization, the retry). Added
+        # INNERMOST (after authz/reload) so a denied or rejected call reaches no seam.
+        from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-        self._fast_mcp.add_middleware(DispatchGateMiddleware(app))
-        # The shared dispatch scope for this MCP edge: an MCP ``tools/call`` dispatches to
-        # ``Tool.run`` directly, never the ``ToolBinding.run_tool`` seam, so this edge arms
-        # the whole run lifecycle itself (invoked-tool deposit, run-attribution stamp, turn
-        # budget, and — for a registered preset — the preset stamp + runs-index row/trace
-        # root), entering the SAME ``dispatch_scope`` the in-process seam does. Added
-        # INNERMOST (after authz/reload/dispatch-gate) so a denied or rejected call arms no scope.
-        from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-        self._fast_mcp.add_middleware(DispatchScopeMiddleware(app, door=MCP_DOOR.name))
+        self._fast_mcp.add_middleware(McpToolEdgeMiddleware(app, door=MCP_DOOR.name))
 
         # Per-feature impl collaborators — the bodies behind the facets.
         self._tool_binding = ToolBinding(app)
@@ -329,6 +320,9 @@ class ServingCore:
         # The bound tool names that can pause (a ``TOOL_META_PAUSES`` declaration or a
         # ``pauses=True`` extension in a branch's stack), reset each start() likewise.
         self._tool_pause_registry = ToolPauseRegistry()
+
+        # The run kind each bound tool name declares (``TOOL_META_RUN_KIND``), reset each start() likewise.
+        self._tool_run_kind_registry = ToolRunKindRegistry()
 
         # Tool-rename referee registry + declared-preset-seed registry, reset each
         # start() alongside the registries above so a reload re-imports the plugin

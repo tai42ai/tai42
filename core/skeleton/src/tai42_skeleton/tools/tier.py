@@ -9,10 +9,11 @@ two things: AUTHORING a preset over the tool (the presets chokepoint,
 ``operations/presets.py``) and RUNNING the tool (this fence, at every execution door).
 
 A ``fenced`` or ``secret`` tool runs only for an administrator; ``read``/``write`` tools
-carry no execution gate (the per-role write level keeps governing them). A preset keys on
-its BASE tool, so a preset authored over a fenced tool inherits the fence at run time.
-The fence is one function (:func:`enforce_run_tier`), called by the dispatch gate
-(:mod:`tai42_skeleton.tools.dispatch_gate`) at every seam a dispatch reaches a tool body through.
+carry no tier fence (the caller's authorization at the same seam governs them). A preset
+keys on its BASE tool, so a preset authored over a fenced tool inherits the fence at run
+time. The fence is one function (:func:`enforce_run_tier`), called by the dispatch gate
+(:mod:`tai42_skeleton.tools.dispatch_gate`) at the one ``run_tool`` seam every tool call
+goes through.
 """
 
 from __future__ import annotations
@@ -68,6 +69,11 @@ def resolve_run_tier(app: TaiMCP, key: str) -> RouteAction | None:
     return app.tools.tier(base)
 
 
+def runs_only_for_an_administrator(app: TaiMCP, key: str) -> bool:
+    """Whether a run of ``key`` is fenced to an administrator: its governing tier is ``fenced`` or ``secret``."""
+    return resolve_run_tier(app, key) in ("fenced", "secret")
+
+
 async def enforce_run_tier(app: TaiMCP, key: str) -> None:
     """Fence a ``fenced``/``secret`` tool at execution — only an administrator may run it.
 
@@ -80,12 +86,11 @@ async def enforce_run_tier(app: TaiMCP, key: str) -> None:
     execution identity, so the refusal there is a recorded failed run, never a silent
     no-op.
     """
-    tier = resolve_run_tier(app, key)
-    if tier not in ("fenced", "secret"):
+    if not runs_only_for_an_administrator(app, key):
         return
     from tai42_skeleton.operations._authority import resolve_caller
     from tai42_skeleton.operations.errors import ForbiddenError
 
     caller = await resolve_caller()
     if not caller.is_admin:
-        raise ForbiddenError(f"tool {key!r} is {tier} and may be run only by an administrator")
+        raise ForbiddenError(f"tool {key!r} is {resolve_run_tier(app, key)} and may be run only by an administrator")

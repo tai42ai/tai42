@@ -27,6 +27,8 @@ from tai42_skeleton.tools.retry import ToolRetryRegistry
 
 from .._fakes.recording_monitoring import RecordingMonitoring
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture
 def sleeps(monkeypatch) -> list[float]:

@@ -17,9 +17,11 @@ from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
-from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from ..app._fixtures.reload import reload_with
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 @pytest.fixture(autouse=True)
@@ -273,7 +275,7 @@ def test_dispatch_scope_middleware_registered_after_authz_on_main_and_sub_mcp(mo
         async with app.app_context(_manifest()):
             # Main server: both middlewares present, the budget added after authz.
             main = app._fast_mcp.middleware
-            assert _index_of(main, DispatchScopeMiddleware) > _index_of(main, AuthzMiddleware)
+            assert _index_of(main, McpToolEdgeMiddleware) > _index_of(main, AuthzMiddleware)
 
             router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
             async with router.lifespan(cast("Starlette", None)):
@@ -282,11 +284,11 @@ def test_dispatch_scope_middleware_registered_after_authz_on_main_and_sub_mcp(mo
 
     asyncio.run(run())
 
-    # Every sub-MCP mount re-adds the scope middleware (the main server's never reach a
+    # Every sub-MCP mount re-adds the MCP tool edge middleware (the main server's never reach a
     # sub-mount), after authz there too.
     assert instances, "no sub-MCP FastMCP was built"
     for inst in instances:
-        assert _index_of(inst.middleware, DispatchScopeMiddleware) > _index_of(inst.middleware, AuthzMiddleware)
+        assert _index_of(inst.middleware, McpToolEdgeMiddleware) > _index_of(inst.middleware, AuthzMiddleware)
 
 
 def test_boot_with_no_checkpoint_store_reachable_builds_no_saver(monkeypatch):

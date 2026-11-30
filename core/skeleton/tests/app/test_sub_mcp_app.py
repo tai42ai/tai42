@@ -926,11 +926,11 @@ async def test_build_propagates_a_lifespan_enter_failure(monkeypatch):
         await r._get_or_build_app("svc")
 
 
-async def test_every_built_sub_mcp_server_carries_the_dispatch_scope_middleware(monkeypatch):
-    # Each sub-MCP mount builds its own FastMCP; the dispatch-scope middleware rides every one, so
+async def test_every_built_sub_mcp_server_carries_the_mcp_tool_edge_middleware(monkeypatch):
+    # Each sub-MCP mount builds its own FastMCP; the MCP tool edge middleware rides every one, so
     # the mount reads the park marker on ``tools/call`` and advertises it on ``tools/list`` exactly
     # as the main server does.
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     built_apps = _install_fake_fastmcp(monkeypatch)
     r = _router()
@@ -940,8 +940,8 @@ async def test_every_built_sub_mcp_server_carries_the_dispatch_scope_middleware(
     await r.bind_route("svc", ["t"], transport="http")
     await r._get_or_build_app("svc")
 
-    assert [type(m) for m in built_apps[0].server_middleware if isinstance(m, DispatchScopeMiddleware)] == [
-        DispatchScopeMiddleware
+    assert [type(m) for m in built_apps[0].server_middleware if isinstance(m, McpToolEdgeMiddleware)] == [
+        McpToolEdgeMiddleware
     ]
 
 

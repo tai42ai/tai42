@@ -25,7 +25,7 @@ from tai42_skeleton.manifest import Manifest
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..versioning.conftest import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],

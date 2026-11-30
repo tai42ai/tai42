@@ -498,7 +498,7 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
     projected: dict[str, Any] = {}
 
     class _Tools:
-        def tool(self, *, force: Any, name: str, tags: Any, annotations: Any) -> Callable[[Any], Any]:
+        def tool(self, *, force: Any, name: str, tags: Any, annotations: Any, meta: Any) -> Callable[[Any], Any]:
             def decorator(func: Any) -> Any:
                 projected[name] = func
                 return func

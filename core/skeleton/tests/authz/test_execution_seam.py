@@ -43,7 +43,7 @@ from tai42_skeleton.operations.registry import operation_registry
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from ..access_control.test_policy_store import _MemStore
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 

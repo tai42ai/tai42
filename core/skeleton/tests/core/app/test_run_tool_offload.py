@@ -18,6 +18,8 @@ from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 def _function_tool(fn):
     tool = MagicMock(spec=binding_module.FunctionTool)

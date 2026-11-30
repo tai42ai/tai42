@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from mcp.types import SamplingMessage, TextContent
+from tai42_kit.llm.run_trace import bind_run_trace
+from tai42_kit.monitoring import resolve_trace_context
 
 from tai42_skeleton.tools.sampling_settings import sampling_settings
 
@@ -114,7 +116,9 @@ async def platform_sample(
     bound = model.bind(**bind_kwargs)
 
     logger.info("ctx.sample(): caller advertised no sampling capability — falling back to the platform LLM")
-    result = await bound.ainvoke(_to_langchain_messages(messages, system_prompt))
+    # Bound like every chat-model call: its usage reaches the dispatch, its record the run's lineage.
+    config: Any = bind_run_trace(None, resolve_trace_context())
+    result = await bound.ainvoke(_to_langchain_messages(messages, system_prompt), config)
     text = result.content
     if not isinstance(text, str):
         # A multimodal/structured content list from the model cannot stand in for

@@ -1,17 +1,15 @@
 """Data shapes for the runs index.
 
-The terminal outcome vocabulary, the persisted row, and the read filter.
-
-All generic and store-facing — the store never interprets ``user_id``/``session_id``
-beyond equality, and the outcome set is the closed vocabulary the ``run_index``
-CHECK constraint enforces.
+The run kinds and the terminal outcome vocabulary, the persisted row, and the read filter. The
+store compares ``principal``, ``key``, ``session_id`` and the preset by equality and interprets
+nothing else of a row.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 # The closed outcome vocabulary the ``run_index_outcome_check`` constraint enforces:
 # ``running`` is the dispatch-start state (``ended_at`` still NULL); ``success`` /
@@ -26,6 +24,10 @@ from typing import Literal, get_args
 # never conflated with ``error``.
 RunOutcome = Literal["running", "success", "error", "parked", "aborted"]
 
+# The run kinds a row records: an outermost tool dispatch's declared kind (``tool`` or
+# ``model-call``) or a session turn (``turn``); the ``run_index_kind_check`` constraint enforces it.
+RunKind = Literal["tool", "model-call", "turn"]
+
 # The terminal outcomes a filter may select — ``running`` included, so a caller can
 # enumerate in-flight / crash-interrupted runs (a ``running`` row with a NULL
 # ``ended_at``).
@@ -36,52 +38,88 @@ RUN_OUTCOMES: frozenset[str] = frozenset(get_args(RunOutcome))
 class RunRow:
     """One persisted runs-index row, as the store reads it back.
 
-    ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort
-    (a run whose body opens no trace, or a deployment with monitoring disabled, has
-    none). ``interaction_id`` is the lifecycle-correlation key — NULLABLE: a row
-    parked on a ``SuspendedInteraction`` carries the interaction id that sentinel parked
-    on, and the later out-of-band resume dispatch's row carries the SAME id (the ambient
-    resume origin the continuation drive deposits), so one equality query joins a
-    logical run's parked and resume rows; a row parked on a ``ResumeBuffered`` carries
-    the START's resume origin when the dispatch was a continuation fire, else none; a
-    plain run has none. ``ended_at`` is
-    ``None`` while the run is still ``running`` (in-flight or crash-interrupted).
-    ``resumed_interactions`` is the list of parked interaction ids this run resumed or
-    took across its whole dispatch span (nested inline resumes included, since a nested
-    dispatch opens no row of its own); empty when the run resumed nothing.
-    Timestamps are ISO-8601 strings, matching the versioned-store row convention
-    (the DB ``timestamptz`` rendered via ``.isoformat()``).
+    ``kind`` is the run kind, ``door`` the door the run entered through, ``principal`` the account
+    it acted as (``None`` for the platform's own runs under the system door) and ``key`` the minted
+    key it acted as (``None`` on an account-bound run). ``preset_name``/``preset_version`` are set
+    for a dispatch of a registered preset. ``session_id`` and ``turn`` name a turn row's session
+    and turn. ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
+    ``interaction_id`` is the lifecycle-correlation key: a row parked on a
+    ``SuspendedInteraction`` carries the interaction id it parked on, and the later resume
+    dispatch's row carries the SAME id, so one equality query joins a logical run's parked and
+    resume rows. ``ended_at`` is ``None`` while the run is still ``running``. ``cost_usd``,
+    ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``: none
+    reported); ``attempts`` each attempt's outcome; ``calls`` a turn's nested entries;
+    ``connections`` the connections the run used; ``resumed_interactions`` the parked
+    interaction ids this run resumed or took across its dispatch span. Timestamps are ISO-8601
+    strings.
     """
 
     run_id: str
-    preset_name: str
-    preset_version: int
+    kind: RunKind
+    door: str
+    principal: str | None
+    key: str | None
+    preset_name: str | None
+    preset_version: int | None
     trace_id: str | None
-    user_id: str | None
     session_id: str | None
+    turn: int | None
     interaction_id: str | None
     outcome: RunOutcome
     started_at: str
     ended_at: str | None
+    cost_usd: float | None
+    input_tokens: int | None
+    output_tokens: int | None
+    attempts: list[dict[str, Any]]
+    calls: list[dict[str, Any]]
+    connections: list[dict[str, Any]]
     resumed_interactions: list[str]
+
+
+@dataclass(frozen=True)
+class RunScope:
+    """Whose rows a list statement reads.
+
+    ``every_row``: every row (access control off, or the platform-internal principal). Else a
+    restricted caller (``key`` set) reads the rows whose ``key`` it is, and nothing else; an
+    unrestricted caller reads the rows whose ``principal`` it is and the rows of the presets
+    named in ``presets``.
+    """
+
+    every_row: bool = False
+    principal: str | None = None
+    key: str | None = None
+    presets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class RunIndexFilter:
     """The read filter the list door passes the store — every field optional.
 
-    An unset field is not filtered on. ``preset`` / ``version`` / ``user`` /
-    ``session`` / ``interaction`` are equality matches (``interaction`` selects
-    every row of one park's lifecycle — the parked dispatch and its resume);
-    ``outcome`` is one of :data:`RUN_OUTCOMES`; ``t0`` / ``t1`` are an inclusive
-    ``started_at`` range.
+    An unset field is not filtered on. ``preset`` / ``version`` / ``principal`` / ``session`` /
+    ``interaction`` are equality matches (``interaction`` selects every row of one park's
+    lifecycle); ``outcome`` is one of :data:`RUN_OUTCOMES`; ``t0`` / ``t1`` are an inclusive
+    ``started_at`` range. ``principal``, ``session`` and ``interaction`` match only the rows whose
+    ``principal`` the reader is: a row read as its facts only shows none of them.
     """
 
     preset: str | None = None
     version: int | None = None
-    user: str | None = None
+    principal: str | None = None
     session: str | None = None
     interaction: str | None = None
     outcome: RunOutcome | None = None
     t0: datetime | None = None
     t1: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ScopedRunRow:
+    """A row the list statement read, and whether the reader reads it whole.
+
+    ``whole`` is false for a row the reader reads only through its preset: it sees the row's facts.
+    """
+
+    row: RunRow
+    whole: bool

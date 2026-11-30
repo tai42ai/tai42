@@ -37,7 +37,7 @@ def protocol_members(proto: type) -> set[str]:
 # (webhook_verifiers + channels + ownership) and ``get`` (webhook_verifiers +
 # channels), so the distinct-name union is five fewer than the pair count.
 EXPECTED_FACADE = {
-    # tools (28)
+    # tools (29)
     "tool",
     "surface_generation",
     "toolkit",
@@ -66,6 +66,7 @@ EXPECTED_FACADE = {
     "extras",
     "declared_extras",
     "pauses",
+    "run_kind",
     # agents (3)
     "agent",
     "get_agent",
@@ -382,12 +383,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 185 (sub-protocol, member) pairs over 180 distinct names — ``store`` is exposed
+    # 186 (sub-protocol, member) pairs over 181 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels and AppOwnership (two), and ``get`` by
     # AppWebhookVerifiers and AppChannels (one).
-    assert len(union) == 180, f"union={len(union)}"
-    assert total == 185 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 181, f"union={len(union)}"
+    assert total == 186 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():

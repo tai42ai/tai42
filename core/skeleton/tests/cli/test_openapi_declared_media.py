@@ -17,7 +17,7 @@ _SPEC_DECLARED = [
     ("/api/agents/authored/{name}/runs", "post", ["text/event-stream"]),
     ("/api/interactions/callback/{ticket}", "get", ["text/html"]),
     ("/api/interactions/stream", "get", ["text/event-stream"]),
-    ("/api/observability/runs/export", "get", ["text/csv", "application/octet-stream"]),
+    ("/api/runs/export", "get", ["text/csv", "application/octet-stream"]),
     ("/api/observability/runs/{trace_id}/trace/export", "get", ["application/octet-stream"]),
     ("/api/plugins/{name}/studio/{path}", "get", ["application/octet-stream"]),
     ("/api/storage/resources/{resource_id}/content", "get", ["application/octet-stream"]),

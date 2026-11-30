@@ -1,15 +1,16 @@
 """Tool lookup, the execution-identity authorization seam, and retry-policy resolution over the live server."""
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.tools.base import Tool
 from fastmcp.tools.tool_transform import TransformedTool
-from tai42_contract.tools import ToolRetryPolicy
+from tai42_contract.tools import ToolRetryPolicy, ToolRunKind
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import remove_surface_tool, tool_surface_generation
-from tai42_skeleton.tools.dispatch_scope import declared_schema_listing
+from tai42_skeleton.tools.mcp_edge import declared_schema_listing
 
 if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
@@ -159,10 +160,12 @@ class _ResolutionMixin(_ToolBindingBase):
     async def resolve_retry_policy(self, key: str) -> ToolRetryPolicy | None:
         """The declared retry policy governing a dispatch of ``key``, resolved from the live tool, or ``None``.
 
-        The MCP ``tools/call`` edge has no resolved target in hand (the in-process seam
-        reads the policy off the target :meth:`_dispatch_tool` already resolved), so this
-        resolves the tool and reads its policy for that edge. An unknown name yields
-        ``None`` — the edge's own dispatch surfaces the not-found, never this lookup.
+        A door that hands the seam its own form of the call (a ``DoorCall``: the MCP ``tools/call``
+        edge, the client-tool handle) runs its body without the target :meth:`_dispatch_tool`
+        resolves for the in-process seam, so this resolves the tool and reads its policy for such a
+        dispatch. An unknown name yields ``None`` and the door's own invocation decides: the MCP
+        edge and a handle under a bound identity surface the not-found; a handle with no identity
+        bound runs the body it bound, with no retry policy.
         """
         try:
             mcp_tool = await self._resolve_run_target(key)
@@ -208,17 +211,39 @@ class _ResolutionMixin(_ToolBindingBase):
         chain reaches such a tool. An unknown name answers ``False``: its own dispatch surfaces
         the not-found.
         """
-        if key in self._tool_pause_registry:
-            return True
+        recorded = await self._first_recorded_along_chain(
+            key, lambda name: True if name in self._tool_pause_registry else None
+        )
+        return recorded is True
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        """The run kind an outermost dispatch of ``key`` starts.
+
+        ``key``'s own record (a branch whose stack relocates execution is recorded ``"tool"``), else
+        the first of its ``parent_tool`` chain's (a preset over a declaring tool), else ``"tool"``. An
+        unknown name answers ``"tool"``: its own dispatch surfaces the not-found.
+        """
+        declared = await self._first_recorded_along_chain(key, self._tool_run_kind_registry.get)
+        return declared if declared is not None else "tool"
+
+    async def _first_recorded_along_chain[T](self, key: str, recorded: Callable[[str], T | None]) -> T | None:
+        """What ``recorded`` answers for ``key``, else for the first tool of its ``parent_tool`` chain it answers for.
+
+        ``None`` where no name of the chain is recorded, and for an unknown name.
+        """
+        own = recorded(key)
+        if own is not None:
+            return own
         try:
             tool_obj: Tool = await self._resolve_run_target(key)
         except UnknownToolError:
-            return False
+            return None
         while isinstance(tool_obj, TransformedTool):
             tool_obj = tool_obj.parent_tool
-            if tool_obj.name in self._tool_pause_registry:
-                return True
-        return False
+            found = recorded(tool_obj.name)
+            if found is not None:
+                return found
+        return None
 
     def _retry_policy_for(self, key: str, mcp_tool: Tool) -> ToolRetryPolicy | None:
         """The declared retry policy governing a dispatch of ``key``, or ``None``.

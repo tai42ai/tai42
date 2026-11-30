@@ -86,7 +86,7 @@ def _projected_install() -> Any:
     registered: dict[str, Any] = {}
 
     class _Tools:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any) -> Any:
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any) -> Any:
             def decorator(func: Any) -> Any:
                 registered[name] = func
                 return func

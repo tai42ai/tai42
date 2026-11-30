@@ -19,7 +19,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from tai42_contract.monitoring import (
     PROMOTED_METADATA_KEYS,
-    ListCapability,
     MetricsCapability,
     MetricsQuery,
     MetricsResult,
@@ -27,7 +26,6 @@ from tai42_contract.monitoring import (
     MonitoringObservation,
     MonitoringReadNotSupportedError,
     MonitoringTrace,
-    MonitoringTraceSummary,
     ObservationNotFoundError,
     OrderBy,
     SpanKind,
@@ -40,7 +38,6 @@ from tai42_kit.monitoring.otel import attributes as attr
 __all__ = ["InMemoryOtelReader", "span_to_observation"]
 
 _NOT_SUPPORTED = "in-memory test reader"
-_MAX_PAGE_SIZE = 100
 
 
 def _decode(value: Any) -> Any:
@@ -136,14 +133,6 @@ class InMemoryOtelReader:
         """No measure and no dimension is served."""
         return MetricsCapability(measures=frozenset(), dimensions=frozenset())
 
-    def list_capability(self) -> ListCapability:
-        """No sort is served: ``list_traces`` is not supported."""
-        return ListCapability(sort_fields=frozenset())
-
-    def max_page_size(self) -> int:
-        """The declared page ceiling; ``list_traces`` is not supported at any size."""
-        return _MAX_PAGE_SIZE
-
     async def query_metrics(self, query: MetricsQuery) -> MetricsResult:
         """Not supported."""
         raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
@@ -158,30 +147,5 @@ class InMemoryOtelReader:
         filter_: MonitoringFilter | None = None,
         order_by: OrderBy | None = None,
     ) -> list[SpanWindowItem]:
-        """Not supported."""
-        raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
-
-    async def list_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        limit: int | None = None,
-        page: int | None = None,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
-        """Not supported."""
-        raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
-
-    async def export_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        max_rows: int,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
         """Not supported."""
         raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)

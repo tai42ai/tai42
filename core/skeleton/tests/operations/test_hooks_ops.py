@@ -350,7 +350,7 @@ def test_hook_mutations_project_with_destructive_hint() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta):
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 
@@ -502,7 +502,7 @@ def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projectio
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta):
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 

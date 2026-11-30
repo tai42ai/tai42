@@ -30,34 +30,38 @@ pytestmark = [
 
 def _run_window_start() -> str:
     """The instant a test's own runs start at or after, whole seconds (rounding down
-    only widens the window), as the run list's ``from`` bound."""
+    only widens the window), as the runs list's ``from`` bound."""
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
 async def _marked_run(api: ApiClient, marker: str, since: str) -> dict:
-    """The run-list row of the test's OWN trace: a row created at or after ``since``
-    whose input carries ``marker``.
+    """The runs-index row of the test's OWN run whose trace the backend serves back: a row
+    started at or after ``since`` whose trace's input carries ``marker``.
 
-    The Langfuse project keeps every earlier run's traces and ingests new ones with a
-    delay, so the newest row is whatever arrived last — another run's trace, never
-    reliably this test's. ``from`` narrows the list server-side to runs created since
-    the test began; the marker, which only this test's calls carry in their input,
-    picks its own trace among them. A trace that never arrives within the deadline
-    fails naming the marker."""
+    The runs are listed from the runs index (``from`` narrows it to the test's window); each
+    row's ``traceId`` is the key to its trace, which the backend ingests with a delay, so the
+    marker, which only this test's calls carry in their input, picks its own trace among
+    them. A trace that never arrives within the deadline fails naming the marker."""
     query = urlencode({"from": since, "pageSize": 100})
 
     async def marked_row() -> dict | None:
-        runs = await api.get(f"/api/observability/runs?{query}")
-        items = runs.get("items") if isinstance(runs, dict) else None
-        for row in items or []:
-            if isinstance(row, dict) and marker in json.dumps(row.get("inputPreview")):
+        runs = await api.get(f"/api/runs?{query}")
+        for row in runs.get("items") or []:
+            trace_id = row.get("traceId")
+            if not trace_id:
+                continue
+            try:
+                detail = await api.get(f"/api/observability/runs/{trace_id}/trace")
+            except Exception:
+                continue
+            if marker in json.dumps(detail.get("input")):
                 return row
         return None
 
     return await wait_for_async(
         marked_row,
         deadline=60.0,
-        message=f"observability reader never served a run created since {since} whose input carries {marker!r}",
+        message=f"no run started since {since} served back a trace whose input carries {marker!r}",
     )
 
 
@@ -68,31 +72,21 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     payload = uniq("trace")
     since = _run_window_start()
     async with monitoring_stack.mcp() as mcp:
-        # e2e_echo_monitor is the monitor-wrapped branch: each standalone call opens
-        # one SpanKind.TOOL trace, which the langfuse backend records — the "run" the
-        # observability reader then serves back. A plain e2e_echo call is untraced.
+        # Each call is an outermost dispatch: its runs-index row names the trace its run
+        # span roots, under which the monitor-wrapped branch's SpanKind.TOOL span nests.
         for _ in range(3):
             await mcp.call_tool("e2e_echo_monitor", {"payload": payload})
 
     api = monitoring_stack.api()
 
-    # READ side: the observability routes source exclusively from the registered
-    # monitoring backend's reader and answer empty under the no-op default, so
-    # serving this call's own trace (its payload in the input) proves the Langfuse
-    # reader end to end.
+    # READ side: the trace routes source from the registered monitoring backend's reader,
+    # so serving this call's own trace (its payload in the input) through its runs-index
+    # row proves the Langfuse reader end to end.
     row = await _marked_run(api, payload, since)
+    assert row["kind"] == "tool"
+    assert row["door"] == "mcp"
 
-    # The list row is a SUMMARY: status / tokens / latency are first-class, and no
-    # trace body (observations/spans) nor per-observation model rides on the row.
-    assert row["status"] in ("success", "error")
-    assert "totalTokens" in row
-    assert "latencyMs" in row
-    assert "model" not in row
-    assert "observations" not in row
-    assert "spans" not in row
-
-    # DETAIL leg: the body door (get_trace) still serves the full trace with its
-    # observations — the list summary and the detail are distinct read paths.
+    # DETAIL leg: the body door (get_trace) serves the full trace with its observations.
     detail = await api.get(f"/api/observability/runs/{row['traceId']}/trace")
     assert detail["traceId"] == row["traceId"]
     assert "spans" in detail
@@ -102,11 +96,9 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     assert set(kinds) <= {"LLM", "TOOL", "CHAIN", "EVENT"}, kinds
     assert "TOOL" in kinds, kinds
 
-    # The backend's declarations are served in the run list's wire names.
+    # The backend's declaration is its metrics measures and dimensions alone.
     capabilities = await api.get("/api/observability/capabilities")
-    assert capabilities["pageSizeMax"] == 100
-    assert "createdAt" in capabilities["sortKeys"]
-    assert capabilities["incompatibleFilters"] == {}
+    assert set(capabilities) == {"metrics"}
 
 
 @pytest.mark.needs("setting:tools_agent", "helper:llm")
@@ -126,11 +118,9 @@ async def test_agent_run_trace_reaches_langfuse_and_serves_back(
 
     api = monitoring_stack.api()
 
-    # READ side: the observability run list exposes each trace's input via
-    # ``inputPreview`` (a server-bounded preview — the short user message is kept
-    # intact). The run-list HTTP filter has no name/input clause, so the marker is
-    # matched over the served rows: its presence proves THIS agent run's trace reached
-    # Langfuse and is served back through the platform read path only.
+    # READ side: the run's trace input carries the marker, served back through the run's
+    # runs-index row: its presence proves THIS agent run's trace reached Langfuse and is
+    # served back through the platform read path only.
     await _marked_run(api, marker, since)
 
 
@@ -206,9 +196,9 @@ async def test_direct_run_tool_of_a_preset_opens_a_trace_root_and_populates_the_
 async def test_mcp_call_of_a_preset_registers_a_runs_index_row(
     monitoring_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    # An MCP ``tools/call`` enters the SAME dispatch_scope as the in-process door, so an
-    # MCP-invoked registered preset registers a runs-index row here too (one row per
-    # registered-preset run), deep-linked to the trace root the chokepoint opens.
+    # An MCP ``tools/call`` goes through the SAME ``run_tool`` seam as the in-process door, so
+    # an MCP-invoked preset registers its runs-index row here too, deep-linked to the trace
+    # root the chokepoint opens.
     api = monitoring_stack.api()
     name = uniq("mcppreset")
     await _create_preset(api, name, "e2e_echo", {"payload": uniq("p")})
@@ -235,10 +225,8 @@ async def test_a_run_with_a_deferred_step_is_one_trace_with_one_root(
     # ``e2e_record_probe`` in a states unit. The deferred call runs after the reply, in the
     # caller's trace: its ``deferred-call:<tool>`` span is a child of the span live when it
     # was deferred, the target's own spans (its graph and the graph's two nodes) sit under
-    # it, the target's runs-index row is stamped with that trace, and the run list shows the
-    # trace once.
+    # it, the target's runs-index row is stamped with that trace, and the trace has one root.
     api = monitoring_stack.api()
-    since = _run_window_start()
     target = uniq("dftarget")
     await _create_preset(api, target, "e2e_record_probe", {})
     caller = uniq("dfcaller")
@@ -295,6 +283,3 @@ async def test_a_run_with_a_deferred_step_is_one_trace_with_one_root(
     for node in target_nodes:
         (node_span,) = [span for span in spans if span["name"] == node]
         assert deferred["id"] in ancestors(node_span["id"]), (node_span, spans)
-
-    rows = (await api.get(f"/api/observability/runs?{urlencode({'from': since, 'pageSize': 100})}"))["items"]
-    assert [row["traceId"] for row in rows].count(trace_id) == 1, rows

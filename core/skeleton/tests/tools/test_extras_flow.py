@@ -10,9 +10,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
+import pytest
 from tai42_contract.tools import current_extras
+from tests._fakes.run_kind import declares_no_run_kind
 
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
@@ -29,10 +33,10 @@ def _fake_app() -> TaiMCP:
 
 async def test_dispatch_scope_sets_extras_on_the_frame_and_a_nested_dispatch_reads_empty() -> None:
     app = _fake_app()
-    async with dispatch_scope(app, "starter", extras={"seed": 1}):
+    async with dispatch_scope(app, "starter", run_kind=declares_no_run_kind, extras={"seed": 1}):
         # The started tool sees the door's extras on its own frame.
         assert dict(current_extras()) == {"seed": 1}
-        async with dispatch_scope(app, "nested"):
+        async with dispatch_scope(app, "nested", run_kind=declares_no_run_kind):
             # A nested dispatch starts empty — nothing leaks down.
             assert dict(current_extras()) == {}
         # Restored on exit of the nested frame.
@@ -42,5 +46,5 @@ async def test_dispatch_scope_sets_extras_on_the_frame_and_a_nested_dispatch_rea
 
 
 async def test_dispatch_scope_without_extras_reads_empty() -> None:
-    async with dispatch_scope(_fake_app(), "plain"):
+    async with dispatch_scope(_fake_app(), "plain", run_kind=declares_no_run_kind):
         assert dict(current_extras()) == {}

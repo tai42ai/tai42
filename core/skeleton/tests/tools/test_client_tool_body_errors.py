@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -20,6 +21,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 class _PydanticOut(BaseModel):
@@ -80,6 +83,10 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
     asyncio.run(run())
 
 
+async def _authorized(*_args: Any) -> None:
+    """The bound identity's authorization, admitting: the stand-in identity is not what the test proves."""
+
+
 def test_machinery_failure_on_live_fire_propagates_unchanged(monkeypatch):
     # The live-fire branch re-resolves the target; a vanished registration is
     # platform machinery, so its UnknownToolError propagates raw — never a tool error.
@@ -96,6 +103,7 @@ def test_machinery_failure_on_live_fire_propagates_unchanged(monkeypatch):
             # Enter the identity-bound branch, then vanish the registration so the
             # re-resolution fails as machinery before the body is ever reached.
             monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: object())
+            monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", _authorized)
             app._tool_binding.remove_tool("gone")
 
             with pytest.raises(UnknownToolError):

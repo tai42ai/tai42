@@ -46,7 +46,6 @@ from tai42_contract.monitoring.errors import (
     MonitoringError,
     MonitoringReadNotServedError,
     MonitoringReadNotSupportedError,
-    MonitoringReadTooBroadError,
     TraceNotFoundError,
 )
 from tai42_contract.presets.errors import (
@@ -172,7 +171,6 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MonitoringError("m"), ErrorKind.UPSTREAM_ERROR),
     (TraceNotFoundError("m"), ErrorKind.NOT_FOUND),
     (MonitoringReadNotSupportedError("m"), ErrorKind.UNAVAILABLE),
-    (MonitoringReadTooBroadError("m"), ErrorKind.BAD_INPUT),
     (MonitoringReadNotServedError("m"), ErrorKind.BAD_INPUT),
     # connectors family
     (ConnectorError("c"), ErrorKind.UPSTREAM_ERROR),

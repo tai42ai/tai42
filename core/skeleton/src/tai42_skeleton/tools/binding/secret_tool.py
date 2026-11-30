@@ -75,12 +75,12 @@ class _SecretRevealingTool(FunctionTool):
             # fields), dropping the reserved marker key a dispatch edge recognizes a park
             # by — so the park would record ``success``. Emit the same reserved marker the
             # in-graph seam commits, as the result's ``structured_content``, so
-            # ``DispatchScopeMiddleware`` records the park by its interaction id at this
+            # ``McpToolEdgeMiddleware`` records the park by its interaction id at this
             # edge exactly as the in-process seam records it by the sentinel's TYPE. Built
             # as the ToolResult's structured content directly (never routed through the
             # tool's output_schema) since the marker is a control signal, not the tool's
             # declared output — it must ride the wire top-level, unwrapped, whatever the
-            # base tool's return schema. ``DispatchScopeMiddleware`` advertises it beside the
+            # base tool's return schema. ``McpToolEdgeMiddleware`` advertises it beside the
             # declared output schema of every tool that can pause, so an MCP client's schema
             # validation accepts it.
             marker = suspended_interaction_marker(

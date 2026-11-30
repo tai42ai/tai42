@@ -1,9 +1,10 @@
 """Authorize the LIVE caller to dispatch a caller-SUBMITTED tool name at an async run-any-tool door.
 
 ``submit_run`` and ``create_schedule`` run a caller-supplied ``tool_name`` DETACHED from
-the request, so the inner tool reaches no other edge: the execution-identity seam is a
-no-op with no fire bound and ``AuthzMiddleware`` runs only on MCP. Their doors must
-therefore make the decision themselves, before recording or scheduling the run.
+the request: the run's own dispatch decides at the ``run_tool`` seam only when it runs,
+long after the request answered, so a refusal there is a recorded failed run, never the
+caller's answer. Their doors therefore make the decision themselves, before recording or
+scheduling the run.
 
 :func:`authorize_submitted_tool` runs the SAME full edge decision ``AuthzMiddleware``
 makes, against the request caller's own identity — never a bound execution identity.

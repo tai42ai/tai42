@@ -128,7 +128,7 @@ async def _seed_run(runs_wired, run_id: str, own_id: str, score: float) -> None:
         result_ttl_seconds=runs_wired.settings.result_ttl_seconds,
         liveness_ttl_seconds=runs_wired.settings.liveness_ttl_seconds,
         recent_runs_limit=runs_wired.settings.recent_runs_limit,
-        user_id=own_id,
+        key=own_id,
     )
 
 
@@ -139,20 +139,20 @@ async def test_owned_fire_submits_into_the_keys_own_slice(runs_wired) -> None:
         run_id = (await tool_runs_ops.submit_run("alpha", {}))["run_id"]
 
     record = await runs_wired.store.get_run(runs_wired.fake, run_id)
-    assert record["user_id"] == KEY
+    assert (record["principal"], record["key"]) == (OWNER, KEY)
     assert run_id in await runs_wired.fake.zrevrange(runs_wired.store.recent_key("alpha", KEY), 0, -1)
     assert await runs_wired.fake.zrevrange(runs_wired.store.recent_key("alpha", RINGER), 0, -1) == []
     assert await runs_wired.fake.zrevrange(runs_wired.store.recent_key("alpha", OWNER), 0, -1) == []
 
 
 async def test_ownerless_fire_attributes_its_run_to_the_key(runs_wired) -> None:
-    # An ownerless key is UNRESTRICTED, but its run is still owned by the KEY — an
-    # unrestricted fire must not write into the triggering caller's slice either.
+    # An ownerless key is UNRESTRICTED and acts as itself: its run's principal is the KEY —
+    # an unrestricted fire must not write into the triggering caller's slice either.
     with _fire(owned=False):
         run_id = (await tool_runs_ops.submit_run("alpha", {}))["run_id"]
 
     record = await runs_wired.store.get_run(runs_wired.fake, run_id)
-    assert record["user_id"] == KEY
+    assert record["principal"] == KEY
     assert await runs_wired.fake.zrevrange(runs_wired.store.recent_key("alpha", RINGER), 0, -1) == []
 
 

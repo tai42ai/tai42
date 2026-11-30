@@ -49,6 +49,8 @@ from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELD
 from ..versioning.conftest import FakeVersioningPg
 from ._fixtures.reload import reload_with
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture(autouse=True)
 def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:

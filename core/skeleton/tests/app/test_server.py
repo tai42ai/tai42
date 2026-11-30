@@ -47,6 +47,8 @@ from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 if TYPE_CHECKING:
     from tai42_skeleton.template import ResourceManager
 

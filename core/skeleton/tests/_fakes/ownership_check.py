@@ -14,6 +14,13 @@ async def admit_every_use(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
+async def every_registered_preset() -> set[str]:
+    """Every preset the live preset manager holds: each one usable, whatever its record."""
+    from tai42_skeleton.app.instance import app
+
+    return set(app.preset_manager.registered_names())
+
+
 def set_ownership_gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None:
     """The ownership rule as access control ``enable`` has it: off, the deployment's own principal owns every record."""
     settings = AccessControlSettings(enable=enable)

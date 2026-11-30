@@ -66,7 +66,16 @@ from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_clien
 # the operation-bearing routers (importing prometheus/metrics mutates process-global
 # multiproc state that would leak into the metrics-CLI tests).
 _INFRA_ROUTERS = frozenset(
-    {"_tool_call", "health", "metrics", "metrics_settings", "observability_support", "prometheus", "tool_runs_settings"}
+    {
+        "_tool_call",
+        "health",
+        "metrics",
+        "metrics_settings",
+        "observability_query",
+        "observability_views",
+        "prometheus",
+        "tool_runs_settings",
+    }
 )
 
 
@@ -224,7 +233,7 @@ def _default_projected_names() -> list[str]:
     from tai42_skeleton.operations import operation_registry, project_operations
 
     class _Recorder:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any):
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any):
             return lambda fn: fn
 
     class _RecorderApp:

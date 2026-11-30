@@ -41,6 +41,7 @@ _CORE_ROUTERS = [
     "tai42_skeleton.routers.storage",
     "tai42_skeleton.routers.backend",
     "tai42_skeleton.routers.sandbox",
+    "tai42_skeleton.routers.runs",
 ]
 
 
@@ -123,7 +124,14 @@ def _probe_tools_entry(
 _SEAMS_TOOLS_ENTRY = {
     "title": "e2e-seams",
     "module": "tai42_e2e_fixtures.seams",
-    "include": ["e2e_composer", "e2e_invocation_probe"],
+    "include": [
+        "e2e_composer",
+        "e2e_invocation_probe",
+        "e2e_run_probe",
+        "e2e_client_tool_call",
+        "e2e_model_call_probe",
+        "e2e_usage_probe",
+    ],
 }
 
 

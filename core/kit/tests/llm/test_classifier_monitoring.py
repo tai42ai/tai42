@@ -11,7 +11,8 @@ writer bound to ``tai42_app``.
 They prove: an in-run call (``invoke`` and ``ainvoke``) records one ``LLM`` span under the
 run's trace id and parent anchor; a standalone call records one ``LLM`` span with no lineage
 (under the live span, or as its own root); and a provider failure records the span as an error and re-raises the
-same error.
+same error. Each call also reports its usage once to the dispatch it runs in, its run config
+carrying the kit's dispatch-usage reporter, which the classifier's call never fires.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ pytest.importorskip("langchain_typesafe")
 import httpx2
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage, TraceContext, ambient_trace_context
+from tai42_contract.tools import collect_dispatch_usage
 
 from tai42_kit.llm import classifier
 from tai42_kit.llm.classifier import (
@@ -39,6 +41,7 @@ from tai42_kit.llm.classifier import (
     ScoreQuestion,
     get_classifier,
 )
+from tai42_kit.llm.run_trace import bind_run_trace
 
 # ``TypeSafeClassifier`` is marked ``@beta`` by the vendor and warns on construction;
 # these tests build it on purpose, so that warning is not an error here.
@@ -254,3 +257,16 @@ def test_provider_failure_records_the_span_error_and_reraises(writer: _Recording
     # A failed call carries no model/usage record.
     assert span.model is None
     assert span.usage is None
+
+
+def test_a_call_reports_its_usage_to_the_dispatch_once_on_each_path(writer: _RecordingWriter) -> None:
+    built = _built()
+    config: Any = bind_run_trace(None, None)
+
+    async def _run() -> list[TokenUsage]:
+        with collect_dispatch_usage() as reported:
+            built.invoke(_sample_request(), config)
+            await built.ainvoke(_sample_request(), config)
+        return reported
+
+    assert asyncio.run(_run()) == [TokenUsage(input_tokens=7, output_tokens=11)] * 2

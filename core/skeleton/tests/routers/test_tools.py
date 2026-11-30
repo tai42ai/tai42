@@ -393,7 +393,7 @@ class _ToolCollector:
     def __init__(self) -> None:
         self.registered: dict = {}
 
-    def tool(self, *, force, name, tags, annotations):
+    def tool(self, *, force, name, tags, annotations, meta):
         def decorator(func):
             self.registered[name] = func
             return func

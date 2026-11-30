@@ -26,6 +26,7 @@ from tai42_contract.tools.call_frame import (
     run_delivery,
     tool_call_frame,
 )
+from tai42_contract.tools.dispatch_usage import collect_dispatch_usage, report_dispatch_usage
 from tai42_contract.tools.invocation import (
     ToolInvocation,
     current_tool_invocation,
@@ -33,12 +34,17 @@ from tai42_contract.tools.invocation import (
     set_current_tool_invocation,
 )
 from tai42_contract.tools.meta import (
+    DECLARABLE_RUN_KINDS,
     TOOL_EXTRA_IDEMPOTENCY_KEY,
     TOOL_META_BADGES,
     TOOL_META_CRASH_RESUME,
     TOOL_META_HIDDEN,
     TOOL_META_PAUSES,
+    TOOL_META_RUN_KIND,
+    ToolRunKind,
+    UndeclarableRunKindError,
     UndeclaredPauseError,
+    declared_run_kind,
 )
 from tai42_contract.tools.retry import (
     DEFAULT_RETRYABLE_KINDS,
@@ -377,6 +383,16 @@ class AppTools(Protocol):
         """
         ...
 
+    async def run_kind(self, key: str) -> ToolRunKind:
+        """The run kind an outermost dispatch of ``key`` starts.
+
+        The ``TOOL_META_RUN_KIND`` the tool registered under ``key`` declares, else the first declaration
+        of its ``parent_tool`` chain (a preset, an extension branch), else ``"tool"``; read as
+        :meth:`pauses` reads a pause declaration. An unknown name answers ``"tool"`` (its own dispatch
+        surfaces the not-found).
+        """
+        ...
+
     def remove_tool(self, name: str) -> None:
         """Remove the tool registered under ``name``."""
         ...
@@ -526,6 +542,7 @@ class AppTools(Protocol):
 
 
 __all__ = [
+    "DECLARABLE_RUN_KINDS",
     "DEFAULT_RETRYABLE_KINDS",
     "MAX_ATTEMPTS_CEILING",
     "NEVER_RETRYABLE_KINDS",
@@ -534,6 +551,7 @@ __all__ = [
     "TOOL_META_CRASH_RESUME",
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
+    "TOOL_META_RUN_KIND",
     "AppTools",
     "ClientTool",
     "ClientToolError",
@@ -555,12 +573,17 @@ __all__ = [
     "ToolRenameReferee",
     "ToolRetryBackoff",
     "ToolRetryPolicy",
+    "ToolRunKind",
+    "UndeclarableRunKindError",
     "UndeclaredPauseError",
+    "collect_dispatch_usage",
     "current_call_chain",
     "current_extras",
     "current_tool_invocation",
+    "declared_run_kind",
     "get_run_delivery",
     "get_run_delivery_id",
+    "report_dispatch_usage",
     "reset_current_tool_invocation",
     "run_delivery",
     "set_current_tool_invocation",

@@ -17,6 +17,7 @@ from tai42_skeleton.operations.registry import OperationMetadata, OperationRegis
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
+    from tai42_contract.tools import ToolRunKind
 
 # The attribute the metadata record is stamped onto the decorated function.
 OPERATION_ATTR = "__operation__"
@@ -47,6 +48,7 @@ def operation(
     query_model: type[BaseModel] | None = None,
     no_body_reason: str | None = None,
     enveloped: bool = True,
+    run_kind: ToolRunKind | None = None,
     registry: OperationRegistry | None = None,
 ) -> Callable[[_AsyncOpT], _AsyncOpT]:
     """Declare a function as an operation and register it.
@@ -87,6 +89,9 @@ def operation(
     success envelope; ``enveloped=False`` publishes the model's schema DIRECTLY at the
     top level (a raw non-enveloped body) and REQUIRES a ``response_model`` — the route
     seam raises at registration on ``enveloped=False`` with a bare ``None``.
+
+    ``run_kind`` is the run kind a dispatch of the operation's projected tool starts; its tool face
+    carries it as its ``TOOL_META_RUN_KIND`` declaration. ``None`` (the default): a ``tool`` run.
     """
     target_registry = registry if registry is not None else operation_registry
 
@@ -109,6 +114,7 @@ def operation(
             query_model=query_model,
             no_body_reason=no_body_reason,
             enveloped=enveloped,
+            run_kind=run_kind,
         )
         target_registry.register(metadata)
         setattr(func, OPERATION_ATTR, metadata)

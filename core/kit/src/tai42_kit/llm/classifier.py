@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
+from tai42_contract.tools import report_dispatch_usage
 
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.monitoring import resolve_trace_context
@@ -238,7 +239,8 @@ def _recording_classifier(
     one generation span around the whole provider pipeline (request adapter, vendor call,
     response adapter) and records, from the kit's own :class:`ClassifyResponse`, the model
     id, the token usage, and the provider request id; the span's duration is the call's
-    latency. The span joins the run's one trace through :func:`resolve_trace_context` (the
+    latency. The usage is reported once to the dispatch the call runs in, since no
+    chat-model callback reports it. The span joins the run's one trace through :func:`resolve_trace_context` (the
     invoke config's explicit lineage, else the run's ambient deposit); with neither it opens
     under the live span, or as its own root for a standalone call. Emission
     goes through the contract writer, which is fail-safe; a provider failure records the span
@@ -256,11 +258,14 @@ def _recording_classifier(
     """
 
     def _record(response: ClassifyResponse, span: Any) -> None:
+        usage = _usage(response.usage)
         span.update(
             model=response.model,
-            usage=_usage(response.usage),
+            usage=usage,
             metadata={"request_id": response.request_id} if response.request_id is not None else None,
         )
+        if usage is not None:
+            report_dispatch_usage(usage)
 
     def invoke(request: ClassifyRequest, config: RunnableConfig | None = None) -> ClassifyResponse:
         writer = tai42_app.monitoring.active.writer

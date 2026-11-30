@@ -129,6 +129,18 @@ def acting_principal() -> str | None:
     return identity.principal if identity is not None else None
 
 
+def acting_key() -> str | None:
+    """The minted key ACTING at the current dispatch, read off the bound execution identity.
+
+    ``None`` on an account-bound run (an account, the deployment's own identity), for the
+    platform-internal principal and with no identity bound.
+    """
+    identity = bound_identity()
+    if identity is None or identity.principal is None or identity.user_id == identity.principal:
+        return None
+    return identity.user_id
+
+
 def restricted_identity() -> str | None:
     """The key a RESTRICTED caller is isolated to, or ``None`` when unrestricted.
 

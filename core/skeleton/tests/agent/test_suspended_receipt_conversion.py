@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from tai42_contract.interactions import SuspendedInteraction
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 def _manifest(*agents: str) -> Manifest:

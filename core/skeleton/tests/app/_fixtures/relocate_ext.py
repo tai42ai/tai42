@@ -20,9 +20,11 @@ from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_kit.backend import prepare_backend_kwargs
 from tai42_kit.utils.data import makefun_func_name
+from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
 
 TOOL_NAME_ARG = "relocated_tool"
-PLATFORM_STAMPS = frozenset({TOOL_NAME_ARG})
+# The tool name the branch stamps and the door context the kit forwards from the ambient deposit.
+PLATFORM_STAMPS = frozenset({TOOL_NAME_ARG, FORWARDED_STATE_CONTEXT_ARG})
 
 # Every job payload the branch shaped, in call order.
 RECORDED: list[dict[str, Any]] = []

@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, JsonValue
 
-from tai42_skeleton.routers.observability_support import MetricsGranularity, RunSortKey, RunStatus
+from tai42_skeleton.routers.observability_query import MetricsGranularity
 
 
 class MetricsSummary(BaseModel):
@@ -69,34 +69,6 @@ class MetricsResult(BaseModel):
     granularity: MetricsGranularity
 
 
-class ObservabilityRunView(BaseModel):
-    """One run-list row projected from a trace summary.
-
-    ``inputPreview``/``outputPreview`` are server-bounded (structurally-clipped)
-    JSON previews of the run's input and output; the full bodies live on the trace.
-    Nullable aggregates are ``null`` when the backend returned none.
-    """
-
-    id: str
-    traceId: str
-    createdAt: str | None = None
-    tags: list[str]
-    status: RunStatus
-    cost: float | None = None
-    latencyMs: int | None = None
-    totalTokens: int | None = None
-    inputPreview: JsonValue
-    outputPreview: JsonValue
-
-
-class ObservabilityRunsPage(BaseModel):
-    """One page of observability runs; ``nextPage`` is ``null`` on the last page."""
-
-    items: list[ObservabilityRunView]
-    page: int
-    nextPage: int | None = None
-
-
 class SpanOutlineView(BaseModel):
     """One span within a run trace, without its input and output.
 
@@ -143,16 +115,8 @@ class ObservabilityMetricsCapabilities(BaseModel):
 
 
 class ObservabilityCapabilities(BaseModel):
-    """What the monitoring backend serves, in the run list's wire names.
+    """What the monitoring backend serves: the metrics measures and dimensions."""
 
-    ``pageSizeMax`` is the largest run-list page; ``sortKeys`` the run-list sort keys it
-    serves; ``incompatibleFilters`` maps a sort key to the run-list filter params it cannot
-    be combined with.
-    """
-
-    pageSizeMax: int
-    sortKeys: list[RunSortKey]
-    incompatibleFilters: dict[str, list[str]]
     metrics: ObservabilityMetricsCapabilities
 
 

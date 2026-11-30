@@ -10825,43 +10825,13 @@
         "type": "object"
       },
       "ObservabilityCapabilities": {
-        "description": "What the monitoring backend serves, in the run list's wire names.\n\n``pageSizeMax`` is the largest run-list page; ``sortKeys`` the run-list sort keys it\nserves; ``incompatibleFilters`` maps a sort key to the run-list filter params it cannot\nbe combined with.",
+        "description": "What the monitoring backend serves: the metrics measures and dimensions.",
         "properties": {
-          "incompatibleFilters": {
-            "additionalProperties": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "title": "Incompatiblefilters",
-            "type": "object"
-          },
           "metrics": {
             "$ref": "#/components/schemas/ObservabilityMetricsCapabilities"
-          },
-          "pageSizeMax": {
-            "title": "Pagesizemax",
-            "type": "integer"
-          },
-          "sortKeys": {
-            "items": {
-              "enum": [
-                "createdAt",
-                "cost",
-                "latencyMs",
-                "totalTokens"
-              ],
-              "type": "string"
-            },
-            "title": "Sortkeys",
-            "type": "array"
           }
         },
         "required": [
-          "pageSizeMax",
-          "sortKeys",
-          "incompatibleFilters",
           "metrics"
         ],
         "title": "ObservabilityCapabilities",
@@ -10890,132 +10860,6 @@
           "dimensions"
         ],
         "title": "ObservabilityMetricsCapabilities",
-        "type": "object"
-      },
-      "ObservabilityRunView": {
-        "description": "One run-list row projected from a trace summary.\n\n``inputPreview``/``outputPreview`` are server-bounded (structurally-clipped)\nJSON previews of the run's input and output; the full bodies live on the trace.\nNullable aggregates are ``null`` when the backend returned none.",
-        "properties": {
-          "cost": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Cost"
-          },
-          "createdAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Createdat"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "inputPreview": {
-            "$ref": "#/components/schemas/JsonValue"
-          },
-          "latencyMs": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Latencyms"
-          },
-          "outputPreview": {
-            "$ref": "#/components/schemas/JsonValue"
-          },
-          "status": {
-            "enum": [
-              "error",
-              "success"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Tags",
-            "type": "array"
-          },
-          "totalTokens": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Totaltokens"
-          },
-          "traceId": {
-            "title": "Traceid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "traceId",
-          "tags",
-          "status",
-          "inputPreview",
-          "outputPreview"
-        ],
-        "title": "ObservabilityRunView",
-        "type": "object"
-      },
-      "ObservabilityRunsPage": {
-        "description": "One page of observability runs; ``nextPage`` is ``null`` on the last page.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ObservabilityRunView"
-            },
-            "title": "Items",
-            "type": "array"
-          },
-          "nextPage": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Nextpage"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "page"
-        ],
-        "title": "ObservabilityRunsPage",
         "type": "object"
       },
       "OkResult": {
@@ -16105,8 +15949,72 @@
         "type": "object"
       },
       "RunView": {
-        "description": "One platform-runs-index row.\n\n``traceId`` deep-links the observability trace (``null`` when the run opened\nnone); ``interactionId`` joins a parked run with its resume row (``null`` for\na plain run); ``endedAt`` is ``null`` while the run is still running;\n``resumedInteractions`` is the parked ids this run resumed or took across its\nspan (empty when it resumed nothing).",
+        "description": "One platform-runs-index row as the caller reads it.\n\nEvery reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost\nfigures and the times. Its principal reads it whole; the fields only a whole read carries are\nabsent from a facts-only row. ``traceId`` deep-links the observability trace (``null`` when the\nrun opened none); ``interactionId`` joins a parked run with its resume row; ``endedAt`` is\n``null`` while the run is still running; ``resumedInteractions`` is the parked ids this run\nresumed or took across its span.",
         "properties": {
+          "attempts": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attempts"
+          },
+          "calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Calls"
+          },
+          "connections": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connections"
+          },
+          "costUsd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Costusd"
+          },
+          "door": {
+            "title": "Door",
+            "type": "string"
+          },
           "endedAt": {
             "anyOf": [
               {
@@ -16118,6 +16026,18 @@
             ],
             "default": null,
             "title": "Endedat"
+          },
+          "inputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inputtokens"
           },
           "interactionId": {
             "anyOf": [
@@ -16131,24 +16051,100 @@
             "default": null,
             "title": "Interactionid"
           },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
+          },
+          "kind": {
+            "enum": [
+              "tool",
+              "model-call",
+              "turn"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "outcome": {
+            "enum": [
+              "running",
+              "success",
+              "error",
+              "parked",
+              "aborted"
+            ],
             "title": "Outcome",
             "type": "string"
           },
+          "outputTokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputtokens"
+          },
           "preset": {
-            "title": "Preset",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preset"
+          },
+          "principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Principal"
           },
           "resumedInteractions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Resumedinteractions",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resumedinteractions"
           },
           "runId": {
-            "title": "Runid",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runid"
           },
           "session": {
             "anyOf": [
@@ -16178,17 +16174,17 @@
             "default": null,
             "title": "Traceid"
           },
-          "user": {
+          "turn": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "User"
+            "title": "Turn"
           },
           "version": {
             "anyOf": [
@@ -16204,11 +16200,10 @@
           }
         },
         "required": [
-          "runId",
-          "preset",
+          "kind",
+          "door",
           "outcome",
-          "startedAt",
-          "resumedInteractions"
+          "startedAt"
         ],
         "title": "RunView",
         "type": "object"
@@ -18731,7 +18726,7 @@
         "type": "object"
       },
       "StatePendingSave": {
-        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),\n``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;\n``failed_phase`` says which part failed).",
+        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),\n``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;\n``failed_phase`` says which part failed). ``run_id`` is the runs-index row of the run the save\nwas committed in, ``None`` where it was committed in no dispatch's scope.",
         "properties": {
           "attempts": {
             "title": "Attempts",
@@ -37173,7 +37168,7 @@
     },
     "/api/observability/capabilities": {
       "get": {
-        "description": "The run-list page ceiling, sorts and sort/filter incompatibilities, and the metrics measures and dimensions.\n\nRead from the backend's pure declarations (``max_page_size``, ``list_capability``,\n``metrics_capability``) in the run list's wire names; no backend query is issued.",
+        "description": "The metrics measures and dimensions the backend serves.\n\nRead from the backend's pure ``metrics_capability`` declaration; no backend query is issued.",
         "operationId": "get_api_observability_capabilities",
         "responses": {
           "200": {
@@ -37318,505 +37313,6 @@
         ]
       }
     },
-    "/api/observability/runs": {
-      "get": {
-        "description": "Filterable run list via the contract's ``list_traces``, paged with the reader's ``limit`` / ``page``.\n\nTime range plus the neutral advanced filters (tags / status / cost / token / latency\nranges) and sort. ``page_size`` is capped to the backend's declared ``max_page_size``.\n\nList- or dict-typed query params are JSON-encoded in the query string\n(``tags`` may be a JSON list ``[\"a\",\"b\"]`` or a comma-separated string).",
-        "operationId": "get_api_observability_runs",
-        "parameters": [
-          {
-            "description": "Range start as an ISO instant or a relative token (e.g. ``30d``); defaults to 30 days ago.",
-            "in": "query",
-            "name": "from",
-            "required": false,
-            "schema": {
-              "title": "From",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Range end as an ISO instant or a relative token; defaults to now.",
-            "in": "query",
-            "name": "to",
-            "required": false,
-            "schema": {
-              "title": "To",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Tag filter as a JSON list (``[\"a\",\"b\"]``) or a comma-separated string.",
-            "in": "query",
-            "name": "tags",
-            "required": false,
-            "schema": {
-              "title": "Tags",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Restrict to ``error`` runs; ``success`` is unfiltered.",
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "enum": [
-                "error",
-                "success"
-              ],
-              "title": "Status",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run user (the backend's native user identity dimension).",
-            "in": "query",
-            "name": "user",
-            "required": false,
-            "schema": {
-              "title": "User",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run session/thread (the backend's native session dimension).",
-            "in": "query",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "title": "Session",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run version (the backend's native version dimension; e.g. a preset's version).",
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "title": "Version",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on run cost.",
-            "in": "query",
-            "name": "minCost",
-            "required": false,
-            "schema": {
-              "title": "Mincost",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on run cost.",
-            "in": "query",
-            "name": "maxCost",
-            "required": false,
-            "schema": {
-              "title": "Maxcost",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on token count.",
-            "in": "query",
-            "name": "minTokens",
-            "required": false,
-            "schema": {
-              "title": "Mintokens",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on token count.",
-            "in": "query",
-            "name": "maxTokens",
-            "required": false,
-            "schema": {
-              "title": "Maxtokens",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on latency in milliseconds.",
-            "in": "query",
-            "name": "minLatencyMs",
-            "required": false,
-            "schema": {
-              "title": "Minlatencyms",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on latency in milliseconds.",
-            "in": "query",
-            "name": "maxLatencyMs",
-            "required": false,
-            "schema": {
-              "title": "Maxlatencyms",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Sort key.",
-            "in": "query",
-            "name": "sort",
-            "required": false,
-            "schema": {
-              "enum": [
-                "createdAt",
-                "cost",
-                "latencyMs",
-                "totalTokens"
-              ],
-              "title": "Sort",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Sort direction; defaults to ``desc``.",
-            "in": "query",
-            "name": "dir",
-            "required": false,
-            "schema": {
-              "enum": [
-                "asc",
-                "desc"
-              ],
-              "title": "Dir",
-              "type": "string"
-            }
-          },
-          {
-            "description": "1-based page number.",
-            "in": "query",
-            "name": "page",
-            "required": false,
-            "schema": {
-              "default": 1,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "Items per page; capped to the monitoring backend's declared maximum, never refused.",
-            "in": "query",
-            "name": "pageSize",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "minimum": 1,
-              "title": "Pagesize",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/ObservabilityRunsPage"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "List observability runs",
-        "tags": [
-          "observability"
-        ]
-      }
-    },
-    "/api/observability/runs/export": {
-      "get": {
-        "description": "Bulk export of the filtered run list as CSV (default) or JSON.\n\nHonors the same advanced filters as the run list. Capped at ``_EXPORT_CAP`` rows;\ntruncation is flagged in-band (never a silent loss).",
-        "operationId": "get_api_observability_runs_export",
-        "parameters": [
-          {
-            "description": "Range start as an ISO instant or a relative token (e.g. ``30d``); defaults to 30 days ago.",
-            "in": "query",
-            "name": "from",
-            "required": false,
-            "schema": {
-              "title": "From",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Range end as an ISO instant or a relative token; defaults to now.",
-            "in": "query",
-            "name": "to",
-            "required": false,
-            "schema": {
-              "title": "To",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Tag filter as a JSON list (``[\"a\",\"b\"]``) or a comma-separated string.",
-            "in": "query",
-            "name": "tags",
-            "required": false,
-            "schema": {
-              "title": "Tags",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Restrict to ``error`` runs; ``success`` is unfiltered.",
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "enum": [
-                "error",
-                "success"
-              ],
-              "title": "Status",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run user (the backend's native user identity dimension).",
-            "in": "query",
-            "name": "user",
-            "required": false,
-            "schema": {
-              "title": "User",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run session/thread (the backend's native session dimension).",
-            "in": "query",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "title": "Session",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Filter to one run version (the backend's native version dimension; e.g. a preset's version).",
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "title": "Version",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on run cost.",
-            "in": "query",
-            "name": "minCost",
-            "required": false,
-            "schema": {
-              "title": "Mincost",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on run cost.",
-            "in": "query",
-            "name": "maxCost",
-            "required": false,
-            "schema": {
-              "title": "Maxcost",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on token count.",
-            "in": "query",
-            "name": "minTokens",
-            "required": false,
-            "schema": {
-              "title": "Mintokens",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on token count.",
-            "in": "query",
-            "name": "maxTokens",
-            "required": false,
-            "schema": {
-              "title": "Maxtokens",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive lower bound on latency in milliseconds.",
-            "in": "query",
-            "name": "minLatencyMs",
-            "required": false,
-            "schema": {
-              "title": "Minlatencyms",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Inclusive upper bound on latency in milliseconds.",
-            "in": "query",
-            "name": "maxLatencyMs",
-            "required": false,
-            "schema": {
-              "title": "Maxlatencyms",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Sort key.",
-            "in": "query",
-            "name": "sort",
-            "required": false,
-            "schema": {
-              "enum": [
-                "createdAt",
-                "cost",
-                "latencyMs",
-                "totalTokens"
-              ],
-              "title": "Sort",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Sort direction; defaults to ``desc``.",
-            "in": "query",
-            "name": "dir",
-            "required": false,
-            "schema": {
-              "enum": [
-                "asc",
-                "desc"
-              ],
-              "title": "Dir",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Download format; defaults to ``csv``.",
-            "in": "query",
-            "name": "format",
-            "required": false,
-            "schema": {
-              "default": "csv",
-              "enum": [
-                "csv",
-                "json"
-              ],
-              "title": "Format",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "text/csv": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Runs export: text/csv attachment download",
-            "x-no-body": "Runs export: text/csv attachment download"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Export runs as a CSV download",
-        "tags": [
-          "observability"
-        ]
-      }
-    },
     "/api/observability/runs/{trace_id}/spans/{span_id}/resolved": {
       "get": {
         "description": "One span field's value at ``pointer``, with every record reference on the way and inside it resolved.\n\nThe pointer is applied exactly as a reference's pointer: a step that lands on a\nreference resolves it and continues inside its value. An absent trace or span is a 404;\na reference the backend does not hold (not yet ingested, or lost), or a pointer the\nrecord does not hold, is a 502 carrying the reason.",
@@ -37937,7 +37433,7 @@
     },
     "/api/observability/runs/{trace_id}/trace": {
       "get": {
-        "description": "Full detailed trace for one run via the contract's ``get_trace``.\n\nThe contract's ``get_trace`` always returns a trace or raises: an absent trace\nis ``TraceNotFoundError`` → 404, and every other backend error propagates as a\nloud 500.",
+        "description": "Full detailed trace for one run via the contract's ``get_trace``, to a caller who reads its runs-index row.\n\nThe contract's ``get_trace`` always returns a trace or raises: an absent trace\nis ``TraceNotFoundError`` → 404, and every other backend error propagates as a\nloud 500.",
         "operationId": "get_api_observability_runs_trace_id_trace",
         "parameters": [
           {
@@ -40202,7 +39698,7 @@
     },
     "/api/runs": {
       "get": {
-        "description": "A newest-first, filterable page of the platform runs index.\n\nEnumerated from the ``run_index`` table, so runs are listable without the\nobservability vendor. With the store OFF the honest answer is the empty page.\nEach item carries ``traceId`` for a deep link to the vendor trace view.",
+        "description": "A newest-first, filterable page of the runs index under the caller's scope.\n\nWith the store OFF the honest answer is the empty page.",
         "operationId": "get_api_runs",
         "parameters": [
           {
@@ -40216,7 +39712,7 @@
             }
           },
           {
-            "description": "Filter to one preset version.",
+            "description": "Filter to one preset version of the caller's own rows.",
             "in": "query",
             "name": "version",
             "required": false,
@@ -40226,17 +39722,17 @@
             }
           },
           {
-            "description": "Filter to one run user (the attribution user identity).",
+            "description": "Filter to the caller's own rows of one principal (the account a run acted as).",
             "in": "query",
-            "name": "user",
+            "name": "principal",
             "required": false,
             "schema": {
-              "title": "User",
+              "title": "Principal",
               "type": "string"
             }
           },
           {
-            "description": "Filter to one run session/thread (the attribution session identity).",
+            "description": "Filter to the caller's own turn rows of one session.",
             "in": "query",
             "name": "session",
             "required": false,
@@ -40246,7 +39742,7 @@
             }
           },
           {
-            "description": "Filter to one park lifecycle by interaction id — returns the parked dispatch's row and its resume dispatch's row.",
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and its resume dispatch's row.",
             "in": "query",
             "name": "interaction",
             "required": false,
@@ -40256,11 +39752,18 @@
             }
           },
           {
-            "description": "Filter to one outcome: running | success | error | parked | aborted.",
+            "description": "Filter to one outcome.",
             "in": "query",
             "name": "outcome",
             "required": false,
             "schema": {
+              "enum": [
+                "running",
+                "success",
+                "error",
+                "parked",
+                "aborted"
+              ],
               "title": "Outcome",
               "type": "string"
             }
@@ -40356,6 +39859,173 @@
           }
         ],
         "summary": "List platform runs",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/export": {
+      "get": {
+        "description": "Every run of the list under the caller's scope and filters, unpaged, as CSV (default) or JSON.",
+        "operationId": "get_api_runs_export",
+        "parameters": [
+          {
+            "description": "Filter to one preset name.",
+            "in": "query",
+            "name": "preset",
+            "required": false,
+            "schema": {
+              "title": "Preset",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one preset version of the caller's own rows.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Filter to the caller's own rows of one principal (the account a run acted as).",
+            "in": "query",
+            "name": "principal",
+            "required": false,
+            "schema": {
+              "title": "Principal",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to the caller's own turn rows of one session.",
+            "in": "query",
+            "name": "session",
+            "required": false,
+            "schema": {
+              "title": "Session",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and its resume dispatch's row.",
+            "in": "query",
+            "name": "interaction",
+            "required": false,
+            "schema": {
+              "title": "Interaction",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one outcome.",
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "enum": [
+                "running",
+                "success",
+                "error",
+                "parked",
+                "aborted"
+              ],
+              "title": "Outcome",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive lower bound on the run start as an ISO-8601 instant.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "title": "From",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive upper bound on the run start as an ISO-8601 instant.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "title": "To",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Download format; defaults to ``csv``.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "csv",
+              "enum": [
+                "csv",
+                "json"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Runs export: text/csv or JSON attachment download",
+            "x-no-body": "Runs export: text/csv or JSON attachment download"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body too large."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Export the runs the caller reads as a CSV or JSON download",
         "tags": [
           "runs"
         ]
@@ -46613,7 +46283,7 @@
     },
     "/api/tools": {
       "get": {
-        "description": "The sorted registered tool names.",
+        "description": "The sorted registered tool names the caller's reach admits at the tool gate.",
         "operationId": "get_api_tools",
         "responses": {
           "200": {

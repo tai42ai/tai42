@@ -11,7 +11,7 @@ from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from mcp.types import ToolAnnotations
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, ToolRunKind, declared_run_kind
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.registry import ExtensionRegistry, extension_config, extension_name
@@ -29,13 +29,15 @@ class _Branch:
     """One branch tool an expansion binds: its callable (or prebuilt tool), description and stack facts.
 
     ``preserves_output`` — every extension in its stack preserves the base's output shape;
-    ``stack_pauses`` — an extension in its stack is registered ``pauses=True``.
+    ``stack_pauses`` — an extension in its stack is registered ``pauses=True``;
+    ``relocates_execution`` — an extension in its stack relocates the body's execution.
     """
 
     func: Callable[..., Any] | Tool
     description: str | None
     preserves_output: bool
     stack_pauses: bool
+    relocates_execution: bool
 
 
 def _identity(value: Callable[..., Any]) -> Callable[..., Any]:
@@ -161,7 +163,10 @@ def combo_layers(
         # than dropping it.
         if curr_func.__doc__ is not None and curr_func.__doc__ != prepared.base_doc:
             curr_desc = curr_func.__doc__
-        yield curr_name, _Branch(curr_func, curr_desc, stack_preserves_output, stack_pauses)
+        yield (
+            curr_name,
+            _Branch(curr_func, curr_desc, stack_preserves_output, stack_pauses, relocating_name is not None),
+        )
 
 
 def _reason(exc: BaseException) -> str:
@@ -247,7 +252,7 @@ class _BranchBindingMixin(_ToolBindingBase):
         if prepared.orig_name not in extend_tools:
             # The base tool auto-derives its own output schema on
             # registration, so it never needs propagation (preserves=False).
-            extend_tools[prepared.orig_name] = _Branch(prepared.func, prepared.orig_desc, False, False)
+            extend_tools[prepared.orig_name] = _Branch(prepared.func, prepared.orig_desc, False, False, False)
         return extend_tools
 
     def _apply_combo(self, prepared: _BranchBase, extensions: Any) -> list[tuple[str, _Branch]]:
@@ -311,18 +316,26 @@ class _BranchBindingMixin(_ToolBindingBase):
         name under ``owner`` when given, and records every bound name that can pause:
         the base declares ``TOOL_META_PAUSES`` (a decorated tool through its ``meta``, a prebuilt
         tool through its own or its parent chain's), or the branch's stack holds a ``pauses=True``
-        extension. A prebuilt tool's ``meta`` never rides onto its branches, so the registry, not a
-        branch's own meta, is the answer.
+        extension; and records the run kind an outermost dispatch of every bound name starts — the
+        base's declared ``TOOL_META_RUN_KIND`` (any other value refused before anything binds), or
+        ``tool`` for a branch whose stack relocates execution, whose body's kind is read where it runs. A prebuilt
+        tool's ``meta`` never rides onto its branches, so the registries, not a branch's own meta,
+        are the answer.
         """
-        base_pauses = (
-            self._prebuilt_pauses(prepared.func)
-            if isinstance(prepared.func, Tool)
-            else _declares_pauses(kwargs.get("meta"))
-        )
+        if isinstance(prepared.func, Tool):
+            base_pauses = self._prebuilt_pauses(prepared.func)
+            base_run_kind = self._prebuilt_run_kind(prepared.func)
+        else:
+            base_pauses = _declares_pauses(kwargs.get("meta"))
+            base_run_kind = declared_run_kind(prepared.orig_name, kwargs.get("meta"))
         for curr_name, branch in extend_tools.items():
             tool_func, tool_desc, preserves_output = branch.func, branch.description, branch.preserves_output
             if base_pauses or branch.stack_pauses:
                 self._tool_pause_registry.register(curr_name)
+            if branch.relocates_execution:
+                self._tool_run_kind_registry.register(curr_name, "tool")
+            elif base_run_kind is not None:
+                self._tool_run_kind_registry.register(curr_name, base_run_kind)
             bind_kwargs = dict(kwargs)
             # Shape-aware output-schema propagation: carry the base's
             # output schema onto a branch ONLY when the branch preserves the
@@ -358,6 +371,21 @@ class _BranchBindingMixin(_ToolBindingBase):
                 return True
             current = current.parent_tool if isinstance(current, TransformedTool) else None
         return False
+
+    def _prebuilt_run_kind(self, tool_obj: Tool) -> ToolRunKind | None:
+        """The run kind a prebuilt tool starts: the first record along its ``parent_tool`` chain, else its root's.
+
+        A transformed tool's ``meta`` is its parent's copy, so only the record speaks for it: a branch
+        that relocates execution is recorded ``tool`` while it carries its base's ``meta``.
+        """
+        current: Tool = tool_obj
+        while True:
+            recorded = self._tool_run_kind_registry.get(current.name)
+            if recorded is not None:
+                return recorded
+            if not isinstance(current, TransformedTool):
+                return declared_run_kind(current.name, current.meta)
+            current = current.parent_tool
 
     def bind_tool(self, func, curr_name, orig_name, *args, description: str | None = None, **kwargs):
         self._tool_registry.register_extend_tool(orig_name, curr_name)

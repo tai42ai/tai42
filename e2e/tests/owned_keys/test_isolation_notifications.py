@@ -12,9 +12,8 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for, provision_operator, two_service_identities
 from tai42_e2e.stack import TaiStack
-
-from ._owned_support import create_service_owner, mint_key_for, provision_operator, two_service_identities
 
 pytestmark = pytest.mark.needs("kind:identity", "kind:interactions", "setting:seeded-access-control")
 

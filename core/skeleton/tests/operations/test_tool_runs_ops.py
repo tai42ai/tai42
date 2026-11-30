@@ -931,7 +931,7 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
 
     assert tools.seen_identities == [bound]
     record = await wired.store.get_run(wired.fake, out["run_id"])
-    assert record["user_id"] == "key-caller"
+    assert (record["principal"], record["key"]) == ("alice", "key-caller")
     # The submit request itself is released — the binding lives only in the copy.
     assert get_execution_identity() is None
 

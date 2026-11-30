@@ -3,8 +3,10 @@ CHECK constraint and the ``run_id`` primary key as the durable authority, the tw
 ``COALESCE`` write rules under genuine SQL NULL semantics (``trace_id`` backfills a NULL
 and keeps a captured id; ``interaction_id`` is first-set-wins), the inclusive
 ``timestamptz`` range filters with real tz-aware bounds, the deterministic newest-first
-paging with the ``run_id`` tiebreak on equal ``started_at``, and the prune-by-cutoff — SQL
-behavior a fake only approximates.
+paging with the ``run_id`` tiebreak on equal ``started_at``, the reader's scope and its
+whole-or-facts read in the one list statement, the trace read through its row, the
+``run_index_kind_check`` CHECK, and the prune-by-cutoff — SQL behavior a fake only
+approximates.
 
 It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
 live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason (never a
@@ -20,6 +22,7 @@ from typing import LiteralString
 
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
+from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
@@ -27,7 +30,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
-from tai42_skeleton.runs.models import RunIndexFilter
+from tai42_skeleton.runs.models import RunIndexFilter, RunScope
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 pytestmark = pytest.mark.integration
@@ -65,17 +68,26 @@ async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
     await release_loop_bound_resources()
 
 
+_EVERY = RunScope(every_row=True)
+
+
 async def _start(store: PostgresRunIndexStore, token: str, run_id: str, **kw) -> None:
     await store.insert_start(
         run_id,
-        token,
-        kw.get("version", 1),
+        kind=kw.get("kind", "tool"),
+        door=kw.get("door", "mcp"),
+        principal=kw.get("principal"),
+        key=kw.get("key"),
+        preset_name=token,
+        preset_version=kw.get("version", 1),
         trace_id=kw.get("trace_id"),
-        user_id=kw.get("user"),
-        session_id=kw.get("session"),
         interaction_id=kw.get("interaction"),
         started_at=kw.get("started_at", _iso(0)),
     )
+
+
+async def _rows(s: PostgresRunIndexStore, filter_: RunIndexFilter, *, limit: int = 10, offset: int = 0):
+    return [scoped.row for scoped in await s.list(_EVERY, filter_, limit=limit, offset=offset)]
 
 
 async def test_outcome_check_constraint_rejects_unknown_state(store: tuple[PostgresRunIndexStore, str]) -> None:
@@ -103,12 +115,12 @@ async def test_coalesce_trace_backfill_keeps_captured_id(store: tuple[PostgresRu
     await _start(s, token, run, trace_id=None)
     # ``trace_id = COALESCE(%s, trace_id)`` fills a NULL on the terminal write …
     await s.update_outcome(run, "success", _iso(1), trace_id="trace-A")
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     assert row.trace_id == "trace-A"
     assert row.outcome == "success"
     # … and a later NULL sample never clobbers the captured id.
     await s.update_outcome(run, "success", _iso(2), trace_id=None)
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     assert row.trace_id == "trace-A"
 
 
@@ -123,7 +135,7 @@ async def test_coalesce_interaction_is_first_set_wins(store: tuple[PostgresRunIn
     await _start(s, token, f"{token}-plain", interaction=None)
     await s.update_outcome(f"{token}-plain", "parked", _iso(1), interaction_id=f"{token}-park-id")
 
-    rows = {r.run_id: r for r in await s.list(RunIndexFilter(preset=token), page=1, page_size=10)}
+    rows = {r.run_id: r for r in await _rows(s, RunIndexFilter(preset=token))}
     assert rows[f"{token}-resume"].interaction_id == origin
     assert rows[f"{token}-plain"].interaction_id == f"{token}-park-id"
 
@@ -140,7 +152,7 @@ async def test_coalesce_interaction_keeps_the_start_value_on_a_parked_write_with
     await _start(s, token, f"{token}-buffered-plain", interaction=None)
     await s.update_outcome(f"{token}-buffered-plain", "parked", _iso(1), interaction_id=None)
 
-    rows = {r.run_id: r for r in await s.list(RunIndexFilter(preset=token), page=1, page_size=10)}
+    rows = {r.run_id: r for r in await _rows(s, RunIndexFilter(preset=token))}
     assert (rows[f"{token}-buffered-resume"].outcome, rows[f"{token}-buffered-resume"].interaction_id) == (
         "parked",
         origin,
@@ -154,10 +166,8 @@ async def test_timestamptz_range_filter_is_inclusive(store: tuple[PostgresRunInd
         await _start(s, token, f"{token}-r{i}", started_at=_iso(i * 10))
     # An inclusive ``started_at`` range over the real ``timestamptz`` column: both bounds
     # land on a row, so the window [t=10, t=30] selects exactly r1, r2, r3.
-    rows = await s.list(
-        RunIndexFilter(preset=token, t0=_BASE + timedelta(seconds=10), t1=_BASE + timedelta(seconds=30)),
-        page=1,
-        page_size=10,
+    rows = await _rows(
+        s, RunIndexFilter(preset=token, t0=_BASE + timedelta(seconds=10), t1=_BASE + timedelta(seconds=30))
     )
     assert [r.run_id for r in rows] == [f"{token}-r3", f"{token}-r2", f"{token}-r1"]
 
@@ -171,7 +181,7 @@ async def test_newest_first_paging_breaks_ties_on_run_id(store: tuple[PostgresRu
     await _start(s, token, f"{token}-c", started_at=_iso(0))
     seen: list[str] = []
     for page in (1, 2, 3):
-        rows = await s.list(RunIndexFilter(preset=token), page=page, page_size=1)
+        rows = await _rows(s, RunIndexFilter(preset=token), limit=1, offset=page - 1)
         seen.extend(r.run_id for r in rows)
     assert seen == [f"{token}-c", f"{token}-b", f"{token}-a"]
 
@@ -184,7 +194,7 @@ async def test_prune_deletes_strictly_before_cutoff(store: tuple[PostgresRunInde
     # cutoff survives, everything earlier is deleted, and the rowcount is returned.
     deleted = await s.prune(_BASE + timedelta(seconds=20))
     assert deleted == 2
-    remaining = sorted(r.run_id for r in await s.list(RunIndexFilter(preset=token), page=1, page_size=10))
+    remaining = sorted(r.run_id for r in await _rows(s, RunIndexFilter(preset=token)))
     assert remaining == [f"{token}-r2", f"{token}-r3"]
 
 
@@ -193,17 +203,17 @@ async def test_resumed_interactions_jsonb_round_trips(store: tuple[PostgresRunIn
     run = f"{token}-r1"
     await _start(s, token, run)
     # The START row defaults the real JSONB column to `[]`.
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     assert row.resumed_interactions == []
     # The terminal write persists the collected list into the JSONB column and it reads
     # back as a parsed Python list.
     await s.update_outcome(run, "success", _iso(1), resumed_interactions=[f"{token}-i1", f"{token}-i2"])
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     assert row.resumed_interactions == [f"{token}-i1", f"{token}-i2"]
     # A later terminal write with no list (None arg) keeps the stored list through COALESCE —
     # the NOT NULL column is never nulled.
     await s.update_outcome(run, "success", _iso(2))
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     assert row.resumed_interactions == [f"{token}-i1", f"{token}-i2"]
 
 
@@ -211,8 +221,55 @@ async def test_started_at_renders_iso_from_real_timestamptz(store: tuple[Postgre
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run, started_at=_iso(0))
-    [row] = await s.list(RunIndexFilter(preset=token), page=1, page_size=10)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
     # The DB stores a ``timestamptz``; the store renders it back through ``.isoformat()`` and
     # the round-tripped instant equals the one written (ended_at NULL while running).
     assert row.ended_at is None
     assert datetime.fromisoformat(row.started_at) == _BASE
+
+
+async def test_kind_check_constraint_rejects_an_unknown_run_kind(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    with pytest.raises(CheckViolation):
+        await _start(s, token, f"{token}-r1", kind="job")
+
+
+async def test_the_list_statement_reads_under_the_readers_scope(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    await _start(s, token, f"{token}-alice", principal=f"{token}-alice", key=f"{token}-k", trace_id=f"{token}-t")
+    await _start(s, token, f"{token}-bob", principal=f"{token}-bob", started_at=_iso(1))
+    only_own = RunScope(principal=f"{token}-alice")
+    through_preset = RunScope(principal=f"{token}-carol", presets=(token,))
+    restricted = RunScope(key=f"{token}-k", presets=(token,))
+    filter_ = RunIndexFilter(preset=token)
+    assert [(r.row.run_id, r.whole) for r in await s.list(only_own, filter_, limit=10)] == [(f"{token}-alice", True)]
+    assert {(r.row.run_id, r.whole) for r in await s.list(through_preset, filter_, limit=10)} == {
+        (f"{token}-alice", False),
+        (f"{token}-bob", False),
+    }
+    assert [(r.row.run_id, r.whole) for r in await s.list(restricted, filter_, limit=10)] == [(f"{token}-alice", True)]
+    # A filter on the principal matches only the rows the reader reads whole.
+    by_alice = RunIndexFilter(preset=token, principal=f"{token}-alice")
+    assert await s.list(through_preset, by_alice, limit=10) == []
+    assert await s.reads_trace(only_own, f"{token}-t") is True
+    assert await s.reads_trace(restricted, f"{token}-t") is True
+    assert await s.reads_trace(through_preset, f"{token}-t") is False
+
+
+async def test_attempts_jsonb_round_trips(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    attempts = [{"attempt": 1, "outcome": "error", "error_kind": "transient", "retried": True}]
+    await s.update_outcome(run, "success", _iso(1), attempts=attempts)
+    [row] = await _rows(s, RunIndexFilter(preset=token))
+    assert row.attempts == attempts
+
+
+async def test_the_usage_figures_round_trip(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    await s.update_outcome(run, "success", _iso(1), usage=TokenUsage(input_tokens=40, output_tokens=9, cost_usd=0.5))
+    [row] = await _rows(s, RunIndexFilter(preset=token))
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (40, 9, 0.5)

@@ -90,23 +90,6 @@ class MetricsCapability(BaseModel):
     dimensions: frozenset[Dimension]
 
 
-class ListCapability(BaseModel):
-    """What a backend's ``list_traces`` can sort on, and which filters each sort cannot combine with.
-
-    A pure declaration (no I/O). ``sort_fields`` are the ``OrderBy.field`` values
-    ``list_traces`` serves. ``incompatible_filters`` maps a sort field to the
-    :class:`MonitoringFilter` field names it cannot be combined with; a sort field
-    absent from the map combines with every filter. ``list_traces`` raises
-    ``MonitoringReadNotServedError`` for a sort or a combination outside this
-    declaration.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    sort_fields: frozenset[str]
-    incompatible_filters: dict[str, frozenset[str]] = Field(default_factory=dict[str, frozenset[str]])
-
-
 class TokenUsage(BaseModel):
     """Token counts and cost of one model call; each field is ``None`` when the producer did not report it."""
 
@@ -410,32 +393,6 @@ class MonitoringTrace(BaseModel):
     observations: list[MonitoringObservation] = Field(default_factory=list[MonitoringObservation])
 
 
-class MonitoringTraceSummary(BaseModel):
-    """One run-list row: the backend's list-surface attributes plus its batched aggregates, never a per-trace body.
-
-    ``input`` / ``output`` are the trace's own input and output values as the
-    backend's list surface returns them; a consumer that shows a bounded view
-    bounds them itself. ``total_tokens`` is ``None`` when the backend
-    returned no usage for the trace (never coerced to ``0``). ``status`` is
-    ``error`` when the run carries an error observation, ``ok`` otherwise — a
-    malformed backend row fails the page loudly rather than being kept as a
-    partial row.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    id: str
-    timestamp: datetime | None = None
-    name: str | None = None
-    tags: list[str] = Field(default_factory=list)
-    input: Any = None
-    output: Any = None
-    latency_ms: float | None = None
-    total_cost: float | None = None
-    total_tokens: int | None = None
-    status: Literal["ok", "error"]
-
-
 class MetricsResult(BaseModel):
     """The result of a metrics query: the dimensioned/bucketed groups as typed rows."""
 
@@ -443,26 +400,18 @@ class MetricsResult(BaseModel):
 
 
 class OrderBy(BaseModel):
-    """A single sort key for ``list_traces`` / ``list_spans_in_window``.
+    """A single sort key for ``list_spans_in_window``.
 
     ``field`` names a NEUTRAL, scalar/comparable model field (or a derived sort
     key the reader documents). Only one key — no multi-key / tie-break order.
     A field a backend does not sort on raises ``MonitoringReadNotServedError``.
 
-    Sortable keys:
-    - ``list_traces`` (over ``MonitoringTraceSummary``): ``timestamp`` (default),
-      ``total_cost``, ``name``, ``id``, ``latency``, ``total_tokens``.
-      ``total_cost`` / ``latency`` / ``total_tokens`` are aggregated-metric
-      sorts: the backend ranks GLOBALLY and returns the requested ``limit`` /
-      ``page`` slice of that ranking, not a re-rank of one fetched page. All
-      three are read back on the summary (``total_cost``, ``latency_ms``,
-      ``total_tokens``).
-    - ``list_spans_in_window`` (over ``SpanWindowItem``): ``start`` (default),
-      ``end``, ``duration`` (derived ``end - start``), ``name``, ``id``.
+    Sortable keys (over ``SpanWindowItem``): ``start`` (default), ``end``,
+    ``duration`` (derived ``end - start``), ``name``, ``id``.
 
     ``tags`` / ``input`` / ``output`` / ``metadata`` are not sortable. An open
     span (missing ``start`` / ``end``) sorts LAST. When ``order_by`` is omitted
-    the default is newest-first (``timestamp`` / ``start`` descending).
+    the default is newest-first (``start`` descending).
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -495,7 +444,7 @@ class RunAttribution(BaseModel):
 
 
 class MonitoringFilter(BaseModel):
-    """Vendor-neutral filter set for ``list_traces`` / ``list_spans_in_window``.
+    """Vendor-neutral filter set for ``list_spans_in_window``.
 
     Every field is optional; an unset field is not filtered on. Each ``metadata``
     entry is one equality match on the neutral ``metadata`` field. The min/max

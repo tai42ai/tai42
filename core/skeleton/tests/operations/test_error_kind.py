@@ -73,7 +73,7 @@ class _RecordingTools:
     def __init__(self) -> None:
         self.registered: dict[str, dict] = {}
 
-    def tool(self, *, force, name, tags, annotations):
+    def tool(self, *, force, name, tags, annotations, meta):
         def decorator(func):
             self.registered[name] = {"func": func}
             return func

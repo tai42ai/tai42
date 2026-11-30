@@ -57,6 +57,14 @@ class _StubPresetManager:
     async def stored_preset_names(self) -> frozenset[str]:
         return frozenset()
 
+    def preset_origin(self, _name: str) -> str | None:
+        """No bound tool derives from a preset: the network-free mixin binds none."""
+        return None
+
+    def is_registered(self, _name: str) -> bool:
+        """No preset is registered."""
+        return False
+
 
 class _Mixin(TaiMCPLifecycleMixin):
     """A concrete-enough mixin: ``_mcp_tools`` records the bound tool names and the listing

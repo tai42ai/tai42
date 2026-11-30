@@ -6,7 +6,9 @@ caller's bad input.
 
 from __future__ import annotations
 
-from tai42_contract.errors import ErrorKind
+from typing import ClassVar
+
+from tai42_contract.errors import ErrorKind, OperationError
 
 
 class DoorError(Exception):
@@ -41,3 +43,19 @@ class MissingDoorContextError(DoorError):
     def __init__(self, what: str) -> None:
         """Name what was attempted with no door context."""
         super().__init__(f"{what} ran under no door context")
+
+
+class DoorMayNotStartError(DoorError, OperationError):
+    """A run started through a door whose ``may_start`` does not hold its kind, or a door the registry does not hold.
+
+    A declared failure: a route answers it at 500 with its words, a tool door as the tool error of the same words.
+    """
+
+    status: ClassVar[int] = 500
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UPSTREAM_ERROR
+
+    def __init__(self, run_kind: str, door: str) -> None:
+        """Name the run kind and the door."""
+        super().__init__(f"a {run_kind} started through door {door}, which is not declared to start it")
+        self.run_kind = run_kind
+        self.door = door

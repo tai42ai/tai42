@@ -335,7 +335,7 @@ def test_connector_reads_project_and_mutations_carry_destructive_hint() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta):
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 

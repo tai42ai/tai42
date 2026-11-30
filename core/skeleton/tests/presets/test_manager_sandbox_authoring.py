@@ -17,7 +17,7 @@ from tai42_skeleton.manifest import Manifest
 
 from ._manager_fixtures import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 # ``sandbox_exec`` is declared under ``from __future__ import annotations`` and returns the
 # custom ``ExecResult`` model, so its function annotations are STRING forward-refs. Authoring

@@ -42,6 +42,8 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.access_control_gate import set_access_control
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _TOOLS_MODULE = "tests.app._fixtures.schedule_tools"
 _EXT_MODULE = "tests.app._fixtures.schedule_ext"
 

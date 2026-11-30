@@ -32,6 +32,8 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
 from ..versioning.conftest import FakeVersioningPg
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
     "tools": [

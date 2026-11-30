@@ -1,7 +1,8 @@
-"""``tai runs`` — list and prune the platform runs index.
+"""``tai runs`` — list, export and prune the platform runs index.
 
-Thin wrappers over the ``/api/runs`` routes: the paginated, filterable list read and
-the retention prune (a fenced, deployment-wide purge, exactly like the checkpoint
+Thin wrappers over the ``/api/runs`` routes: the paginated, filterable list of the runs
+the caller reads (``--export`` downloads the same list unpaged as CSV or JSON, printed raw)
+and the retention prune (a fenced, deployment-wide purge, exactly like the checkpoint
 sweep).
 """
 
@@ -11,7 +12,7 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result
+from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, fetch_download
 
 app = typer.Typer(
     name="runs",
@@ -21,22 +22,23 @@ app = typer.Typer(
 
 
 @app.command("list")
-@covers(("GET", "/api/runs"))
+@covers(("GET", "/api/runs"), ("GET", "/api/runs/export"))
 def list_runs(
     ctx: typer.Context,
     preset: Annotated[str | None, typer.Option("--preset", help="Filter to one preset name.")] = None,
-    version: Annotated[int | None, typer.Option("--version", help="Filter to one preset version.")] = None,
-    user: Annotated[
-        str | None, typer.Option("--user", help="Filter to one run user (attribution user identity).")
+    version: Annotated[
+        int | None, typer.Option("--version", help="Filter your own runs to one preset version.")
     ] = None,
-    session: Annotated[
-        str | None, typer.Option("--session", help="Filter to one run session/thread (attribution session identity).")
+    principal: Annotated[
+        str | None,
+        typer.Option("--principal", help="Filter your own runs to one principal (the account a run acted as)."),
     ] = None,
+    session: Annotated[str | None, typer.Option("--session", help="Filter your own turn runs to one session.")] = None,
     interaction: Annotated[
         str | None,
         typer.Option(
             "--interaction",
-            help="Filter to one park lifecycle by interaction id (the parked run and its resume).",
+            help="Filter your own runs to one park lifecycle by interaction id (the parked run and its resume).",
         ),
     ] = None,
     outcome: Annotated[
@@ -51,11 +53,16 @@ def list_runs(
     ] = None,
     page: Annotated[int | None, typer.Option("--page", help="Page number (1-based).")] = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    export: Annotated[bool, typer.Option("--export", help="Download the filtered list instead of paging it.")] = False,
+    fmt: Annotated[
+        str | None, typer.Option("--format", help="Export format: csv (the default) or json; only with --export.")
+    ] = None,
 ) -> None:
-    """List platform runs, newest first, filtered by the given flags.
+    """List the runs you read, newest first, filtered by the given flags; ``--export`` downloads them.
 
-    Each row carries ``resumedInteractions`` — the parked interaction ids the run
-    resumed or took across its dispatch span (empty when it resumed nothing).
+    Your own runs come whole — their principal, key and connections among them; a run of a preset
+    you read that is another principal's comes as its facts only (kind, door, preset, outcome,
+    cost, times).
 
     Example: ``tai runs list --preset assistant --outcome error``
     """
@@ -64,16 +71,27 @@ def list_runs(
         {
             "preset": preset,
             "version": str(version) if version is not None else None,
-            "user": user,
+            "principal": principal,
             "session": session,
             "interaction": interaction,
             "outcome": outcome,
             "from": from_,
             "to": to,
-            "page": str(page) if page is not None else None,
-            "pageSize": str(page_size) if page_size is not None else None,
         }
     )
+    if export:
+        if page is not None or page_size is not None:
+            raise typer.BadParameter("the export is unpaged; drop --page and --page-size", param_hint="--export")
+        if fmt is not None:
+            params["format"] = fmt
+        typer.echo(fetch_download(ctx_obj, "GET", "/api/runs/export", params=params))
+        return
+    if fmt is not None:
+        raise typer.BadParameter("--format applies only with --export", param_hint="--format")
+    if page is not None:
+        params["page"] = str(page)
+    if page_size is not None:
+        params["pageSize"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/runs", params=params or None)
     emit_records(ctx_obj, data, route=("GET", "/api/runs"))

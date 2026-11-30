@@ -20,7 +20,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL
 from tai42_skeleton.ownership import check as check_module
-from tai42_skeleton.ownership.check import check_act, records_in_reach
+from tai42_skeleton.ownership.check import check_act, records_in_reach, records_permitting
 
 from .._fakes.caller_identity import bound_caller_identity
 
@@ -179,6 +179,22 @@ async def test_a_list_holds_the_callers_reach(role_reads: list[Collection[str]])
         )
 
     assert reached == [(0, own_disabled), (1, named), (2, everyone)]
+    assert role_reads == [{FEATURE}]
+
+
+async def test_the_records_permitting_a_use_are_those_the_check_lets_be_used(role_reads: list[Collection[str]]):
+    own = Widget(owner="bob")
+    own_disabled = Widget(owner="bob", enabled=False)
+    named = _widget(shared_with=["bob"])
+    shared_disabled = _widget(shared_with=["bob"], enabled=False)
+    private = _widget()
+
+    with bound_caller_identity("bob"):
+        usable = await records_permitting(
+            enumerate([own, own_disabled, named, shared_disabled, private]), OwnershipAct.USE, feature=FEATURE
+        )
+
+    assert usable == [(0, own), (2, named)]
     assert role_reads == [{FEATURE}]
 
 

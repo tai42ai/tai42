@@ -26,6 +26,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture(autouse=True)
 def _clean_server():

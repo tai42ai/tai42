@@ -28,7 +28,7 @@ from tai42_skeleton.operations.ownership_acts import (
     created_ownership,
     share_record,
 )
-from tai42_skeleton.ownership import check_act, owned_create, owned_write, records_in_reach
+from tai42_skeleton.ownership import check_act, owned_create, owned_write, records_in_reach, records_permitting
 
 #: The feature a sharee's role must read to reach a preset shared with it.
 PRESET_FEATURE = "presets"
@@ -96,6 +96,18 @@ async def presets_in_reach(ownership: Mapping[str, PresetOwnership]) -> set[str]
 def ownership_view(ownership: PresetOwnership) -> dict[str, Any]:
     """The ownership fields a preset row carries."""
     return ownership.model_dump(mode="json")
+
+
+async def usable_preset_names() -> set[str]:
+    """The names of every preset the acting principal may use, as the one check decides a use."""
+    return {
+        name for name, _ in await records_permitting(await _all_ownership(), OwnershipAct.USE, feature=PRESET_FEATURE)
+    }
+
+
+async def readable_preset_names() -> set[str]:
+    """The names of every preset the acting principal reads in a list."""
+    return await presets_in_reach(dict(await _all_ownership()))
 
 
 async def _all_ownership() -> list[tuple[str, PresetOwnership]]:

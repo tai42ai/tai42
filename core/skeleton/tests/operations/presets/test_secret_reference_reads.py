@@ -78,7 +78,7 @@ class _CapturingTools:
     def __init__(self) -> None:
         self.captured: dict[str, Callable[..., Awaitable[Any]]] = {}
 
-    def tool(self, *, force, name, tags, annotations):
+    def tool(self, *, force, name, tags, annotations, meta):
         def register(fn):
             self.captured[name] = fn
             return fn

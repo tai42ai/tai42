@@ -25,7 +25,7 @@ from tai42_skeleton.manifest import Manifest
 
 from .conftest import _budget_flag, _LogCapture, _ManualClock, _plain_tools_manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 # The longest a test waits on a worker-thread signal before failing.
 _THREAD_SIGNAL_TIMEOUT = 30.0
@@ -95,12 +95,32 @@ def test_mcp_call_of_a_registered_preset_registers_a_run_row_and_trace_root(monk
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             starts.append({"preset_name": preset_name, "trace_id": trace_id})
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome})
 
@@ -144,12 +164,32 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 
@@ -184,22 +224,47 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
     assert terminals[0]["interaction_id"] == "park-42"
 
 
-def test_mcp_call_run_row_is_born_with_the_callers_user_id(monkeypatch):
-    # An MCP-edge run row is born carrying the caller's user_id (never NULL): the edge
-    # deposits the run attribution from the identity the guard bound before the scope, so
-    # the START row records the caller rather than an unattributed row.
+def test_mcp_call_run_row_is_born_with_the_callers_principal_and_key(monkeypatch):
+    # An MCP-edge run row is born carrying the principal and key the bound identity acts as
+    # (never NULL), under the ``mcp`` door. The bound key's authorization is not what this proves.
     import tai42_skeleton.runs.chokepoint as chokepoint
+    from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
+
+    async def authorized(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(_ResolutionMixin, "_authorize_execution_dispatch", authorized)
 
     starts: list[dict[str, Any]] = []
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
-            starts.append({"preset_name": preset_name, "user_id": user_id})
+            starts.append({"door": door, "principal": principal, "key": key})
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             pass
 
@@ -215,7 +280,7 @@ def test_mcp_call_run_row_is_born_with_the_callers_user_id(monkeypatch):
                 return {"value": value}
 
             await app.preset_manager.register("echo_preset", "echo", {"value": "x"}, [], "Echo preset")
-            caller = CallerIdentity(user_id="caller-9", principal="caller-9", key_fingerprint="")
+            caller = CallerIdentity(user_id="key-9", principal="caller-9", key_fingerprint="fp")
             try:
                 with execution_identity_scope(caller):
                     async with Client(app._fast_mcp) as client:
@@ -224,7 +289,7 @@ def test_mcp_call_run_row_is_born_with_the_callers_user_id(monkeypatch):
                 await app.preset_manager.remove("echo_preset")
 
     asyncio.run(run())
-    assert [s["user_id"] for s in starts] == ["caller-9"]
+    assert starts == [{"door": "mcp", "principal": "caller-9", "key": "key-9"}]
 
 
 def test_mcp_edge_secret_preset_schema_violation_redacts_the_secret_from_logs_and_client():
@@ -374,12 +439,32 @@ def test_mcp_edge_failed_terminal_delivers_the_outcome_whole_and_records_error(m
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome})
 

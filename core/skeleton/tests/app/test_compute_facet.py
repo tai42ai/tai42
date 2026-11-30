@@ -18,6 +18,8 @@ from tai42_skeleton.app.instance import app
 
 from ._served_app import REQUEST_TIMEOUT_S, served
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 COMPUTE_MANIFEST = {
     "default_routers": "none",
     "routers_modules": ["tai42_skeleton.routers.health"],

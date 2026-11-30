@@ -268,9 +268,10 @@ async def _run_reaction(
     values: dict[str, Any],
     deadline: float,
 ) -> Any:
-    # The handler runs as the park's run, inside its ``continuation`` frame, bounded by the one
-    # deadline. A raise or a deadline miss surfaces LOUDLY as a handler error — never a
-    # stale/silent value. STATELESS: nothing is recorded, resolved, or rewritten.
+    # The handler runs as the park's identity, inside its ``continuation`` frame, bounded by the one
+    # deadline; its saves name the row of the dispatch it runs in. A raise or a deadline miss
+    # surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS: nothing is
+    # recorded, resolved, or rewritten.
     args = {"interaction_id": interaction_id, "event": event, "values": values}
     try:
         async with continuation_frame(identity, fingerprint, state_ctx):

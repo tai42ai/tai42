@@ -268,7 +268,7 @@ def test_projects_as_a_read_tool() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta):
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 

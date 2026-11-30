@@ -1,11 +1,10 @@
-"""Shared helpers for the owned-key suite: the two mint paths every key travels, plus
-the catch-all scope the auth seed makes mintable.
+"""The two mint paths every api key travels, and the principals that own them.
 
-Every api key belongs to a principal, so the suite provisions keys two ways against the
-LIVE mint API (never seeded). From below: a non-admin HUMAN principal's accounts session
-mints self-owned keys, subset-checked against the owner's scopes. By admin: the seeded
-root mints keys owned by a SERVICE principal. Named ``_owned_support`` so its basename
-never collides with another suite's helper module under prepend import mode."""
+Every api key belongs to a principal, so a suite provisions keys two ways against the LIVE
+mint API (never seeded). From below: a non-admin HUMAN principal's accounts session mints
+self-owned keys, subset-checked against the owner's scopes. By admin: the seeded root mints
+keys owned by a SERVICE principal. ``SCOPE`` is the catch-all scope the auth seed makes
+mintable."""
 
 from __future__ import annotations
 

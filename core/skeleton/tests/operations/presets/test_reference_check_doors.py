@@ -48,6 +48,8 @@ from ..._fakes.access_control_gate import set_access_control
 from ..._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
 from .conftest import _create
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _AGENT = "authorable_agent"
 
 _MANIFEST = {
@@ -614,7 +616,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(pg) 
         def __init__(self) -> None:
             self.funcs: dict[str, Any] = {}
 
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any) -> Any:
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any) -> Any:
             def decorator(func: Any) -> Any:
                 self.funcs[name] = func
                 return func

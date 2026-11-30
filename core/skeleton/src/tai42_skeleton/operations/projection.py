@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from mcp.types import ToolAnnotations
 from tai42_contract.errors import OperationError
+from tai42_contract.tools import TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
@@ -252,6 +253,7 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
             name=op.name,
             tags=set(op.tags),
             annotations=annotations,
+            meta={TOOL_META_RUN_KIND: op.run_kind} if op.run_kind is not None else None,
         )(_make_tool(op))
         projected_names.append(op.name)
 

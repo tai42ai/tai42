@@ -1,5 +1,6 @@
-"""The runs-index router: the list door's query parsing (filters, paging, time range)
-and its 400s, and the prune door's store-off / retention-disabled / active paths.
+"""The runs-index router: the list door's scope from the bound identity, its whole and
+facts-only views, its query parsing (filters, paging, time range) and its 400s, the export
+door's formats and bound, and the prune door's store-off / retention-disabled / active paths.
 
 Handlers are driven directly as coroutines with real ``Request`` objects carrying a
 query string (the observability-router test idiom). The store is a spy recording the
@@ -9,7 +10,10 @@ stubbed so the doors run fully offline.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -19,7 +23,7 @@ from starlette.requests import Request
 
 import tai42_skeleton.operations.runs as ops
 from tai42_skeleton.routers import runs as router
-from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunRow
+from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunRow, RunScope, ScopedRunRow
 
 
 def _req(query: str = "", method: str = "GET") -> Request:
@@ -47,14 +51,21 @@ def _json(resp) -> dict:
 
 
 class _SpyStore:
-    def __init__(self, rows: list[RunRow] | None = None) -> None:
+    def __init__(self, rows: list[ScopedRunRow] | None = None) -> None:
         self.rows = rows or []
         self.list_calls: list[dict] = []
+        self.trace_scopes: list[RunScope] = []
         self.pruned_cutoff: datetime | None = None
 
-    async def list(self, filter_: RunIndexFilter, *, page: int, page_size: int) -> list[RunRow]:
-        self.list_calls.append({"filter": filter_, "page": page, "page_size": page_size})
-        return self.rows
+    async def list(
+        self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, offset: int = 0
+    ) -> list[ScopedRunRow]:
+        self.list_calls.append({"scope": scope, "filter": filter_, "limit": limit, "offset": offset})
+        return self.rows[:limit]
+
+    async def reads_trace(self, scope: RunScope, trace_id: str) -> bool:
+        self.trace_scopes.append(scope)
+        return True
 
     async def prune(self, cutoff: datetime) -> int:
         self.pruned_cutoff = cutoff
@@ -66,20 +77,33 @@ def _row(
     outcome: RunOutcome = "success",
     interaction_id: str | None = None,
     resumed_interactions: list[str] | None = None,
-) -> RunRow:
-    return RunRow(
+    *,
+    whole: bool = True,
+) -> ScopedRunRow:
+    row = RunRow(
         run_id=run_id,
+        kind="tool",
+        door="mcp",
+        principal="person-1",
+        key="key-1",
         preset_name="wx",
         preset_version=2,
         trace_id="trace-x",
-        user_id="person-1",
-        session_id="thread-9",
+        session_id=None,
+        turn=None,
         interaction_id=interaction_id,
         outcome=outcome,
         started_at="2026-01-01T12:00:00+00:00",
         ended_at="2026-01-01T12:00:02+00:00",
+        cost_usd=0.25,
+        input_tokens=10,
+        output_tokens=3,
+        attempts=[{"attempt": 1, "outcome": "success"}],
+        calls=[],
+        connections=[{"connection_id": "c-1", "shared": False}],
         resumed_interactions=resumed_interactions or [],
     )
+    return ScopedRunRow(row=row, whole=whole)
 
 
 @pytest.fixture
@@ -88,81 +112,130 @@ def store(monkeypatch) -> _SpyStore:
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: True)
     monkeypatch.setattr(ops, "get_run_index_store", lambda: spy)
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=None, max_page_size=200))
+    monkeypatch.setattr(ops, "runs_export_settings", lambda: SimpleNamespace(max_rows=3))
     return spy
+
+
+@pytest.fixture
+def caller(monkeypatch) -> dict[str, object]:
+    """The bound identity the list reads its scope from: an unrestricted ``person-1`` reading preset ``wx``."""
+    facts: dict[str, object] = {"every": False, "restricted": None, "principal": "person-1"}
+
+    async def readable() -> set[str]:
+        return {"wx"}
+
+    monkeypatch.setattr(ops, "acts_as_every_owner", lambda: facts["every"])
+    monkeypatch.setattr(ops, "restricted_identity", lambda: facts["restricted"])
+    monkeypatch.setattr(ops, "acting_principal", lambda: facts["principal"])
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.readable_preset_names", readable)
+    return facts
 
 
 # -- list door ---------------------------------------------------------------
 
 
-async def test_list_returns_rows_and_deep_link_trace_id(store):
+async def test_list_returns_the_whole_row_to_its_principal(store, caller):
     store.rows = [
         _row("r1", outcome="parked", interaction_id="i-1", resumed_interactions=["i-r1", "i-r2"]),
         _row("r2"),
     ]
     resp = await router.list_runs(_req(""))
     assert resp.status_code == 200
-    data = _json(resp)["data"]
-    assert [i["runId"] for i in data["items"]] == ["r1", "r2"]
-    assert data["items"][0]["traceId"] == "trace-x"
-    assert data["items"][0]["outcome"] == "parked"
-    # The lifecycle-correlation key rides the wire view (camelCase, None when absent).
-    assert data["items"][0]["interactionId"] == "i-1"
-    assert data["items"][1]["interactionId"] is None
-    # The resumed-interaction list rides the wire view (camelCase, empty when none).
-    assert data["items"][0]["resumedInteractions"] == ["i-r1", "i-r2"]
-    assert data["items"][1]["resumedInteractions"] == []
+    items = _json(resp)["data"]["items"]
+    assert [i["runId"] for i in items] == ["r1", "r2"]
+    first = items[0]
+    assert (first["kind"], first["door"], first["principal"], first["key"]) == ("tool", "mcp", "person-1", "key-1")
+    assert (first["preset"], first["version"], first["traceId"], first["outcome"]) == ("wx", 2, "trace-x", "parked")
+    assert (first["costUsd"], first["inputTokens"], first["outputTokens"]) == (0.25, 10, 3)
+    assert first["connections"] == [{"connection_id": "c-1", "shared": False}]
+    assert first["attempts"] == [{"attempt": 1, "outcome": "success"}]
+    assert first["interactionId"] == "i-1"
+    assert first["resumedInteractions"] == ["i-r1", "i-r2"]
+    assert items[1]["interactionId"] is None
 
 
-async def test_list_passes_every_filter_through(store):
+async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, caller):
+    store.rows = [_row("r1", whole=False)]
+    (item,) = _json(await router.list_runs(_req("")))["data"]["items"]
+    assert item == {
+        "kind": "tool",
+        "door": "mcp",
+        "preset": "wx",
+        "outcome": "success",
+        "costUsd": 0.25,
+        "inputTokens": 10,
+        "outputTokens": 3,
+        "startedAt": "2026-01-01T12:00:00+00:00",
+        "endedAt": "2026-01-01T12:00:02+00:00",
+    }
+
+
+async def test_the_scope_is_the_callers_own_rows_and_the_presets_it_reads(store, caller):
+    await router.list_runs(_req(""))
+    assert store.list_calls[0]["scope"] == RunScope(principal="person-1", presets=("wx",))
+
+
+async def test_a_restricted_keys_scope_is_its_own_rows_alone(store, caller):
+    caller["restricted"] = "key-1"
+    await router.list_runs(_req(""))
+    assert store.list_calls[0]["scope"] == RunScope(key="key-1")
+
+
+async def test_with_access_control_off_the_scope_is_every_row(store, caller):
+    caller["every"] = True
+    await router.list_runs(_req(""))
+    assert store.list_calls[0]["scope"] == RunScope(every_row=True)
+
+
+async def test_list_passes_every_filter_through(store, caller):
     await router.list_runs(
-        _req(_q(preset="wx", version="3", user="person-1", session="thread-9", interaction="i-9", outcome="aborted"))
+        _req(_q(preset="wx", version="3", principal="person-1", session="s-9", interaction="i-9", outcome="aborted"))
     )
     f = store.list_calls[0]["filter"]
-    assert (f.preset, f.version, f.user, f.session, f.interaction, f.outcome) == (
+    assert (f.preset, f.version, f.principal, f.session, f.interaction, f.outcome) == (
         "wx",
         3,
         "person-1",
-        "thread-9",
+        "s-9",
         "i-9",
         "aborted",
     )
 
 
-async def test_list_parses_time_range(store):
+async def test_list_parses_time_range(store, caller):
     await router.list_runs(_req(_q(**{"from": "2026-01-01T00:00:00+00:00", "to": "2026-01-02T00:00:00+00:00"})))
     f = store.list_calls[0]["filter"]
     assert f.t0 == datetime(2026, 1, 1, tzinfo=UTC)
     assert f.t1 == datetime(2026, 1, 2, tzinfo=UTC)
 
 
-async def test_list_paging_and_next_page(store):
+async def test_list_paging_and_next_page(store, caller):
     store.rows = [_row(f"r{i}") for i in range(2)]
-    resp = await router.list_runs(_req(_q(page="1", pageSize="2")))
+    resp = await router.list_runs(_req(_q(page="2", pageSize="2")))
     data = _json(resp)["data"]
-    assert store.list_calls[0]["page"] == 1
-    assert store.list_calls[0]["page_size"] == 2
-    assert data["nextPage"] == 2  # a full page implies a possible next
+    assert (store.list_calls[0]["limit"], store.list_calls[0]["offset"]) == (2, 2)
+    assert data["nextPage"] == 3  # a full page implies a possible next
 
 
-async def test_list_page_size_is_clamped_to_cap(store, monkeypatch):
+async def test_list_page_size_is_clamped_to_cap(store, caller, monkeypatch):
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=None, max_page_size=50))
     await router.list_runs(_req(_q(pageSize="9999")))
-    assert store.list_calls[0]["page_size"] == 50
+    assert store.list_calls[0]["limit"] == 50
 
 
-async def test_list_bad_version_is_400(store):
+async def test_list_bad_version_is_400(store, caller):
     resp = await router.list_runs(_req(_q(version="notanint")))
     assert resp.status_code == 400
     assert "version" in _json(resp)["error"]
 
 
-async def test_list_bad_outcome_is_400(store):
+async def test_list_bad_outcome_is_400(store, caller):
     resp = await router.list_runs(_req(_q(outcome="bogus")))
     assert resp.status_code == 400
     assert "outcome" in _json(resp)["error"]
 
 
-async def test_list_bad_time_is_400(store):
+async def test_list_bad_time_is_400(store, caller):
     resp = await router.list_runs(_req(_q(**{"from": "not-a-date"})))
     assert resp.status_code == 400
     assert "from" in _json(resp)["error"]
@@ -173,6 +246,77 @@ async def test_list_store_off_is_empty_page(monkeypatch):
     resp = await router.list_runs(_req(""))
     data = _json(resp)["data"]
     assert data == {"items": [], "page": 1, "nextPage": None}
+
+
+# -- trace check -------------------------------------------------------------
+
+
+async def test_the_trace_check_reads_the_callers_whole_scope_and_no_preset_record(store, caller, monkeypatch):
+    async def no_preset_read() -> set[str]:
+        raise AssertionError("the trace check reads no preset record")
+
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.readable_preset_names", no_preset_read)
+    assert await ops.caller_reads_trace("trace-x") is True
+    assert store.trace_scopes == [RunScope(principal="person-1")]
+
+
+# -- export door -------------------------------------------------------------
+
+
+async def test_export_json_is_the_list_unpaged_under_the_same_scope_and_views(store, caller):
+    store.rows = [_row("r1"), _row("r2", whole=False)]
+    resp = await router.export_runs(_req(_q(format="json", outcome="success", page="5")))
+    assert resp.status_code == 200
+    body = json.loads(bytes(resp.body))
+    assert [item.get("runId") for item in body["items"]] == ["r1", None]
+    call = store.list_calls[0]
+    assert (call["limit"], call["offset"], call["filter"].outcome) == (4, 0, "success")
+    assert call["scope"] == RunScope(principal="person-1", presets=("wx",))
+
+
+async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, caller, monkeypatch):
+    row = _row("r1")
+    store.rows = [ScopedRunRow(row=replace(row.row, door="=cmd"), whole=True)]
+    resp = await router.export_runs(_req(""))
+    assert resp.status_code == 200
+    assert resp.media_type == "text/csv"
+    header, line = bytes(resp.body).decode().strip().splitlines()
+    assert header.startswith("runId,kind,door,preset,version,principal,key,outcome")
+    assert line.startswith("r1,tool,'=cmd,wx,2,person-1,key-1,success")
+
+
+async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_facts_only_one(store, caller):
+    store.rows = [_row("r1", resumed_interactions=["i-1"]), _row("r2", whole=False)]
+    json_items = json.loads(bytes((await router.export_runs(_req(_q(format="json")))).body))["items"]
+    resp = await router.export_runs(_req(""))
+    reader = csv.DictReader(io.StringIO(bytes(resp.body).decode()))
+    whole, facts = list(reader)
+    assert set(reader.fieldnames or ()) == set(json_items[0])
+    assert json.loads(whole["connections"]) == [{"connection_id": "c-1", "shared": False}]
+    assert json.loads(whole["attempts"]) == [{"attempt": 1, "outcome": "success"}]
+    assert (json.loads(whole["calls"]), json.loads(whole["resumedInteractions"])) == ([], ["i-1"])
+    assert {column for column, cell in facts.items() if cell} == {
+        column for column, value in json_items[1].items() if value is not None
+    }
+
+
+def test_the_export_publishes_the_filters_and_its_format_and_no_paging() -> None:
+    from tai42_skeleton.cli.openapi import build_openapi_spec
+
+    published = [p["name"] for p in build_openapi_spec()["paths"]["/api/runs/export"]["get"]["parameters"]]
+    assert published == ["preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "format"]
+
+
+async def test_an_export_past_its_bound_is_413_never_a_cut_file(store, caller):
+    store.rows = [_row(f"r{i}") for i in range(4)]
+    resp = await router.export_runs(_req(_q(format="json")))
+    assert resp.status_code == 413
+    assert _json(resp)["error"] == "the export exceeds TAI_RUNS_EXPORT_MAX_ROWS (3); narrow the filters"
+
+
+async def test_an_export_in_an_unknown_format_is_400(store, caller):
+    resp = await router.export_runs(_req(_q(format="xml")))
+    assert resp.status_code == 400
 
 
 # -- prune door --------------------------------------------------------------

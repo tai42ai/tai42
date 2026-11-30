@@ -26,8 +26,6 @@ from ._auth_boundary import wire_store_from_route_strings
 # template — none is public.
 _PATH_PATTERNS = {
     r"/api/observability/metrics": "/observability",
-    r"/api/observability/runs": "/observability",
-    r"/api/observability/runs/export": "/observability",
     r"/api/observability/runs/.+/trace": "/observability",
     r"/api/observability/runs/.+/trace/export": "/observability",
 }
@@ -58,8 +56,6 @@ def boundary_client(monkeypatch):
 
     routes = [
         Route("/api/observability/metrics", router.get_metrics, methods=["GET"]),
-        Route("/api/observability/runs", router.list_runs, methods=["GET"]),
-        Route("/api/observability/runs/export", router.export_runs, methods=["GET"]),
         Route("/api/observability/runs/{trace_id}/trace", router.get_run_trace, methods=["GET"]),
         Route("/api/observability/runs/{trace_id}/trace/export", router.export_run_trace, methods=["GET"]),
     ]
@@ -69,14 +65,6 @@ def boundary_client(monkeypatch):
 
 def test_metrics_rejected_without_auth(boundary_client):
     assert boundary_client.get("/api/observability/metrics").status_code in (401, 403)
-
-
-def test_runs_rejected_without_auth(boundary_client):
-    assert boundary_client.get("/api/observability/runs").status_code in (401, 403)
-
-
-def test_runs_export_rejected_without_auth(boundary_client):
-    assert boundary_client.get("/api/observability/runs/export").status_code in (401, 403)
 
 
 def test_trace_rejected_without_auth(boundary_client):

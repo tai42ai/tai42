@@ -24,16 +24,14 @@ from tai42_contract.monitoring import (
     TIMING_METADATA_KEY,
     Measure,
     MetricsQuery,
-    MonitoringFilter,
     MonitoringLevel,
-    OrderBy,
     SpanKind,
     TokenUsage,
     TraceNotFoundError,
 )
 
 from tai42_monitoring_langfuse import LangfuseMonitoring
-from tai42_monitoring_langfuse.filters import environment_clause, trace_ids_clause
+from tai42_monitoring_langfuse.filters import environment_clause
 from tai42_monitoring_langfuse.project import LangfuseProject
 
 pytestmark = pytest.mark.integration
@@ -122,19 +120,27 @@ def _window(written: _Written) -> tuple[datetime, datetime]:
 
 async def _all_visible(written: _Written) -> None:
     reader = written.backend.reader
-    want = set(written.trace_ids)
-    seen = await _eventually(
-        lambda: reader.list_traces(from_timestamp=written.since),
-        lambda page: {s.id for s in page} == want and all(s.total_cost is not None for s in page),
-    )
-    assert {s.id for s in seen} == want
+
+    async def costed() -> set[str]:
+        seen: set[str] = set()
+        for trace_id in written.trace_ids:
+            try:
+                trace = await reader.get_trace(trace_id)
+            except TraceNotFoundError:
+                continue
+            if trace.total_cost is not None:
+                seen.add(trace_id)
+        return seen
+
+    seen = await _eventually(costed, lambda found: found == set(written.trace_ids))
+    assert seen == set(written.trace_ids)
 
 
 def _observations_of(
     written: _Written, trace_ids: list[str], *, fields: str = "core", source: str | None = None
 ) -> list[dict[str, Any]]:
     """The observations of ``trace_ids`` as the server answers them, read with one ``traceId any of`` clause."""
-    clauses = [trace_ids_clause(trace_ids)]
+    clauses = [{"column": "traceId", "operator": "any of", "value": list(trace_ids), "type": "stringOptions"}]
     if source is not None:
         clauses.insert(0, environment_clause(source))
     client = written.backend._manager.active_client()
@@ -143,14 +149,6 @@ def _observations_of(
     )
     response.raise_for_status()
     return response.json()["data"]
-
-
-async def test_trace_id_any_of_returns_exactly_the_rows_of_the_listed_traces(written):
-    await _all_visible(written)
-    first, second, _ = written.trace_ids
-    rows = _observations_of(written, [first, second, "0" * 32])
-    assert {row["traceId"] for row in rows} == {first, second}
-    assert len(rows) == 6
 
 
 async def test_a_run_reads_back_with_its_producer_metadata_whole(written):
@@ -182,60 +180,6 @@ async def test_every_observation_carries_the_run_attribution(written):
             "alice",
             written.session_id,
         )
-
-
-async def test_the_runs_list_summarises_each_run_from_its_root(written):
-    await _all_visible(written)
-    page = await written.backend.reader.list_traces(from_timestamp=written.since)
-    assert [s.id for s in page] == list(reversed(written.trace_ids))
-    by_id = {s.id: s for s in page}
-    first = by_id[written.trace_ids[0]]
-    assert (first.name, first.tags, first.input, first.output) == ("live-run", [_TAG], {"q": "ping"}, {"a": "pong"})
-    assert first.latency_ms is not None
-    assert first.latency_ms >= 0
-    assert first.total_tokens == 7
-    assert [by_id[t].status for t in written.trace_ids] == ["ok", "error", "ok"]
-
-
-async def test_a_cost_rank_reads_the_ranked_runs(written):
-    await _all_visible(written)
-    page = await written.backend.reader.list_traces(
-        from_timestamp=written.since, order_by=OrderBy(field="total_cost", direction="desc")
-    )
-    assert [s.total_cost for s in page] == pytest.approx(sorted(_COSTS, reverse=True))
-
-
-async def test_a_latency_rank_and_a_run_wide_filter_read_the_window(written):
-    await _all_visible(written)
-    reader = written.backend.reader
-    by_latency = await reader.list_traces(from_timestamp=written.since, order_by=OrderBy(field="latency"))
-    latencies = [s.latency_ms for s in by_latency]
-    assert latencies == sorted(latencies, reverse=True)
-    failed = await reader.list_traces(
-        from_timestamp=written.since,
-        filter_=MonitoringFilter(level=MonitoringLevel.ERROR, min_cost=0.005, model="m-1", tags=[_TAG]),
-    )
-    assert [s.id for s in failed] == [written.trace_ids[1]]
-
-
-async def test_the_native_filters_select_on_the_server(written):
-    await _all_visible(written)
-    reader = written.backend.reader
-    for flt in (
-        MonitoringFilter(name="live-run"),
-        MonitoringFilter(user_id="alice"),
-        MonitoringFilter(session_id=written.session_id),
-        MonitoringFilter(tags=[_TAG]),
-    ):
-        page = await reader.list_traces(from_timestamp=written.since, filter_=flt)
-        assert {s.id for s in page} == set(written.trace_ids), flt
-    assert await reader.list_traces(from_timestamp=written.since, filter_=MonitoringFilter(name="absent")) == []
-
-
-async def test_export_returns_every_run_of_the_range(written):
-    await _all_visible(written)
-    rows = await written.backend.reader.export_traces(from_timestamp=written.since, max_rows=10)
-    assert {r.id for r in rows} == set(written.trace_ids)
 
 
 async def test_the_step_window_lists_the_steps_with_their_metadata(written):
@@ -280,7 +224,6 @@ async def test_a_source_reads_only_its_own_runs(written):
     await _all_visible(written)
     foreign_source = f"live-{uuid.uuid4().hex[:12]}"
     foreign = _backend(foreign_source)
-    assert await foreign.reader.list_traces(from_timestamp=written.since) == []
     assert await foreign.reader.list_spans_in_window(*_window(written)) == []
     assert _observations_of(written, written.trace_ids, source=foreign_source) == []
 

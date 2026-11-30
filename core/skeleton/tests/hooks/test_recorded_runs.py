@@ -185,7 +185,7 @@ async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, mon
     record = await wired.store.get_run(wired.fake, run_id)
     assert record["status"] == "succeeded"
     assert record["tool_name"] == "echo_tool"
-    assert record["user_id"] == "k-fire"
+    assert {k: record.get(k) for k in ("principal", "key")} == {"principal": "k-fire", "key": None}
 
     view = await wired.ops.get_run(run_id)
     assert view["result"] == {"ok": True}

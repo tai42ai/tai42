@@ -51,6 +51,8 @@ from .._fakes.recording_storage import RecordingStorage
 from .._writer_exit_edge import stand_in_edge
 from ..versioning.conftest import FakeVersioningPg
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture(autouse=True)
 def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:

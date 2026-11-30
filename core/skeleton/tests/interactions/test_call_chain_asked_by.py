@@ -27,6 +27,8 @@ from tai42_contract.tools import current_call_chain, tool_call_frame
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
+from tests._fakes.run_kind import declares_no_run_kind
+
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
@@ -36,6 +38,8 @@ from tai42_skeleton.interactions.store import ContinuationDue, records
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
 from ._continuation_support import configure_interactions_store, drain, make_captured, make_wired
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 @pytest.fixture(autouse=True)
@@ -123,10 +127,10 @@ async def test_dispatch_scope_forwards_continues_chain_to_the_frame() -> None:
             preset_manager=SimpleNamespace(is_registered=lambda _key: False, active_version=lambda _key: None)
         ),
     )
-    async with dispatch_scope(fake_app, "resume_tool", continues_chain=["main", "sub"]):
+    async with dispatch_scope(fake_app, "resume_tool", run_kind=declares_no_run_kind, continues_chain=["main", "sub"]):
         assert current_call_chain() == ("main", "sub")
     # Without the keyword the frame PUSHES ``key``.
-    async with dispatch_scope(fake_app, "plain_tool"):
+    async with dispatch_scope(fake_app, "plain_tool", run_kind=declares_no_run_kind):
         assert current_call_chain() == ("plain_tool",)
     assert current_call_chain() == ()
 

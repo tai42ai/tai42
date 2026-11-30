@@ -1,6 +1,7 @@
 """The one small transaction before the reply: a unit's staging written durably as one pending save.
 
-The row's keys name every staged subject (its canonical and aliases) under its state, every such
+The row names the runs-index row of the outermost dispatch the unit was committed in, read off the
+ambient state context. Its keys name every staged subject (its canonical and aliases) under its state, every such
 subject across states, and every candidate subject of the door the run entered through; its targets
 are the conversation targets of all of them. After the insert commits, the save is applied by a
 root task on the serving loop, or inline when the caller runs off it.
@@ -22,19 +23,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.service.base import _StatesServiceBase
 
 logger = logging.getLogger(__name__)
-
-
-def _run_id(items: list[OutboxItem], calls: list[OutboxCall]) -> str | None:
-    """The run the save belongs to: the first staged write's ``run_id``, else the first call's."""
-    if items:
-        item = items[0]
-        origin = item.write.origin if item.write is not None else item.origin
-        if origin is not None and origin.run_id is not None:
-            return origin.run_id
-    for call in calls:
-        if call.run_id is not None:
-            return call.run_id
-    return None
 
 
 async def insert_pending_save(
@@ -67,7 +55,7 @@ async def insert_pending_save(
         subject_keys=sorted(subject_keys),
         targets=sorted({target_of_key(key) for key in record_keys | subject_keys}),
         states=sorted({staged.state for staged in subjects}),
-        run_id=_run_id(items, calls),
+        run_id=ctx.run if ctx is not None else None,
         trace_id=parent.trace_id if parent is not None else None,
         parent_span_id=parent.parent_span_id if parent is not None else None,
         records=items,

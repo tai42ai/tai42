@@ -138,6 +138,7 @@ def test_the_mcp_edge_answers_a_held_subject_with_a_named_refusal(monkeypatch: p
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("door_context")
 def test_a_call_naming_no_subject_drains_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     spy = spy_on_drains(monkeypatch)
 
@@ -353,8 +354,7 @@ def test_a_schedule_fire_drains_its_subject_once_at_its_visit(monkeypatch: pytes
     assert spy.keys == [[_KEY]]
 
 
-@pytest.mark.parametrize("forwarded", [True, False])
-def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytest.MonkeyPatch, forwarded: bool) -> None:
+def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
     from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
 
@@ -372,7 +372,7 @@ def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytes
         ),
         thread=None,
     )
-    carried = {FORWARDED_STATE_CONTEXT_ARG: context.model_dump(mode="json")} if forwarded else {}
+    carried = {FORWARDED_STATE_CONTEXT_ARG: context.model_dump(mode="json")}
     inner: list[str] = []
 
     async def run() -> None:
@@ -382,6 +382,29 @@ def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytes
 
     asyncio.run(run())
     assert inner == ["inner"]
-    # A carried context drives the job through a visit, which drains; with none carried the job runs
-    # under no state context — there is no subject to wait for.
-    assert spy.keys == ([[_KEY]] if forwarded else [])
+    # A carried context drives the job through a visit, which drains the carried subject.
+    assert spy.keys == [[_KEY]]
+
+
+def test_a_task_s_job_carrying_no_context_is_refused_at_its_outermost_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tai42_contract.doors import MissingDoorContextError
+    from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
+
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.authz import execution as execution_module
+
+    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_ownership_gate(monkeypatch, enable=False)
+    spy = spy_on_drains(monkeypatch)
+    inner: list[str] = []
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+            _register_probe_tools(inner)
+            # The worker's job with no deposit is a code path that bypassed its door.
+            with pytest.raises(MissingDoorContextError):
+                await backend_fire("probe_door", {}, pop_job_signals({}))
+
+    asyncio.run(run())
+    assert inner == []
+    assert spy.keys == []

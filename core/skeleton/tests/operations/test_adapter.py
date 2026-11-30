@@ -130,6 +130,36 @@ def test_declared_error_maps_to_status():
     assert resp.status_code == 409
 
 
+def test_the_run_tool_seams_door_refusal_answers_500_with_its_own_words():
+    from tai42_contract.doors import DoorMayNotStartError
+
+    reg = OperationRegistry()
+
+    @operation(
+        name="refusing_op",
+        summary="An operation whose dispatch its door may not start",
+        tags=["sample"],
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def refusing_op() -> dict:
+        raise DoorMayNotStartError("model-call", "api:x")
+
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(refusing_op),
+        path="/api/refusing",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    resp = _run(handler(_request("POST", "/api/refusing", body={})))
+    assert resp.status_code == 500
+    assert json.loads(bytes(resp.body)) == {
+        "error": "a model-call started through door api:x, which is not declared to start it"
+    }
+
+
 def test_a_declared_error_reply_carries_the_errors_extra_body_fields():
     from tai42_skeleton.operations.errors import OperationFailedError
 

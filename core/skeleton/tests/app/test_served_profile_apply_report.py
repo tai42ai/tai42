@@ -58,6 +58,7 @@ from ._served_app import (
 )
 
 pytestmark = [
+    pytest.mark.usefixtures("door_context"),
     # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the SSE
     # response iterates to its end and never closes; anyio reports that reader as unclosed
     # when it is freed. A third-party resource report, matched narrowly.

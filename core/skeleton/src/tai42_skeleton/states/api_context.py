@@ -82,7 +82,7 @@ def live_door_scope(door: str, subject: StateSubject | None, *, attribute: bool)
     """The scope a live door runs its caller's tool or agent in, under the identity the guard bound.
 
     When ``attribute`` and an identity is bound, its key (or account) as the run's attribution,
-    so a runs-index row the dispatch registers is born with its ``user_id``; then the subject
+    so the run's trace is tagged with it; then the subject
     context under ``door`` with the acting principal as ``actor`` (:func:`api_state_context`).
     """
     from tai42_contract.monitoring import RunAttribution

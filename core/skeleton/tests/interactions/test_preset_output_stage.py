@@ -46,7 +46,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.ownership_check import set_ownership_gate
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 @pytest.fixture(autouse=True)

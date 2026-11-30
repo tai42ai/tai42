@@ -60,6 +60,7 @@ if TYPE_CHECKING:
         ToolRefsRegistry,
         ToolRegistry,
         ToolRetryRegistry,
+        ToolRunKindRegistry,
         ToolTierRegistry,
     )
     from tai42_skeleton.tools.binding import ToolBinding
@@ -369,6 +370,7 @@ class LifecycleState(ABC):
     _tool_retry_registry: "ToolRetryRegistry"
     _tool_extras_registry: "ToolExtrasRegistry"
     _tool_pause_registry: "ToolPauseRegistry"
+    _tool_run_kind_registry: "ToolRunKindRegistry"
     _rename_referee_registry: "ToolRenameRefereeRegistry"
     _rename_cascade_registry: "ToolRenameCascadeRegistry"
     _delete_referee_registry: "ToolDeleteRefereeRegistry"

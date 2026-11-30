@@ -253,25 +253,25 @@ async def test_authz_middleware_installed_on_sub_mcp_app(monkeypatch):
     )
 
 
-def test_dispatch_scope_middleware_installed_on_main_server():
-    # The MCP ``tools/call`` edge arms the shared run lifecycle itself; the guard is that
-    # the main server carries the scope middleware, so no MCP-invoked registered preset
-    # can slip past the runs-index row + trace root.
+def test_mcp_tool_edge_middleware_installed_on_main_server():
+    # The MCP ``tools/call`` edge sends every call through the ``run_tool`` seam; the guard is
+    # that the main server carries the edge middleware, so no MCP-invoked tool can slip past
+    # the runs-index row + trace root.
     from tai42_skeleton.app.instance import app
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-    assert any(isinstance(m, DispatchScopeMiddleware) for m in app._fast_mcp.middleware)
+    assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
 
 
 async def test_dispatch_scope_middleware_installed_on_sub_mcp_app(monkeypatch):
-    """Every sub-MCP FastMCP built by ``_build_sub_app`` carries ``DispatchScopeMiddleware``
+    """Every sub-MCP FastMCP built by ``_build_sub_app`` carries ``McpToolEdgeMiddleware``
     (the main server's middleware never reaches a sub-mount), so a preset reached through
     a mount arms the same run lifecycle."""
     import tai42_skeleton.app.sub_mcp_app as sub_mod
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
     from tai42_skeleton.manifest import Manifest
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     instances: list = []
     real_fastmcp = sub_mod.FastMCP
@@ -297,6 +297,6 @@ async def test_dispatch_scope_middleware_installed_on_sub_mcp_app(monkeypatch):
             assert built is not None
 
     assert instances, "no sub-MCP FastMCP was built"
-    assert any(any(isinstance(m, DispatchScopeMiddleware) for m in inst.middleware) for inst in instances), (
-        "DispatchScopeMiddleware not installed on any sub-MCP app"
+    assert any(any(isinstance(m, McpToolEdgeMiddleware) for m in inst.middleware) for inst in instances), (
+        "McpToolEdgeMiddleware not installed on any sub-MCP app"
     )

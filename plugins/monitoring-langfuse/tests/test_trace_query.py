@@ -1,20 +1,15 @@
-"""The run reads: ``get_trace``, ``get_observation`` and the newest-first ``list_traces``."""
+"""The run reads: ``get_trace`` and ``get_observation``."""
 
 from __future__ import annotations
 
 import json
-import threading
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from tai42_contract.monitoring import (
     MonitoringError,
-    MonitoringFilter,
-    MonitoringReadNotServedError,
-    MonitoringReadTooBroadError,
     ObservationNotFoundError,
-    OrderBy,
     SpanKind,
     TraceNotFoundError,
 )
@@ -168,229 +163,9 @@ async def test_get_observation_failure_propagates(fake, reader):
     assert caught.value.__cause__ is timeout
 
 
-async def test_list_traces_summarizes_a_run_from_its_root_and_every_observation(fake, reader):
-    _tool_run(fake)
-    fake.add(
-        id="deferred",
-        trace_id="t1",
-        parent_id="t1-root",
-        start=T0 + timedelta(seconds=1),
-        end=T0 + timedelta(seconds=30),
-        usage={"input": 1, "output": 2},
-        total_cost=0.5,
-    )
-    [summary] = await reader.list_traces(from_timestamp=T0 - timedelta(hours=1))
-    assert summary.id == "t1"
-    assert summary.timestamp == T0
-    assert summary.name == "run"
-    assert summary.tags == ["a", "b"]
-    assert summary.input == {"q": 1}
-    assert summary.output == "hello"
-    assert summary.latency_ms == 2000.0
-    assert summary.total_cost == 0.75
-    assert summary.total_tokens == 10
-    assert summary.status == "error"
-
-
-async def test_a_run_with_no_usage_lists_none_totals_and_ok(fake, reader):
-    fake.run("t1", T0)
-    [summary] = await reader.list_traces()
-    assert summary.total_cost is None
-    assert summary.total_tokens is None
-    assert summary.status == "ok"
-    assert summary.name is None
-
-
-async def test_a_run_still_open_lists_no_latency(fake, reader):
-    fake.add(id="r", trace_id="t1", start=T0, name="open")
-    [summary] = await reader.list_traces()
-    assert summary.latency_ms is None
-    assert summary.name == "open"
-
-
-async def test_native_list_walks_roots_with_the_run_level_clauses(fake, reader):
-    fake.run("t1", T0, seconds=3, trace_name="run", user_id="alice", tags=["a", "b"])
-    page = await reader.list_traces(
-        from_timestamp=T0 - timedelta(hours=1),
-        to_timestamp=T0 + timedelta(hours=1),
-        filter_=MonitoringFilter(
-            name="run",
-            user_id="alice",
-            session_id="s-1",
-            version="v-1",
-            tags=["a", "b"],
-            metadata={"team": "blue"},
-            min_latency=2.5,
-            max_latency=10.0,
-        ),
-    )
-    assert page == []
-    walk = fake.filters_sent()[0]
-    assert walk == [
-        {"column": "environment", "operator": "any of", "value": ["tai"], "type": "stringOptions"},
-        {"column": "isRootObservation", "operator": "=", "value": True, "type": "boolean"},
-        {"column": "startTime", "operator": ">=", "value": (T0 - timedelta(hours=1)).isoformat(), "type": "datetime"},
-        {"column": "startTime", "operator": "<", "value": (T0 + timedelta(hours=1)).isoformat(), "type": "datetime"},
-        {"column": "traceName", "operator": "=", "value": "run", "type": "string"},
-        {"column": "userId", "operator": "=", "value": "alice", "type": "string"},
-        {"column": "sessionId", "operator": "=", "value": "s-1", "type": "string"},
-        {"column": "version", "operator": "=", "value": "v-1", "type": "string"},
-        {"column": "traceTags", "operator": "all of", "value": ["a", "b"], "type": "arrayOptions"},
-        {"column": "metadata", "type": "stringObject", "key": "team", "operator": "=", "value": "blue"},
-        {"column": "latency", "operator": ">=", "value": 2.5, "type": "number"},
-        {"column": "latency", "operator": "<=", "value": 10.0, "type": "number"},
-    ]
-
-
-async def test_native_list_filters_by_latency_on_the_root(fake, reader):
-    fake.run("slow", T0, seconds=3)
-    fake.run("fast", T0 + timedelta(seconds=1), seconds=1)
-    page = await reader.list_traces(filter_=MonitoringFilter(min_latency=2.0))
-    assert [s.id for s in page] == ["slow"]
-
-
-async def test_tags_match_every_tag_asked(fake, reader):
-    fake.run("both", T0, tags=["a", "b"])
-    fake.run("one", T0 + timedelta(seconds=1), tags=["a"])
-    page = await reader.list_traces(filter_=MonitoringFilter(tags=["a", "b"]))
-    assert [s.id for s in page] == ["both"]
-
-
-async def test_source_scopes_every_list_read(fake, reader):
-    fake.run("ours", T0)
-    fake.run("theirs", T0, environment="other")
-    assert [s.id for s in await reader.list_traces()] == ["ours"]
-
-
-async def test_native_list_follows_the_cursor_and_pages(fake, reader):
-    for n in range(250):
-        fake.run(f"t{n:03}", T0 + timedelta(seconds=n))
-    first = await reader.list_traces(limit=100, page=1)
-    third = await reader.list_traces(limit=100, page=3)
-    assert [s.id for s in first] == [f"t{n:03}" for n in range(249, 149, -1)]
-    assert [s.id for s in third] == [f"t{n:03}" for n in range(49, -1, -1)]
-
-
-async def test_native_list_stops_at_its_reach(fake, reader):
-    for n in range(2500):
-        fake.add(id=f"r{n}", trace_id=f"t{n:04}", start=T0 + timedelta(seconds=n))
-    await reader.list_traces(limit=10, page=1)
-    walks = [kw for kw in fake.calls_of("observations") if "metrics" in kw["fields"]]
-    assert len(walks) == 1
-
-
-async def test_roots_tied_on_start_list_once_each_in_trace_id_order(fake, reader):
-    for n in range(999):
-        fake.add(id=f"r{n}", trace_id=f"late{n:03}", start=T0 + timedelta(hours=1, seconds=n))
-    for trace_id in ("tie-c", "tie-a", "tie-b"):
-        fake.add(id=f"{trace_id}-root", trace_id=trace_id, start=T0)
-    first = await reader.list_traces(limit=100, page=10)
-    second = await reader.list_traces(limit=100, page=11)
-    assert [s.id for s in first][-1:] == ["tie-c"]
-    assert [s.id for s in second] == ["tie-b", "tie-a"]
-
-
-async def test_native_list_asks_for_one_root_past_its_reach(fake, reader):
-    for n in range(2500):
-        fake.add(id=f"r{n}", trace_id=f"t{n:04}", start=T0 + timedelta(seconds=n))
-    await reader.list_traces(limit=50, page=3)
-    walks = [kw for kw in fake.calls_of("observations") if "metrics" in kw["fields"]]
-    assert [kw["limit"] for kw in walks] == ["151"]
-
-
-async def test_a_tie_crossing_a_list_call_lists_every_root_once(fake, reader):
-    for n in range(18):
-        fake.add(id=f"r{n}", trace_id=f"late{n:02}", start=T0 + timedelta(hours=1, seconds=n))
-    for trace_id in ("tie-e", "tie-c", "tie-a", "tie-d", "tie-b"):
-        fake.add(id=f"{trace_id}-root", trace_id=trace_id, start=T0)
-    fake.add(id="early-root", trace_id="early", start=T0 - timedelta(seconds=1))
-    second = await reader.list_traces(limit=10, page=2)
-    second_walks = [kw for kw in fake.calls_of("observations") if "metrics" in kw["fields"]]
-    third = await reader.list_traces(limit=10, page=3)
-    assert [kw["limit"] for kw in second_walks] == ["21", "1000"]
-    assert [s.id for s in second] == [*(f"late{n:02}" for n in range(7, -1, -1)), "tie-e", "tie-d"]
-    assert [s.id for s in third] == ["tie-c", "tie-b", "tie-a", "early"]
-
-
-async def test_a_tie_past_the_first_list_call_is_read_on_in_full_calls(fake, reader):
-    for n in range(300):
-        fake.add(id=f"tie-{n:03}-root", trace_id=f"tie-{n:03}", start=T0)
-    [first] = await reader.list_traces(limit=1)
-    walks = [kw for kw in fake.calls_of("observations") if "metrics" in kw["fields"]]
-    assert [kw["limit"] for kw in walks] == ["2", "1000"]
-    assert first.id == "tie-299"
-
-
-async def test_page_detail_and_totals_are_read_at_once(fake, reader, monkeypatch):
-    fake.run("t1", T0, children=1, child_cost=0.5, input='{"q": 1}')
-    both_in_flight = threading.Barrier(2, timeout=10)
-    answer = fake._observations
-
-    def _meet_on_page_reads(params):
-        if params["fields"] in ("core,io", "core,basic,usage,model"):
-            both_in_flight.wait()
-        return answer(params)
-
-    monkeypatch.setattr(fake, "_observations", _meet_on_page_reads)
-    [summary] = await reader.list_traces()
-    assert (summary.input, summary.total_cost) == ({"q": 1}, 0.5)
-
-
 async def test_rows_out_of_start_order_fail_loudly(fake, reader):
-    fake.run("t1", T0)
-    fake.run("t2", T0 + timedelta(seconds=1))
+    fake.add(id="first", trace_id="t1", start=T0)
+    fake.add(id="second", trace_id="t1", start=T0 + timedelta(seconds=1))
     fake.out_of_order = True
     with pytest.raises(MonitoringError, match="out of startTime order"):
-        await reader.list_traces()
-
-
-async def test_paging_past_run_5000_is_too_broad(fake, reader):
-    with pytest.raises(MonitoringReadTooBroadError, match="Paging past run 5,000 is not served"):
-        await reader.list_traces(limit=100, page=51)
-    assert fake.calls == []
-
-
-async def test_export_reads_past_the_paging_bound(fake, reader):
-    for n in range(5100):
-        fake.add(id=f"r{n}", trace_id=f"t{n:04}", start=T0 + timedelta(seconds=n))
-    rows = await reader.export_traces(max_rows=5000)
-    assert len(rows) == 5001
-    assert rows[0].id == "t5099"
-
-
-async def test_export_of_nothing_is_empty(fake, reader):
-    assert await reader.export_traces(max_rows=10) == []
-
-
-async def test_export_with_a_negative_bound_raises(reader):
-    with pytest.raises(ValueError, match="max_rows -1"):
-        await reader.export_traces(max_rows=-1)
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"limit": 101}, "limit 101 exceeds the reader's maximum page size 100"),
-        ({"limit": 0}, "limit 0 must be 1 or more"),
-        ({"page": 0}, "page 0 must be 1 or more"),
-    ],
-)
-async def test_bad_paging_raises_before_any_read(fake, reader, kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        await reader.list_traces(**kwargs)
-    assert fake.calls == []
-
-
-async def test_an_unknown_sort_is_not_served(fake, reader):
-    with pytest.raises(MonitoringReadNotServedError, match="cannot sort on 'bogus'"):
-        await reader.list_traces(order_by=OrderBy(field="bogus"))
-
-
-def test_list_capability_serves_every_sort_with_every_filter(reader):
-    capability = reader.list_capability()
-    assert capability.sort_fields == {"timestamp", "total_cost", "name", "id", "latency", "total_tokens"}
-    assert capability.incompatible_filters == {}
-
-
-def test_max_page_size_is_the_page_ceiling(reader):
-    assert reader.max_page_size() == 100
+        await reader.get_trace("t1")

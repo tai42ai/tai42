@@ -46,6 +46,8 @@ from tai42_skeleton.monitoring import (
 )
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.monitor"
 
 

@@ -774,7 +774,7 @@ def test_upload_and_delete_project_with_destructive_hint() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta):
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 

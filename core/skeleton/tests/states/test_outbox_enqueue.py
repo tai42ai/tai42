@@ -119,10 +119,12 @@ async def test_the_row_carries_every_item_subject_key_and_origin(
         thread="t1",
         actor="alice",
         turn_id="turn-1",
+        run="run-1",
     )
     with state_context(ctx):
         async with svc.open_unit() as unit:
-            await unit.stage([_write(_subject(), [{"op": "set", "path": ["n"], "value": 2}], run_id="run-1")])
+            # The consumer's own run id stays on the write's origin; the save names the index's run.
+            await unit.stage([_write(_subject(), [{"op": "set", "path": ["n"], "value": 2}], run_id="consumer-run")])
             await unit.stage_replace("notes", _subject("t2"), {"note": "x"}, WriteOrigin(consumer="c"))
             result = await unit.commit()
     assert result.outbox_id == "1"
@@ -195,21 +197,31 @@ async def test_an_empty_unit_enqueues_nothing(svc: StatesService, pg: FakeStates
     assert held_back == []
 
 
-async def test_a_calls_only_row_starts_in_calls_and_takes_the_defer_call_run_id(
+async def test_a_calls_only_row_starts_in_calls_and_names_the_run_it_was_committed_in(
     svc: StatesService, pg: FakeStatesPg, held_back: list, probe: _ProbeKind
 ) -> None:
     await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await unit.defer_call("echo", {"x": 1}, run_id="run-7")
-        result = await unit.commit()
+    with state_context(StateContext(door="api:tools", candidates=None, thread=None, run="run-7")):
+        async with svc.open_unit() as unit:
+            await unit.defer_call("echo", {"x": 1})
+            result = await unit.commit()
     assert result.deferred_calls == 1
     row = pg.outbox[int(result.outbox_id or 0)]
     assert row["status"] == "calls"
     assert row["records_applied_at"] is not None
     assert row["run_id"] == "run-7"
-    assert row["calls"] == [
-        {"kind": "tool", "target": "echo", "payload": {"target": "echo", "arguments": {"x": 1}}, "run_id": "run-7"}
-    ]
+    assert row["calls"] == [{"kind": "tool", "target": "echo", "payload": {"target": "echo", "arguments": {"x": 1}}}]
+
+
+async def test_a_save_committed_in_no_dispatchs_scope_names_no_run(
+    svc: StatesService, pg: FakeStatesPg, held_back: list, probe: _ProbeKind
+) -> None:
+    await svc.put_declaration(_decl())
+    with state_context(StateContext(door="api:tools", candidates=None, thread=None)):
+        async with svc.open_unit() as unit:
+            await unit.defer_call("echo", {"x": 1})
+            result = await unit.commit()
+    assert pg.outbox[int(result.outbox_id or 0)]["run_id"] is None
     assert held_back == [(1, False, True)]
 
 

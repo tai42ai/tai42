@@ -62,7 +62,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.ownership_check import set_ownership_gate
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 class _FakeStates:
@@ -279,7 +279,7 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
     from fastmcp.tools.base import ToolResult
     from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     wired = _wire(monkeypatch, fake_redis)
     fake_states = _FakeStates(record={"n": 4})
@@ -301,7 +301,7 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
                 "pm", "parker", {}, [], "a parking preset", state_binding=_door_binding(), version=1
             )
 
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pm", arguments={"x": 5})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 

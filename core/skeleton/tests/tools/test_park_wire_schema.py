@@ -37,7 +37,7 @@ from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, val
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _MOD = "tests.app._fixtures.suspend_tool"
 _STRICT = {"type": "object", "properties": {"v": {"type": "integer"}}, "required": ["v"]}
@@ -70,7 +70,7 @@ def _manifest() -> Manifest:
 
 
 def _compose(declared: dict[str, Any]) -> dict[str, Any]:
-    from tai42_skeleton.tools.dispatch_scope import park_admitting_output_schema
+    from tai42_skeleton.tools.mcp_edge import park_admitting_output_schema
 
     return park_admitting_output_schema(declared)
 
@@ -264,12 +264,32 @@ def test_a_resume_buffered_partial_records_the_same_run_outcome_at_the_mcp_edge_
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 

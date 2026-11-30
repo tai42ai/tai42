@@ -20,6 +20,8 @@ from tai42_skeleton.manifest import Manifest
 
 from .conftest import _fixture_flag
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 def _manifest() -> Manifest:
     return Manifest.model_validate(

@@ -649,7 +649,7 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
     registered: dict[str, Any] = {}
 
     class _Tools:
-        def tool(self, *, force, name, tags, annotations):  # type: ignore[no-untyped-def]
+        def tool(self, *, force, name, tags, annotations, meta):  # type: ignore[no-untyped-def]
             def decorator(func):  # type: ignore[no-untyped-def]
                 registered[name] = func
                 return func

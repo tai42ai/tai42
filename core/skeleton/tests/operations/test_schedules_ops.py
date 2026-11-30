@@ -288,6 +288,15 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     _assert_logged_server_side(caplog, "No such tool: some_inner_tool.")
 
 
+async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_seams_refusal(install) -> None:
+    from tai42_contract.doors import DoorMayNotStartError
+
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=DoorMayNotStartError("model-call", "api:schedules")))
+    with pytest.raises(DoorMayNotStartError) as caught:
+        await schedules_ops.create_schedule("send", {})
+    assert caught.value.message == "a model-call started through door api:schedules, which is not declared to start it"
+
+
 async def test_create_raise_during_execution_is_500(install, caplog) -> None:
     # The caller-named tool resolved and was scheduled; a raise from that dispatch is a
     # structured OperationFailedError (500) naming the door and the exception class, never a

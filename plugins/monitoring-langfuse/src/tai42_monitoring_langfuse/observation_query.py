@@ -2,8 +2,8 @@
 
 Every call is a ``GET`` on Langfuse's public REST API v2, fetched and decoded off the event loop. A list call
 sends its clauses in the ``filter`` JSON only, and a walk follows ``meta.cursor`` until the server omits it. The
-rows decode into the plugin's own models: a window read decodes up to 52,000 rows, and the generated Langfuse SDK
-client rewrites every row's keys through type reflection at about 0.4 s per 1,000 rows.
+rows decode into the plugin's own models, since the generated Langfuse SDK client rewrites every row's keys
+through type reflection at about 0.4 s per 1,000 rows.
 """
 
 from __future__ import annotations
@@ -196,18 +196,13 @@ class ObservationQuery(_LangfuseQuery):
         fields: str,
         clauses: list[Clause],
         expand_metadata: bool = False,
-        first_limit: int = WALK_LIMIT,
     ) -> AsyncGenerator[ObservationRow]:
-        """Every row the clauses match, newest start first, one list call per page as the consumer reads on.
-
-        The first call asks for ``first_limit`` rows and each later call for ``WALK_LIMIT``.
-        """
+        """Every row the clauses match, newest start first, one list call of ``WALK_LIMIT`` rows per page."""
         cursor: str | None = None
         previous: datetime | None = None
-        limit = first_limit
         while True:
             rows, cursor = await self._list_page(
-                client, fields=fields, clauses=clauses, cursor=cursor, expand_metadata=expand_metadata, limit=limit
+                client, fields=fields, clauses=clauses, cursor=cursor, expand_metadata=expand_metadata, limit=WALK_LIMIT
             )
             for row in rows:
                 if previous is not None and row.start_time > previous:
@@ -216,7 +211,6 @@ class ObservationQuery(_LangfuseQuery):
                 yield row
             if not cursor:
                 return
-            limit = WALK_LIMIT
 
     async def _walk_all(
         self, client: httpx.Client, *, fields: str, clauses: list[Clause], expand_metadata: bool = False
@@ -264,16 +258,6 @@ def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int | None]:
         return None if value is None else int(value)
 
     return {"input_tokens": _count("input"), "output_tokens": _count("output"), "total_tokens": _count("total")}
-
-
-def total_tokens(usage: Mapping[str, Any] | None) -> int | None:
-    """An observation's total tokens: ``total``, else ``input`` + ``output``; ``None`` when it reports none."""
-    counts = token_counts(usage)
-    if counts["total_tokens"] is not None:
-        return counts["total_tokens"]
-    if counts["input_tokens"] is None and counts["output_tokens"] is None:
-        return None
-    return (counts["input_tokens"] or 0) + (counts["output_tokens"] or 0)
 
 
 def producer_metadata(metadata: Mapping[str, Any] | None, observation_id: str) -> dict[str, Any] | None:

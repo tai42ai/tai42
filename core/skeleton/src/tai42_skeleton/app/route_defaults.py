@@ -24,7 +24,7 @@ is reachable even in a ``"none"`` boot.
 Membership of the two tiers is EVERY module under ``tai42_skeleton.routers`` that
 registers an HTTP route, EXCEPT the SPA catch-all (force-appended last, never in
 either tuple) and the route-less helper modules (``_tool_call``,
-``metrics_settings``, ``observability_support``, ``tool_runs_settings``,
+``metrics_settings``, ``observability_query``, ``observability_views``, ``tool_runs_settings``,
 ``prometheus``, ``paths``). ``tests/app/test_route_defaults.py`` re-derives that set by
 iterating the real package and asserts the union of ``DEFAULT_API_ROUTERS``,
 ``CORE_API_ROUTERS`` and {``STUDIO_SPA_ROUTER``} equals it, so a newly-added

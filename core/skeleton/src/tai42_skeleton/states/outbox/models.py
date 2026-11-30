@@ -59,14 +59,13 @@ class OutboxSubject(BaseModel):
 
 
 class OutboxCall(BaseModel):
-    """One deferred call: its registered ``kind``, what it calls (``target``), the kind's payload, the caller's run."""
+    """One deferred call: its registered ``kind``, what it calls (``target``) and the kind's payload."""
 
     model_config = ConfigDict(extra="forbid")
 
     kind: str
     target: str
     payload: dict[str, Any]
-    run_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

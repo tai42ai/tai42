@@ -11,6 +11,7 @@ from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
+    _SEAMS_TOOLS_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
 )
@@ -125,6 +126,33 @@ def build_owned_keys_stack(res: StackResources, variants: Variants) -> StackConf
         topology=Topology.REPLICAS,
         manifest=manifest,
         env=env,
+        run_backend=True,
+        run_metrics=True,
+        auth=True,
+    )
+
+
+def build_runs_scope_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The owned-keys deployment serving the runs index under the caller's scope — the home of
+    who reads whose rows, traces and background runs.
+
+    The owned-keys manifest and env (access control on, accounts sessions and service-owned
+    keys, the tool-runs store, the runs index) plus the seams probes, whose ``e2e_run_probe``
+    and ``e2e_usage_probe`` name the row they run in, and the fixture monitoring backend, which
+    records, so every row carries a trace id the trace routes are checked against; the export
+    bound is five rows."""
+    owned = build_owned_keys_stack(res, variants)
+    manifest = {
+        **owned.manifest,
+        "monitoring_module": "tai42_e2e_fixtures.monitor_backend",
+        "tools": [*owned.manifest["tools"], _SEAMS_TOOLS_ENTRY],
+    }
+    return StackConfig(
+        name="runs-scope",
+        topology=Topology.REPLICAS,
+        manifest=manifest,
+        # A small export bound, so one person's handful of runs passes it.
+        env={**owned.env, "TAI_RUNS_EXPORT_MAX_ROWS": "5"},
         run_backend=True,
         run_metrics=True,
         auth=True,

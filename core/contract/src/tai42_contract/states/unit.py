@@ -55,12 +55,11 @@ class StateUnit(Protocol):
         """
         ...
 
-    async def defer_call(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+    async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         Captured with the caller's execution identity, state context and run attribution; dropped
-        with the unit on discard and with a savepoint on its rollback. ``run_id`` names the
-        caller's run, as ``WriteOrigin.run_id`` does. Raises
+        with the unit on discard and with a savepoint on its rollback. Raises
         :class:`~tai42_contract.states.errors.DeferredCallRefusedError` when the tool is not
         registered or the arguments are not plain JSON.
         """

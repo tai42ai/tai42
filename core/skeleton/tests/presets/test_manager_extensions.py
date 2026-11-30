@@ -22,7 +22,7 @@ from tai42_skeleton.tools.binding import UnknownToolError
 from .._fakes.recording_monitoring import RecordingMonitoring
 from ._manager_fixtures import _MANIFEST, FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 def test_wrapper_branch_of_preset_keeps_preset_description(pg: FakeVersioningPg):
@@ -208,9 +208,11 @@ def test_a_monitor_branch_of_an_input_schema_preset_records_only_the_supplied_ar
 
     asyncio.run(run())
     writer.flush()
+    # The outermost dispatch's run span roots the trace and records the call's input; the monitor
+    # branch, under that live trace, opens no span of its own.
     (record,) = exporter.get_finished_spans()
-    arguments = orjson.loads(str(dict(record.attributes or {})["gen_ai.tool.call.arguments"]))
-    assert arguments == {"args": [], "kwargs": {"where": "xy"}}
+    assert record.name == "run"
+    assert orjson.loads(str(dict(record.attributes or {})["input.value"])) == {"where": "xy"}
     assert writer.export_health().records_failed == 0
 
 

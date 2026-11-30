@@ -29,9 +29,9 @@ from tests.app._fixtures.pause_counter import BODY_RUNS
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
-from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 tai42_app.bind(app)
 
@@ -69,7 +69,7 @@ class _SpyRuns:
     def __init__(self) -> None:
         self.outcomes: list[str] = []
 
-    async def insert_start(self, run_id, preset_name, preset_version, **_kwargs: Any) -> None:
+    async def insert_start(self, run_id, **_kwargs: Any) -> None:
         return None
 
     async def update_outcome(self, run_id, outcome, ended_at, **_kwargs: Any) -> None:
@@ -138,7 +138,7 @@ def test_the_mcp_edge_refuses_an_undeclared_park_as_a_tool_error(runs):
                 return _marker_result("undeclared")
 
             with pytest.raises(ToolError) as caught:
-                await DispatchScopeMiddleware(app, door="mcp").on_call_tool(
+                await McpToolEdgeMiddleware(app, door="mcp").on_call_tool(
                     cast(MiddlewareContext[Any], context), call_next
                 )
             assert str(caught.value) == _REFUSAL.format("mcp_undeclared")
@@ -159,7 +159,7 @@ def test_the_mcp_edge_records_a_declared_park(runs):
             async def call_next(_ctx: object) -> ToolResult:
                 return _marker_result("declared")
 
-            return await DispatchScopeMiddleware(app, door="mcp").on_call_tool(
+            return await McpToolEdgeMiddleware(app, door="mcp").on_call_tool(
                 cast(MiddlewareContext[Any], context), call_next
             )
 

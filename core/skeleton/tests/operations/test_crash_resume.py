@@ -59,7 +59,7 @@ async def test_create_run_persists_arguments_and_flag_when_crash_resume(wired) -
         result_ttl_seconds=settings.result_ttl_seconds,
         liveness_ttl_seconds=settings.liveness_ttl_seconds,
         recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
+        principal="u1",
         arguments={"x": 1},
         extras={"warm": "y"},
         state_context=_STATE_CONTEXT,
@@ -87,7 +87,7 @@ async def test_create_run_refuses_a_crash_resume_run_with_no_door_context(wired)
             result_ttl_seconds=settings.result_ttl_seconds,
             liveness_ttl_seconds=settings.liveness_ttl_seconds,
             recent_runs_limit=settings.recent_runs_limit,
-            user_id="u1",
+            principal="u1",
             arguments={"x": 1},
             state_context=None,
             crash_resume=True,
@@ -153,7 +153,7 @@ async def test_crash_resume_re_drive_uses_the_original_runs_secret_capability_no
         "tool_name": "alpha",
         "arguments": "{}",
         "extras": "{}",
-        "user_id": "svc-key",
+        "key": "svc-key",
         "state_context": _STATE_CONTEXT.model_dump_json(),
     }
 
@@ -209,7 +209,7 @@ async def test_crash_resume_fails_closed_on_the_secret_fence_when_the_key_lost_a
         "tool_name": "alpha",
         "arguments": "{}",
         "extras": "{}",
-        "user_id": "svc-key",
+        "key": "svc-key",
         "state_context": _STATE_CONTEXT.model_dump_json(),
     }
     token = set_request_secret_capability(True)
@@ -233,7 +233,7 @@ async def test_create_run_stores_neither_for_an_unflagged_run(wired) -> None:
         result_ttl_seconds=settings.result_ttl_seconds,
         liveness_ttl_seconds=settings.liveness_ttl_seconds,
         recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
+        principal="u1",
         state_context=_STATE_CONTEXT,
     )
     record = await store.get_run(fake, "r2")
@@ -256,7 +256,7 @@ async def test_reconcile_redispatches_a_flagged_lost_run(wired, monkeypatch) -> 
         result_ttl_seconds=settings.result_ttl_seconds,
         liveness_ttl_seconds=settings.liveness_ttl_seconds,
         recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
+        principal="u1",
         arguments={"x": 1},
         state_context=_STATE_CONTEXT,
         crash_resume=True,
@@ -283,7 +283,7 @@ async def test_reconcile_does_not_redispatch_an_unflagged_lost_run(wired, monkey
         result_ttl_seconds=settings.result_ttl_seconds,
         liveness_ttl_seconds=settings.liveness_ttl_seconds,
         recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
+        principal="u1",
     )
     record = await store.get_run(fake, "r4")
     assert record is not None
@@ -326,7 +326,7 @@ async def test_reconcile_leaves_a_live_run_untouched(wired, monkeypatch) -> None
         result_ttl_seconds=settings.result_ttl_seconds,
         liveness_ttl_seconds=settings.liveness_ttl_seconds,
         recent_runs_limit=settings.recent_runs_limit,
-        user_id="u1",
+        principal="u1",
         arguments={},
         state_context=_STATE_CONTEXT,
         crash_resume=True,

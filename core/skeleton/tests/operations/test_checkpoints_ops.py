@@ -339,7 +339,7 @@ def test_projects_as_a_schedulable_tool() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, dict] = {}
 
-        def tool(self, *, force: bool, name: str, tags: set, annotations: object) -> Any:
+        def tool(self, *, force: bool, name: str, tags: set, annotations: object, meta: Any) -> Any:
             self.registered[name] = {"annotations": annotations}
             return lambda fn: fn
 

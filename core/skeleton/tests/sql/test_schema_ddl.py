@@ -180,17 +180,33 @@ def _run_index_block(ddl: str) -> str:
 
 
 def test_run_index_table_columns_present() -> None:
-    """The runs-index row carries the enumeration columns: identity, preset
-    identity+version, the deep-link trace id, the attribution identity, the outcome,
-    and the start/end window. Text-level guards so a dropped/renamed column fails
-    without a live Postgres."""
+    """The runs-index row carries the enumeration columns: identity, run kind and door, the
+    principal and key, the preset identity+version, the deep-link trace id, the turn's
+    session and turn, the outcome, the start/end window, the cost figures and the attempts,
+    calls and connections. Text-level guards so a dropped/renamed column fails without a
+    live Postgres."""
     block = _run_index_block(_baseline_sql())
     assert re.search(r"\brun_id\s+TEXT\s+NOT NULL", block) is not None
-    assert re.search(r"\bpreset_name\s+TEXT\s+NOT NULL", block) is not None
-    assert re.search(r"\bpreset_version\s+INTEGER\s+NOT NULL", block) is not None
-    # trace_id / user_id / session_id / interaction_id / ended_at are NULLABLE
-    # (best-effort / in-flight; interaction_id is NULL for a plain uncorrelated run).
-    for nullable in ("trace_id", "user_id", "session_id", "interaction_id"):
+    assert re.search(r"\bkind\s+TEXT\s+NOT NULL", block) is not None
+    assert re.search(r"\bdoor\s+TEXT\s+NOT NULL", block) is not None
+    for jsonb in ("attempts", "calls", "connections", "resumed_interactions"):
+        assert re.search(rf"\b{jsonb}\s+JSONB\s+NOT NULL\s+DEFAULT '\[\]'::jsonb", block) is not None, jsonb
+    # The identity, preset, trace, turn, correlation and cost columns are NULLABLE (the
+    # platform's own runs carry no principal, a plain dispatch no preset, a tool run no turn).
+    nullable_columns = (
+        "principal",
+        "key",
+        "preset_name",
+        "preset_version",
+        "trace_id",
+        "session_id",
+        "turn",
+        "interaction_id",
+        "cost_usd",
+        "input_tokens",
+        "output_tokens",
+    )
+    for nullable in nullable_columns:
         line = next(ln for ln in block.splitlines() if ln.strip().startswith(nullable))
         assert "NOT NULL" not in line, f"{nullable} must be nullable"
     assert re.search(r"\bstarted_at\s+TIMESTAMPTZ\s+NOT NULL", block) is not None
@@ -216,11 +232,20 @@ def test_run_index_outcome_check_pins_the_vocabulary() -> None:
 
 def test_run_index_ships_the_filter_and_page_indexes() -> None:
     """The list/prune paths need a ``started_at`` DESC index and the
-    preset/user/session/interaction filter indexes; text-level guards so a dropped
+    principal/key/preset/session/interaction/trace indexes; text-level guards so a dropped
     index fails without a live Postgres."""
     ddl = _baseline_sql()
     assert "CREATE INDEX IF NOT EXISTS run_index_started_at_idx" in ddl
     assert "CREATE INDEX IF NOT EXISTS run_index_preset_idx" in ddl
-    assert "CREATE INDEX IF NOT EXISTS run_index_user_idx" in ddl
+    assert "CREATE INDEX IF NOT EXISTS run_index_principal_idx" in ddl
+    assert "CREATE INDEX IF NOT EXISTS run_index_key_idx" in ddl
     assert "CREATE INDEX IF NOT EXISTS run_index_session_idx" in ddl
     assert "CREATE INDEX IF NOT EXISTS run_index_interaction_idx" in ddl
+    assert "CREATE INDEX IF NOT EXISTS run_index_trace_idx" in ddl
+
+
+def test_run_index_kind_check_pins_the_run_kinds() -> None:
+    block = _run_index_block(_baseline_sql())
+    match = re.search(r"CHECK\s*\(kind IN \(([^)]*)\)\)", block)
+    assert match is not None, "run_index must CHECK-constrain kind"
+    assert {v.strip().strip("'") for v in match.group(1).split(",")} == {"tool", "model-call", "turn"}

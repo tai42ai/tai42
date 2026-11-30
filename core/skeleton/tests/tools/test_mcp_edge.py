@@ -1,0 +1,170 @@
+"""The MCP ``tools/call`` edge is a door into the one ``run_tool`` seam — through test-only tools.
+
+A call over the edge is gated, admitted at its door and recorded on the runs index exactly as an
+in-process dispatch is; a refusal of the seam is the edge's tool error of the same words.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from fastmcp import Client
+from tai42_contract.app import tai42_app
+from tests.app._fixtures.fenced_runs import FENCED_RUNS
+
+import tai42_skeleton.operations._authority as authority
+from tai42_skeleton.app.instance import app
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+tai42_app.bind(app)
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+
+
+@pytest.fixture(autouse=True)
+def _clean_server():
+    async def _clear() -> None:
+        provider = app._fast_mcp.local_provider
+        for tool in list(await provider.list_tools()):
+            remove_surface_tool(app._fast_mcp, tool.name)
+
+    asyncio.run(_clear())
+    FENCED_RUNS.clear()
+    yield
+    asyncio.run(_clear())
+
+
+class _SpyRuns:
+    def __init__(self) -> None:
+        self.starts: list[dict[str, Any]] = []
+        self.outcomes: list[str] = []
+
+    async def insert_start(self, run_id: str, **fields: Any) -> None:
+        self.starts.append(fields)
+
+    async def update_outcome(self, run_id: str, outcome: str, ended_at: str, **_fields: Any) -> None:
+        self.outcomes.append(outcome)
+
+
+@pytest.fixture
+def runs(monkeypatch: pytest.MonkeyPatch) -> _SpyRuns:
+    import tai42_skeleton.runs.chokepoint as chokepoint
+
+    spy = _SpyRuns()
+    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
+    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: spy)
+    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
+    return spy
+
+
+@dataclass
+class _Caller:
+    is_admin: bool
+
+
+def _manifest() -> Manifest:
+    return Manifest.model_validate({"tools": [{"title": "run-kinds", "module": "tests.app._fixtures.run_kind_tools"}]})
+
+
+def _call(name: str, arguments: dict[str, Any]) -> Any:
+    async def run() -> Any:
+        async with app.app_context(_manifest()), Client(app._fast_mcp) as client:
+            return await client.call_tool(name, arguments, raise_on_error=False)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(("tool", "kind"), [("plain_job", "tool"), ("model_job", "model-call")])
+def test_an_mcp_call_is_one_outermost_dispatch_recorded_under_the_mcp_door(
+    runs: _SpyRuns, monkeypatch: pytest.MonkeyPatch, tool: str, kind: str
+):
+    _admin_is(monkeypatch, True)
+    result = _call(tool, {"q": "x"})
+    assert result.is_error is False
+    assert [(start["kind"], start["door"]) for start in runs.starts] == [(kind, "mcp")]
+    assert runs.outcomes == ["success"]
+
+
+def test_an_mcp_call_of_a_fenced_tool_by_a_non_administrator_is_the_gate_refusal(monkeypatch: pytest.MonkeyPatch):
+    async def non_admin() -> _Caller:
+        return _Caller(is_admin=False)
+
+    monkeypatch.setattr(authority, "resolve_caller", non_admin)
+    result = _call("fenced_job", {"q": "x"})
+    assert result.is_error is True
+    assert result.content[0].text == "tool 'fenced_job' is fenced and may be run only by an administrator"
+    assert FENCED_RUNS == []
+
+
+def test_an_mcp_call_of_a_fenced_tool_by_an_administrator_runs(monkeypatch: pytest.MonkeyPatch):
+    async def admin() -> _Caller:
+        return _Caller(is_admin=True)
+
+    monkeypatch.setattr(authority, "resolve_caller", admin)
+    result = _call("fenced_job", {"q": "x"})
+    assert result.is_error is False
+    assert FENCED_RUNS == ["x"]
+
+
+# -- the caller's reach on a tool listing --------------------------------------
+
+
+def _admin_is(monkeypatch: pytest.MonkeyPatch, is_admin: bool) -> None:
+    async def caller() -> _Caller:
+        return _Caller(is_admin=is_admin)
+
+    monkeypatch.setattr(authority, "resolve_caller", caller)
+
+
+def _listed_over_mcp() -> set[str]:
+    async def run() -> set[str]:
+        async with app.app_context(_manifest()), Client(app._fast_mcp) as client:
+            return {tool.name for tool in await client.list_tools()}
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(("is_admin", "listed"), [(False, False), (True, True)])
+def test_mcp_tools_list_answers_the_fenced_tool_to_an_administrator_alone(
+    monkeypatch: pytest.MonkeyPatch, is_admin: bool, listed: bool
+):
+    _admin_is(monkeypatch, is_admin)
+    names = _listed_over_mcp()
+    assert "plain_job" in names
+    assert ("fenced_job" in names) is listed
+
+
+def test_the_tools_list_route_answers_the_callers_reach(monkeypatch: pytest.MonkeyPatch):
+    from tai42_skeleton.operations.tools import list_tools
+
+    _admin_is(monkeypatch, False)
+
+    async def run() -> list[str]:
+        async with app.app_context(_manifest()):
+            return await list_tools()
+
+    names = asyncio.run(run())
+    assert "plain_job" in names
+    assert "fenced_job" not in names
+
+
+def test_a_preset_the_caller_may_not_use_is_left_out_of_the_listing(monkeypatch: pytest.MonkeyPatch):
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
+    _admin_is(monkeypatch, True)
+
+    async def none_usable() -> set[str]:
+        return set()
+
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", none_usable)
+
+    async def run() -> set[str]:
+        async with app.app_context(_manifest()):
+            await app.preset_manager.register("saved_plain", "plain_job", {}, [], "d")
+            return await tools_in_reach(app, ["plain_job", "saved_plain"])
+
+    assert asyncio.run(run()) == {"plain_job"}

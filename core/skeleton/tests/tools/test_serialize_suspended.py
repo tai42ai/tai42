@@ -24,7 +24,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.result import _serialize_result
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _MOD = "tests.app._fixtures.suspend_tool"
 
@@ -232,12 +232,32 @@ def _spy_runs_index(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     class _SpyStore:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 

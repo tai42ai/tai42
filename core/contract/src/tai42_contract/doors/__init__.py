@@ -5,7 +5,13 @@ The registry itself lives in the kit (:mod:`tai42_kit.doors`); the contract carr
 
 from __future__ import annotations
 
-from tai42_contract.doors.errors import DoorConflictError, DoorError, MissingDoorContextError, UndeclaredDoorError
+from tai42_contract.doors.errors import (
+    DoorConflictError,
+    DoorError,
+    DoorMayNotStartError,
+    MissingDoorContextError,
+    UndeclaredDoorError,
+)
 from tai42_contract.doors.models import DoorDeclaration, DoorIdentity, DoorRunKind, DoorThread
 
 __all__ = [
@@ -13,6 +19,7 @@ __all__ = [
     "DoorDeclaration",
     "DoorError",
     "DoorIdentity",
+    "DoorMayNotStartError",
     "DoorRunKind",
     "DoorThread",
     "MissingDoorContextError",

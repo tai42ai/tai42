@@ -1,90 +1,166 @@
-"""Runs-index read + retention operations — ``/api/runs``.
+"""Runs-index read, export and retention operations — ``/api/runs``.
 
-The platform-side enumeration of runs, sourced from the skeleton's own
-``run_index`` table (NOT the observability vendor): a paginated, filterable list and
-the retention prune. Each row carries its ``trace_id`` so a client can deep-link to
-the observability trace view for the run.
+The platform-side enumeration of runs, sourced from the skeleton's own ``run_index`` table (NOT
+the observability vendor): a paginated, filterable list, its unpaged export and the retention
+prune.
 
-The list door is AUTHED but a plain ``read`` (the row carries only identity +
-outcome metadata, never a run's input/output body — that lives in the vendor trace).
-The prune is a deployment-wide destructive purge, so it is ``fenced`` (admin only),
-mirroring the checkpoint-retention sweep.
+The list and the export read under the caller's scope, decided on the server from the bound
+identity: the caller's own rows and the rows of the presets the one ownership check lets it read
+— a restricted key its own rows alone, those whose ``key`` it is; with access control off one
+principal, whose every row is. A row the caller is not the principal of comes as its facts only.
+Every filter matches only what the caller reads of a row, so none widens the scope; a page
+outside it is the empty page, never a refusal. No role widens the scope.
 
-With the skeleton Postgres component unconfigured the surface is cleanly OFF: the
-list is the empty page and the prune reports a store-off skip, never reaching for an
-absent database.
+The prune is a deployment-wide destructive purge, so it is ``fenced`` (admin only), mirroring the
+checkpoint-retention sweep. With the skeleton Postgres component unconfigured the surface is
+cleanly OFF: the list is the empty page, the export is empty, and the prune reports a store-off
+skip.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from pydantic import BaseModel, Field
 from tai42_kit.db import component_store_configured
 
+from tai42_skeleton.access_control.user import acting_principal, restricted_identity
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, operation
+from tai42_skeleton.operations import BadRequestError, PayloadTooLargeError, operation
 from tai42_skeleton.operations.response_models.runs import RunsPage, RunsPruneResult
-from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunRow
-from tai42_skeleton.runs.settings import run_index_settings
+from tai42_skeleton.ownership import acts_as_every_owner
+from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunScope, ScopedRunRow
+from tai42_skeleton.runs.settings import run_index_settings, runs_export_settings
 from tai42_skeleton.runs.store import get_run_index_store
 
 
-class RunsListQuery(BaseModel):
-    """The runs-index list door's filters + paging.
+class RunsFilterQuery(BaseModel):
+    """The runs-index filters the list and the export both take.
 
     Spec metadata only — the router parses the query at the HTTP edge.
     """
 
     preset: str | None = Field(default=None, description="Filter to one preset name.")
-    version: int | None = Field(default=None, description="Filter to one preset version.")
-    user: str | None = Field(default=None, description="Filter to one run user (the attribution user identity).")
-    session: str | None = Field(
-        default=None, description="Filter to one run session/thread (the attribution session identity)."
+    version: int | None = Field(default=None, description="Filter to one preset version of the caller's own rows.")
+    principal: str | None = Field(
+        default=None, description="Filter to the caller's own rows of one principal (the account a run acted as)."
     )
+    session: str | None = Field(default=None, description="Filter to the caller's own turn rows of one session.")
     interaction: str | None = Field(
         default=None,
         description=(
-            "Filter to one park lifecycle by interaction id — returns the parked dispatch's row "
+            "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row "
             "and its resume dispatch's row."
         ),
     )
-    outcome: str | None = Field(
-        default=None, description="Filter to one outcome: running | success | error | parked | aborted."
-    )
+    outcome: RunOutcome | None = Field(default=None, description="Filter to one outcome.")
     from_: str | None = Field(
         default=None, alias="from", description="Inclusive lower bound on the run start as an ISO-8601 instant."
     )
     to: str | None = Field(default=None, description="Inclusive upper bound on the run start as an ISO-8601 instant.")
+
+
+class RunsListQuery(RunsFilterQuery):
+    """The runs-index list door's filters + paging.
+
+    Spec metadata only — the router parses the query at the HTTP edge.
+    """
+
     page: int = Field(default=1, ge=1, description="1-based page number.")
     page_size: int = Field(
         default=50, ge=1, alias="pageSize", description="Items per page; clamped to the deployment cap, never refused."
     )
 
 
-def _row_view(row: RunRow) -> dict[str, Any]:
-    """The list-row wire view.
+def _whole_read_scope() -> RunScope:
+    """Whose rows the caller reads whole, from the bound identity."""
+    if acts_as_every_owner():
+        return RunScope(every_row=True)
+    restricted = restricted_identity()
+    if restricted is not None:
+        return RunScope(key=restricted)
+    return RunScope(principal=acting_principal())
 
-    Every enumerable field plus the ``trace_id`` a client deep-links to the
-    observability trace view with (``None`` when the run has no trace), the
-    ``interactionId`` lifecycle key joining a parked run's row with its resume
-    dispatch's row (``None`` for a plain run), and ``resumedInteractions``, the
-    parked ids this run resumed or took across its span (empty when it resumed nothing).
-    """
+
+async def _list_scope() -> RunScope:
+    """Whose rows the caller lists: those it reads whole, and, unrestricted, the rows of the presets it reads."""
+    scope = _whole_read_scope()
+    if scope.every_row or scope.key is not None:
+        return scope
+    from tai42_skeleton.operations.presets.ownership import readable_preset_names
+
+    return replace(scope, presets=tuple(sorted(await readable_preset_names())))
+
+
+def _facts_view(scoped: ScopedRunRow) -> dict[str, Any]:
+    """The facts of a row every reader of it reads: its kind, door, preset, outcome, cost and times."""
+    row = scoped.row
     return {
-        "runId": row.run_id,
+        "kind": row.kind,
+        "door": row.door,
         "preset": row.preset_name,
-        "version": row.preset_version,
-        "traceId": row.trace_id,
-        "user": row.user_id,
-        "session": row.session_id,
-        "interactionId": row.interaction_id,
         "outcome": row.outcome,
+        "costUsd": row.cost_usd,
+        "inputTokens": row.input_tokens,
+        "outputTokens": row.output_tokens,
         "startedAt": row.started_at,
         "endedAt": row.ended_at,
+    }
+
+
+def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
+    """The list-row wire view: the whole row to its principal, its facts alone to any other reader.
+
+    The whole row adds its id, principal and key, the preset version, the ``traceId`` a client
+    deep-links to the observability trace view with (``None`` when the run has no trace), the
+    session and turn of a turn row, the ``interactionId`` lifecycle key joining a parked run's row
+    with its resume dispatch's row, the attempts, the nested calls, the connections the run used
+    and the parked ids it resumed or took across its span.
+    """
+    facts = _facts_view(scoped)
+    if not scoped.whole:
+        return facts
+    row = scoped.row
+    return {
+        "runId": row.run_id,
+        **facts,
+        "principal": row.principal,
+        "key": row.key,
+        "version": row.preset_version,
+        "traceId": row.trace_id,
+        "session": row.session_id,
+        "turn": row.turn,
+        "interactionId": row.interaction_id,
+        "attempts": row.attempts,
+        "calls": row.calls,
+        "connections": row.connections,
         "resumedInteractions": row.resumed_interactions,
     }
+
+
+def _run_filter(
+    preset: str | None,
+    version: int | None,
+    principal: str | None,
+    session: str | None,
+    interaction: str | None,
+    outcome: str | None,
+    t0: datetime | None,
+    t1: datetime | None,
+) -> RunIndexFilter:
+    return RunIndexFilter(
+        preset=preset,
+        version=version,
+        principal=principal,
+        session=session,
+        interaction=interaction,
+        # The router validated ``outcome`` against the closed vocabulary at the edge.
+        outcome=cast("RunOutcome | None", outcome),
+        t0=t0,
+        t1=t1,
+    )
 
 
 @operation(
@@ -97,7 +173,7 @@ def _row_view(row: RunRow) -> dict[str, Any]:
 async def list_runs(
     preset: str | None,
     version: int | None,
-    user: str | None,
+    principal: str | None,
     session: str | None,
     interaction: str | None,
     outcome: str | None,
@@ -106,30 +182,57 @@ async def list_runs(
     page: int,
     page_size: int,
 ) -> dict:
-    """A newest-first, filterable page of the platform runs index.
+    """A newest-first, filterable page of the runs index under the caller's scope.
 
-    Enumerated from the ``run_index`` table, so runs are listable without the
-    observability vendor. With the store OFF the honest answer is the empty page.
-    Each item carries ``traceId`` for a deep link to the vendor trace view.
+    With the store OFF the honest answer is the empty page.
     """
     if not component_store_configured(SKELETON_COMPONENT):
         return {"items": [], "page": page, "nextPage": None}
 
     page_size = min(page_size, run_index_settings().max_page_size)
-    run_filter = RunIndexFilter(
-        preset=preset,
-        version=version,
-        user=user,
-        session=session,
-        interaction=interaction,
-        # The router validated ``outcome`` against the closed vocabulary at the edge.
-        outcome=cast("RunOutcome | None", outcome),
-        t0=t0,
-        t1=t1,
+    run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
+    rows = await get_run_index_store().list(
+        await _list_scope(), run_filter, limit=page_size, offset=(page - 1) * page_size
     )
-    rows = await get_run_index_store().list(run_filter, page=page, page_size=page_size)
     next_page = page + 1 if len(rows) >= page_size else None
     return {"items": [_row_view(r) for r in rows], "page": page, "nextPage": next_page}
+
+
+async def export_run_views(
+    preset: str | None,
+    version: int | None,
+    principal: str | None,
+    session: str | None,
+    interaction: str | None,
+    outcome: str | None,
+    t0: datetime | None,
+    t1: datetime | None,
+) -> list[dict[str, Any]]:
+    """Every row of the list under the caller's scope and filters, unpaged, in the list's views and order.
+
+    Raises :class:`PayloadTooLargeError` when more rows match than ``TAI_RUNS_EXPORT_MAX_ROWS``: an
+    export is never cut. Empty with the store OFF.
+    """
+    if not component_store_configured(SKELETON_COMPONENT):
+        return []
+    bound = runs_export_settings().max_rows
+    run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
+    rows = await get_run_index_store().list(await _list_scope(), run_filter, limit=bound + 1)
+    if len(rows) > bound:
+        raise PayloadTooLargeError(f"the export exceeds TAI_RUNS_EXPORT_MAX_ROWS ({bound}); narrow the filters")
+    return [_row_view(r) for r in rows]
+
+
+async def caller_reads_trace(trace_id: str) -> bool:
+    """Whether the caller reads, whole, a row of the index whose ``trace_id`` is ``trace_id``.
+
+    The row's principal through their account or an unrestricted key, and the restricted key the
+    row's ``key`` names; ``False`` for every other caller, for a trace no row names and with the
+    store OFF.
+    """
+    if not component_store_configured(SKELETON_COMPONENT):
+        return False
+    return await get_run_index_store().reads_trace(_whole_read_scope(), trace_id)
 
 
 @operation(

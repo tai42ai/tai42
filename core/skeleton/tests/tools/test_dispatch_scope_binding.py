@@ -41,13 +41,14 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker
+from tests._fakes.run_kind import declares_no_run_kind
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 class _FakeStates:
@@ -292,12 +293,32 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
 
     class _SpyRuns:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 
@@ -347,12 +368,32 @@ def _spy_run_terminals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     class _SpyRuns:
         async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+            self,
+            run_id,
+            *,
+            kind,
+            door,
+            principal,
+            key,
+            preset_name,
+            preset_version,
+            trace_id,
+            interaction_id,
+            started_at,
         ):
             pass
 
         async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+            self,
+            run_id,
+            outcome,
+            ended_at,
+            *,
+            trace_id=None,
+            interaction_id=None,
+            resumed_interactions=None,
+            attempts=None,
+            usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
 
@@ -442,7 +483,7 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools.base import ToolResult
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     seen: dict[str, Any] = {}
     fake = _FakeStates(record={"n": 3})
@@ -457,7 +498,7 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
             )
             await _register_preset("pm", binding, seen)
 
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pm", arguments=None)
             context = SimpleNamespace(message=message, fastmcp_context=None)
             dispatched: dict[str, Any] = {}
@@ -496,7 +537,7 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
                 ]
             )
             await _register_preset("pn", binding, seen)
-            async with dispatch_scope(app, "pn", None) as scope:
+            async with dispatch_scope(app, "pn", None, run_kind=declares_no_run_kind) as scope:
                 scope.observe({"ok": True})
             # Injection engaged despite ``arguments is None`` (no silent skip)...
             assert "v_in" in fake.evals
@@ -517,7 +558,7 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools.base import ToolResult
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     seen: dict[str, Any] = {}
     fake = _FakeStates(record={})
@@ -534,7 +575,7 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
             )
             await _register_preset("pe", binding, seen)
 
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="pe", arguments={"x": 5})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -559,11 +600,11 @@ def test_mcp_edge_refuses_an_unencodable_result() -> None:
     from fastmcp.exceptions import ToolError
     from fastmcp.server.middleware import MiddlewareContext
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -586,11 +627,11 @@ def test_mcp_edge_refuses_a_surrogate_in_a_content_block() -> None:
     from fastmcp.server.middleware import MiddlewareContext
     from mcp.types import TextContent
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
 
@@ -611,11 +652,11 @@ def test_mcp_edge_passes_an_encodable_result() -> None:
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools.base import ToolResult
 
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app, door="mcp")
+            mw = McpToolEdgeMiddleware(app, door="mcp")
             message = SimpleNamespace(name="emits", arguments={})
             context = SimpleNamespace(message=message, fastmcp_context=None)
             sentinel = ToolResult(structured_content={"emoji": "😀"})

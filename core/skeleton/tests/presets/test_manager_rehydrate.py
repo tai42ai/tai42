@@ -19,7 +19,7 @@ from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELD
 from .._fakes.recording_storage import RecordingStorage
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 
 def test_rehydrate_reregisters_only_store_backed_presets(pg: FakeVersioningPg):

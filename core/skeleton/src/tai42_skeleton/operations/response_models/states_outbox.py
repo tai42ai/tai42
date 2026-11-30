@@ -30,7 +30,8 @@ class StatePendingSave(BaseModel):
 
     ``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),
     ``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;
-    ``failed_phase`` says which part failed).
+    ``failed_phase`` says which part failed). ``run_id`` is the runs-index row of the run the save
+    was committed in, ``None`` where it was committed in no dispatch's scope.
     """
 
     id: str

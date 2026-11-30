@@ -10,12 +10,16 @@ import logging
 import pytest
 from fastmcp.server.context import Context, set_context
 from fastmcp.server.sampling import SamplingResult
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from mcp.types import SamplingMessage, TextContent
 
+import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import context_bridge, sampling_bridge
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 class _FakeModel:
@@ -30,7 +34,7 @@ class _FakeModel:
         self.bound_kwargs = kwargs
         return self
 
-    async def ainvoke(self, messages):
+    async def ainvoke(self, messages, config=None):
         self.invoked.append(messages)
         return AIMessage(content=self.reply)
 
@@ -226,3 +230,44 @@ def test_run_tool_sample_falls_back_to_platform_llm(monkeypatch, caplog):
             assert any("falling back to the platform LLM" in r.message for r in caplog.records)
 
     asyncio.run(run())
+
+
+class _UsageSpyStore:
+    """A runs-index store recording each terminal write's usage."""
+
+    def __init__(self) -> None:
+        self.usages: list = []
+
+    async def insert_start(self, run_id, **_fields) -> None:
+        return None
+
+    async def update_outcome(self, run_id, outcome, ended_at, *, usage=None, **_fields) -> None:
+        self.usages.append(usage)
+
+
+def test_a_sample_on_the_platform_model_reports_its_usage_on_the_dispatchs_row(monkeypatch):
+    model = GenericFakeChatModel(
+        messages=iter(
+            [AIMessage(content="42", usage_metadata={"input_tokens": 9, "output_tokens": 2, "total_tokens": 11})]
+        )
+    )
+    monkeypatch.setattr(sampling_bridge, "platform_llm", lambda: model)
+    store = _UsageSpyStore()
+    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
+    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: store)
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def count(ctx: Context) -> str:
+                """A tool that asks its caller's LLM to sample."""
+                res = await ctx.sample("How many?")
+                assert res.text is not None
+                return res.text
+
+            assert await app.tools.run_tool("count", {}) == "42"
+
+    asyncio.run(run())
+    [usage] = store.usages
+    assert (usage.input_tokens, usage.output_tokens, usage.cost_usd) == (9, 2, None)

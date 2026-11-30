@@ -107,8 +107,7 @@ a root `version` when a registered preset is dispatched). This writer forwards
 them as `user.id` / `session.id` / `tai42.run.version` / `tai42.trace.tags`
 attributes, which the collector maps onto Langfuse's native `user_id` /
 `session_id` / `version` / `tags` trace dimensions, so a run is filterable and groupable in
-Langfuse by exactly those dimensions — including from the `/api/observability/runs`
-door's `user` / `session` / `meta.<key>` query params.
+Langfuse by exactly those dimensions.
 
 Because that identity lands in your Langfuse project, it is **your** data to
 govern. Two operator responsibilities:
@@ -146,9 +145,7 @@ govern. Two operator responsibilities:
   other failure — another status, the retries spent, a transport error or
   timeout, an answer that does not decode — raises `MonitoringError` naming the
   request, chained from its cause. A run is one trace with one root
-  observation: the run's start is its root's start and its latency is its
-  root's duration. `list_traces` returns row SUMMARIES, never trace bodies.
-  `get_trace` is the only trace body door; it returns the trace or raises
+  observation: the run's start is its root's start. `get_trace` returns the trace or raises
   `TraceNotFoundError`, and a failed read (e.g. a timeout) raises
   `MonitoringError` — it is never mapped to "not found". `get_observation` reads one
   observation (`TraceNotFoundError` when the trace is absent,
@@ -159,31 +156,14 @@ govern. Two operator responsibilities:
   Langfuse type: `GENERATION` / `EMBEDDING` → `LLM`, `TOOL` / `RETRIEVER` →
   `TOOL`, `EVENT` → `EVENT`, every other type → `CHAIN`; its token counts come
   from the usage keys `input` / `output` / `total`.
-- **The runs list**: every sort combines with every filter, within these bounds:
-  1. Newest first (`timestamp` desc) with only run-level filters (name, user,
-     session, version, tags, metadata, the latency range): Langfuse filters and
-     orders the runs; paged up to run 5,000.
-  2. Cost or tokens, highest first, with only the name and tags filters:
-     Langfuse ranks the runs over the whole time range; paged up to run 1,000.
-  3. Every other read is ranked by the plugin over the runs whose root started
-     in the time range: served when the range holds at most 2,000 matching
-     runs, and at most 50,000 observations when a cost, token, status, level or
-     model filter or a cost or tokens sort needs every observation of every
-     candidate run.
-
-  A read past a bound raises `MonitoringReadTooBroadError` naming the bound;
-  bounds 2 and 3 need `from_timestamp`. `export_traces` reads the same list,
-  up to its `max_rows`, without the paging bounds of 1 and 2.
 - **Step window**: `list_spans_in_window` selects one item per step by the
   producers' `tai42.step_role` marker (a `grouping`, `sub_step` or `internal`
   record is never an item) and by type (generations, embeddings and events never are).
 - **Metrics**: the run count and run latency are read over the runs' roots,
   cost and tokens over every observation, merged on the time bucket; the model
   dimension reads every observation.
-- **Declarations**: `max_page_size()` is 100 (a larger `limit` raises
-  `ValueError`); `list_capability()` serves the sorts `timestamp`, `name`, `id`,
-  `total_cost`, `latency` and `total_tokens`. A sort, measure or dimension
-  outside the declarations raises `MonitoringReadNotServedError`.
+- **Declarations**: a span-window sort, measure or dimension outside the
+  declarations raises `MonitoringReadNotServedError`.
 - **Server**: the Observations v2 and Metrics v2 endpoints need a Langfuse
   server 4.59.0 or newer (cloud, or self-hosted 4.x).
 

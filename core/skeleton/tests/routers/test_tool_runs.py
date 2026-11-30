@@ -710,7 +710,13 @@ def _real_binding_for(fn) -> ToolBinding:
 
 
 async def _seed(
-    wired, run_id: str, *, tool_name: str = "alpha", user_id: str | None = None, score: float = 1.0
+    wired,
+    run_id: str,
+    *,
+    tool_name: str = "alpha",
+    key: str | None = None,
+    principal: str | None = None,
+    score: float = 1.0,
 ) -> None:
     await wired.store.create_run(
         wired.fake,
@@ -721,20 +727,21 @@ async def _seed(
         result_ttl_seconds=wired.settings.result_ttl_seconds,
         liveness_ttl_seconds=wired.settings.liveness_ttl_seconds,
         recent_runs_limit=wired.settings.recent_runs_limit,
-        user_id=user_id,
+        principal=principal,
+        key=key,
     )
 
 
-async def test_submit_stamps_owning_identity_and_writes_per_identity_index(wired):
+async def test_submit_stamps_principal_and_key_and_writes_the_per_key_index(wired):
     # A restricted owned key (own id "keyA", owner "alice") submits: the run is stamped
-    # with the caller's OWN id "keyA" and pushed onto BOTH the shared index and keyA's
-    # per-identity index — the owner claim ("alice") is NOT the isolation identity.
+    # with the principal "alice" it acts as and the key "keyA" that acted, and pushed onto
+    # BOTH the shared index and keyA's per-key index — the principal is NOT the isolation key.
     wired.install_tools()
     with _identity(user_id="keyA", owner="alice"):
         run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
     await _drain()
     record = await wired.store.get_run(wired.fake, run_id)
-    assert record["user_id"] == "keyA"
+    assert (record["principal"], record["key"]) == ("alice", "keyA")
     assert run_id in await wired.fake.zrevrange(wired.store.recent_key("alpha", "keyA"), 0, -1)
     assert run_id in await wired.fake.zrevrange(wired.store.recent_key("alpha"), 0, -1)
     # The owner claim is not a slice key — no index was written under it.
@@ -745,9 +752,9 @@ async def test_restricted_get_own_run_200_others_403(wired):
     # keyA owns "ra"; "rb" belongs to a foreign key; "sib" belongs to keyB — a SIBLING
     # owned key of the SAME owner "alice". keyA reads only its own run; both the foreign
     # run AND the same-owner sibling's run are 403 (each key is its own island).
-    await _seed(wired, "ra", user_id="keyA")
-    await _seed(wired, "rb", user_id="bob")
-    await _seed(wired, "sib", user_id="keyB")
+    await _seed(wired, "ra", key="keyA")
+    await _seed(wired, "rb", key="bob")
+    await _seed(wired, "sib", key="keyB")
     with _identity(user_id="keyA", owner="alice"):
         own = await router.get_run(_get("ra"))
         assert _json(own)["data"]["run_id"] == "ra"
@@ -762,9 +769,9 @@ async def test_restricted_get_own_run_200_others_403(wired):
 async def test_restricted_list_reads_its_own_index_excluding_other_identities(wired):
     # keyB is a SIBLING owned key of the SAME owner "alice"; its run must still be
     # excluded from keyA's list (key-keyed, not owner-keyed isolation).
-    await _seed(wired, "ra", user_id="keyA", score=1.0)
-    await _seed(wired, "rb", user_id="bob", score=2.0)
-    await _seed(wired, "sib", user_id="keyB", score=3.0)
+    await _seed(wired, "ra", key="keyA", score=1.0)
+    await _seed(wired, "rb", key="bob", score=2.0)
+    await _seed(wired, "sib", key="keyB", score=3.0)
     with _identity(user_id="keyA", owner="alice"):
         entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
     assert [e["run_id"] for e in entries] == ["ra"]
@@ -772,8 +779,8 @@ async def test_restricted_list_reads_its_own_index_excluding_other_identities(wi
 
 async def test_restricted_list_stays_complete_when_shared_window_saturated(wired):
     # The truncation regression: keyA's run is the OLDEST, so a shared bounded window
-    # would evict it once other identities flood past the cap. Its per-identity index
-    # keeps it, so its list stays complete — proving a per-identity index, not a
+    # would evict it once other identities flood past the cap. Its per-key index
+    # keeps it, so its list stays complete — proving a per-key index, not a
     # post-filter over the shared window.
     wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(recent_runs_limit=3))
     settings = ops.tool_runs_settings()
@@ -789,7 +796,7 @@ async def test_restricted_list_stays_complete_when_shared_window_saturated(wired
             result_ttl_seconds=settings.result_ttl_seconds,
             liveness_ttl_seconds=settings.liveness_ttl_seconds,
             recent_runs_limit=settings.recent_runs_limit,
-            user_id=own_id,
+            key=own_id,
         )
 
     await seed("keyA-run", "keyA", 0.0)
@@ -798,15 +805,15 @@ async def test_restricted_list_stays_complete_when_shared_window_saturated(wired
 
     # The shared window trimmed to the newest 3 evicted keyA's older run…
     assert "keyA-run" not in await wired.fake.zrevrange(store.recent_key("alpha"), 0, -1)
-    # …but its own per-identity index still lists it complete.
+    # …but its own per-key index still lists it complete.
     with _identity(user_id="keyA", owner="alice"):
         entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
     assert [e["run_id"] for e in entries] == ["keyA-run"]
 
 
 async def test_unrestricted_caller_keeps_full_shared_view(wired):
-    await _seed(wired, "ra", user_id="alice", score=1.0)
-    await _seed(wired, "rb", user_id="bob", score=2.0)
+    await _seed(wired, "ra", key="alice", score=1.0)
+    await _seed(wired, "rb", key="bob", score=2.0)
     # An authenticated but unrestricted caller (no owner claim) reads the shared
     # window and may GET any run.
     with _identity(user_id="op1", owner=None):
@@ -815,11 +822,11 @@ async def test_unrestricted_caller_keeps_full_shared_view(wired):
         assert _json(await router.get_run(_get("rb")))["data"]["run_id"] == "rb"
 
 
-async def test_record_without_user_id_readable_by_unrestricted_403_to_restricted(wired):
-    # A record with no ``user_id`` field is owned by no identity. An unrestricted caller
-    # reads it; a restricted caller sees absent ≠ theirs and is denied.
-    await _seed(wired, "old", user_id=None)
-    assert "user_id" not in await wired.store.get_run(wired.fake, "old")
+async def test_record_no_key_acted_as_readable_by_unrestricted_403_to_restricted(wired):
+    # A record no key acted as carries no ``key``. An unrestricted caller reads it; a
+    # restricted key sees absent ≠ theirs and is denied.
+    await _seed(wired, "old", principal="alice")
+    assert "key" not in await wired.store.get_run(wired.fake, "old")
     assert _json(await router.get_run(_get("old")))["data"]["run_id"] == "old"
     with _identity(user_id="keyA", owner="alice"):
         resp = await router.get_run(_get("old"))
@@ -828,7 +835,7 @@ async def test_record_without_user_id_readable_by_unrestricted_403_to_restricted
 
 async def test_restricted_list_prunes_the_per_identity_index_not_the_shared_one(wired):
     # A phantom (record expired, index member lingers) in a restricted caller's
-    # per-identity index is pruned from THAT index — never the shared one.
+    # per-key index is pruned from THAT index — never the shared one.
     await wired.fake.zadd(wired.store.recent_key("alpha", "keyA"), {"ghost": 1.0})
     await wired.fake.zadd(wired.store.recent_key("alpha"), {"ghost": 1.0})
     with _identity(user_id="keyA", owner="alice"):

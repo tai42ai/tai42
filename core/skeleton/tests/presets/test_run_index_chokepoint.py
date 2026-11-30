@@ -2,8 +2,9 @@
 
 Drives the true bind path (``app.app_context`` + the live tool registry over the fake
 Postgres) so the outermost-only decision is exercised end-to-end: one row per OUTERMOST
-registered-preset dispatch, a NESTED sub-preset dispatch writes NO second row, and a
-raw (non-preset) tool call writes none. The runs-index store is a spy (the ``run_index``
+dispatch of any tool — its kind, door, principal and key, and the preset where it is one's —
+a NESTED dispatch writes NO second row, and the row's id is deposited on the door's context
+for the dispatch, nested dispatches reading the same id. The runs-index store is a spy (the ``run_index``
 table itself is covered by ``tests/runs/test_store.py``); the trace-id sample is stubbed
 so the gate test carries no monitoring dependency.
 """
@@ -24,10 +25,25 @@ from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from .._fakes.recording_monitoring import RecordingMonitoring
 from ..versioning.conftest import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 _MANIFEST = {
-    "tools": [{"title": "fx", "module": "tests.presets._run_index_fixtures", "include": ["leaf", "redispatch"]}],
+    "tools": [
+        {
+            "title": "fx",
+            "module": "tests.presets._run_index_fixtures",
+            "include": [
+                "leaf",
+                "redispatch",
+                "read_run",
+                "nested_read_run",
+                "report_usage",
+                "report_usage_and_redispatch",
+                "read_run_as_reaction",
+                "react_inside_this_dispatch",
+            ],
+        }
+    ],
 }
 
 
@@ -41,7 +57,7 @@ class _SpyStore:
         self.terminals: list[dict] = []
 
     async def insert_start(
-        self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+        self, run_id, *, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, started_at
     ):
         self.starts.append(
             {
@@ -50,14 +66,26 @@ class _SpyStore:
                 "preset_version": preset_version,
                 "interaction_id": interaction_id,
                 "trace_id": trace_id,
-                "user_id": user_id,
+                "kind": kind,
+                "door": door,
+                "principal": principal,
+                "key": key,
             }
         )
 
     async def update_outcome(
-        self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+        self,
+        run_id,
+        outcome,
+        ended_at,
+        *,
+        trace_id=None,
+        interaction_id=None,
+        resumed_interactions=None,
+        attempts=None,
+        usage=None,
     ):
-        self.terminals.append({"run_id": run_id, "outcome": outcome, "interaction_id": interaction_id})
+        self.terminals.append({"run_id": run_id, "outcome": outcome, "interaction_id": interaction_id, "usage": usage})
 
 
 async def _register(name: str, base_tool: str, fixed_kwargs: dict) -> None:
@@ -86,7 +114,8 @@ def test_outermost_preset_dispatch_writes_one_row(pg: FakeVersioningPg, spy_stor
             assert await app.tools.run_tool("inner", {}) == {"city": "paris"}
 
     asyncio.run(run())
-    assert [s["preset_name"] for s in spy_store.starts] == ["inner"]
+    assert [(s["preset_name"], s["preset_version"]) for s in spy_store.starts] == [("inner", 1)]
+    assert [(s["kind"], s["door"]) for s in spy_store.starts] == [("tool", "api:tools")]
     assert [t["outcome"] for t in spy_store.terminals] == ["success"]
 
 
@@ -100,20 +129,105 @@ def test_nested_sub_preset_dispatch_writes_only_one_row(pg: FakeVersioningPg, sp
             assert await app.tools.run_tool("outer", {}) == {"city": "paris"}
 
     asyncio.run(run())
-    # Exactly ONE row — the OUTERMOST (``outer``); the nested ``inner`` dispatch saw the
-    # armed guard and wrote nothing.
+    # Exactly ONE row — the OUTERMOST (``outer``); the nested ``inner`` dispatch wrote nothing.
     assert [s["preset_name"] for s in spy_store.starts] == ["outer"]
     assert len(spy_store.terminals) == 1
 
 
-def test_raw_tool_call_writes_no_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_plain_tool_call_writes_one_row_with_no_preset(pg: FakeVersioningPg, spy_store: _SpyStore):
     async def run():
         async with app.app_context(_manifest()):
             assert await app.tools.run_tool("leaf", {"city": "x"}) == {"city": "x"}
 
     asyncio.run(run())
-    assert spy_store.starts == []
-    assert spy_store.terminals == []
+    assert [(s["kind"], s["door"], s["preset_name"], s["preset_version"]) for s in spy_store.starts] == [
+        ("tool", "api:tools", None, None)
+    ]
+    assert [t["outcome"] for t in spy_store.terminals] == ["success"]
+
+
+def _figures(terminal: dict) -> tuple[object, object, object]:
+    usage = terminal["usage"]
+    if usage is None:
+        return (None, None, None)
+    return (usage.input_tokens, usage.output_tokens, usage.cost_usd)
+
+
+def test_the_usage_a_tool_reports_is_written_on_its_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+    async def run():
+        async with app.app_context(_manifest()):
+            await app.tools.run_tool("report_usage", {"input_tokens": 7, "output_tokens": 3})
+
+    asyncio.run(run())
+    [terminal] = spy_store.terminals
+    assert _figures(terminal) == (7, 3, None)
+
+
+def test_a_nested_dispatchs_usage_is_summed_on_the_outermost_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+    async def run():
+        async with app.app_context(_manifest()):
+            await app.tools.run_tool("report_usage_and_redispatch", {})
+
+    asyncio.run(run())
+    [terminal] = spy_store.terminals
+    assert _figures(terminal) == (15, 6, 0.25)
+
+
+def test_a_run_that_reports_no_usage_writes_no_figures(pg: FakeVersioningPg, spy_store: _SpyStore):
+    async def run():
+        async with app.app_context(_manifest()):
+            await app.tools.run_tool("leaf", {"city": "x"})
+
+    asyncio.run(run())
+    [terminal] = spy_store.terminals
+    assert _figures(terminal) == (None, None, None)
+
+
+def test_the_rows_id_is_deposited_for_the_dispatch_and_read_the_same_inside_a_nested_one(
+    pg: FakeVersioningPg, spy_store: _SpyStore
+):
+    async def run():
+        async with app.app_context(_manifest()):
+            return await app.tools.run_tool("read_run", {})
+
+    seen = asyncio.run(run())
+    [start] = spy_store.starts
+    assert seen == {"own": start["run_id"], "nested": start["run_id"]}
+
+
+@pytest.fixture
+def deployment_bind(monkeypatch) -> None:
+    """The continuation frame binds the deployment's identity, as with access control off."""
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.authz import execution
+
+    monkeypatch.setattr(execution, "access_control_settings", lambda: AccessControlSettings(enable=False))
+
+
+@pytest.mark.usefixtures("deployment_bind")
+def test_a_reaction_inside_an_open_dispatch_names_that_dispatchs_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+    # The MCP shape: the reaction runs nested in the outermost dispatch, so its saves name that row.
+    async def run():
+        async with app.app_context(_manifest()):
+            return await app.tools.run_tool("react_inside_this_dispatch", {})
+
+    seen = asyncio.run(run())
+    [start] = spy_store.starts
+    assert seen == {"own": start["run_id"]}
+
+
+@pytest.mark.usefixtures("deployment_bind")
+def test_a_reaction_outside_any_dispatch_names_its_own_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+    # The HTTP shape: the reaction's dispatch is the outermost one and opens its own row.
+    from tests.presets._run_index_fixtures import react_as_a_parked_run
+
+    async def run():
+        async with app.app_context(_manifest()):
+            return await react_as_a_parked_run()
+
+    seen = asyncio.run(run())
+    [start] = spy_store.starts
+    assert seen == {"own": start["run_id"]}
 
 
 def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(pg: FakeVersioningPg, spy_store: _SpyStore):

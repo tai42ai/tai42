@@ -295,6 +295,11 @@ def test_state_context_carries_a_door_name_and_is_frozen():
         StateContext.model_validate({"door": "", "candidates": ctx.candidates.model_dump(), "thread": None})
 
 
+def test_state_context_run_names_the_outermost_dispatch_row_and_defaults_to_none():
+    assert StateContext(door="mcp", candidates=None, thread=None).run is None
+    assert StateContext(door="mcp", candidates=None, thread=None, run="r-1").run == "r-1"
+
+
 def test_state_context_candidates_are_required_and_none_is_no_subject():
     no_subject = StateContext(door="schedule", candidates=None, thread=None)
     assert no_subject.candidates is None

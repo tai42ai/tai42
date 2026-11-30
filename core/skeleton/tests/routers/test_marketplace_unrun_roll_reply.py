@@ -157,7 +157,7 @@ async def test_a_projected_install_whose_session_dropped_after_commit_says_the_c
     registered: dict[str, Any] = {}
 
     class _Tools:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any) -> Any:
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any) -> Any:
             def decorator(func: Any) -> Any:
                 registered[name] = func
                 return func

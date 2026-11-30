@@ -699,7 +699,7 @@ class _Rec:
     def __init__(self) -> None:
         self.registered: dict[str, Any] = {}
 
-    def tool(self, *, force, name, tags, annotations):
+    def tool(self, *, force, name, tags, annotations, meta):
         self.registered[name] = {"annotations": annotations}
         return lambda fn: fn
 

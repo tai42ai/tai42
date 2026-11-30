@@ -67,6 +67,7 @@ from tai42_e2e.manifests import (
     build_projection_stack,
     build_recycle_stack,
     build_replicas_stack,
+    build_runs_scope_stack,
     build_sandbox_local_claude_stack,
     build_sandbox_local_deep_stack,
     build_sandbox_local_stack,
@@ -372,6 +373,13 @@ def owned_keys_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     (``seed_auth=True``); the accounts provider adds the human-session mint path the
     suite provisions owners through, alongside the identity provider that answers keys."""
     yield from _boot(infra, tmp_path_factory.mktemp("owned-keys"), build_owned_keys_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def runs_scope_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The owned-keys deployment with the seams probes and a recording monitoring backend — the
+    runs index read under each caller's scope. Seeded like ``owned_keys_stack``."""
+    yield from _boot(infra, tmp_path_factory.mktemp("runs-scope"), build_runs_scope_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="module")

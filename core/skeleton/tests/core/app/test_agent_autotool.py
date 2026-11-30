@@ -9,8 +9,12 @@ namespace).
 
 import asyncio
 
+import pytest
+
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _MANIFEST = {
     "agents": [

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         ToolRefsExtractor,
         ToolRenameCascade,
         ToolRenameReferee,
+        ToolRunKind,
     )
 
     from tai42_skeleton.app.route_registry import RouteAction
@@ -94,6 +95,10 @@ class ToolsFacet(_Facet):
     async def pauses(self, key: str) -> bool:
         """Whether a dispatch of ``key`` can return a park signal (a declared tool, its presets and branches)."""
         return await self._app._tool_binding.pauses(key)
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        """The run kind an outermost dispatch of ``key`` starts (its own or its base tool's declaration)."""
+        return await self._app._tool_binding.run_kind(key)
 
     def remove_tool(self, name: str) -> None:
         """Unregister the tool named ``name``."""

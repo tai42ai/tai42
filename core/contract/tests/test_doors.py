@@ -7,7 +7,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.doors import DoorDeclaration, DoorIdentity, DoorRunKind, DoorThread
+from tai42_contract.doors import DoorDeclaration, DoorError, DoorIdentity, DoorMayNotStartError, DoorRunKind, DoorThread
 
 
 def _declaration(**overrides: Any) -> dict[str, Any]:
@@ -68,3 +68,19 @@ def test_may_start_defaults_empty():
     )
     assert declaration.may_start == ()
     assert declaration.studio_page is None
+
+
+def test_a_run_its_door_may_not_start_is_refused_in_the_seam_words():
+    refusal = DoorMayNotStartError("model-call", "api:sessions")
+    assert isinstance(refusal, DoorError)
+    assert str(refusal) == "a model-call started through door api:sessions, which is not declared to start it"
+    assert (refusal.run_kind, refusal.door) == ("model-call", "api:sessions")
+
+
+def test_the_refusal_is_a_declared_failure_answered_at_500_with_its_words():
+    from tai42_contract.errors import OperationError
+
+    refusal = DoorMayNotStartError("tool-run", "api:x")
+    assert isinstance(refusal, OperationError)
+    assert refusal.status == 500
+    assert refusal.message == "a tool-run started through door api:x, which is not declared to start it"

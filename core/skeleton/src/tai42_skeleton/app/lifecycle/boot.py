@@ -227,6 +227,9 @@ class BootMixin(LifecycleState):
         # pause declaration must not keep a tool on the pausing side.
         self._tool_pause_registry.reset()
 
+        # Reset the declared run kinds likewise — a dropped declaration must not keep a tool's kind.
+        self._tool_run_kind_registry.reset()
+
         # Reset the rename-referee collection and the declared-preset-seed registry
         # alongside the registries above: a reload re-imports the plugin modules (which
         # re-run their register_rename_referee/register_seed calls) and the
@@ -344,10 +347,11 @@ class BootMixin(LifecycleState):
     async def _registry_names(self) -> dict[str, set[str]]:
         """Snapshot the live server's tool / prompt / resource names.
 
-        Used by ``start()``'s tool log. Keyed by the SINGULAR kind.
+        Used by ``start()``'s tool log. Keyed by the SINGULAR kind. The registry's own snapshot, so
+        no listing middleware (a caller's reach) runs on it.
         """
         return {
-            "tool": {t.name for t in await self._fast_mcp.list_tools()},
+            "tool": {t.name for t in await self._fast_mcp.list_tools(run_middleware=False)},
             "prompt": {p.name for p in await self._fast_mcp.list_prompts()},
             "resource": {str(r.uri) for r in await self._fast_mcp.list_resources()},
         }

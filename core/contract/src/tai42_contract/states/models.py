@@ -151,8 +151,10 @@ class StateContext(BaseModel):
     registry name, ``candidates`` the resolvable subjects (``None``: the door resolved
     no subject), ``thread`` the conversation thread the run belongs to (``None``: the
     door holds no thread), ``actor`` the accountable principal (a user id / execution
-    key / ``None`` for system fires), ``turn_id`` the conversation turn, and
-    ``inbound_id`` the inbound message the turn answers. Frozen.
+    key / ``None`` for system fires), ``turn_id`` the conversation turn,
+    ``inbound_id`` the inbound message the turn answers, and ``run`` the runs-index row of
+    the outermost dispatch the context's work runs in (``None``: in no dispatch's scope).
+    Frozen.
 
     The thread is the context's one home of the thread-kind subject key: a context whose
     ``candidates.by_kind`` also holds :data:`THREAD_KIND` while ``thread`` is set is refused.
@@ -166,6 +168,7 @@ class StateContext(BaseModel):
     actor: str | None = None
     turn_id: str | None = None
     inbound_id: str | None = None
+    run: str | None = None
 
     @model_validator(mode="after")
     def _one_thread_home(self) -> StateContext:

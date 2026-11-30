@@ -198,6 +198,8 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
     message is accepted, so the wait is for the outcome, not for the record."""
     import asyncio
 
+    # The channel's door, as the channel plugin declares it at registration.
+    app.channels.declare_door("twilio", "tests.conversations.channel")
     message_id = await turn_module.accept(
         "twilio",
         "+15550001111",

@@ -115,15 +115,9 @@ async def test_absent_trace_and_observation(writer: OtelWriter, reader: InMemory
         await reader.get_observation("f" * 32, "0" * 16)
 
 
-async def test_list_and_aggregate_reads_are_not_supported(reader: InMemoryOtelReader):
+async def test_window_and_aggregate_reads_are_not_supported(reader: InMemoryOtelReader):
     now = datetime.now(UTC)
     assert reader.metrics_capability().measures == frozenset()
-    assert reader.list_capability().sort_fields == frozenset()
-    assert reader.max_page_size() >= 1
-    with pytest.raises(MonitoringReadNotSupportedError):
-        await reader.list_traces()
-    with pytest.raises(MonitoringReadNotSupportedError):
-        await reader.export_traces(max_rows=10)
     with pytest.raises(MonitoringReadNotSupportedError):
         await reader.list_spans_in_window(now, now)
     with pytest.raises(MonitoringReadNotSupportedError):

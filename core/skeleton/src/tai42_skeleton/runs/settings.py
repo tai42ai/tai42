@@ -1,9 +1,9 @@
-"""``TAI_RUNS_INDEX_*`` config for the runs index.
+"""``TAI_RUNS_INDEX_*`` and ``TAI_RUNS_EXPORT_*`` config for the runs index.
 
 The store itself binds the shared skeleton Postgres component (no connection fields
 of its own — it rides ``component_store_settings(SKELETON_COMPONENT)`` like the
 versioned-document store), so this config carries only the feature knobs: the opt-in
-retention window the prune consumes, and the list page-size cap.
+retention window the prune consumes, the list page-size cap and the export's row bound.
 """
 
 from __future__ import annotations
@@ -25,9 +25,7 @@ class RunIndexSettings(TaiBaseSettings):
 
     # The list door caps a requested page size to this: it deliberately CLAMPS an
     # oversized page rather than refusing it, so a huge ``pageSize`` cannot pull an
-    # unbounded slice — the same forgiving-list-door posture as the observability run
-    # list's cap to the monitoring backend's page maximum (only malformed ``< 1`` paging
-    # is rejected, there and here). Must be positive.
+    # unbounded slice; only malformed ``< 1`` paging is rejected. Must be positive.
     max_page_size: int = Field(default=200, gt=0)
 
 
@@ -35,3 +33,18 @@ class RunIndexSettings(TaiBaseSettings):
 def run_index_settings() -> RunIndexSettings:
     """Return the process-cached :class:`RunIndexSettings`."""
     return RunIndexSettings()
+
+
+class RunsExportSettings(TaiBaseSettings):
+    """``TAI_RUNS_EXPORT_*``: the most rows one export of the runs index answers."""
+
+    model_config = SettingsConfigDict(env_prefix="TAI_RUNS_EXPORT_")
+
+    # An export the caller's scope and filters match more rows than this is refused, never cut.
+    max_rows: int = Field(default=10000, gt=0)
+
+
+@settings_cache
+def runs_export_settings() -> RunsExportSettings:
+    """Return the process-cached :class:`RunsExportSettings`."""
+    return RunsExportSettings()

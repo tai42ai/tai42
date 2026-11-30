@@ -1,6 +1,6 @@
 """An MCP ``tools/call`` runs under its serving surface's door: ``mcp`` at the serving core, ``sub-mcp`` at a mount.
 
-Both surfaces deposit through the one dispatch-scope middleware, with no thread, and with no subject
+Both surfaces deposit through the one MCP tool edge middleware, with no thread, and with no subject
 where the call names none.
 """
 

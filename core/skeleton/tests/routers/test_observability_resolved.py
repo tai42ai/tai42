@@ -23,6 +23,16 @@ def _reset_backend():
     reset_monitoring()
 
 
+@pytest.fixture(autouse=True)
+def _every_trace_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every trace is read through a row the caller reads: the runs-index check is not what this proves."""
+
+    async def reads(_trace_id: str) -> bool:
+        return True
+
+    monkeypatch.setattr("tai42_skeleton.operations.runs.caller_reads_trace", reads)
+
+
 # -- GET /api/observability/runs/{trace_id}/spans/{span_id}/resolved -----------------------
 
 

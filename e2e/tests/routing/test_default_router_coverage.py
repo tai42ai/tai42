@@ -65,7 +65,8 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # 200; a pinned/guarded stack -> 401/403) rather than 404, proving it is mounted.
     "tai42_skeleton.routers.metrics": ("GET", "/metrics", None),
     "tai42_skeleton.routers.notifications": ("GET", "/api/notifications", None),
-    "tai42_skeleton.routers.observability": ("GET", "/api/observability/runs", None),
+    # The capabilities answer reads no trace: every backend, the noop one included, answers it.
+    "tai42_skeleton.routers.observability": ("GET", "/api/observability/capabilities", None),
     "tai42_skeleton.routers.presets": ("GET", "/api/presets", None),
     # The principal listing is authed: on this bare stack (gate off) it answers 200,
     # proving the door is mounted.

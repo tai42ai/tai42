@@ -13,9 +13,8 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.keys import SCOPE, create_service_owner, mint_key_for, mint_owned, provision_owner
 from tai42_e2e.stack import TaiStack
-
-from ._owned_support import SCOPE, create_service_owner, mint_key_for, mint_owned, provision_owner
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control")
 

@@ -479,21 +479,11 @@ class SubMcpAppRouter:
         from tai42_skeleton.authz.middleware import AuthzMiddleware
 
         mcp.add_middleware(AuthzMiddleware(self._app))
-        # The dispatch gate for this sub-MCP edge, enforced for the same reason and in the
-        # same position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that gates the in-process doors.
-        from tai42_skeleton.tools.dispatch_gate import DispatchGateMiddleware
+        # The sub-MCP ``tools/call`` adapter, in the same innermost position as the main
+        # server's: every call through the mount goes through the ``run_tool`` seam.
+        from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-        mcp.add_middleware(DispatchGateMiddleware(self._app))
-        # The shared dispatch scope for this sub-MCP edge, armed in the same innermost
-        # position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam, so this edge enters the SAME
-        # ``dispatch_scope`` — arming the run lifecycle (invoked-tool deposit,
-        # run-attribution stamp, turn budget, and, for a registered preset, the preset
-        # stamp + runs-index row/trace root) for a tool reached through the mount.
-        from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-        mcp.add_middleware(DispatchScopeMiddleware(self._app, door=SUB_MCP_DOOR.name))
+        mcp.add_middleware(McpToolEdgeMiddleware(self._app, door=SUB_MCP_DOOR.name))
 
         if config.transport == "stdio":
             return None, None

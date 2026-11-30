@@ -35,7 +35,7 @@ from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
 tai42_app.bind(app)
 
@@ -306,6 +306,10 @@ def test_a_body_failure_a_failed_terminal_and_an_unencodable_result_reach_the_mo
     asyncio.run(run())
 
 
+async def _authorized(*_args: Any) -> None:
+    """The bound identity's authorization, admitting: the stand-in identity is not what the test proves."""
+
+
 def test_a_vanished_registration_fails_raw(monkeypatch: pytest.MonkeyPatch):
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -313,6 +317,7 @@ def test_a_vanished_registration_fails_raw(monkeypatch: pytest.MonkeyPatch):
             engine = await _engine("five_fields")
             app.tools.remove_tool("five_fields")
             monkeypatch.setattr(binding, "_bound_execution_identity", lambda: object())
+            monkeypatch.setattr(binding, "_authorize_execution_dispatch", _authorized)
             with pytest.raises(UnknownToolError):
                 await engine.call_for_model("five_fields", {"a": 1, "b": "x"})
 

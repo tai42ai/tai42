@@ -43,6 +43,8 @@ from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFil
 from ..._fakes.tool_runs_redis import FakeRedis
 from .conftest import _create
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures", "tests.app._fixtures.schedule_ext"],
     "tools": [

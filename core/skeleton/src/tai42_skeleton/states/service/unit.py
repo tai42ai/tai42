@@ -311,7 +311,7 @@ class _StateUnit:
         return candidate
 
     # -- deferred calls -------------------------------------------------------
-    async def defer_call(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+    async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         The registered ``tool`` call kind captures it with the caller's identity, state context,
@@ -320,7 +320,7 @@ class _StateUnit:
         """
         self._ensure_open()
         payload = await deferred_call_kind("tool").capture(tool, arguments)
-        self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload, run_id=run_id))
+        self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     # -- commit / discard ----------------------------------------------------
     def pending_save(self) -> tuple[list[OutboxItem], list[OutboxSubject], list[OutboxCall], list[ApplyResult]]:

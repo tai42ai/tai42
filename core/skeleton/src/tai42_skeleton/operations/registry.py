@@ -24,6 +24,7 @@ from tai42_kit.registry import StagedGeneration
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
+    from tai42_contract.tools import ToolRunKind
 
 
 @dataclass
@@ -73,6 +74,10 @@ class OperationMetadata:
     # default) or published as the model's schema DIRECTLY at the top level (a RAW
     # non-enveloped body). ``enveloped=False`` requires a ``response_model``.
     enveloped: bool = True
+
+    # The run kind a dispatch of the operation's projected tool starts, carried into its ``meta`` as the
+    # ``TOOL_META_RUN_KIND`` declaration at projection; ``None``: a ``tool`` run.
+    run_kind: ToolRunKind | None = None
 
 
 class OperationRegistry:

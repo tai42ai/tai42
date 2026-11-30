@@ -7,7 +7,11 @@ ask whose stored resume continuation is ``e2e_door_context_resume``, which recor
 the resume runs under and returns the answer as the run's terminal.
 
 Each RPUSHes ``{door, thread, principal, identity, pid}`` (the park adds its ``interaction_id``) onto an
-``e2e:rec:door_context*`` list, so a spec reads what the real server or worker process saw.
+``e2e:rec:door_context*`` list, so a spec reads what the real server or worker process saw. The
+``model_call`` pair declares the ``model-call`` run kind and records the runs-index row it runs in
+(``run``) beside the same reading: ``e2e_door_context_model_call`` directly, and
+``e2e_door_context_resume_model_call`` as the resume continuation ``e2e_door_context_park_model_call``
+stores.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
@@ -97,4 +101,48 @@ async def e2e_door_context_resume(interaction_id: str, ask_result: Any) -> dict:
     terminal.
     """
     await _record(f"door_context_resume:{interaction_id}", _observed_context())
+    return {"answer": resumed_with(ask_result).answer}
+
+
+def _observed_run() -> str | None:
+    """The runs-index row the ambient context names (``None`` outside a dispatch's scope)."""
+    from tai42_kit.utils.state_context import current_state_context
+
+    context = current_state_context()
+    return None if context is None else context.run
+
+
+@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_RUN_KIND: "model-call"})
+async def e2e_door_context_model_call(record_key: str) -> dict:
+    """Declare ``model-call``; record the door reading and the run's row under ``door_context_model_call:<key>``."""
+    observed = {**_observed_context(), "run": _observed_run()}
+    await _record(f"door_context_model_call:{record_key}", observed)
+    return observed
+
+
+@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
+async def e2e_door_context_park_model_call(record_key: str) -> object:
+    """Park an async ask whose stored resume continuation is ``e2e_door_context_resume_model_call``.
+
+    RPUSHes ``{interaction_id}`` onto ``e2e:rec:door_context_park_model_call:{record_key}``.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from tai42_skeleton.interactions import ask
+
+    with driving_as(continuation="e2e_door_context_resume_model_call"):
+        expiry_at = datetime.now(UTC) + timedelta(seconds=_PARK_EXPIRY_SECONDS)
+        suspended = parked(await ask(record_key, mode="async", expiry_at=expiry_at))
+    await _record(f"door_context_park_model_call:{record_key}", {"interaction_id": suspended.interaction_id})
+    return suspended
+
+
+@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_RUN_KIND: "model-call"})
+async def e2e_door_context_resume_model_call(interaction_id: str, ask_result: Any) -> dict:
+    """The model-call resume continuation: record the door reading and the run's row, return the answer.
+
+    RPUSHes onto ``e2e:rec:door_context_resume_model_call:{interaction_id}``.
+    """
+    observed = {**_observed_context(), "run": _observed_run()}
+    await _record(f"door_context_resume_model_call:{interaction_id}", observed)
     return {"answer": resumed_with(ask_result).answer}

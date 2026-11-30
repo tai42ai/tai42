@@ -23,6 +23,7 @@ from tai42_e2e.manifests.auth import (
     build_mcp_door_without_provider_stack,
     build_mcp_door_without_public_url_stack,
     build_owned_keys_stack,
+    build_runs_scope_stack,
     build_setup_stack,
     build_sse_auth_stack,
 )
@@ -297,6 +298,7 @@ __all__ = [
     "build_replicas_stack",
     "build_resilience_mcp_stack",
     "build_router_merge_stack",
+    "build_runs_scope_stack",
     "build_sandbox_local_claude_stack",
     "build_sandbox_local_deep_stack",
     "build_sandbox_local_stack",

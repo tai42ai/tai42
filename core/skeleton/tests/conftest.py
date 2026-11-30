@@ -88,7 +88,7 @@ from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
-from ._fakes.ownership_check import admit_every_use
+from ._fakes.ownership_check import admit_every_use, every_registered_preset
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._module_identity import restore_states_module_identity
 from ._route_door import TEST_ROUTES_DOOR
@@ -119,8 +119,9 @@ def acting_deployment() -> Iterator[None]:
 
 @pytest.fixture
 def preset_use_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A preset dispatched with no record its caller may use: the dispatch's use check is not what the test proves."""
+    """A preset dispatched or listed with no record its caller may use: the use check is not what the test proves."""
     monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", admit_every_use)
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", every_registered_preset)
 
 
 @pytest.fixture

@@ -2,20 +2,21 @@
 decision (success / error / parked / aborted), trace-id capture + backfill, the
 lifecycle-correlation ``interaction_id`` (a park's sentinel id at the terminal write,
 the ambient resume origin at START), the resumed-interaction collector (every id a
-visit resumes/takes under the run's span rolled up to the terminal write), attribution
-capture, and the two safety postures (store OFF, and a store failure never breaking the
-run).
+visit resumes/takes under the run's span rolled up to the terminal write), the row's
+identity (kind, door, principal, key, preset), the attempts, and the two safety postures
+(store OFF, and a store failure never breaking the run).
 
-Drives ``record_outermost_preset_run`` directly with a spy store — the binding gate
-that decides WHICH dispatches enter it (outermost-only, raw tools excluded) is covered
-by ``tests/presets/test_run_index_chokepoint.py`` through the real ``run_tool``.
+Drives ``record_outermost_run`` directly with a spy store — the dispatch scope that decides
+WHICH dispatches enter it (the outermost alone) is covered by
+``tests/presets/test_run_index_chokepoint.py`` through the real ``run_tool``.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, contextmanager
+from typing import Any
 
 import pytest
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
@@ -23,16 +24,18 @@ from tai42_contract.monitoring import (
     MonitoringLevel,
     RunAttribution,
     SpanKind,
+    TokenUsage,
     TraceContext,
     ambient_trace_context,
     get_ambient_trace_context,
 )
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
+from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.monitoring import RunTraceRoot
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
-from tai42_skeleton.runs.chokepoint import record_outermost_preset_run, resume_origin
+from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
@@ -49,25 +52,47 @@ class _SpyStore:
         self._terminal_error = terminal_error
 
     async def insert_start(
-        self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
+        self,
+        run_id,
+        *,
+        kind,
+        door,
+        principal,
+        key,
+        preset_name,
+        preset_version,
+        trace_id,
+        interaction_id,
+        started_at,
     ):
         if self._start_error:
             raise RuntimeError("db down")
         self.starts.append(
             {
                 "run_id": run_id,
+                "kind": kind,
+                "door": door,
+                "principal": principal,
+                "key": key,
                 "preset_name": preset_name,
                 "preset_version": preset_version,
                 "trace_id": trace_id,
-                "user_id": user_id,
-                "session_id": session_id,
                 "interaction_id": interaction_id,
                 "started_at": started_at,
             }
         )
 
     async def update_outcome(
-        self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
+        self,
+        run_id,
+        outcome,
+        ended_at,
+        *,
+        trace_id=None,
+        interaction_id=None,
+        resumed_interactions=None,
+        attempts=None,
+        usage=None,
     ):
         # Records the attempt BEFORE raising (unlike insert_start), so failure-path
         # tests can assert the terminal write was reached — not that it succeeded.
@@ -79,10 +104,21 @@ class _SpyStore:
                 "trace_id": trace_id,
                 "interaction_id": interaction_id,
                 "resumed_interactions": resumed_interactions,
+                "attempts": attempts,
+                "usage": usage,
             }
         )
         if self._terminal_error:
             raise ConnectionError("db down at terminal write")
+
+
+def _record(
+    preset: str, version: int, *, arguments: Mapping[str, Any] | None
+) -> AbstractAsyncContextManager[RunRecord]:
+    """The chokepoint around an outermost dispatch of preset ``preset`` at ``version`` through the ``mcp`` door."""
+    return record_outermost_run(
+        kind="tool", door="mcp", principal=None, key=None, preset=(preset, version), arguments=arguments
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -118,7 +154,7 @@ def wire(monkeypatch):
 
 async def test_success_records_start_and_terminal(wire):
     store = wire(store=_SpyStore(), trace_id="trace-1")
-    async with record_outermost_preset_run("weather", 4, arguments={}) as run:
+    async with _record("weather", 4, arguments={}) as run:
         run.observe("a plain result")
     assert len(store.starts) == 1
     assert store.starts[0]["preset_name"] == "weather"
@@ -129,19 +165,48 @@ async def test_success_records_start_and_terminal(wire):
     assert store.terminals[0]["run_id"] == store.starts[0]["run_id"]
 
 
-async def test_attribution_identity_is_captured(wire):
+async def test_the_row_carries_the_run_kind_door_principal_and_key_and_the_handle_its_id(wire):
+    store = wire(store=_SpyStore())
+    async with record_outermost_run(
+        kind="model-call", door="api:tools", principal="alice", key="k-1", preset=None, arguments={}
+    ) as run:
+        run.observe("ok")
+    start = store.starts[0]
+    assert (start["kind"], start["door"], start["principal"], start["key"]) == (
+        "model-call",
+        "api:tools",
+        "alice",
+        "k-1",
+    )
+    assert (start["preset_name"], start["preset_version"]) == (None, None)
+    assert run.run_id == start["run_id"]
+
+
+async def test_the_ambient_attribution_fills_no_identity_of_the_row(wire):
     store = wire(store=_SpyStore())
     with run_attribution(RunAttribution(user_id="person-7", session_id="thread-3")):
-        async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+        async with _record("wx", 1, arguments={}) as run:
             run.observe("ok")
-    assert store.starts[0]["user_id"] == "person-7"
-    assert store.starts[0]["session_id"] == "thread-3"
+    assert store.starts[0]["principal"] is None
+    assert "session_id" not in store.starts[0]
+
+
+async def test_the_terminal_write_carries_each_attempt_in_order(wire):
+    store = wire(store=_SpyStore())
+    async with _record("wx", 1, arguments={}) as run:
+        run.note_attempt({"attempt": 1, "outcome": "error", "error_kind": "transient", "retried": True})
+        run.note_attempt({"attempt": 2, "outcome": "success"})
+        run.observe("ok")
+    assert store.terminals[0]["attempts"] == [
+        {"attempt": 1, "outcome": "error", "error_kind": "transient", "retried": True},
+        {"attempt": 2, "outcome": "success"},
+    ]
 
 
 async def test_parked_result_records_parked(wire):
     store = wire(store=_SpyStore())
     parked = SuspendedInteraction(interaction_id="i1", expiry_at=None)
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe(parked)
     assert store.terminals[0]["outcome"] == "parked"
 
@@ -150,7 +215,7 @@ async def test_resume_buffered_result_records_parked_with_no_interaction_id(wire
     # A resume that answered one ask and left its siblings open: the run stays parked, and the
     # still-open ids are not a park this dispatch raised, so the terminal write carries no id.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe(ResumeBuffered(remaining_ids=["r1", "r2"]))
     assert store.terminals[0]["outcome"] == "parked"
     assert store.terminals[0]["interaction_id"] is None
@@ -159,7 +224,7 @@ async def test_resume_buffered_result_records_parked_with_no_interaction_id(wire
 async def test_exception_records_error_and_propagates(wire):
     store = wire(store=_SpyStore())
     with pytest.raises(ValueError, match="boom"):
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise ValueError("boom")
     assert store.terminals[0]["outcome"] == "error"
 
@@ -169,7 +234,7 @@ async def test_cancellation_records_aborted_and_propagates(wire):
     # distinct terminal ``aborted`` — and the cancellation still propagates untouched.
     store = wire(store=_SpyStore())
     with pytest.raises(asyncio.CancelledError):
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise asyncio.CancelledError()
     assert store.terminals[0]["outcome"] == "aborted"
 
@@ -181,7 +246,7 @@ async def test_real_task_cancellation_records_aborted_then_cancels(wire):
     store = wire(store=_SpyStore())
 
     async def body() -> None:
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             await asyncio.sleep(60)
 
     task = asyncio.create_task(body())
@@ -196,7 +261,7 @@ async def test_parked_terminal_write_carries_the_interaction_id(wire):
     # The park's ``SuspendedInteraction`` sentinel carries the lifecycle key: the
     # parked row's terminal write records it so the later resume row is joinable.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe(SuspendedInteraction(interaction_id="i-park", expiry_at=None))
     assert store.terminals[0]["outcome"] == "parked"
     assert store.terminals[0]["interaction_id"] == "i-park"
@@ -208,7 +273,7 @@ async def test_resume_origin_is_recorded_at_start(wire):
     # link back to the lifecycle it continues.
     store = wire(store=_SpyStore())
     with resume_origin("i-origin"):
-        async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+        async with _record("wx", 1, arguments={}) as run:
             run.observe("ok")
     assert store.starts[0]["interaction_id"] == "i-origin"
 
@@ -218,7 +283,7 @@ async def test_resume_buffered_continuation_keeps_its_resume_origin_at_start(wir
     # ``parked`` with no id of its own at the terminal, so the store keeps the origin.
     store = wire(store=_SpyStore())
     with resume_origin("i-origin"):
-        async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+        async with _record("wx", 1, arguments={}) as run:
             run.observe(ResumeBuffered(remaining_ids=["r1"]))
     assert store.starts[0]["interaction_id"] == "i-origin"
     assert store.terminals[0]["outcome"] == "parked"
@@ -229,7 +294,7 @@ async def test_no_correlation_available_is_null_never_an_error(wire):
     # Fail-safe: a plain dispatch (no park, no resume origin) carries NULL on both
     # writes — absence of a correlation is never an error.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.starts[0]["interaction_id"] is None
     assert store.terminals[0]["interaction_id"] is None
@@ -242,7 +307,7 @@ async def test_trace_id_backfilled_when_absent_at_start(wire, monkeypatch):
     monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: store)
     _stub_lineage(monkeypatch, None)
     monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: "trace-late")
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.starts[0]["trace_id"] is None
     assert store.terminals[0]["trace_id"] == "trace-late"
@@ -250,7 +315,7 @@ async def test_trace_id_backfilled_when_absent_at_start(wire, monkeypatch):
 
 async def test_store_off_is_a_clean_no_op(wire):
     store = wire(store=_SpyStore(), configured=False)
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.starts == []
     assert store.terminals == []
@@ -261,7 +326,7 @@ async def test_start_failure_never_breaks_the_run(wire):
     # and no terminal write is attempted for a run that was never recorded.
     store = wire(store=_SpyStore(start_error=True))
     ran = False
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         ran = True
         run.observe("ok")
     assert ran is True
@@ -274,7 +339,7 @@ async def test_start_failure_does_not_pollute_a_dispatch_error_context(wire):
     # secret-redaction invariants depend on it.
     wire(store=_SpyStore(start_error=True))
     with pytest.raises(ValueError, match="body boom") as exc_info:
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise ValueError("body boom")
     assert exc_info.value.__context__ is None
 
@@ -284,7 +349,7 @@ async def test_terminal_write_failure_never_breaks_a_successful_run(wire):
     # cleanly and the caller still gets the body's result — enumeration never breaks a run.
     store = wire(store=_SpyStore(terminal_error=True))
     result = None
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("the body result")
         result = "the body result"
     # No exception escaped the CM; the terminal write was attempted (and swallowed).
@@ -298,7 +363,7 @@ async def test_terminal_write_failure_does_not_mask_a_body_error(wire):
     # its ``__context__`` (the secret-redaction invariants depend on a clean error).
     wire(store=_SpyStore(terminal_error=True))
     with pytest.raises(ValueError, match="body boom") as exc_info:
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise ValueError("body boom")
     assert type(exc_info.value) is ValueError
     assert exc_info.value.__context__ is None
@@ -332,7 +397,7 @@ async def test_direct_registration_opens_a_root_and_stores_its_trace_id(recordin
     # gets a trace + deep link, and stores the opened trace's id.
     store = _SpyStore()
     _store_on(monkeypatch, store)
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert [s["name"] for s in recording_backend.writer.spans] == ["run"]
     assert recording_backend.writer.spans[0]["kind"] is SpanKind.CHAIN
@@ -346,7 +411,7 @@ async def test_direct_registration_deposits_the_ambient_carrier(recording_backen
     # minting a fresh, orphaned trace. Read the carrier from INSIDE the dispatch body.
     _store_on(monkeypatch, _SpyStore())
     seen = {}
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         ctx = get_ambient_trace_context()
         seen["trace_id"] = ctx.trace_id if ctx is not None else None
         seen["parent_span_id"] = ctx.parent_span_id if ctx is not None else None
@@ -365,7 +430,7 @@ async def test_ambient_root_present_nests_without_opening_a_second_root(recordin
     store = _SpyStore()
     _store_on(monkeypatch, store)
     with writer.start_span(name="caller", kind=SpanKind.TOOL):
-        async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+        async with _record("wx", 1, arguments={}) as run:
             run.observe("ok")
     assert [(s["name"], s["trace_context"]) for s in writer.spans] == [("caller", None), ("run", None)]
     assert store.starts[0]["trace_id"] == "trace-ambient"
@@ -377,7 +442,7 @@ async def test_an_ambient_deposit_with_no_live_span_is_kept_and_opens_no_span(re
     lineage = TraceContext(trace_id="a" * 32, parent_span_id=_PARENT)
     seen = {}
     with ambient_trace_context(lineage):
-        async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+        async with _record("wx", 1, arguments={}) as run:
             seen["ambient"] = get_ambient_trace_context()
             run.observe("ok")
     assert recording_backend.writer.spans == []
@@ -388,7 +453,7 @@ async def test_an_ambient_deposit_with_no_live_span_is_kept_and_opens_no_span(re
 async def test_a_dispatch_that_raises_leaves_the_run_span_at_error(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     with pytest.raises(ValueError, match="body boom"):
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise ValueError("body boom")
     (span,) = recording_backend.writer.spans
     assert [(u["level"], u["status_message"]) for u in span["span"].updates] == [(MonitoringLevel.ERROR, "body boom")]
@@ -398,7 +463,7 @@ async def test_a_dispatch_that_raises_leaves_the_run_span_at_error(recording_bac
 async def test_a_cancelled_dispatch_records_no_level_on_the_run_span(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     with pytest.raises(asyncio.CancelledError):
-        async with record_outermost_preset_run("wx", 1, arguments={}):
+        async with _record("wx", 1, arguments={}):
             raise asyncio.CancelledError
     (span,) = recording_backend.writer.spans
     assert span["span"].updates == []
@@ -411,7 +476,7 @@ async def test_noop_backend_leaves_trace_id_null(monkeypatch):
     reset_monitoring()
     store = _SpyStore()
     _store_on(monkeypatch, store)
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.starts[0]["trace_id"] is None
 
@@ -420,7 +485,7 @@ async def test_terminal_write_carries_the_collected_resumed_interactions(wire):
     # A visit under the run's span notes each id it resumed/took through the ambient
     # collector armed by the record; the terminal write persists that list on the row.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         chokepoint.note_resumed_interaction("i-a")
         chokepoint.note_resumed_interaction("i-b")
         run.observe("ok")
@@ -431,7 +496,7 @@ async def test_nested_visit_ids_roll_up_to_the_outermost_row(wire):
     # A nested sub-preset dispatch opens NO row of its own (only the outermost calls the
     # chokepoint), so a note taken during it appends to the outermost run's collector.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("outer", 1, arguments={}) as run:
+    async with _record("outer", 1, arguments={}) as run:
         chokepoint.note_resumed_interaction("i-outer")
 
         async def _nested_dispatch() -> None:
@@ -444,9 +509,31 @@ async def test_nested_visit_ids_roll_up_to_the_outermost_row(wire):
     assert store.terminals[0]["resumed_interactions"] == ["i-outer", "i-nested"]
 
 
+async def test_the_terminal_write_sums_the_usage_reported_under_the_run_each_figure_from_its_reports(wire):
+    # A report from a task the dispatch spawned lands in the same collector; a figure no
+    # report gives stays ``None``, and the cost is the sum of the reports that carry one.
+    store = wire(store=_SpyStore())
+    async with _record("wx", 1, arguments={}) as run:
+        report_dispatch_usage(TokenUsage(input_tokens=3, output_tokens=1, total_tokens=4))
+
+        async def _spawned() -> None:
+            report_dispatch_usage(TokenUsage(input_tokens=5, cost_usd=0.5))
+
+        await asyncio.create_task(_spawned())
+        run.observe("ok")
+    assert store.terminals[0]["usage"] == TokenUsage(input_tokens=8, output_tokens=1, total_tokens=4, cost_usd=0.5)
+
+
+async def test_a_run_that_reports_no_usage_writes_none_of_its_figures(wire):
+    store = wire(store=_SpyStore())
+    async with _record("wx", 1, arguments={}) as run:
+        run.observe("ok")
+    assert store.terminals[0]["usage"] == TokenUsage()
+
+
 async def test_a_run_that_resumes_nothing_records_an_empty_list(wire):
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.terminals[0]["resumed_interactions"] == []
 
@@ -461,7 +548,7 @@ async def test_mcp_wire_park_records_parked(wire):
     # The MCP edge recognizes a park from the SERIALIZED wire marker (no sentinel type
     # in hand) and records it as ``parked`` with the marker's interaction id.
     store = wire(store=_SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={}) as run:
+    async with _record("wx", 1, arguments={}) as run:
         run.observe_park("i-wire", output={"park": {"interaction_id": "i-wire"}})
     assert store.terminals[0]["outcome"] == "parked"
     assert store.terminals[0]["interaction_id"] == "i-wire"
@@ -476,7 +563,7 @@ def _outputs(span: dict) -> list:
 
 async def test_the_run_root_records_the_arguments_and_the_result(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={"city": "x"}) as run:
+    async with _record("wx", 1, arguments={"city": "x"}) as run:
         run.observe({"temp": 3})
     (span,) = recording_backend.writer.spans
     assert span["input"] == {"city": "x"}
@@ -486,7 +573,7 @@ async def test_the_run_root_records_the_arguments_and_the_result(recording_backe
 async def test_an_in_process_park_records_the_park_as_the_output(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     parked = SuspendedInteraction(interaction_id="i1", expiry_at=None)
-    async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+    async with _record("wx", 1, arguments={"q": 1}) as run:
         run.observe(parked)
     (span,) = recording_backend.writer.spans
     assert _outputs(span) == [parked]
@@ -495,7 +582,7 @@ async def test_an_in_process_park_records_the_park_as_the_output(recording_backe
 async def test_a_wire_park_records_the_wire_marker_as_the_output(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     marker = {"park": {"interaction_id": "i-wire"}}
-    async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+    async with _record("wx", 1, arguments={"q": 1}) as run:
         run.observe_park("i-wire", output=marker)
     (span,) = recording_backend.writer.spans
     assert _outputs(span) == [marker]
@@ -505,7 +592,7 @@ async def test_a_dispatch_that_raises_after_observing_records_no_output(recordin
     _store_on(monkeypatch, _SpyStore())
 
     async def _observe_then_raise() -> None:
-        async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+        async with _record("wx", 1, arguments={"q": 1}) as run:
             run.observe("ok")
             raise ValueError("late")
 
@@ -519,7 +606,7 @@ async def test_a_dispatch_that_raises_after_observing_records_no_output(recordin
 
 async def test_a_run_left_unrecorded_by_a_failed_start_still_records_its_output(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore(start_error=True))
-    async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+    async with _record("wx", 1, arguments={"q": 1}) as run:
         run.observe("ok")
     (span,) = recording_backend.writer.spans
     assert _outputs(span) == ["ok"]
@@ -529,7 +616,7 @@ async def test_a_result_revealed_at_the_mcp_edge_is_recorded_as_the_secret_place
     # The MCP edge observes the result after the reveal, so a secret in it is plaintext: the
     # whole output is recorded as the placeholder, never the value.
     _store_on(monkeypatch, _SpyStore())
-    async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+    async with _record("wx", 1, arguments={"q": 1}) as run:
         note_secret_reveal()
         run.observe({"token": "plain-text-secret"})
     (span,) = recording_backend.writer.spans
@@ -539,7 +626,7 @@ async def test_a_result_revealed_at_the_mcp_edge_is_recorded_as_the_secret_place
 async def test_an_in_process_result_keeps_its_secret_wrapper_for_the_writer_to_mask(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     wrapped = {"token": SecretValue("s3cr3t")}
-    async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+    async with _record("wx", 1, arguments={"q": 1}) as run:
         run.observe(wrapped)
     (span,) = recording_backend.writer.spans
     assert _outputs(span) == [wrapped]
@@ -548,6 +635,6 @@ async def test_an_in_process_result_keeps_its_secret_wrapper_for_the_writer_to_m
 async def test_a_kept_deposit_records_no_input_or_output(recording_backend, monkeypatch):
     _store_on(monkeypatch, _SpyStore())
     with ambient_trace_context(TraceContext(trace_id="a" * 32, parent_span_id=_PARENT)):
-        async with record_outermost_preset_run("wx", 1, arguments={"q": 1}) as run:
+        async with _record("wx", 1, arguments={"q": 1}) as run:
             run.observe("ok")
     assert recording_backend.writer.spans == []

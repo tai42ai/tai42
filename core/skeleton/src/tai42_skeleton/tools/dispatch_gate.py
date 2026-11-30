@@ -5,27 +5,20 @@ invoked-tool deposit. The gate asks, in order, the preset's use of the one owner
 (a disabled preset, or one out of the caller's reach, is refused; a record out of reach is
 never said to exist) and then the run-time tier fence.
 
-The gate is ONE function (:func:`enforce_dispatch_gate`) called at each seam a dispatch can
-reach the tool BODY through, so no door carries its own copy: the in-process
-:meth:`~tai42_skeleton.tools.binding.ToolBinding.run_tool` seam, the agent tool-dispatch door
-(:meth:`~tai42_skeleton.tools.binding.ToolBinding._client_call`, the call behind the
-client-tool handle an in-process agent invokes, which reaches the body directly), and the MCP
-tool-call edge, which reaches ``Tool.run`` directly through the FastMCP middleware chain and
-so enforces the gate itself through :class:`DispatchGateMiddleware`.
+The gate is ONE function (:func:`enforce_dispatch_gate`) called at the one seam every door's
+tool call goes through, :meth:`~tai42_skeleton.tools.binding.ToolBinding.run_tool`; a tool listing
+answers the caller's reach through the same two checks asked once for the whole list
+(:func:`tools_in_reach`).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from fastmcp.exceptions import ToolError
-from fastmcp.server.middleware import Middleware, MiddlewareContext
-from tai42_contract.errors import OperationError
-
-from tai42_skeleton.tools.tier import enforce_run_tier
+from tai42_skeleton.tools.tier import enforce_run_tier, runs_only_for_an_administrator
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Iterable
 
     from tai42_skeleton.app.server import TaiMCP
 
@@ -44,26 +37,30 @@ async def enforce_dispatch_gate(app: TaiMCP, key: str) -> None:
     await enforce_run_tier(app, key)
 
 
-class DispatchGateMiddleware(Middleware):
-    """Enforce the dispatch gate at the MCP session tool-call edge.
+async def tools_in_reach(app: TaiMCP, names: Iterable[str]) -> set[str]:
+    """The names among ``names`` the dispatch gate admits for the caller.
 
-    A refusal raises a :class:`~fastmcp.exceptions.ToolError` carrying the gate's own text.
-    Installed on the main server and every sub-MCP mount (mirroring ``AuthzMiddleware``) and
-    added before the dispatch-scope middleware so a refused call opens no scope.
+    A preset (or a branch of one) the caller may not use is left out, and so is a ``fenced``/
+    ``secret`` tool for a non-administrator; the presets the caller may use are read once, only
+    where a preset is listed, and the caller is resolved once, only where a fenced tool is met.
     """
+    from tai42_skeleton.operations._authority import resolve_caller
+    from tai42_skeleton.operations.presets.ownership import usable_preset_names
 
-    def __init__(self, app: TaiMCP) -> None:
-        """Store the app whose registries the gate reads."""
-        self._app = app
-
-    async def on_call_tool(
-        self,
-        context: MiddlewareContext[Any],
-        call_next: Callable[[MiddlewareContext[Any]], Awaitable[Any]],
-    ) -> Any:
-        """Enforce the dispatch gate at the MCP tool-call edge, then continue the chain."""
-        try:
-            await enforce_dispatch_gate(self._app, context.message.name)
-        except OperationError as exc:
-            raise ToolError(str(exc)) from exc
-        return await call_next(context)
+    usable: set[str] | None = None
+    is_admin: bool | None = None
+    reached: set[str] = set()
+    for name in names:
+        preset = app.preset_manager.preset_origin(name)
+        if preset is not None:
+            if usable is None:
+                usable = await usable_preset_names()
+            if preset not in usable:
+                continue
+        if runs_only_for_an_administrator(app, name):
+            if is_admin is None:
+                is_admin = (await resolve_caller()).is_admin
+            if not is_admin:
+                continue
+        reached.add(name)
+    return reached

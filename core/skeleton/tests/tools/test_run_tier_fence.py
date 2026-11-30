@@ -2,15 +2,13 @@
 (``ToolBinding.run_tool``).
 
 A ``fenced``/``secret`` tool — or a preset or extension branch over one — runs only for an
-administrator; ``read``/``write`` and undeclared tools carry no execution gate. The fence
-lives ONCE at this chokepoint, which every in-process door funnels through (the sync HTTP
-run-tool op, background submit, hook/trigger dispatch, the agent run-tool binding,
-schedules, channel turns, chain/batch re-dispatch), so driving ``run_tool`` directly with a
-fenced tool and a stubbed caller proves the fence for all of them. Two doors reach the tool
-BODY without this seam and are covered separately: the MCP edge
-(``test_dispatch_gate_mcp.py``) and the agent tool-dispatch door
-(the client-tool handle an in-process agent invokes — covered by ``test_client_tool_handle_*``
-below).
+administrator; ``read``/``write`` and undeclared tools carry no tier fence (the caller's
+authorization at the same seam governs them). The fence lives ONCE at this seam, which every door funnels
+through (the sync HTTP run-tool op, background submit, hook/trigger dispatch, the MCP edge,
+the client-tool handle an in-process agent invokes, schedules, channel turns, chain/batch
+re-dispatch), so driving ``run_tool`` directly with a fenced tool and a stubbed caller proves
+the fence for all of them; the client-tool handle's own entry is driven by
+``test_client_tool_handle_*`` below.
 """
 
 from __future__ import annotations
@@ -34,6 +32,8 @@ from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 @dataclass
