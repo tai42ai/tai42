@@ -1,6 +1,6 @@
 ---
 title: "GitHub provisioning tools"
-description: "The three repository-webhook setup tools and the TOOLS_GITHUB settings that configure them."
+description: "The three repository-webhook setup tools, the GitHub connection they act as, and their settings."
 ---
 
 Three tools that provision a GitHub repository's webhooks over the REST API: create a
@@ -8,18 +8,23 @@ webhook, list a repository's webhooks, and delete one. They are the provider-sid
 counterpart to a runtime webhook-signature verifier — the tools register the hook a
 verifier later authenticates.
 
+## The GitHub connection
+
+The tools act as the caller's GitHub account: the plugin ships the connector `github_tools`, one
+way to connect — paste a GitHub token — and each tool call receives the caller's own connection
+of it, else the deployment's shared one (`tai connections connect github_tools --field token=...`).
+A call with no connection to act as is refused before any request is made.
+
+The token needs the scope GitHub requires to administer repository webhooks (the
+`admin:repo_hook` scope on a classic token, or repository `Webhooks` read/write on a
+fine-grained token).
+
 ## Configuration
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TOOLS_GITHUB_TOKEN` | unset | GitHub token (`Authorization: Bearer`). Missing or empty raises on every tool call. |
 | `TOOLS_GITHUB_API_BASE` | `https://api.github.com` | GitHub REST API origin. Privileged — receives the `Authorization` header. |
 | `TOOLS_GITHUB_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request HTTP timeout in seconds. |
-
-The token needs the scope GitHub requires to administer repository webhooks (the
-`admin:repo_hook` scope on a classic token, or repository `Webhooks` read/write on a
-fine-grained token). A missing or empty token raises loudly (fails closed) — never a
-silently-unauthenticated request.
 
 ## create_github_webhook
 

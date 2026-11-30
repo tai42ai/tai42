@@ -92,6 +92,7 @@ class _SpyStore:
         interaction_id=None,
         resumed_interactions=None,
         attempts=None,
+        connections=None,
         usage=None,
     ):
         # Records the attempt BEFORE raising (unlike insert_start), so failure-path

@@ -5,7 +5,7 @@ These drive the full wrapper (resolve → transport branch → meta/header
 injection → token_expired detection → force_refresh → retry-once) with a
 scripted ``FastMCPClient``. The runtime resolver / force-refresher are
 patched at the token-injection module's import site so the real
-``resolve_managed_auth_for_config`` / ``_force_refresh`` wrappers (is_managed
+``_resolve_for_config`` / ``_force_refresh`` wrappers (is_managed
 gating, ConnectorRef unwrap, empty-token rejection) still run.
 """
 
@@ -16,20 +16,23 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from tai42_contract.connectors.models import ConnectorRef
+from pydantic import SecretStr
+from tai42_contract.connectors.models import ConnectionCredential, ConnectorRef, ResolvedConnection
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.
 import tai42_skeleton.app.instance  # noqa: F401
-from tai42_skeleton.connectors.runtime.resolver import (
+from tai42_skeleton.connectors.runtime.refresh import (
+    ConnectorErroredError,
     ConnectorReconnectRequiredError,
-    ManagedAuth,
+    ConnectorStateRefusedError,
 )
 from tai42_skeleton.connectors.token_injection import (
     CONNECTOR_ERROR_PREFIX,
     CONNECTOR_META_TOKEN_KEY,
+    ManagedAuth,
     extract_connector_error_payload,
 )
 from tai42_skeleton.tools import mcp_health
@@ -43,22 +46,35 @@ CONN_ID = "11111111-1111-1111-1111-111111111111"
 # Every managed entry here sits on its provider's own server.
 pytestmark = pytest.mark.usefixtures("managed_providers")
 
-_RESOLVER = "tai42_skeleton.connectors.token_injection.resolve_managed_auth"
-_REFRESHER = "tai42_skeleton.connectors.token_injection.force_refresh"
+_RESOLVER = "tai42_skeleton.connectors.token_injection._resolve_for_config"
+_REFRESHER = "tai42_skeleton.connectors.token_injection._force_refresh"
+_CONNECTION_RESOLVER = "tai42_skeleton.connectors.token_injection.resolve_connection"
+
+
+def _resolved_with_token(connector_id: str, token: str) -> ResolvedConnection:
+    """The resolver's answer: a connection of ``connector_id`` holding the access token ``token``."""
+    return ResolvedConnection(
+        id=CONN_ID,
+        connector_id=connector_id,
+        shared=False,
+        way="signin",
+        enabled_sub_services=["inbox", "api"],
+        expires_at=None,
+        credential=ConnectionCredential(access_token=SecretStr(token)),
+    )
 
 
 def _managed_config() -> TaiMCPConfig:
     return TaiMCPConfig(
-        title="google_gmail_work",
+        title="relay_inbox_work",
         config=MCPConfig(
             type="http",
-            url="https://gmail.test/sse",
+            url="https://inbox.test/sse",
             headers={},
         ),
         managed=ConnectorRef(
-            connection_id=CONN_ID,
-            provider_id="google",
-            sub_service="gmail",
+            connector_id="relay",
+            sub_service="inbox",
         ),
     )
 
@@ -188,8 +204,8 @@ def test_token_expired_retry_once_force_refreshes_and_succeeds():
     """First call returns token_expired sentinel → force_refresh fires
     once → second call succeeds with the refreshed token in the
     Authorization header (http transport)."""
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="initial-token"))
-    refresher = AsyncMock(return_value=ManagedAuth(access_token="refreshed-token"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="initial-token"))
+    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="refreshed-token"))
 
     # First call: hub server returns token_expired. Second call: success.
     client = _FakeMcpClient(
@@ -203,7 +219,9 @@ def test_token_expired_retry_once_force_refreshes_and_succeeds():
         asyncio.run(_run_wrapper(client=client, config=_managed_config()))
 
     assert client.call_count == 2, "wrapper must retry exactly once"
-    refresher.assert_awaited_once_with(CONN_ID, failed_access_token="initial-token")
+    refresher.assert_awaited_once()
+    assert refresher.await_args is not None
+    assert refresher.await_args.args[2] == "initial-token"
 
     # http-managed mode merges the token via header, NOT _meta — both call
     # metas are None and the second call's config carries the refreshed
@@ -217,8 +235,8 @@ def test_token_expired_persists_after_retry_returns_structured_error():
     """Second call still returns token_expired → the adapter surfaces a structured
     connector-error result (code ``auth_expired``) carrying the connection identity,
     so a client can offer a reconnect instead of seeing a generic error string."""
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="t1"))
-    refresher = AsyncMock(return_value=ManagedAuth(access_token="t2"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t1"))
+    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t2"))
 
     client = _FakeMcpClient(
         responses=[
@@ -234,15 +252,16 @@ def test_token_expired_persists_after_retry_returns_structured_error():
     assert payload is not None
     assert payload["code"] == "auth_expired"
     assert payload["connection_id"] == CONN_ID
-    assert payload["provider_id"] == "google"
-    assert payload["sub_service"] == "gmail"
+    assert payload["connector_id"] == "relay"
+    assert payload["sub_service"] == "inbox"
 
 
-def test_reconnect_required_surfaces_structured_error():
-    """A resolver ``invalid_grant`` (ConnectorReconnectRequiredError) is surfaced
-    as a structured connector-error result (code ``reconnect_required``), not a raw
-    exception, so a client can offer a reconnect instead of a generic error."""
-    resolver = AsyncMock(side_effect=ConnectorReconnectRequiredError("invalid_grant", connection_id=CONN_ID))
+@pytest.mark.parametrize("refusal", [ConnectorReconnectRequiredError, ConnectorErroredError])
+def test_reconnect_required_surfaces_structured_error(refusal: type[ConnectorStateRefusedError]):
+    """A connection ``revoked`` or in ``error`` is surfaced as a structured connector-error result
+    (code ``reconnect_required``), not a raw exception, so a client can offer a reconnect instead
+    of a generic error."""
+    resolver = AsyncMock(side_effect=refusal("refused for good", connection_id=CONN_ID))
     client = _FakeMcpClient(responses=[])
 
     with patch(_RESOLVER, new=resolver):
@@ -256,7 +275,7 @@ def test_reconnect_required_surfaces_structured_error():
 
 def test_force_refresh_failure_propagates():
     """force_refresh raising → the failure propagates (no swallowing)."""
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="t1"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="t1"))
 
     class _RefreshOutageError(RuntimeError):
         pass
@@ -281,23 +300,22 @@ def test_force_refresh_failure_propagates():
 
 def _managed_stdio_config() -> TaiMCPConfig:
     return TaiMCPConfig(
-        title="google_gmail_work",
+        title="relay_inbox_work",
         config=MCPConfig(
             type="stdio",
             command="uvx",
-            args=["--from", "git+ssh://git@example/repo", "gmail-mcp"],
+            args=["--from", "git+ssh://git@example/repo", "inbox-mcp"],
         ),
         managed=ConnectorRef(
-            connection_id=CONN_ID,
-            provider_id="google",
-            sub_service="gmail",
+            connector_id="relay",
+            sub_service="inbox",
         ),
     )
 
 
 def test_stdio_managed_call_injects_access_token_into_meta():
     resolver = AsyncMock(
-        return_value=ManagedAuth(access_token="initial-stdio-token"),
+        return_value=ManagedAuth(connection_id=CONN_ID, access_token="initial-stdio-token"),
     )
 
     client = _FakeMcpClient(responses=[_ok_result({"result": "ok"})])
@@ -313,10 +331,10 @@ def test_stdio_managed_call_injects_access_token_into_meta():
 
 def test_stdio_managed_call_carries_refreshed_token_after_token_expired():
     resolver = AsyncMock(
-        return_value=ManagedAuth(access_token="initial-stdio-token"),
+        return_value=ManagedAuth(connection_id=CONN_ID, access_token="initial-stdio-token"),
     )
     refresher = AsyncMock(
-        return_value=ManagedAuth(access_token="refreshed-stdio-token"),
+        return_value=ManagedAuth(connection_id=CONN_ID, access_token="refreshed-stdio-token"),
     )
 
     client = _FakeMcpClient(
@@ -330,7 +348,9 @@ def test_stdio_managed_call_carries_refreshed_token_after_token_expired():
         asyncio.run(_run_wrapper(client=client, config=_managed_stdio_config()))
 
     assert client.call_count == 2, "wrapper must retry exactly once"
-    refresher.assert_awaited_once_with(CONN_ID, failed_access_token="initial-stdio-token")
+    refresher.assert_awaited_once()
+    assert refresher.await_args is not None
+    assert refresher.await_args.args[2] == "initial-stdio-token"
     # Critical: the SECOND call carries the REFRESHED token, not a
     # stale duplicate of the first.
     assert client.captured_metas == [
@@ -343,7 +363,7 @@ def test_stdio_non_managed_call_has_no_meta():
     """Token-meta injection is gated on ``config.is_managed`` — a
     hand-authored stdio entry without a ``managed`` ref MUST receive
     ``meta=None``, never an empty dict and never a stale token. The
-    runtime resolver MUST NOT be reached for a non-managed entry."""
+    resolver MUST NOT be reached for a non-managed entry."""
     resolver = AsyncMock(
         side_effect=AssertionError(
             "resolver MUST NOT be called for a non-managed entry",
@@ -360,7 +380,7 @@ def test_stdio_non_managed_call_has_no_meta():
     )
     client = _FakeMcpClient(responses=[_ok_result({"result": "ok"})])
 
-    with patch(_RESOLVER, new=resolver):
+    with patch(_CONNECTION_RESOLVER, new=resolver):
         asyncio.run(_run_wrapper(client=client, config=non_managed))
 
     assert client.captured_metas == [None]
@@ -651,15 +671,14 @@ def test_output_schema_mismatch_is_typed():
 def test_managed_uds_config_raises_in_preflight():
     """A managed entry on an unsupported transport (UDS) raises in the
     pre-flight, before any dispatch."""
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="tok"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, access_token="tok"))
 
     uds_config = TaiMCPConfig(
-        title="google_gmail_work",
+        title="relay_inbox_work",
         config=MCPConfig(type="uds", uds="/tmp/x.sock"),
         managed=ConnectorRef(
-            connection_id=CONN_ID,
-            provider_id="google",
-            sub_service="gmail",
+            connector_id="relay",
+            sub_service="inbox",
         ),
     )
     client = _FakeMcpClient(responses=[])  # never reached
@@ -675,15 +694,14 @@ def test_no_auth_forged_token_expired_does_not_force_refresh():
     token_expired sentinel must NOT trigger force_refresh — the retry is gated
     on an OAuth token being present."""
     # No-auth resolution: headers, no access_token.
-    resolver = AsyncMock(return_value=ManagedAuth(headers={"x_api_key": "k"}))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN_ID, headers={"x_api_key": "k"}))
     refresher = AsyncMock()
 
     config = TaiMCPConfig(
         title="acme_api_prod",
         config=MCPConfig(type="http", url="https://acme.test/mcp", headers={}),
         managed=ConnectorRef(
-            connection_id=CONN_ID,
-            provider_id="acme",
+            connector_id="acme",
             sub_service="api",
         ),
     )
@@ -767,7 +785,7 @@ def test_programming_error_reraises_loudly():
         asyncio.run(_run_wrapper(client=client, config=_managed_config()))
 
     assert client.call_count == 0
-    health = mcp_health.snapshot("google_gmail_work")
+    health = mcp_health.snapshot("relay_inbox_work")
     assert health["last_error"]["type"] == "TypeError"
     assert health["consecutive_failures"] == 1
 
@@ -776,10 +794,10 @@ def test_empty_resolved_token_reraises_loudly():
     """A local managed-auth misconfiguration — a resolved credential with an empty access token
     — is our fault, not the upstream's: it raises loudly (never masked as a tool result), even
     though it is a ``RuntimeError`` and the token-expired retry never runs."""
-    resolver = AsyncMock(return_value=ManagedAuth(access_token=""))
+    resolver = AsyncMock(return_value=_resolved_with_token("relay", ""))
     client = _FakeMcpClient(responses=[])  # never reached — resolution rejects the empty token
 
-    with patch(_RESOLVER, new=resolver), pytest.raises(RuntimeError, match="empty access_token"):
+    with patch(_CONNECTION_RESOLVER, new=resolver), pytest.raises(RuntimeError, match="empty access_token"):
         asyncio.run(_run_wrapper(client=client, config=_managed_config()))
 
     assert client.call_count == 0
@@ -807,7 +825,7 @@ def test_dispatch_seam_records_nothing_for_auth_blocked():
     with patch(_RESOLVER, new=resolver):
         asyncio.run(_run_wrapper(client=client, config=_managed_config()))
 
-    assert mcp_health.snapshot("google_gmail_work") == {
+    assert mcp_health.snapshot("relay_inbox_work") == {
         "last_success": None,
         "last_error": None,
         "consecutive_failures": 0,

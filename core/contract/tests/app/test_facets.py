@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 186 (sub-protocol, member) pairs over 181
+# The frozen facade surface: the 188 (sub-protocol, member) pairs over 183
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
@@ -86,10 +86,12 @@ EXPECTED_FACADE = {
     "on_template_evicted",
     "template_reads",
     "register_template_delete_referee",
-    # connectors (3)
+    # connectors (5)
     "register_connector",
     "token_store",
-    "resolve_connection_auth",
+    "resolve_connection",
+    "resolve_shared_connection",
+    "resolve_named_connection",
     # accounts (2)
     "active_provider",
     "authenticated_credential",
@@ -166,14 +168,15 @@ EXPECTED_FACADE = {
     "wait_until_ready",
     "waiting_on_fleet_work",
     "admitted_job",
-    # admin (11)
+    # admin (12)
     "reload_mcp",
     "deregister_mcp",
     "reload_config",
     "tool_reloader",
     "run_tool_reload",
     "reload_failed_mcps",
-    "reprobe_failed_mcps",
+    "bind_listed_mcps",
+    "list_entries_with_connection",
     "advertised_mcp_tools",
     "list_failed_mcps",
     "live_mcp_status",
@@ -383,12 +386,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 186 (sub-protocol, member) pairs over 181 distinct names — ``store`` is exposed
+    # 188 (sub-protocol, member) pairs over 183 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels and AppOwnership (two), and ``get`` by
     # AppWebhookVerifiers and AppChannels (one).
-    assert len(union) == 181, f"union={len(union)}"
-    assert total == 186 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 184, f"union={len(union)}"
+    assert total == 189 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():

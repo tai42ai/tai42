@@ -10,6 +10,7 @@ Redis logical DB, so tests in one module never see another's state."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import secrets
@@ -22,11 +23,13 @@ from psycopg import sql
 from tai42_e2e import Infra, StackResources, diagnostics
 from tai42_e2e.booting import allocate_and_build, boot_stack
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.connections import connect_shared
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import (
     POSTGRES_MCP_PROBE_ROW_NAME,
     POSTGRES_MCP_PROBE_SCHEMA,
     POSTGRES_MCP_PROBE_TABLE,
+    STRIPE_CONNECTOR,
     build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
@@ -45,7 +48,7 @@ from tai42_e2e.manifests import (
     build_caller_sweep_stack,
     build_channel_stack,
     build_claude_agent_stack,
-    build_connectors_stack,
+    build_connections_stack,
     build_core_stack,
     build_dead_collector_monitoring_stack,
     build_deep_agent_durable_stack,
@@ -83,6 +86,7 @@ from tai42_e2e.manifests import (
     build_web_media_stack,
     build_working_signal_capped_stack,
     build_working_signal_stack,
+    stripe_connection_fields,
 )
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.oauth_idp import OAuthIdp
@@ -705,17 +709,21 @@ def stripe_stack(
 ) -> Iterator[tuple[TaiStack, str]]:
     """The Stripe payments profile, yielding ``(stack, root_token)``.
 
-    REPLICAS + access control ON, no backend/metrics, the stripe verifier + the three
-    stripe tools + the ask_external extension. The three payment secrets/coordinates ride
-    in as resources — the webhook-signing secret the test holds and signs with, the one
-    bridge-callback secret both the door and the bridge read, and the FakeStripe origin the
-    tools' ``STRIPE_API_BASE`` points at. Seeded BEFORE boot with a root ``*`` key and a
-    route table; the webhook ingress, the callback route and the readiness probes are public
-    by their own ``authed=False`` declaration and need no row, exactly as ``bridge_stack``."""
+    REPLICAS + access control ON, no backend/metrics, the stripe verifier + the stripe
+    tools + the ask_external extension. The payment secrets/coordinates ride in as
+    resources — the webhook-signing secret the test holds and signs with, the one
+    bridge-callback secret both the door and the bridge read, the FakeStripe origin the
+    tools' ``STRIPE_API_BASE`` points at, and the connector store's KEK (standard base64 of
+    exactly 32 bytes). Seeded BEFORE boot with a root ``*`` key and a route table; the
+    webhook ingress, the callback route and the readiness probes are public by their own
+    ``authed=False`` declaration and need no row, exactly as ``bridge_stack``. After boot the
+    root makes the ``stripe`` connection and shares it with the deployment, so every
+    principal a case acts as — the root, a hook's ``runs_as`` key — is handed its key."""
     resource_kwargs = {
         "stripe_webhook_secret": secrets.token_hex(16),
         "bridge_callback_secret": secrets.token_hex(16),
         "stripe_stub_base": fake_stripe.api_base_url,
+        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
     }
     root = tmp_path_factory.mktemp("notifications")
     resources, config = _allocate_and_build(infra, root, build_stripe_stack, resource_kwargs, False)
@@ -729,6 +737,7 @@ def stripe_stack(
     # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
     stack.auth_token = root_token
     with stack, diagnostics.track(stack):
+        asyncio.run(connect_shared(stack.api(port=stack.port_a), STRIPE_CONNECTOR, stripe_connection_fields()))
         yield stack, root_token
 
 
@@ -852,7 +861,9 @@ def agent_route_park_stack(
 
 
 @pytest.fixture(scope="module")
-def connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+def connections_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
         # The connector crypto settings decode these with STANDARD base64
@@ -862,13 +873,13 @@ def connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oau
         "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
     }
     yield from _boot(
-        infra, tmp_path_factory.mktemp("connectors"), build_connectors_stack, resource_kwargs=resource_kwargs
+        infra, tmp_path_factory.mktemp("connections"), build_connections_stack, resource_kwargs=resource_kwargs
     )
 
 
 @pytest.fixture(scope="module")
-def oauth_mcp_env_server() -> Iterator[OAuthMcpServer]:
-    """The OAuth MCP fixture the discovered-servers profile's hand-written env-client descriptor pins."""
+def oauth_mcp_profile_server() -> Iterator[OAuthMcpServer]:
+    """The OAuth MCP fixture the discovered-servers profile's fixture items are installed over."""
     server = OAuthMcpServer()
     server.start()
     try:
@@ -879,11 +890,11 @@ def oauth_mcp_env_server() -> Iterator[OAuthMcpServer]:
 
 @pytest.fixture(scope="module")
 def discovered_connectors_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_mcp_env_server: OAuthMcpServer
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_mcp_profile_server: OAuthMcpServer
 ) -> Iterator[TaiStack]:
-    """REPLICAS with access control ON, for MCP servers added by their address (the provider door)."""
+    """REPLICAS with access control ON, for MCP servers installed from their address (the provider door)."""
     resource_kwargs = {
-        "oauth_mcp_base_url": oauth_mcp_env_server.base_url,
+        "oauth_mcp_base_url": oauth_mcp_profile_server.base_url,
         "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
         "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
     }
@@ -898,8 +909,8 @@ def discovered_connectors_stack(
 
 @pytest.fixture(scope="module")
 def shipped_connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The stack registering the four shipped OAuth connector descriptors (google,
-    atlassian, slack, github) from the manifest ``connectors`` field.
+    """The stack installing the four shipped OAuth connector items (google, atlassian,
+    slack, github), their connectors written into the manifest ``connectors`` field.
     Its connector crypto reads the KEK and state-HMAC key as STANDARD base64
     (``b64decode(validate=True)``, KEK to exactly 32 bytes), so mint padded
     standard-base64 keys, not ``token_urlsafe`` which fails that strict decode."""

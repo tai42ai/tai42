@@ -1,6 +1,6 @@
-"""The provider door is for administrators only: each of its four routes refuses an editor holding the
+"""The marketplace's provider door is for administrators only: each of its routes refuses an editor holding the
 seeded editor role, through the full authenticate flow, while the editor still reaches the connect door
-and a viewer still reads the catalog."""
+and a viewer still reads the connectors' directory."""
 
 from __future__ import annotations
 
@@ -15,11 +15,13 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from .test_backend import _backend, _conn, _decide, _FakeVerifier
 
+_VENDOR_APP = "/api/marketplace/items/acme/connectors/acme/vendor-app"
 _DOOR = [
-    ("POST", "/api/connectors/providers/discover"),
-    ("POST", "/api/connectors/providers"),
-    ("DELETE", "/api/connectors/providers/remote"),
-    ("PUT", "/api/connectors/providers/remote/client"),
+    ("POST", "/api/marketplace/discover"),
+    ("PUT", _VENDOR_APP),
+    ("GET", _VENDOR_APP),
+    ("DELETE", _VENDOR_APP),
+    ("GET", f"{_VENDOR_APP}/discovery"),
 ]
 
 
@@ -70,10 +72,10 @@ async def test_an_administrator_passes_every_door_route(roles, method: str, path
 
 async def test_an_editor_still_reaches_the_connect_door_and_a_viewer_the_catalog(roles) -> None:
     _creds, editor = await _decide(
-        roles, _conn({"Authorization": "Bearer ed"}, path="/api/connectors/connections/start", method="POST")
+        roles, _conn({"Authorization": "Bearer ed"}, path="/api/connections/start", method="POST")
     )
     assert editor.is_authenticated
     _creds, viewer = await _decide(
-        roles, _conn({"Authorization": "Bearer vw"}, path="/api/connectors/providers", method="GET")
+        roles, _conn({"Authorization": "Bearer vw"}, path="/api/connections/connectors", method="GET")
     )
     assert viewer.is_authenticated

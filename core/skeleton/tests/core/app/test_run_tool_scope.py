@@ -55,6 +55,8 @@ class TestRunToolMonitoring:
             return {"echoed": x, "doubled": x * 2}
 
         app_mock = MagicMock(spec=server_module.TaiMCP)
+        # A tool of an item that names no connector: no connection is resolved for it.
+        app_mock._manifest.connector_of_module.return_value = None
         # A mock app answers every property with a Mock; the dispatch seam must
         # see a REAL empty retry registry (no declarations), never a Mock
         # "policy" — this test proves the no-policy path opens no span.
@@ -90,6 +92,8 @@ def test_run_tool_resolves_fastmcp_context_injection():
 
     function_tool = FunctionTool.from_function(ctx_tool)
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
     binding = ToolBinding(app_mock)
     binding.get_tool = _async_return(function_tool)

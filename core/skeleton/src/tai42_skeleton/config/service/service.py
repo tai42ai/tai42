@@ -100,7 +100,6 @@ from tai42_skeleton.app.recycle import RecycleReport, orchestrate_recycle
 from tai42_skeleton.app.writer_exit import require_writer_exit_held
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, resolve_deployment_ownership
 from tai42_skeleton.config.errors import OrphanEnvWriteError
-from tai42_skeleton.config.secret_seal import _leaving_connector_secrets
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
 from tai42_skeleton.config.service.exclusion import WriteSpan, write_exclusion
 from tai42_skeleton.config.service.profile_apply import _ProfileApplyMixin
@@ -109,7 +108,7 @@ from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
 from tai42_skeleton.config.service.validation import _ValidationMixin
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks, parse_secret_marks
+from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -276,22 +275,13 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         is SEALED against the pre-mutation document before it persists, so a mutator
         that ingests resolved secret values (a resolved round-trip) cannot bake a
         secret to disk — see :meth:`_seal_secrets`.
-
-        When the mutation DROPS an oauth connector, its ``client_secret_env`` NAME must
-        stay masked after removal (its value is not deleted), so this method DELEGATES to
-        the combined :meth:`apply_env_and_change` seam — persisting the marks union and the
-        manifest mutation atomically — instead of the plain transaction. When nothing
-        leaves, the plain path runs unchanged.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_change")
             preserved = self._read_preserved_manifest()
             candidate = copy.deepcopy(preserved)
             mutator(candidate)
-            if _leaving_connector_secrets(preserved, candidate):
-                persisted = await self._apply_change_with_leaving(mutator, ownership)
-            else:
-                persisted = await self._apply_change_locked(mutator, preserved, candidate, ownership)
+            persisted = await self._apply_change_locked(mutator, preserved, candidate, ownership)
         return PersistedChange(persisted, span.release_error)
 
     async def converge(self, persisted: PersistedChange) -> ApplyResult:
@@ -310,7 +300,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         candidate: dict[str, Any],
         ownership: DeploymentOwnership,
     ) -> dict[str, Any]:
-        """Validate, check and persist a manifest mutation that drops no oauth connector.
+        """Validate, check and persist a manifest mutation.
 
         Validated against the env the stored env converges to under ``ownership``. The caller holds
         the write exclusion.
@@ -368,33 +358,18 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         against the CURRENT persisted manifest before it persists, so a replacement
         carrying a resolved secret (a resolved round-trip) is retagged or refused —
         see :meth:`_seal_secrets`.
-
-        When the replacement DROPS an oauth connector, its ``client_secret_env`` NAME must
-        stay masked after removal, so this method DELEGATES to the combined
-        :meth:`apply_env_and_change` seam with a replace-as-mutator (``clear()`` +
-        ``update()``, so the whole-document replace still DELETES omitted sections — never
-        a merge) — persisting the marks union and the replace atomically. When nothing
-        leaves, the plain replace runs unchanged.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_replace")
             preserved = self._read_preserved_manifest()
-            if _leaving_connector_secrets(preserved, document):
-
-                def replace_mutator(doc: dict[str, Any]) -> None:
-                    doc.clear()
-                    doc.update(document)
-
-                persisted = await self._apply_change_with_leaving(replace_mutator, ownership)
-            else:
-                validated = await self._validate_manifest_noting_inputs(document, ownership)
-                await self._refuse_held_unpicks(preserved, document)
-                # Validated again, against a fresh snapshot of its inputs, when the env, the bus
-                # setting, the live serving generation or its tool surface changed during the listing.
-                if not validated.unchanged():
-                    self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
-                self._seal_secrets(document, preserved)
-                persisted = self._config_manager.replace_manifest(document)
+            validated = await self._validate_manifest_noting_inputs(document, ownership)
+            await self._refuse_held_unpicks(preserved, document)
+            # Validated again, against a fresh snapshot of its inputs, when the env, the bus
+            # setting, the live serving generation or its tool surface changed during the listing.
+            if not validated.unchanged():
+                self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
+            self._seal_secrets(document, preserved)
+            persisted = self._config_manager.replace_manifest(document)
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
 
     async def _refuse_held_unpicks(
@@ -420,29 +395,6 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
     def _typed_projection(self, document: Mapping[str, Any]) -> Manifest:
         """The resolved ``Manifest`` of a PRESERVED document, schema-checked, its combos not dry-run."""
         return Manifest.model_validate(self._resolve(document))
-
-    async def _apply_change_with_leaving(
-        self, mutator: Callable[[dict[str, Any]], None], ownership: DeploymentOwnership
-    ) -> dict[str, Any]:
-        """Persist a manifest mutation that drops an oauth connector through the combined env+manifest seam.
-
-        The leaving ``client_secret_env`` names are folded into the stored
-        ``TAI_ENV_SECRET_KEYS`` marks and the manifest mutation land atomically. The caller
-        holds the write exclusion and runs the reload tail on the returned persisted
-        document once it has released it.
-
-        ``prepare`` returns an EMPTY change set and the caller's own ``mutator``:
-        :meth:`apply_env_and_change` itself computes the leaving names from the mutated
-        candidate and folds the marks union into the env write (written only when it grows
-        the stored set). Its validate/seal/persist rules then apply exactly as for the
-        combined seam's native callers, and a manifest-persist failure surfaces the same
-        :class:`OrphanEnvWriteError` (a marks write may have landed).
-        """
-
-        async def prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Callable[[dict[str, Any]], None]]:
-            return {}, mutator
-
-        return await self._apply_env_and_change_locked(prepare, ownership)
 
     async def apply_env_change(self, changes: dict[str, str], secret_keys: list[str] | None = None) -> ApplyResult:
         """Apply env changes, validating the effective config before anything is written.
@@ -578,11 +530,6 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         preserved = self._read_preserved_manifest()
         candidate = copy.deepcopy(preserved)
         mutator(candidate)
-        # Stickiness across removal: an oauth connector this mutation DROPS keeps its
-        # secret value in the store, so fold its client_secret_env NAME into the marks
-        # union (stored union caller marks union leaving; written only when it grows the stored
-        # set) BEFORE the env write, so the value stays masked after the connector goes.
-        self._fold_leaving_secret_marks(changes, stored, preserved, candidate)
 
         def validate(inputs: _ManifestValidationInputs) -> None:
             self._validate_env_and_manifest(changes, candidate, ownership, inputs)
@@ -641,31 +588,3 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
                 f"{label}{pointer}. Re-run the op to complete the manifest write."
             ) from exc
         return persisted
-
-    @staticmethod
-    def _fold_leaving_secret_marks(
-        changes: dict[str, str],
-        stored: Mapping[str, str],
-        preserved: Mapping[str, Any],
-        candidate: Mapping[str, Any],
-    ) -> None:
-        """Fold every dropped oauth ``client_secret_env`` NAME into ``changes[TAI_ENV_SECRET_KEYS]``.
-
-        Every NAME this change DROPS from the manifest is folded in so a leaving
-        connector's secret value stays masked after removal (its value is never deleted).
-
-        The union is ``stored marks union caller marks (already in ``changes`` when the caller
-        set them) union leaving names``, written back only when it GROWS the stored set — so a
-        no-op change never rewrites the marks and a leaving name already marked adds nothing.
-        Names only; env VALUES are untouched.
-        """
-        leaving = _leaving_connector_secrets(preserved, candidate)
-        if not leaving:
-            return
-        stored_marks = parse_secret_marks(stored.get(SECRET_MARKS_ENV_VAR))
-        base = (
-            parse_secret_marks(changes[SECRET_MARKS_ENV_VAR]) if SECRET_MARKS_ENV_VAR in changes else list(stored_marks)
-        )
-        final = list(dict.fromkeys([*base, *sorted(leaving)]))
-        if set(final) != set(stored_marks):
-            changes[SECRET_MARKS_ENV_VAR] = format_secret_marks(final)

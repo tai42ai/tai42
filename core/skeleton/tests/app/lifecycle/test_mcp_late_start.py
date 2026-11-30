@@ -12,14 +12,13 @@ import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.manifest.errors import McpListingUnavailableError
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ...connectors.credential_path import bind_as_serving, job_loop, on_loop, owner_loop
-from ._doubles import _cfg, _failed_row, _mixin
+from ._doubles import _cfg, _failed_row
 from ._late_starts import (
     _CountingListing,
     _listing_of_rebuild,
@@ -382,23 +381,3 @@ def test_an_older_reprobe_failure_leaves_the_newer_starts_record_and_that_start_
     assert [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()] == [
         "MCP server 'svc': probe outcome not applied — its failed record waits on another start"
     ]
-
-
-def test_a_late_starts_credential_demand_is_noted_on_the_core_that_launched_it(short_reload_wait, monkeypatch):
-    async def demanding_listing(config, listing, list_tools):
-        await asyncio.sleep(0.3)
-        listing.credential_demanded = True
-        raise ConnectionError("Connection closed")
-
-    monkeypatch.setattr(mcp_probe_module, "list_with_managed_auth", demanding_listing)
-    m = _mixin(_cfg("svc"))
-    monkeypatch.setattr(instance, "_app", m)
-    launching = m._serving_core
-    with owner_loop() as loop:
-        bind_as_serving(m, loop)
-        with pytest.raises(McpStartPending):
-            on_loop(loop, m._probe_mcp(_cfg("svc"), wait=0.05))
-        m._scaffold_core = next_core = m._build_serving_core()
-        _until(lambda: "svc" in launching._mcp_credential_demanded | next_core._mcp_credential_demanded)
-    assert launching._mcp_credential_demanded == {"svc"}
-    assert next_core._mcp_credential_demanded == set()

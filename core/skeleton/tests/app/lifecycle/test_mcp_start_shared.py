@@ -108,7 +108,7 @@ def test_a_start_whose_outcome_is_not_applied_for_an_edited_config_is_re_probed_
         _rebuild_listing(m, loop)
         m._manifest = Manifest.model_validate({"mcp": [edited.model_dump()]})
         _until(lambda: m._failed_mcps["svc"]["category"] != "starting")
-        results = on_loop(loop, m._reprobe_failed_titles(["svc"]))
+        results = on_loop(loop, m._reload_failed_mcps())
     assert [(r["title"], r["status"]) for r in results] == [("svc", "ok")]
     assert "svc" not in m._failed_mcps
     assert m._mcp_bound_tools["svc"] == {"svc_t"}

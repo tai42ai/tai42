@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.store.redis_pg import (
 from tai42_skeleton.utils.redis_typing import eval_script
 
 from .conftest import CID
-from .test_store_redis_pg import FakePg, _row
+from .test_store_redis_pg import SLOT, FakePg, _row
 
 
 @pytest.fixture
@@ -205,9 +205,7 @@ async def restore_stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[
 
 
 def _record(blob: bytes, exp: datetime | None = None) -> StoredConnection:
-    return StoredConnection(
-        connection_id=CID, provider_id="acme", alias="work", encrypted_blob=blob, session_expires_at=exp
-    )
+    return StoredConnection(connection_id=CID, slot=SLOT, encrypted_blob=blob, session_expires_at=exp)
 
 
 async def _cached(client) -> tuple[bytes | None, bytes | None]:

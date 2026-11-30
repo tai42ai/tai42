@@ -29,7 +29,7 @@ _FAMILY_DOORS = {
     "checkpoints": "api:checkpoints",
     "client_identity": "client-identity",
     "config": "api:config",
-    "connectors": "api:connections",
+    "connections": "api:connections",
     "conversations.routes": "api:conversations",
     "conversations.submissions": "api:conversations-messages",
     "doors": "api:doors",

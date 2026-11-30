@@ -37,13 +37,9 @@ def _request(host: str | None, *, scheme: str = "https") -> Request:
 
 @pytest.fixture
 def allow(monkeypatch: pytest.MonkeyPatch):
-    def _allow(origins: str, *, document: bool = True, bridge: str | None = None) -> None:
+    def _allow(origins: str, *, document: bool = True) -> None:
         monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", origins)
         monkeypatch.setenv("CONNECTORS_CLIENT_ID_DOCUMENT", "true" if document else "false")
-        if bridge is None:
-            monkeypatch.delenv("CONNECTORS_OAUTH_BRIDGE_URL", raising=False)
-        else:
-            monkeypatch.setenv("CONNECTORS_OAUTH_BRIDGE_URL", bridge)
         reset_all_settings()
 
     yield _allow
@@ -107,13 +103,6 @@ async def test_the_setting_off_is_404(allow):
     allow("https://app.example.com", document=False)
     response, _ = await _get("app.example.com")
     assert response.status_code == 404
-
-
-async def test_the_bridge_origin_is_no_document_origin(allow):
-    allow("https://app.example.com,https://bridge.example.com", bridge="https://bridge.example.com")
-    _, body = await _get("bridge.example.com")
-    assert body["client_uri"] == "https://app.example.com"
-    assert body["redirect_uris"] == ["https://app.example.com/oauth-bridge.html"]
 
 
 @pytest.mark.parametrize("default_routers", ["all", "api", "none"])

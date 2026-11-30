@@ -16,6 +16,7 @@ from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 
 from tai42_skeleton.app.bus.ops import (
     FLEET_OP_ADAPTER,
+    BindListedMcps,
     ClearTemplateCache,
     DeregisterMcp,
     EvictTemplate,
@@ -27,7 +28,6 @@ from tai42_skeleton.app.bus.ops import (
     ReloadMcp,
     ReloadTool,
     RemoveTool,
-    ReprobeFailedMcps,
     fleet_op_wire,
 )
 from tai42_skeleton.app.instance import app
@@ -130,9 +130,9 @@ _PUBLISHERS: list[tuple[str, FleetOp, dict[str, Any], frozenset[FleetOpEffect]]]
     ),
     ("app/recycle.py", Recycle(op="recycle"), {"op": "recycle"}, _NONE),
     (
-        "connectors/service/connection_service/complete.py reconnect",
-        ReprobeFailedMcps(op="reprobe_failed_mcps", titles=["acme_cal_work", "acme_mail_work"]),
-        {"op": "reprobe_failed_mcps", "titles": ["acme_cal_work", "acme_mail_work"]},
+        "connectors/service/connection_service/listing.py a connection's act",
+        BindListedMcps(op="bind_listed_mcps", titles=["acme_cal", "acme_mail"]),
+        {"op": "bind_listed_mcps", "titles": ["acme_cal", "acme_mail"]},
         _REGISTRY,
     ),
 ]
@@ -155,7 +155,7 @@ def test_every_op_model_has_a_publisher_row() -> None:
         ReloadTool,
         RemoveTool,
         ReloadFailedMcps,
-        ReprobeFailedMcps,
+        BindListedMcps,
         ListFailedMcps,
         EvictTemplate,
         ClearTemplateCache,
@@ -169,7 +169,7 @@ def test_every_op_model_has_a_publisher_row() -> None:
         ({"op": "rebuild_everything"}, "rebuild_everything"),
         ({}, "op"),
         ({"op": "reload_mcp"}, "title"),
-        ({"op": "reprobe_failed_mcps"}, "titles"),
+        ({"op": "bind_listed_mcps"}, "titles"),
         ({"op": "evict_template", "path": 7}, "path"),
         ({"op": "reload_tool", "kind": "preset", "name": "acme", "extra": 1}, "extra"),
     ],

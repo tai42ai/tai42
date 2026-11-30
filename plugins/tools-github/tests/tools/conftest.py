@@ -13,11 +13,14 @@ import importlib
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ConnectionCredential, ResolvedConnection, bound_call_connection
 from tai42_kit.settings import reset_all_settings
 
 # What a stub responder returns: (status, response-headers, body text).
@@ -135,22 +138,37 @@ def stub_server() -> Iterator[_Stub]:
 
 @pytest.fixture
 def github_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
-    """Configure the GitHub settings through real env parsing (so empty-string cases exercise the
-    same path production does) and clear the settings cache. Any ``TOOLS_GITHUB_*`` name is removed
-    first so the ambient environment cannot leak in."""
+    """Bind the call's GitHub connection and configure the GitHub settings through real env parsing.
+
+    ``token`` is the connection's token field (``None``: no token field at all); any
+    ``TOOLS_GITHUB_*`` name is removed first so the ambient environment cannot leak in.
+    """
     import os
 
     for key in list(os.environ):
         if key.startswith("TOOLS_GITHUB_"):
             monkeypatch.delenv(key, raising=False)
+    stack = ExitStack()
 
     def configure(*, token: str | None = "gh-token", api_base: str | None = None) -> None:
-        if token is not None:
-            monkeypatch.setenv("TOOLS_GITHUB_TOKEN", token)
         if api_base is not None:
             monkeypatch.setenv("TOOLS_GITHUB_API_BASE", api_base)
+        fields = {} if token is None else {"token": SecretStr(token)}
+        stack.enter_context(
+            bound_call_connection(
+                ResolvedConnection(
+                    id="0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
+                    connector_id="github_tools",
+                    shared=False,
+                    way="token",
+                    enabled_sub_services=[],
+                    credential=ConnectionCredential(fields=fields),
+                )
+            )
+        )
         reset_all_settings()
 
     reset_all_settings()
-    yield configure
+    with stack:
+        yield configure
     reset_all_settings()

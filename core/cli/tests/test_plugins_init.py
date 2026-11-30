@@ -15,6 +15,7 @@ import re
 from importlib import resources
 from pathlib import Path
 
+import pytest
 import yaml
 from click.testing import CliRunner
 from tai42_contract.plugins import PluginSpec
@@ -50,83 +51,108 @@ def _assert_docs_front_matter(plugin_dir: Path) -> None:
         assert "\n" not in value
 
 
-def test_init_connector_oauth_tree_parses_and_docs_validate(tmp_path: Path) -> None:
-    dest = tmp_path / "connector-acme"
-    result = _run(["plugins", "init", "connector-acme", "--kind", "connector", "--auth", "oauth", "--dir", str(dest)])
+def _init(tmp_path: Path, name: str, *flags: str) -> Path:
+    dest = tmp_path / name
+    result = _run(["plugins", "init", name, *flags, "--dir", str(dest)])
     assert result.exit_code == 0, result.output
-    spec = _load_spec(dest)
-    assert spec.name == "connector-acme"
-    assert spec.package is None
-    assert spec.delivery == "descriptor"
-    assert [item.kind.value for item in spec.provides] == ["connector"]
-    provider = spec.provides[0].provider
-    assert provider is not None
-    assert provider.kind == "oauth"
-    _assert_docs_front_matter(dest)
-    # The whole descriptor-only tree is scaffolded.
+    return dest
+
+
+def _assert_whole_tree(dest: Path, spec: PluginSpec) -> None:
     for name in ("README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "version.txt"):
         assert (dest / name).is_file(), name
     assert (dest / "version.txt").read_text().strip() == spec.version
-
-
-def test_the_oauth_scaffold_without_oauth_and_with_an_issuer_is_a_discovered_provider(tmp_path: Path) -> None:
-    # The scaffold's comment: leave out ``oauth`` and, with the env client, set ``issuer``.
-    dest = tmp_path / "connector-acme"
-    result = _run(["plugins", "init", "connector-acme", "--kind", "connector", "--auth", "oauth", "--dir", str(dest)])
-    assert result.exit_code == 0, result.output
-    raw = yaml.safe_load((dest / "tai-plugin.yml").read_text())
-    provider = raw["provides"][0]["provider"]
-    del provider["oauth"]
-    provider["issuer"] = "https://example.invalid"
-    discovered = PluginSpec.model_validate(raw).provides[0].provider
-    assert discovered is not None
-    assert discovered.is_discovered
-    assert discovered.issuer == "https://example.invalid"
-
-
-def test_init_connector_none_carries_config_fields_not_oauth(tmp_path: Path) -> None:
-    dest = tmp_path / "connector-kappa"
-    result = _run(["plugins", "init", "connector-kappa", "--kind", "connector", "--auth", "none", "--dir", str(dest)])
-    assert result.exit_code == 0, result.output
-    spec = _load_spec(dest)
-    provider = spec.provides[0].provider
-    assert provider is not None
-    assert provider.kind == "none"
-    assert provider.oauth is None
-    assert provider.config_fields  # no-auth template ships config_fields
     _assert_docs_front_matter(dest)
 
 
+def test_init_tool_is_a_module_item_whose_package_ships_its_module(tmp_path: Path) -> None:
+    dest = _init(tmp_path, "acme-tools", "--kind", "tool")
+    spec = _load_spec(dest)
+    assert spec.name == "acme-tools"
+    assert spec.package == "acme-tools"
+    assert spec.contract is not None
+    (item,) = spec.provides
+    assert item.kind.value == "tool"
+    assert item.module == "acme_tools.tools"
+    assert item.connector is None
+    assert (dest / "src" / "acme_tools" / "tools.py").is_file()
+    assert (dest / "pyproject.toml").is_file()
+    _assert_whole_tree(dest, spec)
+
+
 def test_init_mcp_server_is_descriptor_only_no_contract(tmp_path: Path) -> None:
-    dest = tmp_path / "mcp-relay"
-    result = _run(["plugins", "init", "mcp-relay", "--kind", "mcp-server", "--dir", str(dest)])
-    assert result.exit_code == 0, result.output
+    dest = _init(tmp_path, "mcp-relay", "--kind", "mcp-server")
     spec = _load_spec(dest)
     assert spec.name == "mcp-relay"
     assert spec.package is None
     assert spec.contract is None  # an all-mcp-server spec declares no contract
-    item = spec.provides[0]
+    (item,) = spec.provides
     assert item.kind.value == "mcp-server"
     assert item.mcp is not None
     assert item.mcp.type == "http"
     assert item.module is None
-    _assert_docs_front_matter(dest)
+    assert item.connector is None
+    _assert_whole_tree(dest, spec)
 
 
-def test_init_connector_requires_auth(tmp_path: Path) -> None:
-    result = _run(["plugins", "init", "iota", "--kind", "connector", "--dir", str(tmp_path / "iota")])
+@pytest.mark.parametrize("kind", ["tool", "mcp-server"])
+def test_with_an_oauth_connector_the_item_ships_the_block_of_one_oauth_way(tmp_path: Path, kind: str) -> None:
+    dest = _init(tmp_path, "acme", "--kind", kind, "--with-connector", "oauth")
+    spec = _load_spec(dest)
+    (item,) = spec.provides
+    assert item.kind.value == kind
+    connector = item.connector
+    assert connector is not None
+    assert connector.id == "acme"
+    (way,) = connector.ways
+    assert way.credential.kind == "oauth"
+    assert way.credential.oauth is not None
+    assert way.credential.oauth.endpoints is not None
+    if kind == "mcp-server":
+        # It serves the connector's sub-services and carries no ``mcp`` block of its own.
+        assert item.mcp is None
+        assert list(connector.sub_services) == ["acme"]
+    else:
+        assert item.module == "acme_tools.tools"
+    _assert_whole_tree(dest, spec)
+
+
+@pytest.mark.parametrize("kind", ["tool", "mcp-server"])
+def test_with_a_none_connector_the_item_ships_a_form_way_of_its_fields(tmp_path: Path, kind: str) -> None:
+    dest = _init(tmp_path, "acme", "--kind", kind, "--with-connector", "none")
+    spec = _load_spec(dest)
+    (item,) = spec.provides
+    connector = item.connector
+    assert connector is not None
+    (way,) = connector.ways
+    assert way.credential.kind == "form"
+    assert way.credential.oauth is None
+    assert [(field.key, field.secret) for field in way.credential.fields] == [("api_token", True)]
+    _assert_whole_tree(dest, spec)
+
+
+def test_the_oauth_scaffold_without_endpoints_is_a_discovered_sign_in(tmp_path: Path) -> None:
+    # The scaffold's comment: leave ``endpoints`` and ``issuer`` out to read them from the server's metadata.
+    dest = _init(tmp_path, "acme", "--kind", "mcp-server", "--with-connector", "oauth")
+    raw = yaml.safe_load((dest / "tai-plugin.yml").read_text())
+    sign_in = raw["provides"][0]["connector"]["ways"][0]["credential"]["oauth"]
+    del sign_in["endpoints"], sign_in["issuer"]
+    connector = PluginSpec.model_validate(raw).provides[0].connector
+    assert connector is not None
+    assert connector.is_discovered
+
+
+def test_init_rejects_an_unknown_connector_way(tmp_path: Path) -> None:
+    result = _run(
+        ["plugins", "init", "iota", "--kind", "tool", "--with-connector", "saml", "--dir", str(tmp_path / "i")]
+    )
     assert result.exit_code != 0
-    assert "auth" in result.output
+    assert "with-connector" in result.output
 
 
-def test_init_mcp_server_forbids_auth(tmp_path: Path) -> None:
-    result = _run(["plugins", "init", "relay", "--kind", "mcp-server", "--auth", "oauth", "--dir", str(tmp_path / "r")])
-    assert result.exit_code != 0
-    assert "auth" in result.output
-
-
-def test_init_rejects_unknown_kind(tmp_path: Path) -> None:
-    result = _run(["plugins", "init", "iota", "--kind", "tool", "--dir", str(tmp_path / "iota")])
+@pytest.mark.parametrize("kind", ["connector", "agent"])
+def test_init_rejects_a_kind_it_does_not_scaffold(tmp_path: Path, kind: str) -> None:
+    result = _run(["plugins", "init", "iota", "--kind", kind, "--dir", str(tmp_path / "iota")])
     assert result.exit_code != 0
     assert "kind" in result.output
 
@@ -156,12 +182,14 @@ def test_schema_is_valid_json_with_provides() -> None:
 
 
 def test_templates_are_packaged() -> None:
-    """The three skeletons ship as package data (importlib.resources sees them),
+    """Each kind's tree and its items ship as package data (importlib.resources sees them),
     so the wheel carries them and ``init`` never reads off the source tree."""
     root = resources.files("tai42_cli") / "templates"
-    for template in ("connector-oauth", "connector-none", "mcp-server"):
-        base = root / template
+    for kind in ("tool", "mcp-server"):
+        base = root / kind
         assert (base / "tai-plugin.yml").is_file()
         assert (base / "docs" / "index.mdx").is_file()
         for name in ("README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "version.txt"):
-            assert (base / name).is_file(), (template, name)
+            assert (base / name).is_file(), (kind, name)
+        for item in ("plain", "oauth", "none"):
+            assert (root / f"{kind}-items" / f"{item}.yml").is_file(), (kind, item)

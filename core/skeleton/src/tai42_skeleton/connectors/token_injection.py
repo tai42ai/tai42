@@ -3,16 +3,17 @@
 The general tool-call dispatch lives in
 ``tai42_skeleton.tools.adapters.mcp_tool_to_func``; this module holds the parts that
 are specific to connector-managed entries: the check that a credential goes only to
-its provider's own server, resolving a ``ManagedAuth`` from the runtime store and
-injecting it into the request — an OAuth token (http Bearer header or stdio ``_meta``
-field) or, for a no-auth connection, the client's static config (http headers or
-stdio ``env``) — recognising the hub's structured error sentinel, an HTTP 401 and a
+its connector's own server, resolving the acting principal's connection of the entry's
+connector (the resolver, per request) and injecting it into the request — an OAuth token
+(http Bearer header or stdio ``_meta`` field) or, for a form connection, its fields where
+each field's ``target`` says (http headers or stdio ``env``) — recognising the hub's structured
+error sentinel, an HTTP 401 and a
 scope challenge, and the force-refresh-and-retry-once flow of a call
-(:func:`with_managed_auth`). A listing's order over the same check, preparation and
-scope reader lives in :mod:`tai42_skeleton.connectors.managed_listing`.
+(:func:`with_managed_auth`). A connection's act lists a managed entry through the same check
+and preparation (:mod:`tai42_skeleton.connectors.managed_listing`).
 
 ``is_managed`` (immutable on the config) gates every connector branch. The
-empty-token guard (OAuth-only — a no-auth credential legitimately has no token),
+empty-token guard (OAuth-only — a form credential legitimately has no token),
 the anchored error-framing regex (anti-forgery), the transport allowlist, and
 the single-retry semantics are load-bearing.
 """
@@ -23,33 +24,37 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
 import mcp
 from mcp.shared.exceptions import McpError
-from tai42_contract.connectors.models import ConnectorRef
-from tai42_contract.connectors.providers import ProviderDescriptor
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
+from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
+from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.connectors.oauth.discovery import parse_www_authenticate
-from tai42_skeleton.connectors.providers.registry import get_provider_staged
+from tai42_skeleton.connectors.providers.registry import get_connector_staged
 from tai42_skeleton.connectors.runtime.http_status import mcp_http_response, mcp_http_status
 from tai42_skeleton.connectors.runtime.own_server import own_server_refusal
-from tai42_skeleton.connectors.runtime.resolver import (
+from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
+    ConnectorErroredError,
     ConnectorInsufficientScopeError,
     ConnectorReconnectRequiredError,
     ConnectorRefreshFailingError,
-    ManagedAuth,
     force_refresh,
     note_scopes_wanted,
-    resolve_managed_auth,
 )
+from tai42_skeleton.connectors.runtime.resolver import resolve_connection, resolved_of
 from tai42_skeleton.connectors.settings import connector_adapter_settings
 from tai42_skeleton.manifest.transport import detect_transport
+from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
 
 logger = logging.getLogger(__name__)
@@ -62,6 +67,7 @@ _TOKEN_EXPIRED_CODE = "token_expired"  # noqa: S105 constant identifier, not a s
 # adapter frames one of these (same prefix + ``{"code": ...}`` JSON the connector
 # servers use) so a client recovers a machine-actionable signal via
 # :func:`extract_connector_error_payload` instead of only a generic error string.
+_CONNECTION_REFUSED_CODE = "connection_refused"
 _RECONNECT_REQUIRED_CODE = "reconnect_required"
 _REFRESH_FAILING_CODE = "refresh_failing"
 _AUTH_EXPIRED_CODE = "auth_expired"
@@ -137,77 +143,108 @@ def __getattr__(name: str) -> object:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# -- The provider's own server -------------------------------------------------
+# -- The connector's own server ------------------------------------------------
 
 
-def require_own_server(config: TaiMCPConfig) -> ProviderDescriptor | None:
-    """Refuse a managed entry whose ``url`` is not its provider's own server, before any credential is touched.
+def require_own_server(config: TaiMCPConfig) -> ConnectorDescriptor | None:
+    """Refuse a managed entry whose ``url`` is not its connector's own server, before any credential is touched.
 
-    Returns the descriptor the entry was checked against, or ``None`` when the entry is not checked (not
-    managed, or not talking to a ``url``: a stdio entry's token goes to a process launched from the
-    entry's own command). The descriptor comes from the registry generation in force where this runs.
-    A refusal is logged at ERROR and raised as :class:`ConnectorConnectionError`, whose message names
-    the entry and the connection and says both repairs: rewriting the entry the connector wrote for the
-    connection, or removing the reference from any other entry. Which entry the connector wrote for the
-    connection is on the connection record, which this check never reads.
+    Returns the connector the entry was checked against, or ``None`` when the entry is not checked
+    (not managed, the entry of an item that uses another item's connector, or not talking to a
+    ``url``: a stdio entry's token goes to a process launched from the entry's own command). The
+    connector comes from the registry generation in force where this runs. A refusal is logged at
+    ERROR and raised as :class:`ConnectorConnectionError`, whose message names the entry and its
+    connector and says the repair: installing the item again rewrites the entries it ships.
     """
     ref = config.managed
-    if ref is None or detect_transport(config.config) != "http":
+    if ref is None or ref.sub_service is None or detect_transport(config.config) != "http":
         return None
     try:
-        descriptor: ProviderDescriptor | None = get_provider_staged(ref.provider_id)
+        descriptor: ConnectorDescriptor | None = get_connector_staged(ref.connector_id).connector
     except KeyError:
         descriptor = None
     reason = own_server_refusal(config, descriptor)
     if reason is None:
         return descriptor
-    if descriptor is None:
-        repair = f"register provider {ref.provider_id!r} again, or remove the reference from this entry"
-    else:
-        rewrite = "save the connection's services again" if descriptor.kind == "none" else "reconnect the account"
-        repair = (
-            f"{rewrite} to rewrite the entry the connector wrote for that connection, "
-            "or remove the reference from this entry if it is not that one"
-        )
     message = (
-        f"MCP entry {config.title!r} carries the reference of connection {ref.connection_id} but {reason}, "
-        f"so no credential is sent to it; {repair}"
+        f"MCP entry {config.title!r} carries the reference of connector {ref.connector_id} but {reason}, "
+        "so no credential is sent to it; install the item that ships the connector again to rewrite its "
+        "entries, or remove the reference from this entry"
     )
     logger.error("connectors: %s", message)
-    raise ConnectorConnectionError(message, connection_id=ref.connection_id)
+    raise ConnectorConnectionError(message, connection_id=None)
 
 
 # -- Managed auth -------------------------------------------------------------
 
 
-async def resolve_managed_auth_for_config(config: TaiMCPConfig) -> ManagedAuth | None:
-    """Resolve a ManagedAuth for a managed config, or None.
+@dataclass(frozen=True, slots=True)
+class ManagedAuth:
+    """A resolved connection as a managed request's transport takes it.
 
-    None means "inject nothing": a non-managed config, or a no-auth managed entry
-    with no client config. A no-auth entry WITH config returns a ManagedAuth
-    carrying headers/env (no token). Only an OAuth result (``access_token`` set)
-    is checked for an empty token — a no-auth credential legitimately has none.
-    The entry is checked against its provider's server first (:func:`require_own_server`).
+    ``access_token`` for an OAuth connection (the http ``Authorization: Bearer`` header or the stdio
+    ``_meta`` token field); for a form connection, its fields where each field's ``target`` says —
+    ``headers`` on http, ``env`` on a stdio launch. ``connection_id`` names the connection served.
     """
-    require_own_server(config)
-    return await _resolve_for_config(config)
+
+    connection_id: str
+    access_token: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
 
 
-async def _resolve_for_config(config: TaiMCPConfig, *, allow_refresh: bool = True) -> ManagedAuth | None:
-    m = config.managed
-    if m is None:  # is_managed ≡ managed is not None
+def managed_auth_of(resolved: ResolvedConnection) -> ManagedAuth:
+    """The injection of a ``resolved`` connection: its access token, or its form fields by their targets."""
+    credential = resolved.credential
+    if credential.access_token is not None:
+        return ManagedAuth(connection_id=resolved.id, access_token=credential.access_token.get_secret_value())
+    way = get_connector_staged(resolved.connector_id).connector.way(resolved.way)
+    targets = {} if way is None else {spec.key: spec.target for spec in way.credential.fields}
+    headers: dict[str, str] = {}
+    env: dict[str, str] = {}
+    for key, value in credential.fields.items():
+        target = targets.get(key)
+        if target is None:
+            raise ConnectorConnectionError(
+                f"connection {resolved.id} holds {key}, which way {resolved.way} of connector "
+                f"{resolved.connector_id} does not declare",
+                connection_id=resolved.id,
+            )
+        (headers if target == "header" else env)[key] = value.get_secret_value()
+    return ManagedAuth(connection_id=resolved.id, headers=headers, env=env)
+
+
+def _refuse_a_sub_service_not_enabled(resolved: ResolvedConnection, ref: ConnectorRef) -> None:
+    if ref.sub_service is not None and ref.sub_service not in resolved.enabled_sub_services:
+        raise ConnectionRefusedByResolverError(
+            f"connection {resolved.id} of {resolved.connector_id} does not enable {ref.sub_service}"
+        )
+
+
+async def _resolve_for_config(config: TaiMCPConfig, *, connection: str | None = None) -> ManagedAuth | None:
+    """Resolve the acting principal's connection for the entry, noted on the run's row of the dispatch it serves.
+
+    ``connection`` is the one the call names, of a ``many`` connector.
+    """
+    ref = config.managed
+    if ref is None:  # is_managed ≡ managed is not None
         return None
-    auth = await resolve_managed_auth(m.connection_id, m.provider_id, m.sub_service, allow_refresh=allow_refresh)
-    if auth is not None and auth.access_token is not None:
-        _reject_empty_token(auth, m)
+    resolved = await resolve_connection(ref.connector_id, acting_principal(), connection)
+    note_connection_used(resolved)
+    _refuse_a_sub_service_not_enabled(resolved, ref)
+    auth = managed_auth_of(resolved)
+    if auth.access_token is not None:
+        _reject_empty_token(auth, ref)
     return auth
 
 
-async def _force_refresh(config: TaiMCPConfig, failed_access_token: str | None) -> ManagedAuth:
+async def _force_refresh(config: TaiMCPConfig, served: ManagedAuth, failed_access_token: str | None) -> ManagedAuth:
     require_own_server(config)
-    m = _require_managed(config)
-    auth = await force_refresh(m.connection_id, failed_access_token=failed_access_token)
-    _reject_empty_token(auth, m)
+    ref = _require_managed(config)
+    auth = managed_auth_of(
+        resolved_of(await force_refresh(served.connection_id, failed_access_token=failed_access_token))
+    )
+    _reject_empty_token(auth, ref)
     return auth
 
 
@@ -221,12 +258,12 @@ def _require_managed(config: TaiMCPConfig) -> ConnectorRef:
     return config.managed
 
 
-def _reject_empty_token(auth: ManagedAuth, m) -> None:
+def _reject_empty_token(auth: ManagedAuth, ref: ConnectorRef) -> None:
     """Refuse a ManagedAuth with no access_token — never send an unauthenticated request as if it were authenticated."""
     if not auth.access_token:
         raise RuntimeError(
-            "resolved ManagedAuth has empty access_token for "
-            f"connection_id={m.connection_id} sub_service={m.sub_service}",
+            f"resolved ManagedAuth has empty access_token for connection_id={auth.connection_id} "
+            f"sub_service={ref.sub_service}",
         )
 
 
@@ -247,7 +284,7 @@ def _merge_http_auth(config: TaiMCPConfig, auth: ManagedAuth) -> TaiMCPConfig:
 
 
 def _merge_http_headers(config: TaiMCPConfig, headers: dict[str, str]) -> TaiMCPConfig:
-    """Return a copy of ``config`` with the client's no-auth ``headers`` merged in (http transport).
+    """Return a copy of ``config`` with a form connection's ``headers`` merged in (http transport).
 
     Keys are lowercased to dedupe against manifest-supplied headers.
     """
@@ -260,9 +297,9 @@ def _merge_http_headers(config: TaiMCPConfig, headers: dict[str, str]) -> TaiMCP
 
 
 def _merge_stdio_env(config: TaiMCPConfig, env: dict[str, str]) -> TaiMCPConfig:
-    """Return a copy of ``config`` with the client's no-auth ``env`` merged into the stdio launch env.
+    """Return a copy of ``config`` with a form connection's ``env`` merged into the stdio launch env.
 
-    Client values override static descriptor env.
+    The connection's values override the static env of the entry.
     """
     raw_env = config.config.env or {}
     merged = {**raw_env, **env}
@@ -298,20 +335,28 @@ def extract_connector_error_payload(response: mcp.types.CallToolResult) -> dict 
 
 
 def managed_auth_error_result(
-    exc: ConnectorConnectionError | ConnectorAuthExpiredError | ConnectorInsufficientScopeError,
+    exc: ConnectorConnectionError
+    | ConnectorAuthExpiredError
+    | ConnectorInsufficientScopeError
+    | ConnectionRefusedByResolverError,
 ) -> mcp.types.CallToolResult:
     """Build an error ``CallToolResult`` for a managed tool call blocked on user action.
 
-    Covers ``invalid_grant`` (reconnect), refresh budget exhausted, auth still expired after a forced
-    refresh, an entry refused its credential, and a server's scope challenge (``insufficient_scope``,
-    carrying the scopes the challenge named).
+    Covers the resolver's refusal (no connection, a refusing state, a sub-service not enabled),
+    a refresh refused for good (``revoked`` or ``error``: reconnect), refresh budget exhausted, auth
+    still expired after a forced refresh, an entry refused its credential, and a server's scope
+    challenge (``insufficient_scope``, carrying the scopes the challenge named).
 
     The text carries the connector-error prefix + a ``{"code": ...}`` payload, so
     it surfaces through the same error channel as a sub-server connector error and
     a client recovers the reconnect signal via
     :func:`extract_connector_error_payload`; it also reads cleanly as prose.
     """
-    if isinstance(exc, ConnectorReconnectRequiredError):
+    if isinstance(exc, ConnectionRefusedByResolverError):
+        payload: dict[str, Any] = {"code": _CONNECTION_REFUSED_CODE, "message": str(exc)}
+        text = f"{_error_prefix()}{json.dumps(payload)}"
+        return mcp.types.CallToolResult(isError=True, content=[mcp.types.TextContent(type="text", text=text)])
+    if isinstance(exc, (ConnectorReconnectRequiredError, ConnectorErroredError)):
         code = _RECONNECT_REQUIRED_CODE
     elif isinstance(exc, ConnectorRefreshFailingError):
         code = _REFRESH_FAILING_CODE
@@ -321,8 +366,8 @@ def managed_auth_error_result(
         code = _INSUFFICIENT_SCOPE_CODE
     else:  # a bare ConnectorConnectionError (the connection is missing, or the entry is refused)
         code = _RECONNECT_REQUIRED_CODE
-    payload: dict[str, Any] = {"code": code, "message": str(exc), "connection_id": exc.connection_id}
-    for attr in ("provider_id", "sub_service"):  # present on the expired and scope errors
+    payload = {"code": code, "message": str(exc), "connection_id": exc.connection_id}
+    for attr in ("connector_id", "sub_service"):  # present on the expired and scope errors
         value = getattr(exc, attr, None)
         if value is not None:
             payload[attr] = value
@@ -397,10 +442,9 @@ def prepare_managed_request(
 ) -> tuple[TaiMCPConfig, dict | None]:
     """Return ``(effective_config, meta)`` for one dispatch.
 
-    ``auth is None`` → inject nothing: a non-managed entry OR a no-auth managed
-    entry with no client config. ``auth.access_token`` set → OAuth: stdio ``_meta``
-    token / http Bearer header. ``auth`` with headers/env but no token → no-auth
-    managed with client config: merge the client's headers (http) or env (stdio).
+    ``auth is None`` → inject nothing: a non-managed entry. ``auth.access_token`` set →
+    OAuth: stdio ``_meta`` token / http Bearer header. ``auth`` with no token → a form
+    connection: merge its headers (http) or env (stdio).
     """
     if auth is None:
         return config, None
@@ -410,8 +454,8 @@ def prepare_managed_request(
             return config, {_meta_token_key(): auth.access_token}
         # transport == "http" — unsupported transports rejected by the pre-flight.
         return _merge_http_auth(config, auth), None
-    # No-auth managed entry with client config — transport-matched (env for stdio,
-    # headers for http); MCPConfig rejects the cross combination.
+    # A form connection — transport-matched (env for stdio, headers for http); the
+    # connector's field targets match its sub-services' channel.
     if transport == "stdio":
         return _merge_stdio_env(config, auth.env), None
     return _merge_http_headers(config, auth.headers), None
@@ -464,10 +508,10 @@ def _scope_challenge(exc: BaseException) -> list[str] | None:
     return list(dict.fromkeys(scopes))
 
 
-def _insufficient_scope(config: TaiMCPConfig, scopes: list[str]) -> ConnectorInsufficientScopeError:
+def _insufficient_scope(config: TaiMCPConfig, auth: ManagedAuth, scopes: list[str]) -> ConnectorInsufficientScopeError:
     ref = _require_managed(config)
     return ConnectorInsufficientScopeError(
-        connection_id=ref.connection_id, provider_id=ref.provider_id, sub_service=ref.sub_service, scopes=scopes
+        connection_id=auth.connection_id, connector_id=ref.connector_id, sub_service=ref.sub_service, scopes=scopes
     )
 
 
@@ -480,33 +524,36 @@ async def _close_session(mcp_client: FastMCPClient, dump: dict, ended_by: BaseEx
     try:
         await mcp_client.close(config=dump)
     except Exception as exc:
-        status = mcp_http_status(exc)
-        if ended_by is not None and status is not None and status == mcp_http_status(ended_by):
-            logger.info("closed the pooled MCP session %s; it had ended with HTTP %s", what, status)
+        if exc is ended_by:
+            logger.info("closed the pooled MCP session %s; it had ended with HTTP %s", what, mcp_http_status(exc))
         else:
             logger.warning("failed to close the pooled MCP session %s", what, exc_info=True)
 
 
 async def _on_scope_challenge(
-    config: TaiMCPConfig, dump: dict, mcp_client: FastMCPClient, scopes: list[str], exc: BaseException
+    config: TaiMCPConfig,
+    auth: ManagedAuth,
+    dump: dict,
+    mcp_client: FastMCPClient,
+    scopes: list[str],
+    exc: BaseException,
 ) -> NoReturn:
     """A call's scope challenge: end its session, note the scopes for the next reconnect, raise the outcome.
 
     No refresh and no second request (a refresh cannot widen a grant). A store error while noting is
     logged at ERROR and does not change the call's answer.
     """
-    ref = _require_managed(config)
     await _close_session(mcp_client, dump, exc, f"of {config.title!r} that carried a scope challenge")
     if scopes:
         try:
-            await note_scopes_wanted(ref.connection_id, scopes)
+            await note_scopes_wanted(auth.connection_id, scopes)
         except Exception:
             logger.error(
                 "connectors: noting the scopes connection %s wants failed; the call still answers insufficient_scope",
-                ref.connection_id,
+                auth.connection_id,
                 exc_info=True,
             )
-    raise _insufficient_scope(config, scopes) from exc
+    raise _insufficient_scope(config, auth, scopes) from exc
 
 
 async def _call_once(
@@ -538,8 +585,8 @@ async def _call_once(
             if mcp_http_status(exc) == 401:
                 return _TokenExpired(exc)
             scopes = _scope_challenge(exc)
-            if scopes is not None:
-                await _on_scope_challenge(config, dump, mcp_client, scopes, exc)
+            if scopes is not None and auth is not None:
+                await _on_scope_challenge(config, auth, dump, mcp_client, scopes, exc)
         if isinstance(exc, ClientDisconnectedError):
             raise
         if isinstance(exc, (McpError, RuntimeError)):
@@ -557,36 +604,38 @@ async def with_managed_auth(
     run: Callable[[Any, dict | None], Awaitable[mcp.types.CallToolResult]],
     *,
     tool_name: str,
+    connection: str | None = None,
 ) -> mcp.types.CallToolResult:
     """Run one tool call of ``config`` with its managed credential: the only place a call is prepared.
 
     ``run(client, meta)`` is the request on the pooled session. The entry is checked against its
-    provider's server first, then the credential is resolved and merged (:func:`prepare_managed_request`).
+    connector's server first, then the credential is resolved and merged (:func:`prepare_managed_request`).
     "Token expired" (:func:`_call_once`) force-refreshes fenced on the failing token, runs ONCE more with
     the fresh credential, then evicts the superseded pooled session when its key differs; a second
-    "token expired" raises :class:`ConnectorAuthExpiredError`. A 401 for a non-managed or no-auth entry is
-    not touched, and a 403 is never treated as expiry.
+    "token expired" raises :class:`ConnectorAuthExpiredError`. A 401 for a non-managed or form entry is
+    not touched, and a 403 is never treated as expiry. ``connection`` is the one the call names.
     """
     require_own_server(config)
-    auth = await _resolve_for_config(config)
+    auth = await _resolve_for_config(config, connection=connection)
     outcome = await _call_once(config, auth, transport, mcp_client, run, tool_name)
     if not isinstance(outcome, _TokenExpired):
         return outcome
     managed = _require_managed(config)
+    assert auth is not None  # noqa: S101 a token expiry is read only of a request that carried a token
     logger.info(
         "connectors: token expired from %s/%s (connection_id=%s) — force-refreshing and retrying once",
-        managed.provider_id,
+        managed.connector_id,
         managed.sub_service,
-        managed.connection_id,
+        auth.connection_id,
     )
-    refreshed = await _force_refresh(config, _sent_token(config, auth))
+    refreshed = await _force_refresh(config, auth, _sent_token(config, auth))
     retried: mcp.types.CallToolResult | _TokenExpired | None = None
     try:
         retried = await _call_once(config, refreshed, transport, mcp_client, run, tool_name)
         if isinstance(retried, _TokenExpired):
             raise ConnectorAuthExpiredError(
-                connection_id=managed.connection_id,
-                provider_id=managed.provider_id,
+                connection_id=auth.connection_id,
+                connector_id=managed.connector_id,
                 sub_service=managed.sub_service,
             ) from retried.cause
         return retried
@@ -605,8 +654,13 @@ async def call_with_auth(
     tool_name: str,
     arguments: Any,
     mcp_client: FastMCPClient,
+    *,
+    connection: str | None = None,
 ) -> mcp.types.CallToolResult:
-    """One MCP tool call through :func:`with_managed_auth`, under the settings-backed call-time budget."""
+    """One MCP tool call through :func:`with_managed_auth`, under the settings-backed call-time budget.
+
+    ``connection`` is the one the call names, of a ``many`` connector.
+    """
 
     async def _call(client: Any, meta: dict | None) -> mcp.types.CallToolResult:
         return await client.call_tool_mcp(
@@ -616,30 +670,16 @@ async def call_with_auth(
             timeout=mcp_dispatch_settings().call_timeout_seconds,
         )
 
-    return await with_managed_auth(config, transport, mcp_client, _call, tool_name=tool_name)
+    return await with_managed_auth(config, transport, mcp_client, _call, tool_name=tool_name, connection=connection)
 
 
-async def evict_pooled_session(
-    config: TaiMCPConfig,
-    transport: str,
-    mcp_client: FastMCPClient,
-) -> None:
-    """Drop the pooled MCP session a dispatch of ``config`` would reuse.
+async def evict_pooled_sessions(config: TaiMCPConfig, mcp_client: FastMCPClient) -> None:
+    """Close every pooled MCP session of the entry ``config`` names, whoever's credential keyed it.
 
-    The key is computed from the credential that is STORED, read without refreshing, through the same
-    preparation the call seam keys its pool on: with a fresh stored credential it is the key dispatch
-    uses; with none, the plain key. An entry refused by :func:`require_own_server` gets the plain key
-    of the entry as written. A probe passes on a throwaway off-pool client, so a dead pooled session
-    survives it; closing it by its exact key forces the next dispatch to build a fresh session. The
-    read or the close is allowed to raise — a failed eviction surfaces as the reload op's failure. A
-    session keyed by a token since replaced is not this call's target: the dispatch path's disconnect
-    handling closes it.
+    A managed entry serves every principal with their own credential, so the pool holds one session
+    per caller; each is the entry's by its title. A probe passes on a throwaway off-pool client, so a
+    dead pooled session survives it; closing them forces each caller's next dispatch to build a
+    fresh one. Nothing is resolved. A failed close raises once every session of the entry is dropped
+    and its close attempted; the reload op reports it.
     """
-    try:
-        require_own_server(config)
-    except ConnectorConnectionError:
-        await mcp_client.close(config=config.model_dump())
-        return
-    auth = await _resolve_for_config(config, allow_refresh=False)
-    effective_config, _meta = prepare_managed_request(config, auth, transport)
-    await mcp_client.close(config=effective_config.model_dump())
+    await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == config.title)

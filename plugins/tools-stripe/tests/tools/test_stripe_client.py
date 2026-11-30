@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from tai42_contract.connectors import call_connection
 from tai42_kit.interactions import CallbackPinReason, CallbackUrlRefusedError
 
 import tai42_tools_stripe._internal.tools.stripe_client as stripe_client
@@ -42,14 +43,14 @@ from tai42_tools_stripe._internal.tools.stripe_client import (
 )
 def test_expected_livemode_maps_all_four_prefixes(stripe_env: Callable[..., None], key: str, expected: bool) -> None:
     stripe_env(secret_key=key)
-    assert _expected_livemode() is expected
+    assert _expected_livemode(call_connection()) is expected
 
 
 @pytest.mark.parametrize("key", ["pk_live_abc", "whsec_abc", "garbage"])
 def test_expected_livemode_raises_on_unrecognised_prefix(stripe_env: Callable[..., None], key: str) -> None:
     stripe_env(secret_key=key)
     with pytest.raises(ValueError, match="unrecognised key prefix"):
-        _expected_livemode()
+        _expected_livemode(call_connection())
 
 
 @pytest.mark.parametrize(
@@ -65,26 +66,26 @@ def test_unrecognised_prefix_message_does_not_leak_the_key(
 ) -> None:
     stripe_env(secret_key=key)
     with pytest.raises(ValueError, match="unrecognised key prefix") as excinfo:
-        _expected_livemode()
+        _expected_livemode(call_connection())
     assert tail not in str(excinfo.value)
 
 
 def test_assert_livemode_mismatch_raises(stripe_env: Callable[..., None]) -> None:
     stripe_env(secret_key="sk_test_abc")
     with pytest.raises(StripeLivemodeMismatchError, match="livemode"):
-        _assert_livemode({"livemode": True})
+        _assert_livemode(call_connection(), {"livemode": True})
 
 
 def test_assert_livemode_match_passes(stripe_env: Callable[..., None]) -> None:
     stripe_env(secret_key="sk_test_abc")
-    _assert_livemode({"livemode": False})
+    _assert_livemode(call_connection(), {"livemode": False})
 
 
 @pytest.mark.parametrize("obj", [{}, {"livemode": "true"}, {"livemode": 1}])
 def test_assert_livemode_requires_boolean(stripe_env: Callable[..., None], obj: dict[str, Any]) -> None:
     stripe_env(secret_key="sk_test_abc")
     with pytest.raises(ValueError, match="livemode"):
-        _assert_livemode(obj)
+        _assert_livemode(call_connection(), obj)
 
 
 # --- callback pin -------------------------------------------------------------------------
@@ -133,6 +134,7 @@ def test_stripe_version_header_on_create_and_list(stripe_env: Callable[..., None
 
     asyncio.run(
         create_checkout_session(
+            call_connection(),
             amount=5000,
             currency="usd",
             product_name="Sample item",
@@ -142,7 +144,7 @@ def test_stripe_version_header_on_create_and_list(stripe_env: Callable[..., None
             idempotency_basis="https://acme.example/cb",
         )
     )
-    asyncio.run(list_checkout_sessions(1_700_000_000))
+    asyncio.run(list_checkout_sessions(call_connection(), 1_700_000_000))
 
     assert len(stub_server.requests) == 2
     for request in stub_server.requests:
@@ -161,6 +163,7 @@ def test_create_does_not_follow_redirect_and_hides_key(
     with pytest.raises(ValueError, match="HTTP 302") as excinfo:
         asyncio.run(
             create_checkout_session(
+                call_connection(),
                 amount=5000,
                 currency="usd",
                 product_name="Sample item",
@@ -191,6 +194,7 @@ def test_create_raises_on_stripe_error_without_leaking_headers(
     with pytest.raises(ValueError, match="402") as excinfo:
         asyncio.run(
             create_checkout_session(
+                call_connection(),
                 amount=5000,
                 currency="usd",
                 product_name="Sample item",
@@ -218,7 +222,7 @@ def test_list_page_ceiling_raises(stripe_env: Callable[..., None], stub_server: 
 
     stub_server.set_responder(responder)
     with pytest.raises(ValueError, match="50-page ceiling"):
-        asyncio.run(list_checkout_sessions(1_700_000_000))
+        asyncio.run(list_checkout_sessions(call_connection(), 1_700_000_000))
     assert len([r for r in stub_server.requests if r["method"] == "GET"]) == 50
 
 
@@ -227,7 +231,7 @@ def test_list_raises_on_non_2xx(stripe_env: Callable[..., None], stub_server: An
     stripe_env(secret_key="sk_test_abc", api_base=stub_server.base_url)
     stub_server.set_responder(lambda request: (500, {}, "stripe is down"))
     with pytest.raises(ValueError, match="list failed"):
-        asyncio.run(list_checkout_sessions(1_700_000_000))
+        asyncio.run(list_checkout_sessions(call_connection(), 1_700_000_000))
 
 
 @pytest.mark.usefixtures("curl_app")
@@ -242,7 +246,7 @@ def test_list_paginates_with_starting_after(stripe_env: Callable[..., None], stu
         return 200, {}, '{"object": "list", "data": [{"id": "cs_b"}], "has_more": false}'
 
     stub_server.set_responder(responder)
-    sessions = asyncio.run(list_checkout_sessions(1_700_000_000))
+    sessions = asyncio.run(list_checkout_sessions(call_connection(), 1_700_000_000))
     assert [s["id"] for s in sessions] == ["cs_a", "cs_b"]
     assert stub_server.requests[1]["query"]["starting_after"] == ["cs_a"]
     for request in stub_server.requests:
@@ -265,7 +269,7 @@ def test_expire_percent_encodes_the_session_id_path_segment(
         return 200, {}, '{"id": "cs_x", "status": "expired", "livemode": false}'
 
     monkeypatch.setattr(stripe_client, "_http_request", fake_request)
-    asyncio.run(expire_checkout_session("cs_x/expire?y=1"))
+    asyncio.run(expire_checkout_session(call_connection(), "cs_x/expire?y=1"))
     # The '/' , '?' and '#' bearing id is encoded whole, so the POST cannot escape to another path.
     assert captured["url"] == "https://api.stripe.test/v1/checkout/sessions/cs_x%2Fexpire%3Fy%3D1/expire"
 
@@ -285,7 +289,7 @@ def test_webhook_list_page_ceiling_raises(stripe_env: Callable[..., None], stub_
 
     stub_server.set_responder(responder)
     with pytest.raises(ValueError, match="50-page ceiling"):
-        asyncio.run(list_webhook_endpoints())
+        asyncio.run(list_webhook_endpoints(call_connection()))
     assert len([r for r in stub_server.requests if r["method"] == "GET"]) == 50
 
 
@@ -294,7 +298,7 @@ def test_webhook_list_raises_on_non_2xx(stripe_env: Callable[..., None], stub_se
     stripe_env(secret_key="sk_test_abc", api_base=stub_server.base_url)
     stub_server.set_responder(lambda _r: (500, {}, "stripe is down"))
     with pytest.raises(ValueError, match="webhook endpoint list failed"):
-        asyncio.run(list_webhook_endpoints())
+        asyncio.run(list_webhook_endpoints(call_connection()))
 
 
 def test_delete_percent_encodes_the_endpoint_id_path_segment(
@@ -309,7 +313,7 @@ def test_delete_percent_encodes_the_endpoint_id_path_segment(
         return 200, {}, '{"id": "we_x", "deleted": true}'
 
     monkeypatch.setattr(stripe_client, "_http_request", fake_request)
-    asyncio.run(delete_webhook_endpoint("we_x/../secrets?y=1"))
+    asyncio.run(delete_webhook_endpoint(call_connection(), "we_x/../secrets?y=1"))
     assert captured["method"] == "DELETE"
     # The id is encoded whole, so the DELETE cannot escape to another API path.
     assert captured["url"] == "https://api.stripe.test/v1/webhook_endpoints/we_x%2F..%2Fsecrets%3Fy%3D1"

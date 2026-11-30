@@ -26,10 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_kit.utils.data.env_markers import is_env_marker
 
-from tai42_skeleton.connectors.manifest_env import connector_client_env_refs
-
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    pass
 
 
 class ResolvedSecretError(ValueError):
@@ -214,29 +212,3 @@ def _contains_secret(node: Any, secrets: set[str]) -> bool:
     if isinstance(node, list):
         return any(_contains_secret(item, secrets) for item in node)
     return False
-
-
-def _oauth_secret_names(manifest: Mapping[str, Any]) -> set[str]:
-    """Every ``connectors[*].client_secret_env`` NAME whose connector is ``kind == "oauth"``.
-
-    These are the env key names whose values the platform masks by derivation. A
-    missing/malformed ``connectors`` key contributes nothing.
-    """
-    return {ref.var for ref in connector_client_env_refs(manifest) if ref.secret}
-
-
-def _leaving_connector_secrets(
-    preserved_manifest: Mapping[str, Any], candidate_manifest: Mapping[str, Any]
-) -> set[str]:
-    """The oauth ``client_secret_env`` NAMES the change DROPS from the manifest.
-
-    Present in ``preserved`` (before), absent from ``candidate`` (after). A set difference
-    of NAMES, not of connector ids — an ``oauth -> none`` update keeps the connector id but
-    drops the name.
-
-    When a connector leaves, its secret env VALUE is not deleted (mcp-server parity), so its
-    name must stay masked: the pipeline persists these names into the stored
-    ``TAI_ENV_SECRET_KEYS`` through the one locked env+manifest seam so the value keeps its
-    mask even though it is no longer a live ``client_secret_env`` derivation.
-    """
-    return _oauth_secret_names(preserved_manifest) - _oauth_secret_names(candidate_manifest)

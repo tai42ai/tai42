@@ -4,9 +4,11 @@ import asyncio
 import concurrent.futures
 import logging
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError, ConnectorError
 from tai42_contract.errors import ClientConnectError
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.manifest.errors import McpListingUnavailableCause, McpListingUnavailableError
@@ -14,9 +16,9 @@ from tai42_contract.manifest.errors import McpListingUnavailableCause, McpListin
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.connectors.managed_listing import ManagedListing, list_with_managed_auth
-from tai42_skeleton.connectors.runtime.credentials_step import bring_credentials_up_to_date
+from tai42_skeleton.connectors.managed_listing import ActListingFailedError, list_entry, list_with_connection
 from tai42_skeleton.connectors.runtime.http_status import exception_chain, mcp_http_status
+from tai42_skeleton.connectors.store.listing_store import KeptListing, listing_store_configured, read_kept_listing
 from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.presets.errors import PresetStoreReadError
 from tai42_skeleton.settings.cache import mcp_probe_timeout, mcp_reload_probe_timeout
@@ -54,7 +56,8 @@ def _mcp_failure_category(exc: BaseException, http_status: int | None) -> str:
     One of ``preset_store`` / ``auth`` / ``unreachable`` / ``starting`` / ``error``.
 
     ``preset_store`` when the preset store could not be read while the server's tools were
-    being bound; ``auth`` for a 401/403 (a credential problem, not an outage); ``unreachable`` for a
+    being bound; ``auth`` for a 401/403 or a connection refused to a connection's listing (a
+    credential problem, not an outage); ``unreachable`` for a
     transport/connect error or a start that outran the start budget, with no HTTP status;
     ``starting`` for a start still in progress when its caller stopped waiting; ``error`` for
     any other HTTP status the server answered with, or an otherwise-unclassified failure.
@@ -65,11 +68,20 @@ def _mcp_failure_category(exc: BaseException, http_status: int | None) -> str:
         return "starting"
     if http_status in _AUTH_STATUSES:
         return "auth"
+    if any(isinstance(err, (ConnectionRefusedByResolverError, ConnectorError)) for err in exception_chain(exc)):
+        return "auth"
     if http_status is not None:
         return "error"
     if any(isinstance(err, _UNREACHABLE_EXC) for err in exception_chain(exc)):
         return "unreachable"
     return "error"
+
+
+def _failure_message(exc: BaseException) -> str:
+    """The failure's text; an exception group's carries its members' texts after its own message."""
+    if isinstance(exc, BaseExceptionGroup):
+        return f"{exc.message}: " + "; ".join(_failure_message(member) for member in exc.exceptions)
+    return str(exc)
 
 
 def _unbound_reason(core: "ServingCore", title: str, name: str) -> str:
@@ -101,8 +113,14 @@ def _listing_unavailable(title: str, record: dict[str, Any] | None) -> McpListin
 class McpProbeMixin(LifecycleState):
     """Lifecycle mixin that probes manifest MCP servers and tracks their binding health."""
 
-    async def _probe_mcp(self, config: TaiMCPConfig, *, wait: float | None = None) -> list["mcp.types.Tool"]:
-        """Connect to one MCP server and list its tools, waiting ``wait`` for the start.
+    def _open_listing_client(self, effective: TaiMCPConfig) -> AbstractAsyncContextManager[Any]:
+        """A one-shot, off-pool MCP client of ``effective`` for one listing."""
+        return self.clients.client_ctx(_lifecycle.FastMCPClient, fresh=True, config=effective.model_dump())
+
+    async def _probe_mcp(
+        self, config: TaiMCPConfig, *, wait: float | None = None, ask_server: bool = False
+    ) -> list["mcp.types.Tool"]:
+        """List one MCP server's tools, waiting ``wait`` for the start.
 
         The start runs as a task of the serving loop (:func:`start_listing`), bounded by the start
         budget ``mcp_probe_timeout``; ``wait`` bounds only this caller and defaults to the
@@ -112,48 +130,103 @@ class McpProbeMixin(LifecycleState):
         wait does not tear the start down — only the start budget does — and its outcome is
         applied on the serving loop when it arrives (:meth:`_apply_late_probe`). With no
         serving loop bound, :func:`start_listing` waits the start out whatever the wait, so
-        the probe never answers with a pending start there. The listing goes
-        through the managed-credential seam (:func:`list_with_managed_auth`): the request
-        without a credential first, a credential only when the server answers it 401; the
-        start budget bounds the whole seam. Each attempt is a one-shot, off-pool
-        ``FastMCPClient`` so no raw fastmcp ``Client`` is opened by the app. Whether the
-        server demanded a credential is noted for the title whatever the outcome, in the
-        serving generation that launched the start (:func:`_note_credential_demand`).
+        the probe never answers with a pending start there. The listing sends no credential
+        (:func:`list_entry`): a managed entry answers from its kept listing with no request
+        unless ``ask_server`` (the reload doors), and is asked with no credential where none is
+        kept. Each request is a one-shot, off-pool ``FastMCPClient`` so no raw fastmcp
+        ``Client`` is opened by the app.
 
         One start of a server runs at a time in a serving generation: a probe of the same
-        ``config`` while a start of it launched in this generation is in flight joins that
-        start (its key is the generation and the config), whichever door launched it — boot,
-        a rebuild, a reload door or a re-probe — and gets its outcome, or the pending that names
-        it. A new serving generation launches its own start: its failed records and its
-        credential-demand notes are its own, and an older generation's start is never applied to
-        its records (:meth:`_apply_probe_outcome`).
+        ``config`` while a start of it launched in this generation is in flight joins that start
+        (its key is the generation and the config), whichever door launched it, and gets its
+        outcome, or the pending that names it; a start in flight lists with no credential, as the
+        joining door would where it asks the server. A new serving generation
+        launches its own start, and an older generation's start is never applied to its records
+        (:meth:`_apply_probe_outcome`).
         """
-
-        def _open(effective: TaiMCPConfig):
-            return self.clients.client_ctx(_lifecycle.FastMCPClient, fresh=True, config=effective.model_dump())
-
-        async def _list(client: Any) -> list["mcp.types.Tool"]:
-            return await client.list_tools()
-
         # Resolved now: a start may end after the serving generation was replaced.
         core = self._serving_core
-        demanded_titles = core._mcp_credential_demanded
-
-        async def _do() -> list["mcp.types.Tool"]:
-            listing = ManagedListing(open_client=_open)
-            try:
-                return await list_with_managed_auth(config, listing, _list)
-            finally:
-                _note_credential_demand(demanded_titles, config.title, demanded=listing.credential_demanded)
 
         return await start_listing(
-            _do,
+            lambda: list_entry(config, self._open_listing_client, _list_tools, ask_server=ask_server),
             title=config.title,
             key=(core, config.model_dump_json()),
             wait=wait,
             lifetime=mcp_probe_timeout(),
             on_late_outcome=self._apply_late_probe(config),
         )
+
+    async def _list_entries_with_connection(
+        self, titles: list[str], connection_id: str, principal: str | None
+    ) -> list[str]:
+        """Inside a connection's act: list each managed entry of ``titles`` with the connection; keep the answers.
+
+        The entries are read from the live manifest and listed concurrently in the act's own context,
+        each bounded by the start budget, sending the connection as ``principal`` resolves it
+        (:func:`list_with_connection`). Returns the titles listed and kept. A failed listing fails
+        that entry alone and is logged at ERROR; where no listing of it is kept it is recorded failed
+        on this worker, as a reload body (its category ``auth`` where the credential or the
+        connection was refused). A title not in the manifest is logged and not listed.
+        """
+        async with reload_gate.synchronized():
+            manifest = self._manifest
+            mcp_map = dict((manifest.mcp_map if manifest else {}) or {})
+        configs = [mcp_map[title] for title in titles if title in mcp_map]
+        for title in titles:
+            if title not in mcp_map:
+                logger.error("connection %s: managed entry %r is not in the manifest; not listed", connection_id, title)
+
+        async def _one(config: TaiMCPConfig) -> None:
+            budget = mcp_probe_timeout()
+            try:
+                async with asyncio.timeout(budget):
+                    await list_with_connection(config, connection_id, principal, self._open_listing_client, _list_tools)
+            except TimeoutError as exc:
+                raise ActListingFailedError(
+                    f"{config.title}: the listing with connection {connection_id} failed: no answer within {budget}s"
+                ) from exc
+
+        outcomes = await asyncio.gather(*(_one(config) for config in configs), return_exceptions=True)
+        listed: list[str] = []
+        failures: list[tuple[TaiMCPConfig, ActListingFailedError]] = []
+        for config, outcome in zip(configs, outcomes, strict=True):
+            if outcome is None:
+                listed.append(config.title)
+            elif isinstance(outcome, ActListingFailedError):
+                failures.append((config, outcome))
+            else:
+                raise outcome
+        await self._settle_act_listing_failures(failures)
+        return listed
+
+    async def _settle_act_listing_failures(self, failures: list[tuple[TaiMCPConfig, ActListingFailedError]]) -> None:
+        """Log each failed act listing at ERROR; record failed, as one reload body, each entry with no kept listing."""
+        unkept: list[tuple[TaiMCPConfig, ActListingFailedError]] = []
+        for config, failure in failures:
+            kept = await self._kept_listing_or_none(config.title)
+            if kept is None:
+                unkept.append((config, failure))
+            else:
+                logger.error("%s; its listing kept at %s stays bound", failure, kept.listed_at.isoformat())
+        if not unkept:
+            return
+
+        async def _record() -> None:
+            for config, failure in unkept:
+                self._record_failed_mcp(config, failure)
+
+        await reload_gate.run(_record, reimports=False)
+
+    @staticmethod
+    async def _kept_listing_or_none(title: str) -> KeptListing | None:
+        """The kept listing of ``title``; a read that fails is logged at ERROR and counts as none kept."""
+        if not listing_store_configured():
+            return None
+        try:
+            return await read_kept_listing(title)
+        except Exception:
+            logger.error("managed entry %r: its kept listing could not be read", title, exc_info=True)
+            return None
 
     def _apply_late_probe(self, config: TaiMCPConfig) -> Callable[[StartId, Any], None]:
         """The hook that applies the outcome of a start ``_probe_mcp`` stopped waiting for.
@@ -273,19 +346,6 @@ class McpProbeMixin(LifecycleState):
         record = self._failed_mcps.get(title)
         return record.get("start") if record is not None else None
 
-    async def _bring_listed_credentials_up_to_date(self) -> dict[str, bool]:
-        """Bring up to date the credentials of the live entries whose server demanded one at their last listing.
-
-        Returns, per selected title, whether a credential is now in hand (see
-        :func:`bring_credentials_up_to_date`); bounded by one ``mcp_reload_probe_timeout``.
-        """
-        manifest = self._manifest
-        if manifest is None or not manifest.mcp:
-            return {}
-        demanded = set(self._mcp_credential_demanded)
-        entries = [config for config in manifest.mcp if config.title in demanded]
-        return await bring_credentials_up_to_date(entries, timeout=mcp_reload_probe_timeout())
-
     async def _load_mcps(
         self,
     ) -> tuple[list[tuple[TaiMCPConfig, Any]], list[tuple[TaiMCPConfig, BaseException]]]:
@@ -331,8 +391,8 @@ class McpProbeMixin(LifecycleState):
         loop, and the ``reload_mcp`` / ``reload_failed_mcps`` doors), so what a failure
         records is decided in one place. Stores the coarse ``unavailable`` status, a
         credential-free ``category`` (``preset_store`` / ``auth`` / ``unreachable`` /
-        ``starting`` / ``error``), the redacted exception ``message``
-        (``mcp_health.redact_probe_error`` strips URL-embedded credentials, the same way the
+        ``starting`` / ``error``), the redacted exception ``message``, a group's with its
+        members' texts (``mcp_health.redact_probe_error`` strips URL-embedded credentials, the same way the
         dispatch-health record does) and the ``http_status`` the exception carries when it
         has one. The config itself is never stored — ``list_failed_mcps`` is LLM-callable and
         the config carries credentials — and the exception CLASS goes only to the operator
@@ -346,7 +406,7 @@ class McpProbeMixin(LifecycleState):
         """
         http_status = mcp_http_status(exc)
         category = _mcp_failure_category(exc, http_status)
-        message = mcp_health.redact_probe_error(str(exc))
+        message = mcp_health.redact_probe_error(_failure_message(exc))
         if isinstance(exc, McpStartPending):
             message = f"{message}; it binds once its start lists its tools"
         record: dict[str, Any] = {
@@ -457,13 +517,5 @@ def _log_late_apply_failure(title: str, done: concurrent.futures.Future[None]) -
         logger.error("MCP server '%s': applying its late start outcome failed", title, exc_info=error)
 
 
-def _note_credential_demand(demanded_titles: set[str], title: str, *, demanded: bool) -> None:
-    """Keep, in ``demanded_titles``, whether ``title``'s server 401'd its LAST listing's credential-free request.
-
-    ``demanded_titles`` is the set of the serving generation that launched the listing, kept beside its
-    failed set; set and cleared by each listing.
-    """
-    if demanded:
-        demanded_titles.add(title)
-    else:
-        demanded_titles.discard(title)
+async def _list_tools(client: Any) -> list["mcp.types.Tool"]:
+    return await client.list_tools()

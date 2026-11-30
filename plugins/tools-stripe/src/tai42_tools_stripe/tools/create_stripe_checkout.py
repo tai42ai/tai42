@@ -9,6 +9,7 @@ Stripe REST call and its ``Stripe-Version`` pin live in
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import create_checkout_session
 
@@ -76,6 +77,7 @@ async def create_stripe_checkout(
         "tai_currency": currency,
     }
     session = await create_checkout_session(
+        call_connection(),
         amount=amount,
         currency=currency,
         product_name=product_name,

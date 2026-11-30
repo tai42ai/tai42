@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
@@ -60,7 +61,7 @@ async def confirm_stripe_payment(event: dict[str, Any]) -> dict[str, Any]:
             "'unpaid' (async payment methods) and 'no_payment_required' (zero-total sessions) do not"
         )
 
-    _assert_livemode(session)
+    _assert_livemode(call_connection(), session)
 
     metadata = session.get("metadata") or {}
     callback_url = metadata.get("tai_callback_url")

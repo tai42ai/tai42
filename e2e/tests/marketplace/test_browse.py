@@ -18,7 +18,7 @@ from tai42_e2e.fixture_catalog import (
     ALPHA_REF,
     BETA_REF,
     GAMMA_REF,
-    IOTA_PROVIDER_ID,
+    IOTA_NAME,
     IOTA_REF,
     IOTA_VERSION_V1,
     contract_facet_probe_versions,
@@ -193,18 +193,18 @@ async def test_skeleton_proxy_parity(marketplace_service: MarketplaceService, ma
 # — package-optional PluginSpec + connector kind — rides the ``_MARKETPLACE_PIN`` registry
 # (marketplace.py), so the descriptor listing publishes and browses here.
 @pytest.mark.needs("no-stack")
-async def test_descriptor_listing_browses_as_spec_connector(
+async def test_descriptor_listing_browses_as_a_spec_mcp_server_item(
     marketplace_service: MarketplaceService, package_index: FixturePackageIndex
 ) -> None:
     api = marketplace_service.api
     await seed_iota_listing(marketplace_service, package_index, _IOTA_IDP_BASE, versions=(IOTA_VERSION_V1,))
 
-    # Search surfaces the descriptor listing with the ``connector`` kind facet and a null
-    # package (its descriptor signal); source lives on the detail/resolve payloads.
-    listings = {row["ref"]: row for row in _listings(await api.get("/api/v1/search?kind=connector"))}
+    # Search surfaces the descriptor listing with its item's ``mcp-server`` kind facet and a
+    # null package (its descriptor signal); source lives on the detail/resolve payloads.
+    listings = {row["ref"]: row for row in _listings(await api.get("/api/v1/search?kind=mcp-server"))}
     assert IOTA_REF in listings, listings
     iota = listings[IOTA_REF]
-    assert iota["kinds"] == [{"kind": "connector", "count": 1, "names": [IOTA_PROVIDER_ID]}], iota
+    assert iota["kinds"] == [{"kind": "mcp-server", "count": 1, "names": [IOTA_NAME]}], iota
     assert iota["package"] is None, iota
 
     # Detail reports source='spec' (listing badge) and a descriptor delivery on its

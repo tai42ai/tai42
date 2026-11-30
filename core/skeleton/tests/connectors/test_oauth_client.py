@@ -23,7 +23,7 @@ from tai42_skeleton.connectors.oauth.client import (
 )
 
 from .conftest import (
-    ENV_CLIENT,
+    VENDOR_CLIENT,
     FakeHttp,
     FakeHttpResponse,
     declared_call,
@@ -142,7 +142,7 @@ def test_validate_redirect_uri_rejects_empty_allowlist(monkeypatch):
 # -- Authorize URL -----------------------------------------------------------
 
 
-def test_build_authorize_url(oauth_client_env):
+def test_build_authorize_url(vendor_app):
     desc = make_oauth_descriptor(extra_authorize_params={"access_type": "offline"})
     url = client.build_authorize_url(
         **declared_call(desc),
@@ -164,7 +164,7 @@ def test_build_authorize_url(oauth_client_env):
     assert q["access_type"] == ["offline"]
 
 
-def test_build_authorize_url_enforces_allowlist(oauth_client_env):
+def test_build_authorize_url_enforces_allowlist(vendor_app):
     desc = make_oauth_descriptor()
     with pytest.raises(RedirectUriNotAllowedError):
         client.build_authorize_url(
@@ -212,7 +212,7 @@ def test_error_detail_no_error_field():
 # -- exchange_code -----------------------------------------------------------
 
 
-async def test_exchange_code_success(oauth_client_env, install_http):
+async def test_exchange_code_success(vendor_app, install_http):
     install_http(
         [
             FakeHttpResponse(
@@ -237,7 +237,7 @@ async def test_exchange_code_success(oauth_client_env, install_http):
     assert resp.granted_scopes == ["mail.read", "mail.send"]
 
 
-async def test_exchange_code_sends_accept_json_header(oauth_client_env, install_http):
+async def test_exchange_code_sends_accept_json_header(vendor_app, install_http):
     # RFC 6749 §5.1: the token POST asks for a JSON response so a server that would
     # otherwise default to form-encoding returns parseable JSON.
     fake = install_http([FakeHttpResponse(json_body={"access_token": "at", "refresh_token": "rt", "expires_in": 3600})])
@@ -250,7 +250,7 @@ async def test_exchange_code_sends_accept_json_header(oauth_client_env, install_
     assert fake.headers[0].get("Accept") == "application/json"
 
 
-async def test_exchange_code_200_without_access_token_names_provider_error(oauth_client_env, install_http):
+async def test_exchange_code_200_without_access_token_names_provider_error(vendor_app, install_http):
     # A vendor that signals failure in a 200 body carrying no access_token is loud with
     # its RFC 6749 error / error_description reason.
     install_http(
@@ -268,7 +268,7 @@ async def test_exchange_code_200_without_access_token_names_provider_error(oauth
     assert "bad thing" in message
 
 
-async def test_exchange_code_transport_error(oauth_client_env, install_http):
+async def test_exchange_code_transport_error(vendor_app, install_http):
     install_http([httpx.ConnectError("boom")])
     with pytest.raises(CodeExchangeFailedError, match="transport error"):
         await client.exchange_code(
@@ -279,7 +279,7 @@ async def test_exchange_code_transport_error(oauth_client_env, install_http):
         )
 
 
-async def test_exchange_code_non_200(oauth_client_env, install_http):
+async def test_exchange_code_non_200(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=400, json_body={"error": "invalid_grant"})])
     with pytest.raises(CodeExchangeFailedError, match="status 400"):
         await client.exchange_code(
@@ -290,7 +290,7 @@ async def test_exchange_code_non_200(oauth_client_env, install_http):
         )
 
 
-async def test_exchange_code_non_json_200(oauth_client_env, install_http):
+async def test_exchange_code_non_json_200(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=200, raise_on_json=True, content=b"notjson")])
     with pytest.raises(CodeExchangeFailedError, match="non-JSON"):
         await client.exchange_code(
@@ -301,7 +301,7 @@ async def test_exchange_code_non_json_200(oauth_client_env, install_http):
         )
 
 
-async def test_exchange_code_missing_refresh_token(oauth_client_env, install_http):
+async def test_exchange_code_missing_refresh_token(vendor_app, install_http):
     install_http([FakeHttpResponse(json_body={"access_token": "at", "expires_in": 3600})])
     with pytest.raises(RefreshTokenMissingError):
         await client.exchange_code(
@@ -312,7 +312,7 @@ async def test_exchange_code_missing_refresh_token(oauth_client_env, install_htt
         )
 
 
-async def test_exchange_code_missing_access_token(oauth_client_env, install_http):
+async def test_exchange_code_missing_access_token(vendor_app, install_http):
     install_http([FakeHttpResponse(json_body={"expires_in": 3600})])
     with pytest.raises(CodeExchangeFailedError, match="missing access_token"):
         await client.exchange_code(
@@ -323,7 +323,7 @@ async def test_exchange_code_missing_access_token(oauth_client_env, install_http
         )
 
 
-async def test_exchange_code_non_string_access_token_raises(oauth_client_env, install_http):
+async def test_exchange_code_non_string_access_token_raises(vendor_app, install_http):
     # A non-string access_token is a malformed body, classified rather than
     # escaping as a raw 500.
     install_http([FakeHttpResponse(json_body={"access_token": 12345, "refresh_token": "rt", "expires_in": 3600})])
@@ -336,7 +336,7 @@ async def test_exchange_code_non_string_access_token_raises(oauth_client_env, in
         )
 
 
-async def test_exchange_code_list_scope_raises_classified(oauth_client_env, install_http):
+async def test_exchange_code_list_scope_raises_classified(vendor_app, install_http):
     # A list-typed scope would AttributeError on ``.split``; it must surface as the
     # documented CodeExchangeFailedError instead.
     install_http(
@@ -355,7 +355,7 @@ async def test_exchange_code_list_scope_raises_classified(oauth_client_env, inst
         )
 
 
-async def test_exchange_code_allows_missing_refresh_when_not_required(oauth_client_env, install_http):
+async def test_exchange_code_allows_missing_refresh_when_not_required(vendor_app, install_http):
     install_http([FakeHttpResponse(json_body={"access_token": "at", "expires_in": 3600})])
     resp = await client.exchange_code(
         **declared_call(),
@@ -370,7 +370,7 @@ async def test_exchange_code_allows_missing_refresh_when_not_required(oauth_clie
 # -- refresh -----------------------------------------------------------------
 
 
-async def test_refresh_success(oauth_client_env, install_http):
+async def test_refresh_success(vendor_app, install_http):
     fake = install_http(
         [
             FakeHttpResponse(
@@ -390,20 +390,20 @@ async def test_refresh_success(oauth_client_env, install_http):
     assert fake.headers[0].get("Accept") == "application/json"
 
 
-async def test_refresh_keeps_old_refresh_token_when_omitted(oauth_client_env, install_http):
+async def test_refresh_keeps_old_refresh_token_when_omitted(vendor_app, install_http):
     install_http([FakeHttpResponse(json_body={"access_token": "new-at", "expires_in": 3600})])
     resp = await client.refresh(**declared_call(), refresh_token="old-rt")
     assert resp.refresh_token == "old-rt"
 
 
-async def test_refresh_transport_error_is_transient(oauth_client_env, install_http):
+async def test_refresh_transport_error_is_transient(vendor_app, install_http):
     install_http([httpx.ConnectError("boom")])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "transient"
 
 
-async def test_refresh_5xx_is_transient(oauth_client_env, install_http):
+async def test_refresh_5xx_is_transient(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=503)])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
@@ -411,35 +411,35 @@ async def test_refresh_5xx_is_transient(oauth_client_env, install_http):
     assert ei.value.http_status == 503
 
 
-async def test_refresh_invalid_grant_is_terminal(oauth_client_env, install_http):
+async def test_refresh_invalid_grant_is_terminal(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=400, json_body={"error": "invalid_grant"})])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "invalid_grant"
 
 
-async def test_refresh_other_4xx_is_transient(oauth_client_env, install_http):
+async def test_refresh_other_4xx_is_transient(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=429, json_body={"error": "slow_down"})])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "transient"
 
 
-async def test_refresh_non_json_4xx_is_transient(oauth_client_env, install_http):
+async def test_refresh_non_json_4xx_is_transient(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=400, raise_on_json=True, content=b"x")])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "transient"
 
 
-async def test_refresh_non_json_200_is_transient(oauth_client_env, install_http):
+async def test_refresh_non_json_200_is_transient(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=200, raise_on_json=True, content=b"x")])
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "transient"
 
 
-async def test_refresh_list_scope_is_reclassified_transient(oauth_client_env, install_http):
+async def test_refresh_list_scope_is_reclassified_transient(vendor_app, install_http):
     # The shared parser raises CodeExchangeFailedError on a malformed 200 body;
     # refresh re-maps it to its own contract so it never escapes unclassified.
     install_http([FakeHttpResponse(json_body={"access_token": "at", "expires_in": 3600, "scope": ["mail.read"]})])
@@ -451,27 +451,27 @@ async def test_refresh_list_scope_is_reclassified_transient(oauth_client_env, in
 # -- revoke ------------------------------------------------------------------
 
 
-async def test_revoke_skipped_when_no_endpoint(oauth_client_env):
+async def test_revoke_skipped_when_no_endpoint(vendor_app):
     desc = make_oauth_descriptor(revoke=None)
     outcome = await client.revoke(**declared_call(desc), token="t")
     assert outcome.outcome == "skipped"
 
 
-async def test_revoke_success(oauth_client_env, install_http):
+async def test_revoke_success(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=200)])
     outcome = await client.revoke(**declared_call(), token="t")
     assert outcome.outcome == "success"
     assert outcome.http_status == 200
 
 
-async def test_revoke_non_2xx_is_failed(oauth_client_env, install_http):
+async def test_revoke_non_2xx_is_failed(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=400, json_body={"error": "bad"})])
     outcome = await client.revoke(**declared_call(), token="t")
     assert outcome.outcome == "failed"
     assert outcome.http_status == 400
 
 
-async def test_revoke_transport_error_is_failed(oauth_client_env, install_http):
+async def test_revoke_transport_error_is_failed(vendor_app, install_http):
     install_http([httpx.ConnectError("boom")])
     outcome = await client.revoke(**declared_call(), token="t")
     assert outcome.outcome == "failed"
@@ -519,7 +519,7 @@ def test_authorize_url_carries_resource_and_omits_an_empty_scope():
     url = client.build_authorize_url(
         descriptor=make_discovered_descriptor(),
         resolved=_guarded(),
-        client=ENV_CLIENT,
+        client=VENDOR_CLIENT,
         scopes=[],
         state="s",
         code_challenge="c",
@@ -548,7 +548,7 @@ def test_an_authorization_endpoint_keeps_its_own_query():
     url = client.build_authorize_url(
         descriptor=make_discovered_descriptor(),
         resolved=_guarded(authorization_endpoint="https://as.example.com/authorize?tenant=t1"),
-        client=ENV_CLIENT,
+        client=VENDOR_CLIENT,
         scopes=["a"],
         state="s",
         code_challenge="c",
@@ -594,7 +594,7 @@ async def test_the_three_client_authentication_shapes_on_exchange_and_refresh(
         assert headers.get("Authorization") == basic
 
 
-async def test_resource_is_sent_on_exchange_and_refresh(install_http, oauth_client_env):
+async def test_resource_is_sent_on_exchange_and_refresh(install_http, vendor_app):
     fake_http = install_http(
         [
             FakeHttpResponse(json_body={"access_token": "at", "refresh_token": "rt", "expires_in": 60}),
@@ -612,7 +612,7 @@ async def test_resource_is_sent_on_exchange_and_refresh(install_http, oauth_clie
     assert [form["resource"] for _, form in fake_http.posts] == ["https://r.example.com", "https://r.example.com"]
 
 
-async def test_no_resource_is_sent_without_one(install_http, oauth_client_env):
+async def test_no_resource_is_sent_without_one(install_http, vendor_app):
     fake_http = install_http([FakeHttpResponse(json_body={"access_token": "at", "expires_in": 60})])
     await client.refresh(**declared_call(), refresh_token="rt")
     assert "resource" not in fake_http.posts[0][1]
@@ -659,7 +659,7 @@ async def test_invalid_client_is_terminal_only_for_a_dynamic_client(install_http
     assert info.value.error_code == "invalid_client"
 
 
-async def test_a_non_200_exchange_keeps_the_providers_error_code(install_http, oauth_client_env):
+async def test_a_non_200_exchange_keeps_the_providers_error_code(install_http, vendor_app):
     install_http([FakeHttpResponse(status_code=400, json_body={"error": "invalid_grant"})])
     with pytest.raises(CodeExchangeFailedError) as info:
         await client.exchange_code(
@@ -700,7 +700,7 @@ def _drip_server():
     return server
 
 
-async def test_a_declared_token_endpoint_that_drips_ends_at_the_total_deadline(monkeypatch, oauth_client_env):
+async def test_a_declared_token_endpoint_that_drips_ends_at_the_total_deadline(monkeypatch, vendor_app):
     import time
 
     from tai42_kit.loop_bound import release_loop_bound_resources
@@ -715,7 +715,7 @@ async def test_a_declared_token_endpoint_that_drips_ends_at_the_total_deadline(m
         )
         started = time.monotonic()
         with pytest.raises(TokenRefreshFailedError) as info:
-            await client.refresh(descriptor=desc, resolved=resolved, client=ENV_CLIENT, refresh_token="rt")
+            await client.refresh(descriptor=desc, resolved=resolved, client=VENDOR_CLIENT, refresh_token="rt")
         assert info.value.reason == "transient"
         assert time.monotonic() - started < 2.0
     finally:
@@ -808,7 +808,7 @@ async def test_a_guarded_exchange_reaches_the_token_endpoint_through_the_guard(f
     assert "client_secret" not in request.form
 
 
-async def test_a_declared_providers_calls_do_not_pass_through_the_guard(install_http, monkeypatch, oauth_client_env):
+async def test_a_declared_providers_calls_do_not_pass_through_the_guard(install_http, monkeypatch, vendor_app):
     async def _guarded(*args, **kwargs):
         raise AssertionError("a declared provider's request must use the pooled client")
 

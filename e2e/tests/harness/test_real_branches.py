@@ -10,29 +10,31 @@ leg is READY, not run (it runs only where ``TAI_E2E_REAL`` names the seam and it
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-from tai42_contract.connectors.providers import ProviderDescriptor
-from tai42_kit.plugins import load_plugin_spec
 
 from tai42_e2e import StackConfig, StackResources, Topology
 from tai42_e2e.child_env import origin_allowlist_env
 from tai42_e2e.manifests import (
     _STRIPE_TEST_SECRET_KEY,
     ATLASSIAN_CLIENT_ID,
-    DISCOVERED_ENV_PROVIDER_ID,
+    CHANNEL_CONNECTOR,
+    DECLARED_CONNECTOR,
     DISCOVERED_REPROBE_INTERVAL_SECONDS,
     DOCUMENT_ORIGIN,
     GITHUB_CLIENT_ID,
     GOOGLE_CLIENT_ID,
-    SHIPPED_CONNECTOR_ISSUERS,
+    KEYED_CONNECTOR,
+    PAIR_CONNECTOR,
     SLACK_CLIENT_ID,
+    STRIPE_CONNECTOR,
     _llm_env,
     build_discovered_connectors_stack,
     build_shipped_connectors_stack,
     build_stripe_stack,
-    discovered_candidate_descriptor,
+    discovered_candidate_connector,
+    shipped_installed_connector,
+    shipped_vendor_app,
+    stripe_connection_fields,
 )
 from tai42_e2e.marketplace import _marketplace_source_env
 from tai42_e2e.settings import HarnessSettings
@@ -193,11 +195,39 @@ def test_classifier_real_unknown_provider_raises(monkeypatch: pytest.MonkeyPatch
 # ---- stripe seam (env-swap manifest builder) ----------------------------
 
 
+_STRIPE_TOOL_MODULES = {
+    "tai42_tools_stripe.tools.create_stripe_checkout",
+    "tai42_tools_stripe.tools.confirm_stripe_payment",
+    "tai42_tools_stripe.tools.reconcile_stripe_payments",
+    "tai42_tools_stripe.tools.create_stripe_payment_link",
+}
+
+
+def test_stripe_stack_installs_the_connector_its_tools_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_E2E_REAL", raising=False)
+    cfg = build_stripe_stack(
+        _res(stripe_stub_base="http://127.0.0.1:9/stripe", connectors_kek="a2VrLWtleQ=="), _VARIANTS
+    )
+    installed = [
+        (entry["item"], entry["cardinality"], entry["connector"]["id"]) for entry in cfg.manifest["connectors"]
+    ]
+    assert installed == [("confirm_stripe_payment", "one", STRIPE_CONNECTOR)]
+    stripe_rows = {
+        row["module"]: row.get("connector")
+        for row in cfg.manifest["tools"]
+        if row["module"].startswith("tai42_tools_stripe.")
+    }
+    assert stripe_rows == dict.fromkeys(_STRIPE_TOOL_MODULES, STRIPE_CONNECTOR)
+    assert "tai42_skeleton.routers.connections" in cfg.manifest["routers_modules"]
+    assert cfg.env["CONNECTORS_KEK"] == "a2VrLWtleQ=="
+    assert "STRIPE_SECRET_KEY" not in cfg.env
+
+
 def test_stripe_mock_default_points_at_the_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_E2E_REAL", raising=False)
     cfg = build_stripe_stack(_res(stripe_stub_base="http://127.0.0.1:9/stripe"), _VARIANTS)
     assert cfg.env["STRIPE_API_BASE"] == "http://127.0.0.1:9/stripe"
-    assert cfg.env["STRIPE_SECRET_KEY"] == _STRIPE_TEST_SECRET_KEY
+    assert stripe_connection_fields() == {"secret_key": _STRIPE_TEST_SECRET_KEY}
     assert cfg.public_base_url_env_keys == []
     assert cfg.public_base_url is None
 
@@ -210,7 +240,8 @@ def test_stripe_real_drops_the_stub_and_routes_public(monkeypatch: pytest.Monkey
     cfg = build_stripe_stack(_res(stripe_stub_base="http://127.0.0.1:9/stripe"), _VARIANTS)
     # the stub override is gone (plugin default = real api.stripe.com)
     assert "STRIPE_API_BASE" not in cfg.env
-    assert cfg.env["STRIPE_SECRET_KEY"] == "sk_test_live0000"
+    assert "STRIPE_SECRET_KEY" not in cfg.env
+    assert stripe_connection_fields() == {"secret_key": "sk_test_live0000"}
     assert cfg.env["E2E_STRIPE_WEBHOOK_SECRET"] == "whsec_live0000"
     # the callback the real webhook drives is minted on the public origin
     assert cfg.public_base_url_env_keys == ["TAI_PUBLIC_BASE_URL"]
@@ -300,12 +331,15 @@ def test_marketplace_github_real_drops_base_and_carries_token(monkeypatch: pytes
 def test_connectors_mock_default_keeps_loopback_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_E2E_REAL", raising=False)
     cfg = build_shipped_connectors_stack(_res(), _VARIANTS)
-    assert cfg.env["CONNECTORS_GOOGLE_CLIENT_ID"] == GOOGLE_CLIENT_ID
-    assert cfg.env["CONNECTORS_ATLASSIAN_CLIENT_ID"] == ATLASSIAN_CLIENT_ID
+    assert shipped_vendor_app("google")[0] == GOOGLE_CLIENT_ID
+    assert shipped_vendor_app("atlassian")[0] == ATLASSIAN_CLIENT_ID
+    # No client rides the environment: a scenario sets each vendor app through the marketplace.
+    assert not any(key.startswith("CONNECTORS_GOOGLE_") for key in cfg.env)
     # the allowlist key stays boot-filled from the loopback origin (no public override)
     assert cfg.origin_allowlist_env_keys == ["CONNECTORS_REDIRECT_URI_ALLOWLIST"]
     assert cfg.public_allowlist_env_keys == []
     assert cfg.public_base_url is None
+    assert [entry["item"] for entry in cfg.manifest["connectors"]] == ["google", "atlassian", "slack", "github"]
 
 
 def test_connectors_real_routes_allowlist_to_public_origin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -314,9 +348,9 @@ def test_connectors_real_routes_allowlist_to_public_origin(monkeypatch: pytest.M
     monkeypatch.setenv("CONNECTORS_GOOGLE_CLIENT_ID", "live-google-id")
     monkeypatch.setenv("CONNECTORS_GOOGLE_CLIENT_SECRET", "live-google-secret")
     cfg = build_shipped_connectors_stack(_res(), _VARIANTS)
-    assert cfg.env["CONNECTORS_GOOGLE_CLIENT_ID"] == "live-google-id"
+    assert shipped_vendor_app("google") == ("live-google-id", "live-google-secret")
     # atlassian still mock (independent toggle)
-    assert cfg.env["CONNECTORS_ATLASSIAN_CLIENT_ID"] == ATLASSIAN_CLIENT_ID
+    assert shipped_vendor_app("atlassian")[0] == ATLASSIAN_CLIENT_ID
     # the same allowlist key now routes to the PUBLIC origin the OAuth redirect is registered at
     assert cfg.public_allowlist_env_keys == ["CONNECTORS_REDIRECT_URI_ALLOWLIST"]
     assert cfg.public_base_url == "https://e2e.example"
@@ -324,52 +358,30 @@ def test_connectors_real_routes_allowlist_to_public_origin(monkeypatch: pytest.M
 
 def test_connectors_real_slack_and_github_take_the_operator_clients(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_E2E_REAL", "connector-slack,connector-github")
-    monkeypatch.setenv("E2E_PUBLIC_BASE_URL", "https://e2e.example")
     monkeypatch.setenv("CONNECTORS_SLACK_CLIENT_ID", "live-slack-id")
     monkeypatch.setenv("CONNECTORS_SLACK_CLIENT_SECRET", "live-slack-secret")
     monkeypatch.setenv("CONNECTORS_GITHUB_CLIENT_ID", "live-github-id")
     monkeypatch.setenv("CONNECTORS_GITHUB_CLIENT_SECRET", "live-github-secret")
-    cfg = build_shipped_connectors_stack(_res(), _VARIANTS)
-    assert (cfg.env["CONNECTORS_SLACK_CLIENT_ID"], cfg.env["CONNECTORS_SLACK_CLIENT_SECRET"]) == (
-        "live-slack-id",
-        "live-slack-secret",
-    )
-    assert (cfg.env["CONNECTORS_GITHUB_CLIENT_ID"], cfg.env["CONNECTORS_GITHUB_CLIENT_SECRET"]) == (
-        "live-github-id",
-        "live-github-secret",
-    )
-    # google and atlassian keep their fixture clients (independent toggles)
-    assert cfg.env["CONNECTORS_GOOGLE_CLIENT_ID"] == GOOGLE_CLIENT_ID
-    assert cfg.env["CONNECTORS_ATLASSIAN_CLIENT_ID"] == ATLASSIAN_CLIENT_ID
-    assert cfg.public_allowlist_env_keys == ["CONNECTORS_REDIRECT_URI_ALLOWLIST"]
-    assert cfg.public_base_url == "https://e2e.example"
-
-
-def test_connectors_mock_slack_and_github_keep_the_fixture_clients(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_E2E_REAL", "connector-atlassian")
-    monkeypatch.setenv("E2E_PUBLIC_BASE_URL", "https://e2e.example")
-    monkeypatch.setenv("CONNECTORS_ATLASSIAN_CLIENT_ID", "live-atlassian-id")
-    monkeypatch.setenv("CONNECTORS_ATLASSIAN_CLIENT_SECRET", "live-atlassian-secret")
-    cfg = build_shipped_connectors_stack(_res(), _VARIANTS)
-    assert cfg.env["CONNECTORS_ATLASSIAN_CLIENT_ID"] == "live-atlassian-id"
-    assert cfg.env["CONNECTORS_SLACK_CLIENT_ID"] == SLACK_CLIENT_ID
-    assert cfg.env["CONNECTORS_GITHUB_CLIENT_ID"] == GITHUB_CLIENT_ID
+    assert shipped_vendor_app("slack") == ("live-slack-id", "live-slack-secret")
+    assert shipped_vendor_app("github") == ("live-github-id", "live-github-secret")
+    # google and atlassian keep their fixture vendor apps (independent toggles)
+    assert shipped_vendor_app("google")[0] == GOOGLE_CLIENT_ID
+    assert shipped_vendor_app("atlassian")[0] == ATLASSIAN_CLIENT_ID
+    assert shipped_vendor_app("slack")[0] != SLACK_CLIENT_ID
+    assert shipped_vendor_app("github")[0] != GITHUB_CLIENT_ID
 
 
 @pytest.mark.parametrize("name", ["atlassian", "slack", "github"])
-def test_the_discovered_candidate_keeps_the_shipped_descriptor_but_its_endpoints(name: str) -> None:
-    shipped = (
-        load_plugin_spec(Path(__file__).resolve().parents[3] / "plugins" / f"connector-{name}" / "tai-plugin.yml")
-        .provides[0]
-        .provider
-    )
-    assert shipped is not None
-    candidate = ProviderDescriptor.model_validate(discovered_candidate_descriptor(name))
-    assert candidate.is_discovered
-    assert candidate.oauth is None
-    assert candidate.issuer == SHIPPED_CONNECTOR_ISSUERS[name]
-    # Everything else byte for byte: the env client names, every sub-service, the authorize extras.
-    assert candidate.model_dump(exclude={"oauth", "issuer"}) == shipped.model_dump(exclude={"oauth", "issuer"})
+def test_the_discovered_candidate_keeps_the_shipped_connector_but_its_sign_in_endpoints(name: str) -> None:
+    shipped = shipped_installed_connector(name)
+    candidate = discovered_candidate_connector(name)
+    (sign_in,) = [way.credential.oauth for way in candidate.connector.ways if way.credential.oauth is not None]
+    assert (sign_in.endpoints, sign_in.issuer) == (None, None)
+    # Everything else byte for byte: every sub-service, the item, the authorize extras.
+    assert candidate.connector.sub_services == shipped.connector.sub_services
+    assert candidate.item == shipped.item
+    (shipped_sign_in,) = [way.credential.oauth for way in shipped.connector.ways if way.credential.oauth is not None]
+    assert sign_in.extra_authorize_params == shipped_sign_in.extra_authorize_params
 
 
 def _allowlist_cfg(*, public: bool) -> StackConfig:
@@ -395,12 +407,21 @@ def test_origin_allowlist_engine_hook_public_vs_loopback() -> None:
     }
 
 
-def test_the_discovered_servers_profile_pins_its_env_client_to_the_fixture() -> None:
+def test_the_discovered_servers_profile_mounts_the_provider_door_over_the_fixture() -> None:
     cfg = build_discovered_connectors_stack(_res(oauth_mcp_base_url="http://127.0.0.1:9"), _VARIANTS)
-    (descriptor,) = cfg.manifest["connectors"]
-    assert descriptor["id"] == DISCOVERED_ENV_PROVIDER_ID
-    assert descriptor["issuer"] == "http://127.0.0.1:9"
-    assert descriptor["sub_services"]["default"]["mcp_server"]["url"] == "http://127.0.0.1:9/mcp"
+    # The profile's own fixture items, installed over the fixture, and the fake channel item's
+    # ``many`` connector: their connectors and managed entries.
+    assert [entry["connector"]["id"] for entry in cfg.manifest["connectors"]] == [
+        PAIR_CONNECTOR,
+        DECLARED_CONNECTOR,
+        KEYED_CONNECTOR,
+        CHANNEL_CONNECTOR,
+    ]
+    assert {entry["title"]: entry["config"]["url"] for entry in cfg.manifest["mcp"]} == {
+        f"{PAIR_CONNECTOR}_first": "http://127.0.0.1:9/mcp",
+        f"{PAIR_CONNECTOR}_second": "http://127.0.0.1:9/mcp",
+    }
+    assert "tai42_skeleton.routers.marketplace" in cfg.manifest["routers_modules"]
     assert cfg.env["ACCESS_CONTROL_ENABLE"] == "true"
     assert cfg.env["TAI_MCP_MCP_REPROBE_INITIAL_SECONDS"] == str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
     assert cfg.env["TAI_MCP_MCP_REPROBE_MAX_SECONDS"] == str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
@@ -408,31 +429,3 @@ def test_the_discovered_servers_profile_pins_its_env_client_to_the_fixture() -> 
     assert cfg.extra_allowlist_origins == [DOCUMENT_ORIGIN]
     with pytest.raises(RuntimeError, match="OAuth MCP fixture"):
         build_discovered_connectors_stack(_res(), _VARIANTS)
-
-
-def test_origin_allowlist_loopback_fill_carries_the_extra_origins_last() -> None:
-    cfg = StackConfig(
-        name="c",
-        topology=Topology.REPLICAS,
-        manifest={},
-        env={},
-        origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
-        extra_allowlist_origins=["https://app.e2e.test"],
-    )
-    assert origin_allowlist_env(cfg, "127.0.0.1", [8001, 8002]) == {
-        "CONNECTORS_REDIRECT_URI_ALLOWLIST": "http://127.0.0.1:8001,http://127.0.0.1:8002,https://app.e2e.test"
-    }
-
-
-def test_origin_allowlist_public_without_base_url_raises() -> None:
-    cfg = StackConfig(
-        name="c",
-        topology=Topology.MULTIWORKER,
-        manifest={},
-        env={},
-        origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
-        public_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
-        public_base_url=None,
-    )
-    with pytest.raises(RuntimeError, match="public_base_url is unset"):
-        origin_allowlist_env(cfg, "127.0.0.1", [8001])

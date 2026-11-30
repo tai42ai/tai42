@@ -55,7 +55,6 @@ def test_runtime_purity_models_rebuild():
     ("dotted", "expected"),
     [
         ("tai42_contract.extensions.ExtensionKind", {"WRAPPER", "TRANSFORMER", "BACKEND"}),
-        ("tai42_contract.connectors.models.AuthHealthState", {"HEALTHY", "RECONNECT_REQUIRED", "REFRESH_FAILING"}),
         ("tai42_contract.monitoring.SpanKind", {"CHAIN", "EVENT", "LLM", "TOOL"}),
         ("tai42_contract.monitoring.MonitoringLevel", {"DEBUG", "DEFAULT", "WARNING", "ERROR"}),
         ("tai42_contract.monitoring.Measure", {"COUNT", "COST", "TOKENS", "LATENCY"}),

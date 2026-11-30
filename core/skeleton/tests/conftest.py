@@ -83,7 +83,9 @@ from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
 from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
@@ -245,6 +247,20 @@ def serve_tools(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
         served.update({name: object() for name in names})
 
     return _serve
+
+
+@pytest.fixture
+def run_rows(monkeypatch: pytest.MonkeyPatch) -> list[RunRecord]:
+    """The run row each outermost dispatch opens, in order."""
+    rows: list[RunRecord] = []
+
+    @asynccontextmanager
+    async def _record(**_kwargs: Any) -> AsyncIterator[RunRecord]:
+        rows.append(RunRecord())
+        yield rows[-1]
+
+    monkeypatch.setattr(dispatch_scope_module, "record_outermost_run", _record)
+    return rows
 
 
 @pytest.fixture

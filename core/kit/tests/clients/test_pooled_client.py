@@ -76,6 +76,41 @@ async def test_close_drops_pooled_connection():
     assert cls.created == 2
 
 
+async def test_close_where_drops_every_pooled_connection_its_match_accepts():
+    cls = _make_client_cls()
+    for url, user in (("a", "alice"), ("a", "bob"), ("b", "alice")):
+        async with cls().current(url=url, user=user):
+            pass
+    assert await cls().close_where(lambda identity: identity["url"] == "a") == 2
+    assert cls.closed == 2
+    async with cls().current(url="b", user="alice"):
+        pass
+    assert cls.created == 3
+
+
+async def test_close_where_closes_every_match_when_an_earlier_close_raises():
+    cls = _make_client_cls()
+
+    class _FailingFirstClose(cls):
+        async def _close(self, client):
+            if client.kwargs["user"] == "alice":
+                raise RuntimeError("close failed")
+            await super()._close(client)
+
+    users = ("alice", "bob", "carol")
+    for user in users:
+        async with _FailingFirstClose().current(url="a", user=user):
+            pass
+    with pytest.raises(ExceptionGroup) as raised:
+        await _FailingFirstClose().close_where(lambda identity: identity["url"] == "a")
+    assert [str(e) for e in raised.value.exceptions] == ["close failed"]
+    assert _FailingFirstClose.closed == 2
+    for user in users:
+        async with _FailingFirstClose().current(url="a", user=user):
+            pass
+    assert _FailingFirstClose.created == 6
+
+
 async def test_fresh_path_builds_and_closes_off_pool():
     cls = _make_client_cls()
     async with client_ctx(cls, fresh=True, url="a") as conn:

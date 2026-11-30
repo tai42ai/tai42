@@ -18,7 +18,7 @@ Failure discipline splits the callers into two disciplines, selected by
   a failed local apply raises before anything is broadcast, so the siblings stay
   genuinely untouched.
 * Convergence and store-backed publishers (both ``reload_config`` doors, the
-  connector catalog write, a completed reconnect's ``reprobe_failed_mcps``) pass
+  connector catalog write, a connection act's ``bind_listed_mcps``) pass
   ``(Exception,)``: their persist/convergence intent has already committed, so a failed
   local apply still broadcasts (siblings converge on the persisted state) and then
   re-raises with the fleet report attached — a stranded fleet never hides behind a

@@ -3,6 +3,7 @@ table-driven shape-by-kind rules (module vs data-block, connector/mcp-server, fo
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -44,41 +45,6 @@ def _mcp_item(**overrides: Any) -> dict[str, Any]:
         "name": "postgres_mcp",
         "mcp": {"url": "https://mcp.example.com"},
         "description": "A hosted MCP server.",
-    }
-    item.update(overrides)
-    return item
-
-
-def _connector_provider(**overrides: Any) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        "id": "acme",
-        "display_name": "Acme",
-        "icon_url": "https://cdn.example.com/acme.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": {"authorize": "https://acme.example.com/authorize", "token": "https://acme.example.com/token"},
-        "client_id_env": "ACME_CLIENT_ID",
-        "client_secret_env": "ACME_CLIENT_SECRET",
-        "sub_services": {
-            "mail": {
-                "id": "mail",
-                "display_name": "Mail",
-                "scopes": ["mail.read"],
-                "mcp_server": {"type": "http", "url": "https://acme.example.com/mcp"},
-            }
-        },
-    }
-    base.update(overrides)
-    return base
-
-
-def _connector_item(**overrides: Any) -> dict[str, Any]:
-    item: dict[str, Any] = {
-        "kind": "connector",
-        "name": "acme",
-        "provider": _connector_provider(),
-        "description": "Acme connector.",
     }
     item.update(overrides)
     return item
@@ -313,66 +279,148 @@ def test_non_mcp_item_rejects_mcp():
         )
 
 
-def test_connector_item_takes_provider_and_no_module():
-    from tai42_contract.connectors.providers import ProviderDescriptor
+def test_an_mcp_server_item_ships_a_connector_and_serves_its_sub_services(
+    connector_block: Callable[..., dict[str, Any]],
+):
+    from tai42_contract.connectors.providers import ConnectorDescriptor
+    from tai42_contract.plugins import PluginItem
+
+    item = PluginItem(**_mcp_item(mcp=None, connector=connector_block()))
+    assert isinstance(item.connector, ConnectorDescriptor)
+    assert item.mcp is None
+
+
+def test_an_mcp_server_item_serving_its_connector_takes_no_mcp_block(connector_block: Callable[..., dict[str, Any]]):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="serves them and must not set 'mcp'"):
+        PluginItem(**_mcp_item(connector=connector_block()))
+
+
+def test_an_mcp_server_item_with_a_connector_of_no_sub_service_keeps_its_server(
+    connector_block: Callable[..., dict[str, Any]],
+):
+    from tai42_contract.plugins import PluginItem
+
+    block = connector_block(ways=[{"id": "token", "label": "Token", "credential": {"kind": "form"}}], sub_services={})
+    item = PluginItem(**_mcp_item(connector=block))
+    assert item.mcp is not None
+
+
+def test_a_tool_item_ships_or_uses_a_connector(connector_block: Callable[..., dict[str, Any]]):
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
-    item = PluginItem(**_connector_item())
-    assert item.kind is PluginItemKind.CONNECTOR
-    assert item.module is None
-    assert isinstance(item.provider, ProviderDescriptor)
-    assert item.provider.id == "acme"
+    shipped = PluginItem.model_validate(
+        {"kind": PluginItemKind.TOOL, "name": "x", "module": "a.b", "connector": connector_block(), "description": "d"}
+    )
+    assert shipped.connector is not None
+    used = PluginItem(kind=PluginItemKind.TOOL, name="x", module="a.b", uses_connector="acme", description="d")
+    assert used.uses_connector == "acme"
 
 
-def test_connector_item_rejects_module():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    with pytest.raises(ValidationError, match="must not set 'module'"):
-        PluginItem(**_connector_item(module="pkg.mod"))
-
-
-def test_connector_item_name_must_equal_provider_id():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    with pytest.raises(ValidationError, match=r"must equal provider\.id"):
-        PluginItem(**_connector_item(name="other"))
-
-
-def test_connector_item_rejects_foreign_data_block():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    # A connector item carries only its own ``provider`` block; another kind's
-    # data block (``mcp``) is a loud reject.
-    with pytest.raises(ValidationError, match="must not set 'mcp'"):
-        PluginItem(**_connector_item(mcp={"url": "https://mcp.example.com"}))
-
-
-def test_mcp_server_item_rejects_foreign_data_block():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    # Symmetric: an mcp-server item must not carry a connector ``provider``.
-    with pytest.raises(ValidationError, match="must not set 'provider'"):
-        PluginItem(**_mcp_item(provider=_connector_provider()))
-
-
-def test_tool_item_rejects_provider():
+def test_an_item_declares_one_connector(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
-    with pytest.raises(ValidationError, match="must not set 'provider'"):
+    with pytest.raises(
+        ValidationError, match="plugin item x: ships a connector and uses one; an item declares one connector"
+    ):
         PluginItem(
             kind=PluginItemKind.TOOL,
             name="x",
             module="a.b",
-            provider=_connector_provider(),  # pyright: ignore[reportArgumentType]
+            connector=connector_block(),  # pyright: ignore[reportArgumentType]
+            uses_connector="other",
+            description="d",
+        )
+
+
+def test_an_infrastructure_kind_carries_no_connector():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(ValidationError, match="plugin item x: kind 'backend' carries no connector"):
+        PluginItem(kind=PluginItemKind.BACKEND, name="x", module="a.b", uses_connector="acme", description="d")
+
+
+def test_uses_connector_is_a_slug():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(ValidationError, match="uses_connector"):
+        PluginItem(kind=PluginItemKind.TOOL, name="x", module="a.b", uses_connector="Acme", description="d")
+
+
+def test_a_connector_with_no_way_or_a_way_twice_is_refused_naming_the_item(
+    connector_block: Callable[..., dict[str, Any]],
+):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(ValidationError, match="plugin item x: connector acme declares no way"):
+        PluginItem.model_validate(
+            {"kind": "tool", "name": "x", "module": "a.b", "connector": connector_block(ways=[]), "description": "d"}
+        )
+    form = {"id": "token", "label": "Token", "credential": {"kind": "form"}}
+    with pytest.raises(ValidationError, match="plugin item x: connector acme declares way token twice"):
+        PluginItem(
+            kind=PluginItemKind.TOOL,
+            name="x",
+            module="a.b",
+            connector=connector_block(ways=[form, form], sub_services={}),  # pyright: ignore[reportArgumentType]
+            description="d",
+        )
+
+
+def test_a_secret_setting_states_what_it_stands_for():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(
+        ValidationError,
+        match=(
+            "plugin item x: secret setting SIGNING_KEY stands for nothing declared; a value that describes the "
+            "deployment is marked stands_for: deployment, an account's value is a connector field"
+        ),
+    ):
+        PluginItem(
+            kind=PluginItemKind.CHANNEL,
+            name="x",
+            module="a.b",
+            settings=[{"key": "SIGNING_KEY", "secret": True}],  # pyright: ignore[reportArgumentType]
+            description="d",
+        )
+    item = PluginItem(
+        kind=PluginItemKind.CHANNEL,
+        name="x",
+        module="a.b",
+        settings=[{"key": "SIGNING_KEY", "secret": True, "stands_for": "deployment"}],  # pyright: ignore[reportArgumentType]
+        description="d",
+    )
+    assert item.settings[0].stands_for == "deployment"
+    plain = PluginItem.model_validate(
+        {"kind": "tool", "name": "x", "module": "a.b", "settings": [{"key": "REGION"}], "description": "d"}
+    )
+    assert not plain.settings[0].secret
+
+
+def test_a_setting_is_declared_once():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(ValidationError, match="a setting is declared twice"):
+        PluginItem(
+            kind=PluginItemKind.TOOL,
+            name="x",
+            module="a.b",
+            settings=[{"key": "REGION"}, {"key": "REGION"}],  # pyright: ignore[reportArgumentType]
             description="d",
         )

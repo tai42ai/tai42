@@ -1,6 +1,6 @@
 """The resolved-authorization seam.
 
-Endpoints, the issuer pin and the caller's binding, clients, scopes, the redirect check, grants.
+Endpoints, the caller's issuer binding, clients, scopes, the redirect check, grants.
 """
 
 from __future__ import annotations
@@ -10,11 +10,12 @@ from datetime import UTC, datetime
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.errors import ConnectorClientRequiredError, OperatorMisconfiguredError
-from tai42_contract.connectors.models import AuthHealthState, ConnectionGrant, ConnectionRecord
+from tai42_contract.connectors.errors import ConnectorClientRequiredError
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.oauth.authorization import (
     GrantUnservableError,
@@ -30,7 +31,14 @@ from tai42_skeleton.connectors.oauth.authorization import (
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
 
 from .client_store_fake import FakeClientStore
-from .conftest import CID, make_discovered_descriptor, make_noauth_stdio_descriptor, make_oauth_descriptor
+from .conftest import (
+    ACME_ISSUER,
+    CID,
+    VENDOR_CLIENT,
+    make_discovered_descriptor,
+    make_form_stdio_descriptor,
+    make_oauth_descriptor,
+)
 from .oauth_fakes import FakeOAuthServer, Reply, serve
 
 
@@ -86,15 +94,16 @@ def _record(*, granted: list[str], wanted: list[str]) -> ConnectionRecord:
     now = datetime.now(UTC)
     return ConnectionRecord(
         connection_id=CID,
-        provider_id="remote",
+        connector_id="remote",
         kind="oauth",
-        alias="team",
+        way="signin",
+        owner=DEPLOYMENT_PRINCIPAL,
         account_identity="a@example.com",
         enabled_sub_services=["files"],
         granted_scopes=granted,
         scopes_wanted=wanted,
         access_token=SecretStr("at"),
-        auth_health_state=AuthHealthState.HEALTHY,
+        state="connected",
         created_at=now,
     )
 
@@ -102,23 +111,23 @@ def _record(*, granted: list[str], wanted: list[str]) -> ConnectionRecord:
 # -- endpoints ------------------------------------------------------------------------
 
 
-async def test_a_declared_provider_resolves_from_its_descriptor_without_discovery():
+async def test_a_declared_sign_in_resolves_from_its_descriptor_without_discovery():
     resolved = await resolve_authorization(make_oauth_descriptor())
     assert resolved.authorization_endpoint == "https://acme.test/authorize"
     assert resolved.token_endpoint == "https://acme.test/token"
     assert resolved.revocation_endpoint == "https://acme.test/revoke"
-    assert resolved.issuer is None
+    assert resolved.issuer == ACME_ISSUER
     assert resolved.resource is None
     assert not resolved.guarded
     assert not resolved.iss_parameter_supported
 
 
-async def test_a_no_auth_descriptor_is_a_caller_bug():
-    with pytest.raises(RuntimeError, match="no-auth"):
-        await resolve_authorization(make_noauth_stdio_descriptor())
+async def test_a_connector_with_no_oauth_way_is_a_caller_bug():
+    with pytest.raises(RuntimeError):
+        await resolve_authorization(make_form_stdio_descriptor())
 
 
-async def test_a_discovered_provider_resolves_through_discovery(fake: FakeOAuthServer):
+async def test_a_discovered_sign_in_resolves_through_discovery(fake: FakeOAuthServer):
     mcp = _two_servers(fake)
     resolved = await resolve_authorization(make_discovered_descriptor(mcp_url=mcp))
     assert resolved.guarded
@@ -127,65 +136,54 @@ async def test_a_discovered_provider_resolves_through_discovery(fake: FakeOAuthS
     assert resolved.resource == mcp
 
 
-# -- the issuer pin and the caller's binding -----------------------------------------
+# -- the caller's issuer binding -------------------------------------------------------
 
 
-async def test_the_pin_chooses_its_server_even_listed_second(fake: FakeOAuthServer):
+async def test_a_bound_issuer_chooses_its_server_even_listed_second(fake: FakeOAuthServer):
     mcp = _two_servers(fake)
-    resolved = await resolve_authorization(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"))
+    resolved = await resolve_authorization(make_discovered_descriptor(mcp_url=mcp), bound_issuer=f"{fake.base}/a")
     assert resolved.issuer == f"{fake.base}/a"
     assert resolved.token_endpoint == f"{fake.base}/a/token"
 
 
-async def test_a_pin_that_differs_by_a_trailing_slash_does_not_match(fake: FakeOAuthServer):
+async def test_a_bound_issuer_that_differs_by_a_trailing_slash_does_not_match(fake: FakeOAuthServer):
     mcp = _two_servers(fake)
     with pytest.raises(OAuthDiscoveryError) as info:
-        await resolve_authorization(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a/"))
+        await resolve_authorization(make_discovered_descriptor(mcp_url=mcp), bound_issuer=f"{fake.base}/a/")
     assert info.value.step == "issuer-mismatch"
 
 
-async def test_a_pin_the_server_does_not_list(fake: FakeOAuthServer):
+async def test_a_bound_issuer_the_server_does_not_list(fake: FakeOAuthServer):
     mcp = _two_servers(fake)
     with pytest.raises(OAuthDiscoveryError) as info:
-        await resolve_authorization(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/c"))
+        await resolve_authorization(make_discovered_descriptor(mcp_url=mcp), bound_issuer=f"{fake.base}/c")
     assert info.value.step == "issuer-mismatch"
-
-
-async def test_a_callers_bound_issuer_is_honoured_without_a_pin(fake: FakeOAuthServer):
-    mcp = _two_servers(fake)
-    resolved = await resolve_authorization(make_discovered_descriptor(mcp_url=mcp), bound_issuer=f"{fake.base}/a")
-    assert resolved.issuer == f"{fake.base}/a"
-
-
-async def test_the_pin_wins_over_the_callers_issuer(fake: FakeOAuthServer):
-    mcp = _two_servers(fake)
-    descriptor = make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/b")
-    resolved = await resolve_authorization(descriptor, bound_issuer=f"{fake.base}/a")
-    assert resolved.issuer == f"{fake.base}/b"
 
 
 # -- clients --------------------------------------------------------------------------
 
 
-async def test_the_env_client_of_a_declared_provider(oauth_client_env):
+async def test_the_vendor_app_of_a_declared_sign_in(vendor_app):
     descriptor = make_oauth_descriptor()
-    client = await resolve_client(descriptor, authorization._declared(descriptor))
-    assert client.client_id == "client-123"
-    assert client.client_secret == "secret-xyz"
-    assert client.auth_method == "client_secret_post"
-    assert client.source == "env"
-    assert "secret-xyz" not in repr(client)
+    client = await resolve_client(
+        descriptor, authorization._declared(descriptor), redirect_uri=CALLBACK, origin="https://app.example.com"
+    )
+    assert client.client_id == VENDOR_CLIENT.client_id
+    assert client.client_secret == VENDOR_CLIENT.client_secret
+    assert client.source == "manual"
+    assert str(VENDOR_CLIENT.client_secret) not in repr(client)
 
 
-async def test_an_unset_env_variable_is_an_operator_misconfiguration():
+async def test_a_declared_sign_in_with_no_vendor_app_needs_one(client_store_fake: FakeClientStore):
     descriptor = make_oauth_descriptor()
-    with pytest.raises(OperatorMisconfiguredError) as info:
-        await resolve_client(descriptor, authorization._declared(descriptor))
-    assert info.value.env_var == "ACME_CLIENT_ID"
-    assert info.value.provider_id == "acme"
+    with pytest.raises(ConnectorClientRequiredError) as info:
+        await resolve_client(
+            descriptor, authorization._declared(descriptor), redirect_uri=CALLBACK, origin="https://app.example.com"
+        )
+    assert info.value.connector_id == "acme"
 
 
-async def test_a_grant_issued_to_a_stored_client_is_not_served_by_the_env_client(oauth_client_env):
+async def test_a_grant_issued_to_another_client_is_not_served_by_the_vendor_app(vendor_app):
     descriptor = make_oauth_descriptor()
     with pytest.raises(ConnectorClientRequiredError):
         await resolve_client(descriptor, authorization._declared(descriptor), client_id="stored-1")
@@ -215,7 +213,7 @@ async def _flow_client(resolved: ResolvedAuthorization, *, origin: str = ORIGIN,
 
 
 async def test_the_manual_client_of_the_issuer(client_store_fake: FakeClientStore):
-    row = client_store_fake.add_row(provider_id="remote", issuer=ISSUER, client_id="app", source="manual")
+    row = client_store_fake.add_row(connector_id="remote", issuer=ISSUER, client_id="app", source="manual")
     client = await _flow_client(_resolved())
     assert (client.client_id, client.client_secret, client.source, client.client_row_id) == (
         "app",
@@ -229,7 +227,7 @@ async def test_the_document_is_chosen_ahead_of_a_dynamic_row_and_of_registering(
     fake: FakeOAuthServer, client_store_fake: FakeClientStore, document_origins
 ):
     client_store_fake.add_row(
-        provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
+        connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
     )
     client = await _flow_client(_registering(fake, client_id_document_supported=True))
     assert (client.client_id, client.client_secret, client.auth_method, client.source) == (
@@ -244,7 +242,7 @@ async def test_the_document_is_chosen_ahead_of_a_dynamic_row_and_of_registering(
 
 
 async def test_a_manual_row_wins_over_the_document(client_store_fake: FakeClientStore, document_origins):
-    client_store_fake.add_row(provider_id="remote", issuer=ISSUER, client_id="app", source="manual")
+    client_store_fake.add_row(connector_id="remote", issuer=ISSUER, client_id="app", source="manual")
     client = await _flow_client(_resolved(client_id_document_supported=True))
     assert client.source == "manual"
 
@@ -271,7 +269,7 @@ async def test_without_the_document_the_flow_falls_through_to_dynamic(
     reset_all_settings()
     redirect_uri = f"{origin}/oauth-bridge.html"
     client_store_fake.add_row(
-        provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=redirect_uri
+        connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=redirect_uri
     )
     client = await _flow_client(
         _resolved(client_id_document_supported=supported), origin=origin, redirect_uri=redirect_uri
@@ -281,7 +279,7 @@ async def test_without_the_document_the_flow_falls_through_to_dynamic(
 
 async def test_a_dynamic_hit_registers_nothing(fake: FakeOAuthServer, client_store_fake: FakeClientStore):
     client_store_fake.add_row(
-        provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
+        connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
     )
     client = await _flow_client(_registering(fake))
     assert client.client_id == "dyn"
@@ -325,13 +323,13 @@ async def test_a_second_origin_registers_a_second_client_and_leaves_the_first(
 async def test_no_registration_endpoint_and_no_client_needs_one(client_store_fake: FakeClientStore):
     with pytest.raises(ConnectorClientRequiredError) as info:
         await _flow_client(_resolved())
-    assert info.value.provider_id == "remote"
+    assert info.value.connector_id == "remote"
     assert error_kind(info.value) is ErrorKind.UNAVAILABLE
 
 
 async def test_another_issuers_manual_client_is_never_used(client_store_fake: FakeClientStore):
     client_store_fake.add_row(
-        provider_id="remote", issuer="https://other-as.example.com", client_id="app", source="manual"
+        connector_id="remote", issuer="https://other-as.example.com", client_id="app", source="manual"
     )
     with pytest.raises(ConnectorClientRequiredError):
         await _flow_client(_resolved())
@@ -359,14 +357,14 @@ async def test_a_document_grant_stops_resolving_when_the_document_is_no_longer_s
 
 
 async def test_a_grant_lookup_hit(client_store_fake: FakeClientStore):
-    client_store_fake.add_row(provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic")
+    client_store_fake.add_row(connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic")
     client = await resolve_client(make_discovered_descriptor(), _resolved(), client_id="dyn")
     assert (client.client_id, client.source) == ("dyn", "dynamic")
 
 
 async def test_a_grant_lookup_ignores_the_redirect_uri(client_store_fake: FakeClientStore):
     client_store_fake.add_row(
-        provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
+        connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", redirect_uri=CALLBACK
     )
     client = await resolve_client(
         make_discovered_descriptor(), _resolved(), client_id="dyn", redirect_uri="https://b.example.com/cb"
@@ -377,10 +375,10 @@ async def test_a_grant_lookup_ignores_the_redirect_uri(client_store_fake: FakeCl
 @pytest.mark.parametrize("state", ["missing", "dead", "other-issuer"])
 async def test_a_grant_whose_row_is_missing_or_dead_needs_a_client(client_store_fake: FakeClientStore, state: str):
     if state == "dead":
-        client_store_fake.add_row(provider_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", dead=True)
+        client_store_fake.add_row(connector_id="remote", issuer=ISSUER, client_id="dyn", source="dynamic", dead=True)
     elif state == "other-issuer":
         client_store_fake.add_row(
-            provider_id="remote", issuer="https://other-as.example.com", client_id="dyn", source="dynamic"
+            connector_id="remote", issuer="https://other-as.example.com", client_id="dyn", source="dynamic"
         )
     with pytest.raises(ConnectorClientRequiredError):
         await resolve_client(make_discovered_descriptor(), _resolved(), client_id="dyn")
@@ -472,10 +470,6 @@ def test_a_redirect_issuer_that_differs_in_any_way_is_rejected(iss: str):
         check_redirect_issuer(recorded_issuer="https://as.example.com", iss_required=False, iss=iss)
 
 
-def test_a_login_without_a_recorded_issuer_is_not_checked():
-    check_redirect_issuer(recorded_issuer=None, iss_required=False, iss="https://anything.example.com")
-
-
 def test_the_redirect_error_kinds():
     assert error_kind(OAuthIssuerMismatchError("x")) is ErrorKind.UNAUTHORIZED
     assert error_kind(OAuthAuthorizationCancelledError("x")) is ErrorKind.CANCELLED
@@ -500,54 +494,34 @@ async def test_an_unpinned_server_that_no_longer_lists_the_grants_issuer(fake: F
         await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp), grant)
 
 
-async def test_a_pin_that_names_another_server_than_the_grants(fake: FakeOAuthServer):
-    mcp = _two_servers(fake)
-    grant = ConnectionGrant(issuer=f"{fake.base}/a")
-    with pytest.raises(GrantUnservableError, match="pins"):
-        await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/b"), grant)
+async def test_a_grant_of_another_issuer_under_a_declared_sign_in_is_unservable():
+    grant = ConnectionGrant(issuer="https://other-as.example.com")
+    with pytest.raises(GrantUnservableError, match="declares the issuer"):
+        await resolve_for_grant(make_oauth_descriptor(), grant)
 
 
-async def test_a_pinned_issuer_the_server_does_not_list_may_still_recover(fake: FakeOAuthServer):
-    mcp = _two_servers(fake)
-    grant = ConnectionGrant(issuer=f"{fake.base}/c")
-    with pytest.raises(OAuthDiscoveryError) as info:
-        await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/c"), grant)
-    assert info.value.step == "issuer-mismatch"
-
-
-async def test_a_stored_client_grant_under_an_env_client_descriptor_is_decided_before_anything_is_fetched(
-    fake: FakeOAuthServer,
-):
-    mcp = _two_servers(fake)
-    grant = ConnectionGrant(issuer=f"{fake.base}/a", client_id="stored-1")
-    with pytest.raises(GrantUnservableError, match="stored client"):
-        await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"), grant)
-    assert fake.received == []
-
-
-async def test_an_env_client_grant_under_a_declared_descriptor_is_served_the_declared_way():
-    grant = ConnectionGrant(issuer="https://as.example.com", resource="https://r.example.com")
+async def test_a_grant_under_a_declared_sign_in_is_served_the_declared_way():
+    grant = ConnectionGrant(issuer=ACME_ISSUER, resource="https://r.example.com", client_id=VENDOR_CLIENT.client_id)
     target = await resolve_for_grant(make_oauth_descriptor(), grant)
     assert not target.resolved.guarded
     assert target.resource is None
-    assert target.client_id is None
+    assert target.client_id == VENDOR_CLIENT.client_id
 
 
-async def test_a_record_with_no_grant_under_a_pinned_descriptor_resolves_at_the_pin(fake: FakeOAuthServer):
+async def test_a_record_with_no_grant_resolves_at_the_first_listed_server(fake: FakeOAuthServer):
     mcp = _two_servers(fake)
-    target = await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"), None)
-    assert target.resolved.issuer == f"{fake.base}/a"
+    target = await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp), None)
+    assert target.resolved.issuer == f"{fake.base}/b"
     assert target.resource is None
     assert target.client_id is None
 
 
 def test_grant_for_records_where_and_with_which_client_a_login_was_made():
-    discovered = make_discovered_descriptor()
-    env = authorization.ResolvedClient(client_id="e", client_secret="s", auth_method="client_secret_post", source="env")
     stored = authorization.ResolvedClient(client_id="d-1", client_secret=None, auth_method="none", source="document")
-    assert authorization.grant_for(discovered, _resolved(), env) == ConnectionGrant(
-        issuer="https://as.example.com", resource="https://mcp.example.com/mcp", client_id=None
+    assert authorization.grant_for(_resolved(), stored) == ConnectionGrant(
+        issuer="https://as.example.com", resource="https://mcp.example.com/mcp", client_id="d-1"
     )
-    assert authorization.grant_for(discovered, _resolved(), stored).client_id == "d-1"  # type: ignore[union-attr]
     declared = make_oauth_descriptor()
-    assert authorization.grant_for(declared, authorization._declared(declared), env) is None
+    assert authorization.grant_for(authorization._declared(declared), VENDOR_CLIENT) == ConnectionGrant(
+        issuer=ACME_ISSUER, resource=None, client_id=VENDOR_CLIENT.client_id
+    )

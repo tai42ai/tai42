@@ -14,8 +14,8 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectorRef
-from tai42_contract.connectors.providers import ProviderDescriptor
 
 # One element inside an extension combo. A bare ``str`` names an extension with no
 # author-bound config; a ``{"name": str, "config": dict}`` mapping binds
@@ -282,9 +282,14 @@ class ExtensionsConfigMixin(BaseModel):
 
 
 class ToolsConfig(BaseConfig, ExtensionsConfigMixin):
-    """A tools block: a ``module`` import path plus selection and extension config."""
+    """A tools block: a ``module`` import path plus selection and extension config.
+
+    ``connector`` is the id of the connector the block's item ships or uses: each of its tools
+    receives the acting principal's connection of it, resolved at the call.
+    """
 
     module: str
+    connector: str | None = None
 
 
 class AgentsConfig(BaseConfig):
@@ -370,12 +375,12 @@ class Manifest(BaseModel):
     extensions_modules: list[str] = Field(default_factory=list)
     lifecycle_modules: list[str] = Field(default_factory=list)
 
-    # Declarative connector providers registered at boot/reload through the
-    # ``tai42_app.connectors.register_connector`` facet (a connector is pure
-    # data — it carries no import path). A NORMAL serialized field (no exclude):
-    # it must survive ``model_dump`` so it appears in ``live_manifest`` output
-    # and rides the deep copy the reload seam re-registers from.
-    connectors: list[ProviderDescriptor] = Field(default_factory=list[ProviderDescriptor])
+    # The connectors the installed items ship, registered at boot/reload through the
+    # ``tai42_app.connectors.register_connector`` facet (a connector is pure data — it
+    # carries no import path). A NORMAL serialized field (no exclude): it must survive
+    # ``model_dump`` so it appears in ``live_manifest`` output and rides the deep copy
+    # the reload seam re-registers from.
+    connectors: list[InstalledConnector] = Field(default_factory=list[InstalledConnector])
 
     # Modules imported at app load whose import side-effect registers webhook
     # verifiers via ``tai42_app.webhook_verifiers.register(...)`` — the dedicated
@@ -434,18 +439,18 @@ class Manifest(BaseModel):
 
     @model_validator(mode="after")
     def _reject_duplicate_connector_ids(self):
-        """Reject two ``connectors`` entries sharing an ``id``.
+        """Reject two ``connectors`` entries sharing a connector ``id``.
 
         The reload seam registers each descriptor by id and the registry's duplicate
         guard would crash the boot — fail loudly here naming the duplicate id instead.
         """
         seen: set[str] = set()
-        for descriptor in self.connectors:
-            if descriptor.id in seen:
+        for entry in self.connectors:
+            if entry.connector.id in seen:
                 raise ValueError(
-                    f"manifest: duplicate connector id {descriptor.id!r} — each connectors[*] id must be unique"
+                    f"manifest: duplicate connector id {entry.connector.id!r} — each connectors[*] id must be unique"
                 )
-            seen.add(descriptor.id)
+            seen.add(entry.connector.id)
         return self
 
     # -- Filter-predicate signatures (impl builds the maps these read) --------

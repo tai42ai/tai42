@@ -17,7 +17,6 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response, broadcast
-from tai42_skeleton.operations.errors import translate_orphan_env_write
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.response_models.manifest import McpAdvertisedTools
 
@@ -41,7 +40,9 @@ async def reload_mcp(title: str, targets: list[str] | None = None) -> Any:
     ``status`` ``ok``, or ``unavailable`` when the probe failed. A failed probe, or a bind that
     fails after a good probe, is recorded as the server's failure and reads back from
     ``GET /api/mcp-status/failed``; the failed bind raises, and if the local reload raises
-    nothing is broadcast.
+    nothing is broadcast. A connector's managed entry is asked with no credential, its listing
+    kept or not: an answer replaces the kept listing; any failure leaves a kept listing bound,
+    and with none kept a refusal records the entry as needing a connection.
     """
     live = tai42_app.admin.live_manifest
     titles = {entry.get("title") for entry in live.get("mcp", [])}
@@ -122,7 +123,7 @@ async def update_manifest(manifest_text: str) -> Any:
         document = cast("dict[str, Any]", load_manifest(manifest_text))
     except Exception as exc:
         raise BadRequestError(f"invalid manifest: {exc}") from exc
-    with translate_orphan_env_write(), translate_config_invariants(BadRequestError):
+    with translate_config_invariants(BadRequestError):
         try:
             result = await ConfigService.from_app().apply_replace(document)
         except ValueError as exc:
@@ -140,6 +141,8 @@ async def update_manifest(manifest_text: str) -> Any:
 )
 async def reload_failed_mcps(targets: list[str] | None = None) -> Any:
     """Re-probe every MCP server currently in the failed list and attach the ones now viable.
+
+    Each server is asked with no credential, as the single-server reload asks it.
 
     Applied on this worker through the gate and broadcast to the fleet (all workers, or only
     ``targets``); the response embeds the per-worker fleet report.

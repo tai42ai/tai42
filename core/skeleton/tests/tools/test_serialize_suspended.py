@@ -257,6 +257,7 @@ def _spy_runs_index(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})

@@ -1,7 +1,7 @@
 """The env-store side of a provides change.
 
 The pre-check, the combined env+manifest apply, and the revert of exactly that write.
-A spec that ACCEPTS env (an ``!ENV`` marker or a required connector env) writes its
+A spec that ACCEPTS env (an ``!ENV`` marker) writes its
 supplied values in the SAME pipeline unit as its provides entry, so the entry lands
 exactly once alongside the values. The unwind derives its revert from the stored env
 under the write exclusion: each value key this operation wrote goes back to its PRIOR
@@ -37,7 +37,7 @@ def precheck_required_env(cm: Any, spec: PluginSpec, env: dict[str, str] | None)
     """Refuse an install/update whose required env is not supplied, stored, or in the process env.
 
     A readable failure BEFORE any pip work, naming the missing vars. The authoritative refusal is
-    the config pipeline's :func:`~tai42_skeleton.config.boundary.refuse_unresolved_env` at the
+    the config pipeline's :func:`~tai42_skeleton.config.boundary.refuse_dangling_env_markers` at the
     manifest write; this is only the early, named one so an operator sees the gap
     before a minutes-long install begins.
     """
@@ -149,8 +149,7 @@ async def apply_provides_change(
     """Persist a provides patch through the pipeline.
 
     A spec that ACCEPTS env (:func:`~tai42_kit.plugins.accepts_env` — any ``!ENV``
-    marker or a non-empty required-env, i.e. an mcp-server with markers or an oauth
-    connector) routes through the COMBINED env+manifest pipeline
+    marker or a non-empty required-env) routes through the COMBINED env+manifest pipeline
     (:meth:`~tai42_skeleton.config.service.ConfigService.apply_env_and_change`): the
     supplied env values land in the store and the provides entry is written in ONE
     unit, so the entry is written exactly once (the standalone ``apply_provides``
@@ -159,7 +158,7 @@ async def apply_provides_change(
     pipeline's deployment-owned refusal (:func:`~tai42_skeleton.config.boundary.refuse_deployment_owned`),
     before anything persists. ``manifest_pointer`` is the binding field of the
     spec's data items (``mcp`` / ``connectors``), named in the orphan report. An
-    unsatisfied required marker or connector-env is the pipeline's unresolved-env
+    unsatisfied required marker is the pipeline's unresolved-env
     refusal, surfaced as :class:`InstallEnvError` naming each missing var +
     json-pointer BEFORE anything persists. The non-atomicity contract is preserved (a
     manifest-persist failure leaves the env write standing and raises
@@ -178,8 +177,7 @@ async def apply_provides_change(
     if not accepts_env(spec):
         if env or secret_keys:
             raise InstallEnvError(
-                f"env / secret_keys were supplied but {spec.ref} declares no install-time env "
-                "(no !ENV marker and no required connector env)"
+                f"env / secret_keys were supplied but {spec.ref} declares no install-time env (no !ENV marker)"
             )
         return await apply_composed(svc, mutator)
 

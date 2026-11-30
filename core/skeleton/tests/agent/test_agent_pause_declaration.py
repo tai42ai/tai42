@@ -166,6 +166,7 @@ def test_a_preset_over_a_parking_kind_records_parked_at_the_mcp_edge(
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})

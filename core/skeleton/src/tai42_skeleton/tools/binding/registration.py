@@ -4,15 +4,23 @@ import logging
 import sys
 import types
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from inspect import Parameter
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastmcp.tools.base import Tool
+from pydantic import Field
 from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
 from tai42_contract.tools import ToolRetryPolicy
 
 from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
+from tai42_skeleton.tools.binding.call_connection import (
+    CONNECTION_ARGUMENT,
+    connection_argument_description,
+    refuse_an_own_connection_argument,
+    takes_connection_argument,
+)
 from tai42_skeleton.tools.binding.resolution import MCP_VIRTUAL_MODULE_PREFIX
 from tai42_skeleton.tools.naming import normalized_name
 
@@ -27,13 +35,30 @@ logger = logging.getLogger(__name__)
 
 
 def adapt_mcp_tool(config: TaiMCPConfig, tool: "mcp.types.Tool", name: str, schema_max_depth: int) -> Any:
-    """The callable an MCP server's ``tool`` binds as under ``name``; raises on an unusable schema."""
+    """The callable an MCP server's ``tool`` binds as under ``name``; raises on an unusable schema.
+
+    A managed entry whose connector is ``many`` gives the callable the ``connection`` argument.
+    """
     return mcp_tool_to_func(
         config=config,
         tool=tool,
         name=name,
         module=MCP_VIRTUAL_MODULE_PREFIX + config.title,
         schema_max_depth=schema_max_depth,
+        connection_parameter=_connection_parameter(config, tool),
+    )
+
+
+def _connection_parameter(config: TaiMCPConfig, tool: "mcp.types.Tool") -> Parameter | None:
+    if config.managed is None or not takes_connection_argument(config.managed.connector_id):
+        return None
+    connector_id = config.managed.connector_id
+    refuse_an_own_connection_argument(tool.name, connector_id, (tool.inputSchema or {}).get("properties", {}))
+    return Parameter(
+        CONNECTION_ARGUMENT,
+        kind=Parameter.KEYWORD_ONLY,
+        default=None,
+        annotation=Annotated[str, Field(description=connection_argument_description(connector_id))],
     )
 
 

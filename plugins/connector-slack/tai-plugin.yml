@@ -11,7 +11,6 @@ icon: >-
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/connector-slack
-contract: '>=31.3,<32'
 categories:
   - connectors
 tags:
@@ -24,24 +23,22 @@ permissions:
   subprocess: false
   filesystem: false
 provides:
-  - kind: connector
+  - kind: mcp-server
     name: slack
     description: OAuth connector for Slack over Slack's hosted MCP server.
-    provider:
+    connector:
       id: slack
-      display_name: Slack
-      description: Connect a Slack workspace over Slack's hosted MCP server.
-      icon_url: >-
-        https://raw.githubusercontent.com/tai42ai/tai42/main/plugins/connector-slack/icon.png
-      kind: oauth
-      origin: system
       category: communication
-      oauth:
-        authorize: https://slack.com/oauth/v2_user/authorize
-        token: https://slack.com/api/oauth.v2.user.access
-        revoke: null
-      client_id_env: CONNECTORS_SLACK_CLIENT_ID
-      client_secret_env: CONNECTORS_SLACK_CLIENT_SECRET
+      ways:
+        - id: signin
+          label: Sign in with Slack
+          credential:
+            kind: oauth
+            oauth:
+              endpoints:
+                authorize: https://slack.com/oauth/v2_user/authorize
+                token: https://slack.com/api/oauth.v2.user.access
+              issuer: https://slack.com
       sub_services:
         slack:
           id: slack

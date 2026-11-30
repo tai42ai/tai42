@@ -8,7 +8,7 @@ full exec path with NO vendor SDK and NO network.
 
 It imports NOTHING vendor — not ``claude_agent_sdk``, not the plugin. The PINNED SDK version
 the ``hello`` frame must carry (so the adapter's version gate passes) is read off the
-``CLAUDE_AGENT_SDK_VERSION`` env var the provider injects from the plugin's own pin; the
+``CLAUDE_AGENT_SDK_VERSION`` env var the fake provider injects from its own pin; the
 effective ``session_id`` is captured/echoed off the ``start`` frame so a resumed turn reports
 the same id the adapter persisted.
 

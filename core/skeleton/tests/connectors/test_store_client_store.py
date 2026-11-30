@@ -47,7 +47,7 @@ def _row(
     row_id = str(uuid.uuid4())
     return StoredClientRow(
         client_row_id=row_id,
-        provider_id="remote",
+        connector_id="remote",
         issuer=issuer,
         client_id=client_id,
         source=source,  # type: ignore[arg-type]
@@ -170,11 +170,13 @@ def store_off(monkeypatch: pytest.MonkeyPatch) -> None:
         ("find_for_flow", ("remote", ISSUER, CALLBACK)),
         ("get", ("remote", ISSUER, "c")),
         ("manual_issuer", ("remote",)),
+        ("manual", ("remote",)),
+        ("delete_manual", ("remote",)),
         ("has_rows", ("remote",)),
         ("sources", (["remote"],)),
         ("put_manual", ("remote", ISSUER, "c", "s", "client_secret_post")),
         ("mark_dead", (str(uuid.uuid4()),)),
-        ("delete_for_provider", ("remote",)),
+        ("delete_for_connector", ("remote",)),
         ("enumerate_rows", ()),
         ("get_row", (str(uuid.uuid4()),)),
         ("rewrite_blob", (str(uuid.uuid4()), b"n")),

@@ -1,13 +1,17 @@
-"""The encrypted compare-and-set connection write and the lost-race error a CAS miss raises."""
+"""The encrypted connection write, its slot, and the errors a write refuses with."""
 
 from __future__ import annotations
 
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store.persistence import session_expires_at_for
+
+from .disconnect import purge_lapsed_slot_holders
 
 
 class ConcurrentConnectionUpdateError(ConnectorError):
@@ -27,35 +31,53 @@ class ConcurrentConnectionUpdateError(ConnectorError):
         self.connection_id = connection_id
 
 
+def slot_of(record: ConnectionRecord) -> ConnectionSlot:
+    """The store slot of ``record``: arbitrated where its connector is ``one``."""
+    single = _svc.get_connector(record.connector_id).cardinality == "one"
+    return ConnectionSlot(
+        connector_id=record.connector_id, owner=record.owner, visibility=record.visibility, single=single
+    )
+
+
+def held_slot_conflict(slot: ConnectionSlot) -> ConnectionConflictError:
+    """The ``409`` a held slot answers: the principal's second private, or the deployment's second shared."""
+    if slot.visibility == "shared":
+        return ConnectionConflictError(f"the deployment already shares a connection for {slot.connector_id}")
+    return ConnectionConflictError(f"you already have a connection for {slot.connector_id}; reconnect or disconnect it")
+
+
 async def _persist(
     record: ConnectionRecord,
     *,
     create_only: bool = False,
     expected_blob: bytes | None = None,
+    slot: ConnectionSlot | None = None,
 ) -> None:
     """Encrypt the record and write it through the token store.
 
-    ``expected_blob`` is the ciphertext the read-modify-write loaded from; the
-    store commits only if the stored blob still equals it (atomic
-    compare-and-set). A CAS miss means a concurrent writer rotated the record —
-    possibly including a rotated refresh token — so overwriting would corrupt
-    it; raise :class:`ConcurrentConnectionUpdateError` instead.
+    ``expected_blob`` is the ciphertext the read-modify-write loaded from; the store commits only if
+    the stored blob still equals it (atomic compare-and-set). A CAS miss means a concurrent writer
+    rotated the record — possibly including a rotated refresh token — so overwriting would corrupt
+    it; raise :class:`ConcurrentConnectionUpdateError` instead. An insert writes the record's slot;
+    a compare-and-set writes ``slot`` where given (a share or an unshare). A write that claims a
+    ``single`` slot first removes the slot's lapsed holders of its record's owner other than its own
+    record (:func:`purge_lapsed_slot_holders`), the same removal the disconnect runs. A held slot
+    raises the connector's ``409``.
     """
-    blob = crypto.encrypt(
-        record.to_storage_json().encode("utf-8"),
-        aad=record.connection_id,
-    )
-    # provider_id/alias back the durable UNIQUE (provider_id, alias) constraint;
-    # a create-only insert that collides raises AliasInUseError from the store (the
-    # authority for per-provider alias uniqueness).
-    committed = await _svc.token_store().put(
-        record.connection_id,
-        blob,
-        create_only=create_only,
-        expected_blob=expected_blob,
-        session_expires_at=session_expires_at_for(record),
-        provider_id=record.provider_id,
-        alias=record.alias,
-    )
+    blob = crypto.encrypt(record.to_storage_json().encode("utf-8"), aad=record.connection_id)
+    write_slot = slot if expected_blob is not None else slot_of(record)
+    if write_slot is not None and write_slot.single:
+        await purge_lapsed_slot_holders(write_slot, claimant=record.connection_id)
+    try:
+        committed = await _svc.token_store().put(
+            record.connection_id,
+            blob,
+            create_only=create_only,
+            expected_blob=expected_blob,
+            session_expires_at=session_expires_at_for(record),
+            slot=write_slot,
+        )
+    except ConnectionSlotTakenError as exc:
+        raise held_slot_conflict(exc.slot) from exc
     if expected_blob is not None and not committed:
         raise ConcurrentConnectionUpdateError(record.connection_id)

@@ -26,7 +26,6 @@ _VALID_KINDS = {
     "tool",
     "agent",
     "extension",
-    "connector",
     "channel",
     "backend",
     "storage",

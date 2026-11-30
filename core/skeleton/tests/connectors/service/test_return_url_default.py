@@ -1,4 +1,4 @@
-"""An omitted ``return_url`` lands on the declared connectors page, on every flow that starts consent."""
+"""An omitted ``return_url`` lands on the declared connections page, on every flow that starts consent."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from tai42_contract.connectors.service import StartConnectResult
 from tai42_skeleton.connectors.service.connection_service import patch_sub_services, start_connect, start_reconnect
 from tai42_skeleton.connectors.service.connection_service.validation import _validate_return_url
 
-from ..conftest import CID, make_oauth_record
-from .conftest import ORIGIN, REDIRECT
+from ..conftest import CID, OWNER, make_oauth_record
+from .conftest import ORIGIN
 
 
 @pytest.fixture(autouse=True)
@@ -25,11 +25,11 @@ def test_an_omitted_return_url_resolves_to_the_declared_connectors_path():
 async def test_start_connect_without_return_url_lands_on_the_declared_page(harness):
     _, _, _, flows, _, _ = harness
     result = await start_connect(
-        provider_id="acme",
-        alias="work",
-        enabled_sub_services=["mail"],
+        owner=OWNER,
+        connector_id="acme",
+        way=None,
+        fields={},
         return_url=None,
-        redirect_uri=REDIRECT,
         origin=ORIGIN,
     )
     assert isinstance(result, StartConnectResult)
@@ -38,14 +38,9 @@ async def test_start_connect_without_return_url_lands_on_the_declared_page(harne
 
 async def test_start_reconnect_without_return_url_lands_on_the_declared_page(harness):
     _, records, _, flows, _, _ = harness
-    records[CID] = make_oauth_record(alias="work")
-    result = await start_reconnect(
-        connection_id=CID,
-        enabled_sub_services=["mail", "cal"],
-        return_url=None,
-        redirect_uri=REDIRECT,
-        origin=ORIGIN,
-    )
+    records[CID] = make_oauth_record()
+    result = await start_reconnect(connection_id=CID, way=None, fields={}, return_url=None, origin=ORIGIN)
+    assert isinstance(result, StartConnectResult)
     assert flows[result.flow_id].return_url == "/landing"
 
 
@@ -54,9 +49,7 @@ async def test_patch_consent_without_return_url_lands_on_the_declared_page(harne
     records[CID] = make_oauth_record(
         connection_id=CID, enabled_sub_services=["mail"], granted_scopes=["mail.read", "mail.send"]
     )
-    result = await patch_sub_services(
-        connection_id=CID, desired=["mail", "cal"], return_url=None, redirect_uri=REDIRECT, origin=ORIGIN
-    )
+    result = await patch_sub_services(connection_id=CID, desired=["mail", "cal"], return_url=None, origin=ORIGIN)
     assert result.flow_id is not None
     assert flows[result.flow_id].return_url == "/landing"
 

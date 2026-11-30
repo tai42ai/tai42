@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from tai42_contract.connectors.providers import ConnectorCardinality
+
 
 class PluginItemKind(StrEnum):
     """Kind of one installable item a plugin provides.
@@ -22,7 +24,6 @@ class PluginItemKind(StrEnum):
     TOOL = "tool"
     AGENT = "agent"
     EXTENSION = "extension"
-    CONNECTOR = "connector"
     CHANNEL = "channel"
     BACKEND = "backend"
     STORAGE = "storage"
@@ -55,22 +56,18 @@ class ManifestBinding(BaseModel):
       the Studio dist, to a package list (``studio_plugins``).
     - ``mcp_entry`` — append one ``{title: item.name, config: item.mcp}`` object
       to the manifest ``mcp`` list; uninstall removes the entry by title.
-    - ``descriptor_entry`` — append the item's ``provider`` descriptor to the
-      manifest ``connectors`` list; uninstall removes by ``provider.id``.
     - ``env_selected`` — no manifest field: the kind is selected through the
       environment (a ``config`` provider is named by ``TAI_CONFIG_MODE`` and
       imported by the config seam), so ``field`` is ``None``.
 
-    The data modes (``mcp_entry``, ``descriptor_entry``) carry ``payload ==
-    "data"``; every other mode carries ``payload == "module"``.
+    The data mode (``mcp_entry``) carries ``payload == "data"``; every other mode
+    carries ``payload == "module"``.
     """
 
     model_config = ConfigDict(frozen=True)
 
     field: str | None
-    mode: Literal[
-        "config_row", "module_list", "scalar_module", "package_list", "mcp_entry", "descriptor_entry", "env_selected"
-    ]
+    mode: Literal["config_row", "module_list", "scalar_module", "package_list", "mcp_entry", "env_selected"]
     payload: Literal["module", "data"]
 
     @model_validator(mode="after")
@@ -81,8 +78,8 @@ class ManifestBinding(BaseModel):
 
     @model_validator(mode="after")
     def _payload_matches_mode(self) -> ManifestBinding:
-        if (self.mode in ("mcp_entry", "descriptor_entry")) != (self.payload == "data"):
-            raise ValueError("payload must be 'data' exactly when mode is 'mcp_entry' or 'descriptor_entry'")
+        if (self.mode == "mcp_entry") != (self.payload == "data"):
+            raise ValueError("payload must be 'data' exactly when mode is 'mcp_entry'")
         return self
 
 
@@ -93,7 +90,6 @@ KIND_MANIFEST_BINDINGS: Mapping[PluginItemKind, ManifestBinding] = MappingProxyT
         PluginItemKind.TOOL: ManifestBinding(field="tools", mode="config_row", payload="module"),
         PluginItemKind.AGENT: ManifestBinding(field="agents", mode="config_row", payload="module"),
         PluginItemKind.EXTENSION: ManifestBinding(field="extensions_modules", mode="module_list", payload="module"),
-        PluginItemKind.CONNECTOR: ManifestBinding(field="connectors", mode="descriptor_entry", payload="data"),
         PluginItemKind.CHANNEL: ManifestBinding(field="channel_modules", mode="module_list", payload="module"),
         PluginItemKind.BACKEND: ManifestBinding(field="backend_module", mode="scalar_module", payload="module"),
         PluginItemKind.STORAGE: ManifestBinding(field="storage_module", mode="scalar_module", payload="module"),
@@ -136,7 +132,6 @@ KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
         PluginItemKind.TOOL: KindMark.CAPABILITY,
         PluginItemKind.AGENT: KindMark.CAPABILITY,
         PluginItemKind.EXTENSION: KindMark.INFRASTRUCTURE,
-        PluginItemKind.CONNECTOR: KindMark.CAPABILITY,
         PluginItemKind.CHANNEL: KindMark.CAPABILITY,
         PluginItemKind.BACKEND: KindMark.INFRASTRUCTURE,
         PluginItemKind.STORAGE: KindMark.INFRASTRUCTURE,
@@ -158,7 +153,6 @@ KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
 DATA_BLOCK_BY_KIND: Mapping[PluginItemKind, str] = MappingProxyType(
     {
         PluginItemKind.MCP_SERVER: "mcp",
-        PluginItemKind.CONNECTOR: "provider",
     }
 )
 
@@ -170,3 +164,12 @@ def data_kinds() -> frozenset[PluginItemKind]:
     from ``KIND_MANIFEST_BINDINGS`` so the payload table stays the one source.
     """
     return frozenset(kind for kind, binding in KIND_MANIFEST_BINDINGS.items() if binding.payload == "data")
+
+
+def connector_cardinality(kind: PluginItemKind) -> ConnectorCardinality:
+    """How many connections of a connector a principal may hold, by the kind of the item that ships it.
+
+    A ``channel`` item's connector is ``many`` (one connection per number or bot, chosen by name);
+    every other kind's is ``one`` (the principal and the connector identify the connection).
+    """
+    return "many" if kind is PluginItemKind.CHANNEL else "one"

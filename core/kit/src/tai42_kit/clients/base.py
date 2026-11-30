@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from asyncio import AbstractEventLoop
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import cast
 from weakref import WeakKeyDictionary
@@ -433,6 +433,34 @@ class PooledClient[T]:
             del clients[key]
         await self._close(cast("T", entry.client))
 
+    async def close_where(self, match: Callable[[dict], bool]) -> int:
+        """Close and drop every pooled client of the current epoch whose identity ``match`` accepts; return how many.
+
+        ``match`` reads a pooled client's identity: the kwargs it pools on (:meth:`_identity`).
+        Every match is dropped and its close attempted whatever an earlier close raised;
+        the failures are raised together after the last.
+        """
+        loop = asyncio.get_running_loop()
+        epoch = current_client_epoch()
+        with _registry_lock:
+            per_loop = _loop_clients.get(loop)
+            per_epoch = per_loop.get(epoch) if per_loop is not None else None
+            clients = per_epoch.get(self.__class__) if per_epoch is not None else None
+            if clients is None:
+                return 0
+            entries: list[_ClientEntry] = []
+            for key, entry in list(clients.items()):
+                if entry.closing or not match(json.loads(key)):
+                    continue
+                entry.closing = True
+                del clients[key]
+                entries.append(entry)
+        errors: list[Exception] = []
+        await _close_detached_entries(self, entries, errors)
+        if errors:
+            raise ExceptionGroup(f"Errors closing pooled {type(self).__name__} clients", errors)
+        return len(entries)
+
     async def _create(self, **kwargs) -> T:
         raise NotImplementedError
 
@@ -466,15 +494,19 @@ async def _close_epoch_clients(per_epoch: dict[type, dict[str, _ClientEntry]], e
     closing it here cannot race a second teardown.
     """
     for cls, clients in per_epoch.items():
-        closer = cls()
-        for entry in list(clients.values()):
-            entry.closing = True
-            try:
-                await closer._close(entry.client)
-            except Exception as e:
-                logger.exception("Error closing client %s", type(entry.client).__name__)
-                errors.append(e)
+        await _close_detached_entries(cls(), list(clients.values()), errors)
         clients.clear()
+
+
+async def _close_detached_entries(closer: PooledClient, entries: list[_ClientEntry], errors: list[Exception]) -> None:
+    """Mark each detached entry closing and close it through ``closer``, collecting each failure into ``errors``."""
+    for entry in entries:
+        entry.closing = True
+        try:
+            await closer._close(entry.client)
+        except Exception as e:
+            logger.exception("Error closing client %s", type(entry.client).__name__)
+            errors.append(e)
 
 
 async def _wait_for_epoch_leases(loop: AbstractEventLoop, epoch: int, deadline: float) -> None:

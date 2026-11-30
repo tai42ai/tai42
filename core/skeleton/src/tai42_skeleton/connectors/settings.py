@@ -17,10 +17,8 @@ Alongside the engine, :class:`ConnectorAdapterSettings` (``CONNECTORS_*``) carri
 the wire-format contract between the outbound MCP adapter and the connector-
 launched servers — the ``_meta`` token key and the structured-error prefix.
 
-Provider-specific credentials/endpoints (an oauth connector's client id/secret)
-are NOT here — each connector is a manifest descriptor, and its credentials are
-supplied through the env vars named by the descriptor's ``client_id_env`` and
-``client_secret_env``.
+A connector's own sign-in client is NOT here — it is the connector's vendor app,
+written under the marketplace and kept in the sealed client store.
 """
 
 from __future__ import annotations
@@ -163,8 +161,8 @@ def connector_crypto_secrets() -> ConnectorCryptoSecrets:
 class ConnectorEngineConfig(TaiBaseSettings):
     """Non-secret engine knobs.
 
-    The session-TTL cap, the redirect-URI allow-list, the optional OAuth-bridge origin, the client
-    name an authorization server shows, and whether the client-identity document is offered.
+    The session-TTL cap, the redirect-URI allow-list, the client name an authorization server
+    shows, and whether the client-identity document is offered.
     """
 
     model_config = SettingsConfigDict(env_prefix="CONNECTORS_")
@@ -180,23 +178,14 @@ class ConnectorEngineConfig(TaiBaseSettings):
     # origins. Empty rejects every Connect flow — no implicit fallback.
     redirect_uri_allowlist: str = ""
 
-    # Optional central OAuth-bridge origin (scheme://host[:port]). When set, the
-    # provider redirect URI points at this shared bridge instead of the request
-    # origin; the bridge bounces the code back to the originating deployment using
-    # the origin signed into the OAuth ``state``. The bridge origin must ALSO
-    # appear in ``redirect_uri_allowlist`` or every Connect flow fails closed at
-    # ``validate_redirect_uri``. Unset = the provider redirects to this deployment
-    # directly (the single-deployment default).
-    oauth_bridge_url: str | None = None
-
     # The name an authorization server shows on its consent screen for this
     # platform: sent in a dynamic client registration and in the client-identity
     # document.
     client_name: str = "Tai"
 
     # Whether the platform offers its client-identity document
-    # (``/oauth/client-metadata.json`` on each allow-listed ``https`` origin other
-    # than the bridge's) to authorization servers that support it. Turn it off on a
+    # (``/oauth/client-metadata.json`` on each allow-listed ``https`` origin) to
+    # authorization servers that support it. Turn it off on a
     # deployment those servers cannot reach: the engine then registers a client
     # dynamically, or an administrator sets client credentials.
     client_id_document: bool = True

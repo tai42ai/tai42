@@ -46,7 +46,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # store, so the fenced sweep is a mounted no-op (200) with nothing purged.
     "tai42_skeleton.routers.checkpoints": ("POST", "/api/checkpoints/sweep", {}),
     "tai42_skeleton.routers.config": ("GET", "/api/config/mode", None),
-    "tai42_skeleton.routers.connectors": ("GET", "/api/connectors/connections", None),
+    "tai42_skeleton.routers.connections": ("GET", "/api/connections", None),
     "tai42_skeleton.routers.conversations": ("GET", "/api/conversations", None),
     "tai42_skeleton.routers.extensions": ("GET", "/api/extensions", None),
     "tai42_skeleton.routers.health": ("GET", "/health", None),

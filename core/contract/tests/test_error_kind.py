@@ -14,11 +14,13 @@ import pytest
 from tai42_contract.agent.base import AgentInterruptedError
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_contract.connectors.errors import (
+    ConnectionRefusedByResolverError,
+    ConnectorClientRequiredError,
     ConnectorError,
     MalformedConnectionIdError,
-    OperatorMisconfiguredError,
 )
-from tai42_contract.connectors.service import AliasInUseError
+from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError
 from tai42_contract.conversations import (
     CrossTargetMergeError,
     MultichannelDisabledError,
@@ -174,7 +176,9 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MonitoringReadNotServedError("m"), ErrorKind.BAD_INPUT),
     # connectors family
     (ConnectorError("c"), ErrorKind.UPSTREAM_ERROR),
-    (OperatorMisconfiguredError("ENV_VAR", "provider"), ErrorKind.UNAVAILABLE),
+    (ConnectorClientRequiredError("acme"), ErrorKind.UNAVAILABLE),
+    (ConnectionRefusedByResolverError("connector acme is not installed"), ErrorKind.BAD_INPUT),
+    (ConnectionSlotTakenError(ConnectionSlot("acme", "alice", "private", single=True)), ErrorKind.CONFLICT),
     (MalformedConnectionIdError("bad-id"), ErrorKind.NOT_FOUND),
     # conversations pairing family
     (PairCodeInvalidError("nope"), ErrorKind.BAD_INPUT),
@@ -182,7 +186,7 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MultichannelDisabledError("off"), ErrorKind.UNAVAILABLE),
     (CrossTargetMergeError("cross"), ErrorKind.BAD_INPUT),
     # connectors service protocol
-    (AliasInUseError("taken"), ErrorKind.CONFLICT),
+    (ConnectionConflictError("taken"), ErrorKind.CONFLICT),
     # webhooks
     (WebhookVerificationError("sig"), ErrorKind.UNAUTHORIZED),
     # served-media seam family (ingest, bind, read)
@@ -360,7 +364,7 @@ def test_client_disconnection_errors_are_transport_errors():
         Exception("unregistered"),
         SandboxExecTimeoutError(timeout_seconds=1, stdout_len=0, stderr_len=0),
         SandboxUnavailableError("down"),
-        OperatorMisconfiguredError("SOME_VAR", "p"),
+        ConnectorClientRequiredError("acme"),
         MediaStoreUnavailableError("no store"),
         MultichannelDisabledError(),
         MonitoringReadNotSupportedError("write-only"),

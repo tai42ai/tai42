@@ -11,14 +11,24 @@ from typing import Any
 
 
 def exception_chain(exc: BaseException) -> list[BaseException]:
-    """The exception and every ``__cause__`` / ``__context__`` behind it, cycle-guarded."""
+    """The exception and every ``__cause__`` / ``__context__`` behind it, cycle-guarded.
+
+    An exception group's members are entered, before what lies behind the group.
+    """
     chain: list[BaseException] = []
     seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
+    pending: list[BaseException] = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
         seen.add(id(current))
         chain.append(current)
-        current = current.__cause__ or current.__context__
+        behind = current.__cause__ or current.__context__
+        if behind is not None:
+            pending.append(behind)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(reversed(current.exceptions))
     return chain
 
 

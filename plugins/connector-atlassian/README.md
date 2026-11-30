@@ -5,12 +5,10 @@
 The **Atlassian** OAuth connector provider for the TAI ecosystem — Jira,
 Confluence, and Compass over Atlassian's hosted Rovo MCP endpoint.
 
-This is a **descriptor-only plugin**: a `tai-plugin.yml` and its docs, with no
-Python package and nothing to install but the manifest entry. It declares one
-connector `provider` (a `ProviderDescriptor`: OAuth endpoints, per-sub-service
-granular scopes, and the hosted MCP endpoint); the runtime's connector engine
-drives the OAuth flow and reaches the endpoint generically, keyed off the
-descriptor.
+This is a **descriptor-only** plugin: it ships no Python package. `tai-plugin.yml`
+declares one `mcp-server` item, `atlassian`, that ships the connector `atlassian` and serves its
+sub-services; installing the listing records the connector and mounts one managed entry per
+sub-service, each served with the acting user's own connection. Nothing is pip-installed.
 
 ## The TAI ecosystem
 
@@ -23,32 +21,28 @@ one such provider (Atlassian); a sibling backs the same contract for Google
 - Connectors concept: https://docs.tai42.ai/concepts/connectors
 - Plugin catalog: https://docs.tai42.ai/plugins
 
-## Provider
+## Connector
 
 | Field | Value |
 | --- | --- |
 | id | `atlassian` |
-| kind | `oauth` |
-| origin | `system` |
+| item | `atlassian` (`mcp-server`) |
+| way | `signin` (`oauth`) |
 | category | `dev-tools` |
 | authorize | `https://auth.atlassian.com/authorize` |
 | token | `https://auth.atlassian.com/oauth/token` |
-| client id env | `CONNECTORS_ATLASSIAN_CLIENT_ID` |
-| client secret env | `CONNECTORS_ATLASSIAN_CLIENT_SECRET` |
 | sub-services | `jira`, `confluence`, `compass` (all on `https://mcp.atlassian.com/v1/mcp/authv2`) |
 
-The operator provisions an Atlassian OAuth 2.0 (3LO) app and sets the two
-credential env vars on the API process environment.
+The operator provisions an Atlassian OAuth 2.0 (3LO) app and sets it as the connector's
+vendor app in the marketplace once the item is installed.
 
 ## Install
 
 ```bash
-tai plugins install tai42/connector-atlassian \
-  --env CONNECTORS_ATLASSIAN_CLIENT_ID=... \
-  --secret CONNECTORS_ATLASSIAN_CLIENT_SECRET
+tai plugins install tai42/connector-atlassian
 ```
 
-See `docs/index.mdx` for the full setup, the manifest `connectors:` alternative,
+See `docs/index.mdx` for the full setup, the vendor app,
 and the per-service granular-scope table.
 
 ## License

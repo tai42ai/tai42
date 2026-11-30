@@ -177,7 +177,7 @@ def _env_map(env: list[str] | None) -> dict[str, str]:
 
     Rejects a duplicated key so a value is never silently last-wins. These are
     the install-time env values the plugin's spec declares (an mcp entry's ``!ENV``
-    markers or an oauth connector's client credentials).
+    markers).
     """
     values: dict[str, str] = {}
     for pair in env or []:
@@ -350,9 +350,9 @@ def install(
 
     ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE`` and
     ``--secret KEY`` supply the install-time env the spec declares (an mcp entry's
-    ``!ENV`` markers or an oauth connector's client credentials, the secret
-    auto-marked); ``--dry-run`` previews the resolved routes, delivery, and required
-    env (exiting non-zero on any collision) without installing; and
+    ``!ENV`` markers, a ``--secret`` one marked secret); ``--dry-run`` previews the
+    resolved routes, delivery, and required env (exiting non-zero on any collision)
+    without installing; and
     ``--accept-public-routes`` is required when the plugin declares routes that
     answer without authentication.
 
@@ -468,7 +468,7 @@ def update(
     """Update an installed plugin to a newer (or named) version.
 
     ``--env KEY=VALUE`` and ``--secret KEY`` supply env a new version newly requires
-    (a fresh ``!ENV`` marker or connector credential); ``--dry-run`` previews the
+    (a fresh ``!ENV`` marker); ``--dry-run`` previews the
     target's delivery and required env. A required var still missing and not passed
     via ``--env`` fails the command before any update is posted.
 
@@ -543,25 +543,14 @@ def advisories(ctx: typer.Context) -> None:
 # The placeholder token every template file carries where the listing name goes;
 # ``init`` substitutes the given NAME for it.
 _TEMPLATE_NAME_TOKEN = "__PLUGIN_NAME__"  # noqa: S105 constant identifier, not a secret value
-# The package-data subdirectory shipping the descriptor-only plugin skeletons,
-# navigated from the ``tai42_cli`` package (never a filesystem path — read from
-# the wheel via importlib.resources).
+# The package-data subdirectory shipping the plugin skeletons, navigated from the ``tai42_cli``
+# package (never a filesystem path — read from the wheel via importlib.resources). Each kind has
+# its tree (``<kind>/``, whose ``tai-plugin.yml`` ends at ``provides:``) and its items
+# (``<kind>-items/``: the item without a connector, and one per connector way).
 _TEMPLATES_DIRNAME = "templates"
-
-
-def _template_name(kind: str, auth: str | None) -> str:
-    """The template directory name for a ``--kind``/``--auth`` combination.
-
-    ``--auth`` is REQUIRED for a connector (its provider is oauth or no-auth) and
-    FORBIDDEN for an mcp-server (a descriptor-only server carries no auth block).
-    """
-    if kind == "connector":
-        if auth is None:
-            raise typer.BadParameter("connector requires --auth {oauth,none}", param_hint="--auth")
-        return f"connector-{auth}"
-    if auth is not None:
-        raise typer.BadParameter("--auth is only valid for --kind connector", param_hint="--auth")
-    return kind
+_KINDS = ("tool", "mcp-server")
+_CONNECTOR_WAYS = ("oauth", "none")
+_PLAIN_ITEM = "plain"
 
 
 def _write_template(source: Traversable, dest: Path, name: str) -> list[Path]:
@@ -592,37 +581,48 @@ def _write_template(source: Traversable, dest: Path, name: str) -> list[Path]:
 @app.command("init")
 def init(
     name: Annotated[str, typer.Argument(help="Plugin listing name (the 'name' half of namespace/name).")],
-    kind: Annotated[str, typer.Option("--kind", help="Item kind to scaffold: connector or mcp-server.")],
-    auth: Annotated[
+    kind: Annotated[str, typer.Option("--kind", help="Item kind to scaffold: tool or mcp-server.")],
+    with_connector: Annotated[
         str | None,
-        typer.Option("--auth", help="Connector auth mode (required for connector, forbidden for mcp-server)."),
+        typer.Option(
+            "--with-connector",
+            help="Ship a connector on the item, signed in by oauth or connected with a token (none).",
+        ),
     ] = None,
     directory: Annotated[
         Path | None,
         typer.Option("--dir", help="Target directory; defaults to ./NAME."),
     ] = None,
 ) -> None:
-    """Scaffold a descriptor-only plugin directory (yml, docs, licence, changelog).
+    """Scaffold a plugin directory (yml, docs, licence, changelog) with one item of ``--kind``.
 
-    ``--kind connector`` needs ``--auth {oauth,none}``; ``--kind mcp-server`` takes no
-    ``--auth``. The written tree parses as a plugin spec and its docs validate as-is;
-    edit the placeholders (``acme``, ``example.invalid``, the icon) before publishing.
+    ``--kind tool`` is a module item: the tree names a package and ships the module that
+    registers the tool. ``--kind mcp-server`` is descriptor-only: nothing is installed but the
+    manifest entries. ``--with-connector oauth`` or ``none`` puts a connector block on the item
+    (an OAuth sign-in, or a form way of one secret token); an ``mcp-server`` item with a connector
+    serves the connector's sub-services. The written tree parses as a plugin spec and its docs
+    validate as-is; edit the placeholders (``acme``, ``example.invalid``, the icon) before publishing.
 
-    Example: ``tai plugins init connector-acme --kind connector --auth oauth``
+    Example: ``tai plugins init acme-tools --kind tool --with-connector oauth``
     """
-    if kind not in ("connector", "mcp-server"):
-        raise typer.BadParameter("--kind must be one of: connector, mcp-server", param_hint="--kind")
-    if auth is not None and auth not in ("oauth", "none"):
-        raise typer.BadParameter("--auth must be one of: oauth, none", param_hint="--auth")
+    if kind not in _KINDS:
+        raise typer.BadParameter(f"--kind must be one of: {', '.join(_KINDS)}", param_hint="--kind")
+    if with_connector is not None and with_connector not in _CONNECTOR_WAYS:
+        raise typer.BadParameter(
+            f"--with-connector must be one of: {', '.join(_CONNECTOR_WAYS)}", param_hint="--with-connector"
+        )
     if not LISTING_SLUG_RE.fullmatch(name):
         raise typer.BadParameter(f"NAME must match {LISTING_SLUG_RE.pattern}", param_hint="NAME")
-    template = _template_name(kind, auth)
     dest = (directory if directory is not None else Path(name)).resolve()
     if dest.exists():
         raise typer.BadParameter(f"target {dest} already exists", param_hint="--dir")
-    source = resources.files("tai42_cli") / _TEMPLATES_DIRNAME / template
-    written = _write_template(source, dest, name)
-    echo_stderr(f"scaffolded {kind} plugin at {dest} ({len(written)} files)")
+    templates = resources.files("tai42_cli") / _TEMPLATES_DIRNAME
+    written = _write_template(templates / kind, dest, name)
+    item = (templates / f"{kind}-items" / f"{with_connector or _PLAIN_ITEM}.yml").read_text(encoding="utf-8")
+    spec_file = dest / "tai-plugin.yml"
+    spec_file.write_text(spec_file.read_text(encoding="utf-8") + item, encoding="utf-8")
+    shipped = f" with a {with_connector} connector" if with_connector else ""
+    echo_stderr(f"scaffolded {kind} plugin{shipped} at {dest} ({len(written)} files)")
     typer.echo(str(dest))
 
 

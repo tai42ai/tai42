@@ -146,6 +146,7 @@ class _FakeCursor:
                 interaction_id,
                 resumed_interactions,
                 attempts,
+                connections,
                 cost_usd,
                 input_tokens,
                 output_tokens,
@@ -165,6 +166,8 @@ class _FakeCursor:
                         r["resumed_interactions"] = resumed_interactions.obj
                     if attempts is not None:
                         r["attempts"] = attempts.obj
+                    if connections is not None:
+                        r["connections"] = connections.obj
                     r["cost_usd"], r["input_tokens"], r["output_tokens"] = cost_usd, input_tokens, output_tokens
                     self.rowcount = 1
         elif norm.startswith("SELECT run_id, kind, door") and norm.endswith("FROM run_index WHERE run_id = %s"):

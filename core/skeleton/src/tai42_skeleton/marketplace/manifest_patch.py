@@ -12,11 +12,12 @@ five are driven by
 :data:`~tai42_contract.plugins.KIND_MANIFEST_BINDINGS`: it names the manifest field
 each item kind wires into and the patch shape.
 
-The six patch shapes:
+The patch shapes:
 
 - ``config_row`` (``tools``, ``agents``) — one config entry per DISTINCT module,
-  ``{"title": <module>, "module": <module>}``. The title IS the module path:
-  deterministic, unique, and the marker that the entry is installer-owned.
+  ``{"title": <module>, "module": <module>}``, carrying ``connector`` — the id of the
+  connector the item ships or uses — where it declares one. The title IS the module
+  path: deterministic, unique, and the marker that the entry is installer-owned.
 - ``module_list`` (``extensions_modules``, ``channel_modules``,
   ``webhook_verifier_modules``, ``lifecycle_modules``, ``routers_modules``,
   ``middlewares_modules``) — the item's module appended to a plain module list.
@@ -31,15 +32,15 @@ The six patch shapes:
 - ``mcp_entry`` (``mcp``) — a ``{title: item.name, config: item.mcp}`` object
   appended to the manifest ``mcp`` list (an mcp-server item carries transport
   config in ``item.mcp`` and NO module, so the payload is built from
-  ``item.name``/``item.mcp``, never ``item.module``). Deduped by title; a title
-  already present (hand-written or previously installed) is a collision, never an
-  overwrite; uninstall removes by title, convergently.
-- ``descriptor_entry`` (``connectors``) — the item's ``provider`` descriptor
-  (``item.provider.model_dump(mode="json", exclude_none=True)``) appended to the
-  manifest ``connectors`` list (a connector item carries a ``ProviderDescriptor`` and
-  NO module, so the payload is the descriptor itself). Deduped by ``id``; an ``id``
-  already present (hand-written or previously installed) is a collision, never an
-  overwrite; uninstall removes by ``id``, convergently.
+  ``item.name``/``item.mcp``, never ``item.module``), with ``managed`` naming the
+  connector an item uses. Deduped by title; a title already present (hand-written or
+  previously installed) is a collision, never an overwrite; uninstall removes by title,
+  convergently.
+- the connector an item ships, whatever its kind — its installed-connector entry
+  appended to the manifest ``connectors`` list (deduped by the connector's ``id``; an
+  ``id`` already present is a collision, never an overwrite; uninstall removes by
+  ``id``), and one managed ``mcp`` entry per sub-service, titled
+  ``<item>_<sub_service>``, the ``mcp_entry`` shape's rules for each.
 - ``scalar_module`` (``backend_module``, ``sandbox_module``, ``storage_module``,
   ``monitoring_module``) — a single-module slot holding the plugin's TOP-LEVEL
   import package (``item.module`` up to its first dot), never the descriptor's
@@ -65,42 +66,57 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, PluginItem, PluginSpec
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.models import ConnectorRef
+from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, PluginItem, PluginSpec, connector_cardinality
 
 from tai42_skeleton.app.route_defaults import STUDIO_SPA_ROUTER
+from tai42_skeleton.connectors.service.managed_entries import managed_entries
 from tai42_skeleton.marketplace.errors import ManifestBindingError, ManifestCollisionError
+
+# The patch shape of the connectors an item ships: its installed-connector entry.
+CONNECTOR_ENTRY = "connector_entry"
 
 
 class _FieldTargets(NamedTuple):
     """The patch mode for one manifest field and the distinct payloads to apply.
 
     ``values`` is a per-mode payload union: string modes carry ``list[str]``
-    (module paths or the distribution name); ``mcp_entry`` carries the built
-    ``{title, config}`` dicts; ``descriptor_entry`` carries the dumped provider
-    descriptor dicts. Each writer branches on ``mode`` before reading a payload, so
-    the shapes never mix at one site.
+    (module paths or the distribution name); ``config_row`` carries the built rows;
+    ``mcp_entry`` carries the built ``{title, config}`` dicts; ``connector_entry`` carries
+    the dumped installed-connector entries. Each writer branches on ``mode`` before reading
+    a payload, so the shapes never mix at one site.
     """
 
     mode: str
     values: list[Any]
 
 
-# The item-value derivation the grouping shares between the two payload families:
-# a ``data`` item's whole manifest object, and a non-data item's contributed string.
-def _data_item_payload(item: PluginItem, mode: str) -> dict[str, Any]:
-    """The manifest object a ``data`` item contributes.
+# The item-value derivation the grouping shares between the payload families: a ``data``
+# item's whole manifest object, a ``config_row`` item's row, and any other item's string.
+def _mcp_entry_payload(item: PluginItem) -> dict[str, Any] | None:
+    """The manifest ``mcp`` entry an mcp-server item contributes, or ``None`` for one that serves its connector.
 
-    An ``mcp_entry`` item's ``{title, config}`` wrapper around its transport config, or a
-    ``descriptor_entry`` item's dumped ``provider`` descriptor. The contract guarantees the
-    declarative block the kind names is set.
+    The ``{title, config}`` wrapper around its transport config, ``managed`` naming the
+    connector it uses where it uses one.
     """
-    if mode == "mcp_entry":
-        if item.mcp is None:
-            raise AssertionError
-        return {"title": item.name, "config": item.mcp.model_dump(exclude_none=True)}
-    if item.provider is None:
+    if item.mcp is None:
+        return None
+    payload: dict[str, Any] = {"title": item.name, "config": item.mcp.model_dump(exclude_none=True)}
+    if item.uses_connector is not None:
+        payload["managed"] = ConnectorRef(connector_id=item.uses_connector).model_dump(exclude_none=True)
+    return payload
+
+
+def _config_row_payload(item: PluginItem) -> dict[str, Any]:
+    """The ``tools``/``agents`` row a module item contributes, naming the connector it ships or uses."""
+    if item.module is None:
         raise AssertionError
-    return item.provider.model_dump(mode="json", exclude_none=True)
+    row: dict[str, Any] = {"title": item.module, "module": item.module}
+    connector = item.connector.id if item.connector is not None else item.uses_connector
+    if connector is not None:
+        row["connector"] = connector
+    return row
 
 
 def _string_item_value(item: PluginItem, mode: str) -> str | None:
@@ -117,39 +133,74 @@ def _string_item_value(item: PluginItem, mode: str) -> str | None:
     return item.module
 
 
-# The dedupe key of a ``data`` payload: an mcp entry is unique by title, a connector
-# descriptor by id.
-_DATA_DEDUPE_KEY = {"mcp_entry": "title", "descriptor_entry": "id"}
+def _installed_connector_payload(spec: PluginSpec, item: PluginItem) -> dict[str, Any]:
+    """The installed-connector entry of the connector ``item`` ships, its display the item's and the plugin's."""
+    if item.connector is None:
+        raise AssertionError
+    icon = spec.icon if spec.icon is not None and spec.icon.startswith("https://") else None
+    entry = InstalledConnector(
+        item=item.name,
+        cardinality=connector_cardinality(item.kind),
+        display_name=spec.display_name or item.name,
+        description=item.description,
+        icon_url=icon,
+        connector=item.connector,
+    )
+    return entry.model_dump(mode="json", exclude_none=True)
+
+
+# The key a dict-shaped entry of each shape is matched on: a config row by its module, an mcp
+# entry by its title, an installed connector by its connector's id.
+_PAYLOAD_KEY: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "config_row": lambda entry: entry.get("module"),
+    "mcp_entry": lambda entry: entry.get("title"),
+    CONNECTOR_ENTRY: lambda entry: (entry.get("connector") or {}).get("id"),
+}
+
+
+def _add_payload(grouped: dict[str, _FieldTargets], field: str, mode: str, payload: Any) -> None:
+    """Add ``payload`` to ``field``'s targets under ``mode``, deduped by its key."""
+    target = grouped.setdefault(field, _FieldTargets(mode=mode, values=[]))
+    if mode in _PAYLOAD_KEY:
+        key = _PAYLOAD_KEY[mode]
+        if not any(key(existing) == key(payload) for existing in target.values):
+            target.values.append(payload)
+    elif payload not in target.values:
+        target.values.append(payload)
 
 
 def _grouped_targets(spec: PluginSpec) -> dict[str, _FieldTargets]:
     """Group the spec's provides items by the manifest field they target.
 
-    Every ``env_selected`` (``config``) item is skipped — it has no manifest
-    field. Values are de-duplicated per field: multiple items sharing a module
-    collapse to one entry; a ``data`` item is deduped by its identifying key. An item kind with no
-    binding raises :class:`ManifestBindingError`.
+    Every ``env_selected`` (``config``) item is skipped — it has no manifest field. Values are
+    de-duplicated per field: multiple items sharing a module collapse to one entry; a dict entry
+    is deduped by its identifying key. The connector an item ships adds its installed-connector
+    entry and its managed ``mcp`` entries. An item kind with no binding raises
+    :class:`ManifestBindingError`.
     """
     grouped: dict[str, _FieldTargets] = {}
     for item in spec.provides:
         binding = KIND_MANIFEST_BINDINGS.get(item.kind)
         if binding is None:
             raise ManifestBindingError(f"no manifest binding for plugin item kind {item.kind.value!r}")
-        if binding.mode == "env_selected":
-            continue
-        field = binding.field
-        if field is None:  # pragma: no cover - guarded by the binding invariant
-            raise ManifestBindingError(f"binding for kind {item.kind.value!r} names no field but is not env-selected")
-        target = grouped.setdefault(field, _FieldTargets(mode=binding.mode, values=[]))
-        if binding.payload == "data":
-            payload = _data_item_payload(item, binding.mode)
-            key = _DATA_DEDUPE_KEY[binding.mode]
-            if not any(existing[key] == payload[key] for existing in target.values):
-                target.values.append(payload)
-        else:
-            value = _string_item_value(item, binding.mode)
-            if value not in target.values:
-                target.values.append(value)
+        if binding.mode != "env_selected":
+            field = binding.field
+            if field is None:  # pragma: no cover - guarded by the binding invariant
+                raise ManifestBindingError(
+                    f"binding for kind {item.kind.value!r} names no field but is not env-selected"
+                )
+            if binding.mode == "mcp_entry":
+                payload = _mcp_entry_payload(item)
+                if payload is not None:
+                    _add_payload(grouped, field, binding.mode, payload)
+            elif binding.mode == "config_row":
+                _add_payload(grouped, field, binding.mode, _config_row_payload(item))
+            else:
+                _add_payload(grouped, field, binding.mode, _string_item_value(item, binding.mode))
+        if item.connector is not None:
+            _add_payload(grouped, "connectors", CONNECTOR_ENTRY, _installed_connector_payload(spec, item))
+            for entry in managed_entries(item.name, item.connector):
+                _add_payload(grouped, "mcp", "mcp_entry", entry.model_dump(mode="json", exclude_none=True))
     return grouped
 
 
@@ -177,7 +228,11 @@ def _ensure_list(manifest_dict: dict[str, Any], field: str) -> list[Any]:
 def _collide_config_row(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> list[str]:
     entries = _existing_list(manifest_dict, field)
     occupied = {entry.get("module") for entry in entries} | {entry.get("title") for entry in entries}
-    return [f"{field} entry with module {module!r} already exists" for module in target.values if module in occupied]
+    return [
+        f"{field} entry with module {row['module']!r} already exists"
+        for row in target.values
+        if row["module"] in occupied
+    ]
 
 
 def _collide_string_list(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> list[str]:
@@ -190,9 +245,10 @@ def _collide_mcp_entry(manifest_dict: dict[str, Any], field: str, target: _Field
     return [f"{field} entry titled {p['title']!r} already exists" for p in target.values if p["title"] in titles]
 
 
-def _collide_descriptor_entry(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> list[str]:
-    ids = {entry.get("id") for entry in _existing_list(manifest_dict, field)}
-    return [f"{field} entry with id {p['id']!r} already exists" for p in target.values if p["id"] in ids]
+def _collide_connector_entry(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> list[str]:
+    key = _PAYLOAD_KEY[CONNECTOR_ENTRY]
+    ids = {key(entry) for entry in _existing_list(manifest_dict, field)}
+    return [f"{field} entry of connector {key(p)!r} already exists" for p in target.values if key(p) in ids]
 
 
 def _collide_scalar_module(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> list[str]:
@@ -210,7 +266,7 @@ _COLLIDE_HANDLERS: dict[str, Callable[[dict[str, Any], str, _FieldTargets], list
     "module_list": _collide_string_list,
     "package_list": _collide_string_list,
     "mcp_entry": _collide_mcp_entry,
-    "descriptor_entry": _collide_descriptor_entry,
+    CONNECTOR_ENTRY: _collide_connector_entry,
     "scalar_module": _collide_scalar_module,
 }
 
@@ -220,8 +276,7 @@ _COLLIDE_HANDLERS: dict[str, Callable[[dict[str, Any], str, _FieldTargets], list
 
 def _apply_config_row(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> None:
     entries = _ensure_list(manifest_dict, field)
-    for module in target.values:
-        entries.append({"title": module, "module": module})
+    entries.extend(target.values)
 
 
 def _apply_string_list(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> None:
@@ -247,8 +302,8 @@ def _apply_mcp_entry(manifest_dict: dict[str, Any], field: str, target: _FieldTa
     entries.extend(target.values)
 
 
-def _apply_descriptor_entry(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> None:
-    # The collisions() re-check in ``apply_provides`` rejects a provider id already
+def _apply_connector_entry(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> None:
+    # The collisions() re-check in ``apply_provides`` rejects a connector id already
     # present, so a hand-written or previously-installed connector is never overwritten.
     entries = _ensure_list(manifest_dict, field)
     entries.extend(target.values)
@@ -266,7 +321,7 @@ _APPLY_HANDLERS: dict[str, Callable[[dict[str, Any], str, _FieldTargets], None]]
     "module_list": _apply_string_list,
     "package_list": _apply_string_list,
     "mcp_entry": _apply_mcp_entry,
-    "descriptor_entry": _apply_descriptor_entry,
+    CONNECTOR_ENTRY: _apply_connector_entry,
     "scalar_module": _apply_scalar_module,
 }
 
@@ -284,23 +339,15 @@ def _remove_by_predicate(manifest_dict: dict[str, Any], field: str, keep: Callab
     return False
 
 
-# The key a list entry is matched on, per list-shaped patch shape: a config row by its
-# module, an mcp entry by its title, a connector descriptor by its id. A plain string list
-# entry is its own key.
-_ENTRY_KEY = {"config_row": "module", "mcp_entry": "title", "descriptor_entry": "id"}
-
-
 def _entry_key(mode: str, entry: Any) -> Any:
-    """The key ``entry`` of a ``mode``-shaped list field is matched on."""
-    key = _ENTRY_KEY.get(mode)
-    return entry if key is None else entry.get(key)
+    """The key ``entry`` of a ``mode``-shaped list field is matched on; a plain string entry is its own key."""
+    key = _PAYLOAD_KEY.get(mode)
+    return entry if key is None else key(entry)
 
 
 def _target_keys(target: _FieldTargets) -> set[Any]:
     """The entry keys ``target``'s references carry."""
-    if target.mode in _DATA_DEDUPE_KEY:
-        return {payload[_DATA_DEDUPE_KEY[target.mode]] for payload in target.values}
-    return set(target.values)
+    return {_entry_key(target.mode, payload) for payload in target.values}
 
 
 def _remove_list_entries(manifest_dict: dict[str, Any], field: str, target: _FieldTargets) -> bool:
@@ -321,7 +368,7 @@ _REMOVE_HANDLERS: dict[str, Callable[[dict[str, Any], str, _FieldTargets], bool]
     "module_list": _remove_list_entries,
     "package_list": _remove_list_entries,
     "mcp_entry": _remove_list_entries,
-    "descriptor_entry": _remove_list_entries,
+    CONNECTOR_ENTRY: _remove_list_entries,
     "scalar_module": _remove_scalar_module,
 }
 
@@ -407,9 +454,9 @@ def collisions(manifest_dict: dict[str, Any], spec: PluginSpec) -> list[str]:
     single-module slot (an intra-spec self-conflict a last-write-wins apply would
     otherwise silently drop). An ``mcp_entry`` item collides when an existing
     manifest ``mcp`` entry already carries that title (hand-written or previously
-    installed) — never overwritten. A ``descriptor_entry`` item collides when an
-    existing manifest ``connectors`` entry already carries that provider ``id``
-    (hand-written or previously installed) — never overwritten. ``env_selected``
+    installed) — never overwritten. A shipped connector collides when an existing
+    manifest ``connectors`` entry already carries its ``id`` (hand-written or previously
+    installed) — never overwritten. ``env_selected``
     (``config``) items never collide.
     """
     messages: list[str] = []
@@ -564,9 +611,9 @@ def remove_provides(manifest_dict: dict[str, Any], spec: PluginSpec) -> bool:
     ``None`` only while it still equals the spec's module — a foreign value means
     the operator replaced it, so it is left untouched. An ``mcp_entry`` item drops
     the manifest ``mcp`` entry matching its title; a title already gone is skipped
-    (convergent), never an error. A ``descriptor_entry`` item drops the manifest
-    ``connectors`` entry matching its provider ``id``; an id already gone is skipped
-    (convergent), never an error. ``env_selected`` (``config``) items remove nothing.
+    (convergent), never an error. A shipped connector drops the manifest
+    ``connectors`` entry matching its ``id`` and its managed ``mcp`` entries; an entry
+    already gone is skipped (convergent), never an error. ``env_selected`` (``config``) items remove nothing.
     """
     changed = False
     for field, target in _grouped_targets(spec).items():

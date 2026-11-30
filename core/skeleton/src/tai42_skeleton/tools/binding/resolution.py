@@ -157,21 +157,19 @@ class _ResolutionMixin(_ToolBindingBase):
             return module[len(MCP_VIRTUAL_MODULE_PREFIX) :]
         return manifest.find_title(module)
 
-    async def resolve_retry_policy(self, key: str) -> ToolRetryPolicy | None:
-        """The declared retry policy governing a dispatch of ``key``, resolved from the live tool, or ``None``.
+    async def resolve_door_target(self, key: str) -> Tool | None:
+        """The tool a door's own form of the call (a ``DoorCall``) runs, resolved as for a run, or ``None``.
 
-        A door that hands the seam its own form of the call (a ``DoorCall``: the MCP ``tools/call``
-        edge, the client-tool handle) runs its body without the target :meth:`_dispatch_tool`
-        resolves for the in-process seam, so this resolves the tool and reads its policy for such a
-        dispatch. An unknown name yields ``None`` and the door's own invocation decides: the MCP
-        edge and a handle under a bound identity surface the not-found; a handle with no identity
-        bound runs the body it bound, with no retry policy.
+        A door that hands the seam its own form of the call (the MCP ``tools/call`` edge, the
+        client-tool handle) runs its body itself; the seam resolves the tool only to read its retry
+        policy and the connector its item names. An unknown name yields ``None`` and the door's own
+        invocation decides: the MCP edge and a handle under a bound identity surface the not-found;
+        a handle with no identity bound runs the body it bound, with no retry policy and no connection.
         """
         try:
-            mcp_tool = await self._resolve_run_target(key)
+            return await self._resolve_run_target(key)
         except UnknownToolError:
             return None
-        return self._retry_policy_for(key, mcp_tool)
 
     async def declared_extras(self, name: str) -> frozenset[str]:
         """The door ``extras`` keys a dispatch of ``name`` is declared to read, resolved from the live target.

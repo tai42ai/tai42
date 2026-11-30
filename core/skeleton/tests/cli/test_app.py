@@ -16,7 +16,7 @@ _REMOTE_GROUPS = {
     "presets",
     "agents",
     "extensions",
-    "connectors",
+    "connections",
     "hooks",
     "manifest",
     "mcp",

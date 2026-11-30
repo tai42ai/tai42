@@ -72,6 +72,8 @@ def _binding(
     ``base_map`` maps a branch tool -> its origin base.
     """
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     for name, tier in (tiers or {}).items():
         registry.register(name, tier)
@@ -182,6 +184,8 @@ def test_tier_decorator_registers_like_the_programmatic_call(monkeypatch: pytest
     # The declarative ``@app.tools.tool(tier=...)`` form registers the tier into the same
     # registry the programmatic ``register_tier`` writes, keyed by the bound tool name.
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = True
@@ -208,6 +212,8 @@ def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.Monke
     # A tool the manifest excludes registers nothing — the declaration follows inclusion,
     # exactly like the retry / tool_refs declarations.
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = False

@@ -1,8 +1,7 @@
 """Plugin environment requirements: the env vars a plugin's items need at install.
 
-Derived from a validated :class:`~tai42_contract.plugins.PluginSpec`: an
-``mcp-server`` item's required ``!ENV`` markers and an ``oauth`` connector's
-client-credential pair. The installer reads :func:`accepts_env` to decide
+Derived from a validated :class:`~tai42_contract.plugins.PluginSpec`: an item's
+required ``!ENV`` markers. The installer reads :func:`accepts_env` to decide
 whether to offer an env-supply step.
 """
 
@@ -10,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
+from tai42_contract.plugins import PluginItem, PluginSpec
 
 from tai42_kit.utils.data.env_markers import EnvMarkerRef, scan_env_marker_refs
 
@@ -20,65 +19,47 @@ class EnvRequirement:
     """One environment variable an installed plugin item requires.
 
     ``name`` is the variable name; ``secret`` marks a value the platform masks
-    in views and profile snapshots. Secret-ness is a property of the requirement
-    the spec DECLARES (an OAuth client secret), not of the marker grammar — a
-    ``!ENV`` marker cannot know whether its value is sensitive, so marker-derived
-    requirements are never secret here.
+    in views and profile snapshots. Secret-ness is what the item DECLARES — a
+    setting of its ``settings`` marked ``secret`` — never read from the marker
+    grammar, which cannot know whether a value is sensitive.
     """
 
     name: str
     secret: bool
 
 
-def _marker_refs(item: PluginItem) -> list[EnvMarkerRef]:
-    """Every ``!ENV`` marker ref carried in an item's ``mcp`` block, in document order.
+def item_marker_refs(item: PluginItem) -> list[EnvMarkerRef]:
+    """Every ``!ENV`` marker ref an item's server declarations carry, in document order.
 
-    Only an ``mcp-server`` item carries markers; any other item has no ``mcp`` block and contributes none.
+    The item's ``mcp`` block, then the servers of its connector's sub-services; an
+    item that declares no server contributes none.
     """
-    if item.mcp is None:
-        return []
-    return scan_env_marker_refs(item.mcp.model_dump(exclude_none=True))
+    refs: list[EnvMarkerRef] = []
+    if item.mcp is not None:
+        refs.extend(scan_env_marker_refs(item.mcp.model_dump(exclude_none=True)))
+    if item.connector is not None:
+        for sub in item.connector.sub_services.values():
+            if sub.mcp_server is not None:
+                refs.extend(scan_env_marker_refs(sub.mcp_server.model_dump(exclude_none=True)))
+    return refs
 
 
 def required_env(item: PluginItem) -> tuple[EnvRequirement, ...]:
     """The environment variables one item requires to install, in first-seen order.
 
-    An ``mcp-server`` item requires each REQUIRED (no-default) ``!ENV`` marker
-    var in its ``mcp`` block — deduped, ``secret=False`` (the marker cannot know).
-    An ``oauth`` connector that names an env client requires its client-credential
-    pair (``client_id_env`` non-secret, ``client_secret_env`` secret); a discovered one
-    with a stored client requires nothing. A ``none``
-    connector requires nothing at install (its ``config_fields`` are supplied by
-    the end user at connect time), and every other kind requires nothing.
+    Each REQUIRED (no-default) ``!ENV`` marker var of the item's server declarations,
+    deduped; ``secret`` where the item declares that setting secret. An account's value
+    is never required at install: it is a field of the item's connector, filled at connect.
     """
-    if item.kind is PluginItemKind.MCP_SERVER:
-        seen: set[str] = set()
-        result: list[EnvRequirement] = []
-        for ref in _marker_refs(item):
-            if not ref.required or ref.var in seen:
-                continue
-            seen.add(ref.var)
-            result.append(EnvRequirement(name=ref.var, secret=False))
-        return tuple(result)
-    if item.kind is PluginItemKind.CONNECTOR:
-        provider = item.provider
-        if provider is None:
-            raise ValueError(f"connector item {item.name!r} carries no provider descriptor")
-        if provider.kind == "oauth":
-            client_id_env = provider.client_id_env
-            client_secret_env = provider.client_secret_env
-            if client_id_env is None and client_secret_env is None and provider.oauth is None:
-                # A discovered provider with a stored client: an administrator sets its
-                # client after install, never through the environment.
-                return ()
-            if client_id_env is None or client_secret_env is None:
-                raise ValueError(f"oauth provider {provider.id!r} is missing client_id_env/client_secret_env")
-            return (
-                EnvRequirement(name=client_id_env, secret=False),
-                EnvRequirement(name=client_secret_env, secret=True),
-            )
-        return ()
-    return ()
+    secret_keys = {setting.key for setting in item.settings if setting.secret}
+    seen: set[str] = set()
+    result: list[EnvRequirement] = []
+    for ref in item_marker_refs(item):
+        if not ref.required or ref.var in seen:
+            continue
+        seen.add(ref.var)
+        result.append(EnvRequirement(name=ref.var, secret=ref.var in secret_keys))
+    return tuple(result)
 
 
 def required_env_for_spec(spec: PluginSpec) -> tuple[EnvRequirement, ...]:
@@ -104,10 +85,7 @@ def accepts_env(spec: PluginSpec) -> bool:
     """Whether the installer offers an env-supply step for this spec.
 
     True iff any item carries at least one ``!ENV`` marker (required OR defaulted
-    — an operator may override even a defaulted marker) or the spec has a
-    non-empty :func:`required_env_for_spec`. This is the installer's
+    — an operator may override even a defaulted marker). This is the installer's
     env-acceptance and routing key.
     """
-    if required_env_for_spec(spec):
-        return True
-    return any(_marker_refs(item) for item in spec.provides)
+    return any(item_marker_refs(item) for item in spec.provides)

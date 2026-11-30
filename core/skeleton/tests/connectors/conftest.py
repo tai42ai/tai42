@@ -16,17 +16,23 @@ from typing import Literal
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionRecord
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord, ConnectionState
 from tai42_contract.connectors.providers import (
     ConfigFieldSpec,
+    ConnectorCardinality,
+    ConnectorDescriptor,
+    ConnectorWay,
     McpServerDescriptor,
     OAuthEndpoints,
-    ProviderDescriptor,
+    OAuthSignIn,
     SubServiceDescriptor,
+    WayCredential,
 )
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import authorization
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store import client_store
 
 from .client_store_fake import FakeClientStore
@@ -37,6 +43,11 @@ TEST_HMAC_B64 = base64.b64encode(bytes(range(32, 64))).decode("ascii")
 
 CID = "11111111-1111-4111-8111-111111111111"
 CID2 = "22222222-2222-4222-8222-222222222222"
+OWNER = "user:alice"
+ACME_ISSUER = "https://acme.test"
+VENDOR_CLIENT = authorization.ResolvedClient(
+    client_id="client-123", client_secret="secret-xyz", auth_method="client_secret_post", source="manual"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -89,28 +100,37 @@ def client_store_fake(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
 # -- Descriptor / record builders -------------------------------------------
 
 
+def oauth_way(sign_in: OAuthSignIn, *, way_id: str = "signin") -> ConnectorWay:
+    return ConnectorWay(id=way_id, label="Sign in", credential=WayCredential(kind="oauth", oauth=sign_in))
+
+
+def form_way(fields: list[ConfigFieldSpec], *, way_id: str = "key") -> ConnectorWay:
+    return ConnectorWay(id=way_id, label="Key", credential=WayCredential(kind="form", fields=fields))
+
+
 def make_oauth_descriptor(
     *,
-    provider_id: str = "acme",
+    connector_id: str = "acme",
     revoke: str | None = "https://acme.test/revoke",
     extra_authorize_params: dict[str, str] | None = None,
-) -> ProviderDescriptor:
-    """An http-transport OAuth provider with two sub-services."""
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="Acme",
-        icon_url="https://acme.test/icon.png",
-        kind="oauth",
-        origin="system",
+) -> ConnectorDescriptor:
+    """A connector with one declared ``oauth`` way and two http sub-services."""
+    return ConnectorDescriptor(
+        id=connector_id,
         category="productivity",
-        oauth=OAuthEndpoints(
-            authorize="https://acme.test/authorize",
-            token="https://acme.test/token",
-            revoke=revoke,
-        ),
-        client_id_env="ACME_CLIENT_ID",
-        client_secret_env="ACME_CLIENT_SECRET",
-        extra_authorize_params=extra_authorize_params or {},
+        ways=[
+            oauth_way(
+                OAuthSignIn(
+                    endpoints=OAuthEndpoints(
+                        authorize="https://acme.test/authorize",
+                        token="https://acme.test/token",
+                        revoke=revoke,
+                    ),
+                    issuer=ACME_ISSUER,
+                    extra_authorize_params=extra_authorize_params or {},
+                )
+            )
+        ],
         sub_services={
             "mail": SubServiceDescriptor(
                 id="mail",
@@ -131,21 +151,14 @@ def make_oauth_descriptor(
 def make_discovered_descriptor(
     *,
     mcp_url: str = "https://mcp.example.com/mcp",
-    provider_id: str = "remote",
-    issuer: str | None = None,
+    connector_id: str = "remote",
     scopes: list[str] | None = None,
-) -> ProviderDescriptor:
-    """A discovered OAuth provider (no ``oauth`` block) with two sub-services on one MCP URL.
-
-    With ``issuer`` it names the env client ``REMOTE_CLIENT_ID`` / ``REMOTE_CLIENT_SECRET`` pinned
-    to that issuer; without, it has a stored client.
-    """
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="Remote",
-        kind="oauth",
-        origin="community",
-        category="dev",
+) -> ConnectorDescriptor:
+    """A connector with a discovered ``oauth`` way and two sub-services on one MCP URL."""
+    return ConnectorDescriptor(
+        id=connector_id,
+        category="dev-tools",
+        ways=[oauth_way(OAuthSignIn())],
         sub_services={
             "files": SubServiceDescriptor(
                 id="files",
@@ -159,55 +172,29 @@ def make_discovered_descriptor(
                 mcp_server=McpServerDescriptor(type="http", url=mcp_url, extra_headers={"X-Area": "notes"}),
             ),
         },
-        client_id_env="REMOTE_CLIENT_ID" if issuer is not None else None,
-        client_secret_env="REMOTE_CLIENT_SECRET" if issuer is not None else None,
-        issuer=issuer,
     )
 
 
-def make_noauth_stdio_descriptor(
-    *,
-    provider_id: str = "widgets",
-    origin: Literal["system", "community"] = "system",
-) -> ProviderDescriptor:
-    """A no-auth provider whose single sub-service is pkg-launched (uvx)."""
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="Widgets",
-        icon_url="https://widgets.test/icon.png",
-        kind="none",
-        origin=origin,
+def make_form_stdio_descriptor(*, connector_id: str = "widgets") -> ConnectorDescriptor:
+    """A connector with one ``form`` way whose single sub-service is pkg-launched (uvx)."""
+    return ConnectorDescriptor(
+        id=connector_id,
         category="data",
         pkg_manager="uvx",
         pkg_version="1.2.3",
-        config_fields=[
-            ConfigFieldSpec(key="api_key", label="API Key", target="env", secret=True),
-        ],
+        ways=[form_way([ConfigFieldSpec(key="api_key", label="API Key", target="env", secret=True)])],
         sub_services={
-            "search": SubServiceDescriptor(
-                id="search",
-                display_name="Search",
-                entry_point="tai-mcp-widgets",
-            ),
+            "search": SubServiceDescriptor(id="search", display_name="Search", entry_point="tai-mcp-widgets"),
         },
     )
 
 
-def make_noauth_http_descriptor(
-    *,
-    provider_id: str = "httpsvc",
-) -> ProviderDescriptor:
-    """A no-auth provider whose sub-service is a fully-declared http server."""
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="HttpSvc",
-        icon_url="https://httpsvc.test/icon.png",
-        kind="none",
-        origin="system",
+def make_form_http_descriptor(*, connector_id: str = "httpsvc") -> ConnectorDescriptor:
+    """A connector with one ``form`` way whose sub-service is a fully-declared http server."""
+    return ConnectorDescriptor(
+        id=connector_id,
         category="data",
-        config_fields=[
-            ConfigFieldSpec(key="token", label="Token", target="header"),
-        ],
+        ways=[form_way([ConfigFieldSpec(key="token", label="Token", target="header")])],
         sub_services={
             "main": SubServiceDescriptor(
                 id="main",
@@ -218,50 +205,77 @@ def make_noauth_http_descriptor(
     )
 
 
+def installed(
+    descriptor: ConnectorDescriptor, *, item: str | None = None, cardinality: ConnectorCardinality = "one"
+) -> InstalledConnector:
+    """The installed-connector entry of ``descriptor``, shipped by the item ``item`` (its id by default)."""
+    return InstalledConnector(
+        item=item or descriptor.id,
+        cardinality=cardinality,
+        display_name=descriptor.id.capitalize(),
+        connector=descriptor,
+    )
+
+
+def install(*descriptors: ConnectorDescriptor, cardinality: ConnectorCardinality = "one") -> None:
+    """Make ``descriptors`` the registry's installed connectors."""
+    registry.reset_registry()
+    for descriptor in descriptors:
+        registry.register_connector(installed(descriptor, cardinality=cardinality))
+
+
 def make_oauth_record(
     *,
     connection_id: str = CID,
-    provider_id: str = "acme",
-    alias: str = "work",
+    connector_id: str = "acme",
+    owner: str = OWNER,
+    visibility: Literal["private", "shared"] = "private",
     expires_in_seconds: int = 3600,
-    health: AuthHealthState = AuthHealthState.HEALTHY,
+    state: ConnectionState = "connected",
     enabled_sub_services: list[str] | None = None,
     granted_scopes: list[str] | None = None,
 ) -> ConnectionRecord:
     now = datetime.now(UTC)
     return ConnectionRecord(
+        owner=owner,
+        visibility=visibility,
+        shared_with="*" if visibility == "shared" else None,
         connection_id=connection_id,
-        provider_id=provider_id,
+        connector_id=connector_id,
+        way="signin",
         kind="oauth",
-        alias=alias,
         account_identity="user@acme.test",
         enabled_sub_services=enabled_sub_services or ["mail"],
         granted_scopes=granted_scopes or ["mail.read", "mail.send"],
         access_token=SecretStr("access-tok"),
         refresh_token=SecretStr("refresh-tok"),
         access_token_expires_at=now + timedelta(seconds=expires_in_seconds),
-        auth_health_state=health,
+        state=state,
+        grant=ConnectionGrant(issuer=ACME_ISSUER, client_id=VENDOR_CLIENT.client_id),
         created_at=now,
     )
 
 
-def make_noauth_record(
+def make_form_record(
     *,
     connection_id: str = CID,
-    provider_id: str = "widgets",
-    alias: str = "main",
+    connector_id: str = "widgets",
+    owner: str = OWNER,
+    visibility: Literal["private", "shared"] = "private",
     enabled_sub_services: list[str] | None = None,
     config_values: dict[str, str] | None = None,
 ) -> ConnectionRecord:
     values = config_values if config_values is not None else {"api_key": "k"}
     return ConnectionRecord(
+        owner=owner,
+        visibility=visibility,
+        shared_with="*" if visibility == "shared" else None,
         connection_id=connection_id,
-        provider_id=provider_id,
-        kind="none",
-        alias=alias,
+        connector_id=connector_id,
+        way="key",
+        kind="form",
         enabled_sub_services=enabled_sub_services or ["search"],
         config_values={k: SecretStr(v) for k, v in values.items()},
-        auth_health_state=AuthHealthState.HEALTHY,
         created_at=datetime.now(UTC),
     )
 
@@ -318,18 +332,19 @@ class FakeHttp:
 
 
 @pytest.fixture
-def oauth_client_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provide the operator-supplied OAuth client credentials."""
-    monkeypatch.setenv("ACME_CLIENT_ID", "client-123")
-    monkeypatch.setenv("ACME_CLIENT_SECRET", "secret-xyz")
+def vendor_app(client_store_fake: FakeClientStore) -> FakeClientStore:
+    """The ``acme`` connector's vendor app: a manual client row at its declared issuer."""
+    client_store_fake.add_row(
+        connector_id="acme",
+        issuer=ACME_ISSUER,
+        client_id=VENDOR_CLIENT.client_id,
+        source="manual",
+        client_secret=VENDOR_CLIENT.client_secret,
+    )
+    return client_store_fake
 
 
-ENV_CLIENT = authorization.ResolvedClient(
-    client_id="client-123", client_secret="secret-xyz", auth_method="client_secret_post", source="env"
-)
-
-
-def declared_call(descriptor: ProviderDescriptor | None = None) -> dict:
-    """The ``descriptor`` / ``resolved`` / ``client`` keywords of an OAuth client call for a declared provider."""
+def declared_call(descriptor: ConnectorDescriptor | None = None) -> dict:
+    """The ``descriptor`` / ``resolved`` / ``client`` keywords of an OAuth client call for a declared sign-in."""
     desc = descriptor if descriptor is not None else make_oauth_descriptor()
-    return {"descriptor": desc, "resolved": authorization._declared(desc), "client": ENV_CLIENT}
+    return {"descriptor": desc, "resolved": authorization._declared(desc), "client": VENDOR_CLIENT}

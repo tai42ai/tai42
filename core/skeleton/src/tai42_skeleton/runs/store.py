@@ -137,9 +137,10 @@ class PostgresRunIndexStore:
         interaction_id: str | None = None,
         resumed_interactions: list[str] | None = None,
         attempts: list[dict[str, Any]] | None = None,
+        connections: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
-        """Terminally update a run: its ``outcome``, ``ended_at``, BACKFILLED ``trace_id``, ids, attempts and usage.
+        """Terminally update a run: outcome, ``ended_at``, BACKFILLED ``trace_id``, ids, attempts, connections, usage.
 
         ``trace_id`` is backfilled when one is now available. ``COALESCE(%s, trace_id)``
         keeps a trace id captured at START and only fills a NULL — a later NULL sample
@@ -148,14 +149,16 @@ class PostgresRunIndexStore:
         keeps the ORIGIN id captured at START even when its own body parks again (a
         single-park lifecycle joins fully; a re-park's new id is deliberately not
         recorded, so deeper chains are not walkable by this column). ``resumed_interactions``
-        is the parked ids this run resumed or took across its span and ``attempts`` each
-        attempt's outcome; a ``None`` argument leaves its column at its START default (``[]``)
+        is the parked ids this run resumed or took across its span, ``attempts`` each
+        attempt's outcome and ``connections`` the connections it used; a ``None`` argument leaves
+        its column at its START default (``[]``)
         via ``COALESCE``, so the terminal write only ever sets it, never nulls the NOT NULL column.
         ``usage`` is the run's reported usage, written to ``cost_usd``, ``input_tokens`` and
         ``output_tokens``; a figure it lacks, or no ``usage``, is written NULL.
         """
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
+        recorded_connections = Json(connections) if connections is not None else None
         figures = usage if usage is not None else TokenUsage()
         async with self._cursor() as cur:
             await cur.execute(
@@ -163,6 +166,7 @@ class PostgresRunIndexStore:
                 "interaction_id = COALESCE(interaction_id, %s), "
                 "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
                 "attempts = COALESCE(%s::jsonb, attempts), "
+                "connections = COALESCE(%s::jsonb, connections), "
                 "cost_usd = %s, input_tokens = %s, output_tokens = %s WHERE run_id = %s",
                 (
                     outcome,
@@ -171,6 +175,7 @@ class PostgresRunIndexStore:
                     interaction_id,
                     resumed,
                     recorded_attempts,
+                    recorded_connections,
                     figures.cost_usd,
                     figures.input_tokens,
                     figures.output_tokens,

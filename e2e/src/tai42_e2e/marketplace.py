@@ -46,14 +46,8 @@ _MARKETPLACE_GIT_URL = "https://github.com/tai42ai/tai-marketplace"
 # that CLI path and nothing older. An unresolvable pin fails the out-of-band
 # install loudly rather than silently resolving an older ``db init``-only ref.
 #
-# This pin runs the contract-4.x-era tai-marketplace: it carries the whole ingest
-# surface the marketplace suite drives — the descriptor-only (``source='spec'``)
-# listings branch (package-optional PluginSpec + connector kind), the mcp-server
-# ingest branch (contract-less ``mcp-server``-kind items), and the github
-# docs-ingest over the git-data ``/git/trees`` + ``/git/blobs`` surfaces — plus the
-# declared-plugin-routes surface. The api pins tai42-contract >=4.1,<5 +
-# tai42-kit[postgres] >=3.5,<4, resolving contract 4.2.0 against the v4 fleet, so
-# the registry accepts route-carrying fixture specs at seed time.
+# This pin runs the contract-4.x-era tai-marketplace: its api pins tai42-contract
+# >=4.1,<5 + tai42-kit[postgres] >=3.5,<4, resolving contract 4.2.0.
 _MARKETPLACE_PIN = "2c22ee1ee2fc65696608fc5f1888dce2497145f3"
 
 # The fleet-e2e workflow DISPATCHES the source sha under test here when a

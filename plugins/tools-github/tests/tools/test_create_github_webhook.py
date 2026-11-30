@@ -77,7 +77,8 @@ def test_secret_is_sent_but_never_returned(github_env: Callable[..., None], stub
         ({"secret": ""}, "secret"),
     ],
 )
-def test_argument_validation_raises(kwargs: dict[str, Any], match: str) -> None:
+def test_argument_validation_raises(github_env: Callable[..., None], kwargs: dict[str, Any], match: str) -> None:
+    github_env()
     base: dict[str, Any] = {
         "repo": "octo/hello",
         "url": "https://hooks.example/x",
@@ -124,7 +125,7 @@ def test_redirect_is_refused_and_hides_credentials(
 @pytest.mark.parametrize("token", [None, ""])
 def test_missing_or_empty_token_raises(github_env: Callable[..., None], token: str | None) -> None:
     github_env(token=token)
-    with pytest.raises(ValueError, match="TOOLS_GITHUB_TOKEN"):
+    with pytest.raises(ValueError, match="holds no GitHub token"):
         _call()
 
 

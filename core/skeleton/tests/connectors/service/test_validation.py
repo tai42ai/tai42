@@ -6,16 +6,18 @@ import pytest
 
 from tai42_skeleton.connectors.service.connection_service.complete import _extract_account_identity
 from tai42_skeleton.connectors.service.connection_service.validation import (
-    _validate_config_values,
     _validate_return_url,
     _validate_sub_services,
+    resolve_way,
+    validate_fields,
 )
 
-from ..conftest import make_noauth_stdio_descriptor, make_oauth_descriptor
+from ..conftest import make_form_stdio_descriptor, make_oauth_descriptor
+from .conftest import two_way_descriptor
 
 
 def test_validate_return_url_accepts_path():
-    assert _validate_return_url("/connectors?x=1") == "/connectors?x=1"
+    assert _validate_return_url("/connections?x=1") == "/connections?x=1"
 
 
 @pytest.mark.parametrize("bad", ["//evil.com", "http://x", "no-slash", "/\nbad"])
@@ -24,21 +26,49 @@ def test_validate_return_url_rejects_bad(bad):
         _validate_return_url(bad)
 
 
-def test_validate_sub_services_empty_raises():
-    with pytest.raises(ValueError, match="non-empty"):
-        _validate_sub_services(make_oauth_descriptor(), [])
+def test_validate_sub_services_unknown_raises():
+    with pytest.raises(ValueError, match="unknown sub-services"):
+        _validate_sub_services(make_oauth_descriptor(), ["bogus"])
 
 
-def test_validate_config_values_unknown_key():
-    desc = make_noauth_stdio_descriptor()
-    with pytest.raises(ValueError, match="unknown config values"):
-        _validate_config_values(desc, {"nope": "x"})
+def test_resolve_way_takes_the_one_way_when_none_is_named():
+    assert resolve_way(make_form_stdio_descriptor(), None).id == "key"
 
 
-def test_validate_config_values_missing_required():
-    desc = make_noauth_stdio_descriptor()
-    with pytest.raises(ValueError, match="missing required"):
-        _validate_config_values(desc, {})
+def test_resolve_way_takes_the_named_way():
+    assert resolve_way(two_way_descriptor(), "token").id == "token"
+
+
+def test_resolve_way_refuses_a_way_the_connector_does_not_declare():
+    with pytest.raises(ValueError, match="connector acme declares no way nope"):
+        resolve_way(two_way_descriptor(), "nope")
+
+
+def test_resolve_way_refuses_no_way_named_where_several_are_declared():
+    with pytest.raises(ValueError, match=r"connector acme declares 2 ways; name one in way: signin \(Sign in\), token"):
+        resolve_way(two_way_descriptor(), None)
+
+
+def test_validate_fields_refuses_a_key_the_way_does_not_declare():
+    way = make_form_stdio_descriptor().ways[0]
+    with pytest.raises(ValueError, match="nope is not a field of way key"):
+        validate_fields(way, {"api_key": "k", "nope": "x"})
+
+
+def test_validate_fields_refuses_a_missing_required_field():
+    way = make_form_stdio_descriptor().ways[0]
+    with pytest.raises(ValueError, match="api_key is required"):
+        validate_fields(way, {})
+
+
+def test_validate_fields_refuses_any_field_on_an_oauth_way():
+    way = make_oauth_descriptor().ways[0]
+    with pytest.raises(ValueError, match="api_key is not a field of way signin"):
+        validate_fields(way, {"api_key": "k"})
+
+
+def test_validate_fields_accepts_the_way_whole():
+    validate_fields(make_form_stdio_descriptor().ways[0], {"api_key": "k"})
 
 
 def test_extract_account_identity_none_without_id_token():

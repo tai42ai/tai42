@@ -229,16 +229,6 @@ def test_redirect_uri_allowlist_origins_empty():
     assert ConnectorEngineConfig(redirect_uri_allowlist="").redirect_uri_allowlist_origins == []
 
 
-def test_oauth_bridge_url_defaults_none():
-    assert ConnectorEngineConfig().oauth_bridge_url is None
-
-
-def test_oauth_bridge_url_from_env(monkeypatch):
-    monkeypatch.setenv("CONNECTORS_OAUTH_BRIDGE_URL", "https://bridge.example.com")
-    reset_all_settings()
-    assert ConnectorEngineConfig().oauth_bridge_url == "https://bridge.example.com"
-
-
 def test_client_name_defaults_and_reads_the_env(monkeypatch):
     assert ConnectorEngineConfig().client_name == "Tai"
     monkeypatch.setenv("CONNECTORS_CLIENT_NAME", "Acme Assistant")

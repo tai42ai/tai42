@@ -6,11 +6,10 @@ The **Google Workspace** OAuth connector provider for the TAI ecosystem — Gmai
 Calendar, Drive, Docs, Sheets, Slides, Chat, and People over Google's hosted
 Workspace MCP servers.
 
-This is a **descriptor-only plugin**: a `tai-plugin.yml` and its docs, with no
-Python package and nothing to install but the manifest entry. It declares one
-connector `provider` (a `ProviderDescriptor`: OAuth endpoints, per-sub-service
-scopes, and the hosted MCP server URLs); the runtime's connector engine drives
-the OAuth flow and reaches the servers generically, keyed off the descriptor.
+This is a **descriptor-only** plugin: it ships no Python package. `tai-plugin.yml`
+declares one `mcp-server` item, `google`, that ships the connector `google` and serves its
+sub-services; installing the listing records the connector and mounts one managed entry per
+sub-service, each served with the acting user's own connection. Nothing is pip-installed.
 
 ## The TAI ecosystem
 
@@ -25,13 +24,13 @@ one such provider (Google); a sibling backs the same contract for Atlassian
 
 ## What it declares
 
-- **Provider** `google` (OAuth, category `communication`, origin `system`).
+- **Item** `google` — an `mcp-server` item shipping the connector `google` (category `communication`), with one
+  `oauth` way, `signin`.
 - **OAuth endpoints** — Google's authorize / token / revoke URLs, plus
   `access_type=offline` + `prompt=consent` (a refresh token on first consent) and
   `include_granted_scopes=true` (incremental authorization).
-- **Client credentials by env name** — `CONNECTORS_GOOGLE_CLIENT_ID` and
-  `CONNECTORS_GOOGLE_CLIENT_SECRET`, resolved from the process environment at
-  connect time.
+- **Vendor app** — the connector's OAuth client, set by an administrator in the
+  marketplace once the item is installed; nothing is read from the environment.
 - **Sub-services** — `gmail`, `calendar`, `drive`, `docs`, `sheets`, `slides`,
   `chat`, `people`, each an HTTP MCP server on Google's hosted Workspace MCP
   endpoints, with per-product scopes. Drive stays scoped to `drive.readonly` +
@@ -44,12 +43,10 @@ Program enrollment, redirect URI).
 ## Install
 
 ```bash
-tai plugins install tai42/connector-google \
-  --env CONNECTORS_GOOGLE_CLIENT_ID=...apps.googleusercontent.com \
-  --secret CONNECTORS_GOOGLE_CLIENT_SECRET
+tai plugins install tai42/connector-google
 ```
 
-See `docs/index.mdx` for the full setup, the manifest `connectors:` alternative,
+See `docs/index.mdx` for the full setup, the vendor app,
 and the per-service scope table.
 
 ## License

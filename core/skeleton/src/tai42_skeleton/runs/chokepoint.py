@@ -262,10 +262,16 @@ class RunRecord:
         self.observed = False
         self.output: object = None
         self.attempts: list[dict[str, Any]] = []
+        self.connections: list[dict[str, Any]] = []
 
     def note_attempt(self, attempt: dict[str, Any]) -> None:
         """Record one attempt's outcome, in order."""
         self.attempts.append(attempt)
+
+    def note_connection(self, connection: dict[str, Any]) -> None:
+        """Record a connection the run used — its ``connection_id`` and whether it is ``shared`` — once, in order."""
+        if connection not in self.connections:
+            self.connections.append(connection)
 
     def observe(self, result: object) -> None:
         """Record the outcome from a dispatch ``result``: ``parked`` on a park signal, else ``success``.
@@ -430,6 +436,7 @@ async def record_outermost_run(
                         interaction_id=record.interaction_id,
                         resumed_interactions=list(resumed),
                         attempts=list(record.attempts),
+                        connections=list(record.connections),
                         usage=summed_usage(usage),
                     )
                 except Exception:

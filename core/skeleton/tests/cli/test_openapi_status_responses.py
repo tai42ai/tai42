@@ -149,15 +149,10 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/states/{name}/subjects"),
 }
 
-# The fleet soft restart and the connector doors that write the managed manifest entries hold the
-# writer's exit and are neither reload-gated nor declare an ``UnavailableError``, so the leaving
-# refusal is their only 503.
+# The fleet soft restart holds the writer's exit and is neither reload-gated nor declares an
+# ``UnavailableError``, so the leaving refusal is its only 503.
 _EXPECTED_503_LEAVING_ONLY: set[tuple[str, str]] = {
     ("POST", "/api/fleet/reload-config"),
-    ("POST", "/api/connectors/connections/start"),
-    ("DELETE", "/api/connectors/connections/{connection_id}"),
-    ("PATCH", "/api/connectors/connections/{connection_id}/sub-services"),
-    ("POST", "/api/connectors/oauth/complete"),
 }
 
 _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
@@ -178,13 +173,11 @@ _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
 _EXPECTED_503_GATE_AND_LEAVING: set[tuple[str, str]] = {
     ("POST", "/api/backup/import"),
     ("DELETE", "/api/agents-config/entries/{title}"),
-    ("DELETE", "/api/connectors/providers/{provider_id}"),
     ("DELETE", "/api/mcp-config/entries/{title}"),
     ("DELETE", "/api/tools-config/entries/{title}"),
     ("POST", "/api/agents-config/entries"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/config/reload"),
-    ("POST", "/api/connectors/providers"),
     ("POST", "/api/tools-config/entries"),
     ("POST", "/api/tools/{name}/extensions"),
     ("POST", "/api/tools/{name}/extensions/combos"),
@@ -324,8 +317,6 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/config/env"),
     ("POST", "/api/config/profiles/{name}/apply"),
     ("POST", "/api/config/reload"),
-    ("POST", "/api/connectors/providers"),
-    ("DELETE", "/api/connectors/providers/{provider_id}"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/manifest/replace"),
@@ -393,13 +384,13 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/config/reload"),
     ("PUT", "/api/config/profiles/{name}"),
     ("POST", "/api/config/profiles/{name}/rollback"),
-    ("POST", "/api/connectors/connections/start"),
-    ("POST", "/api/connectors/connections/{connection_id}/reconnect"),
-    ("PATCH", "/api/connectors/connections/{connection_id}/sub-services"),
-    ("POST", "/api/connectors/oauth/complete"),
-    ("POST", "/api/connectors/providers"),
-    ("POST", "/api/connectors/providers/discover"),
-    ("PUT", "/api/connectors/providers/{provider_id}/client"),
+    ("POST", "/api/connections/start"),
+    ("POST", "/api/connections/{connection_id}/reconnect"),
+    ("PUT", "/api/connections/{connection_id}/sub-services"),
+    ("POST", "/api/connections/{connection_id}/share"),
+    ("POST", "/api/connections/oauth/complete"),
+    ("POST", "/api/marketplace/discover"),
+    ("PUT", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),
     ("POST", "/api/conversations/{route_name}"),
     ("POST", "/api/conversations/{route_name}/share"),
     ("POST", "/api/conversations/{route_name}/events"),
@@ -546,7 +537,7 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("POST", "/api/marketplace/upgrade-all"),
     ("PATCH", "/api/tool-meta/tools/{tool_name}"),
     ("POST", "/api/tool-meta/folders"),
-    ("POST", "/api/connectors/connections/start"),
+    ("POST", "/api/connections/start"),
     ("POST", "/api/presets"),
     ("POST", "/api/presets/validate"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),

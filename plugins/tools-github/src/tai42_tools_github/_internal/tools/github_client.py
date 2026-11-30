@@ -1,8 +1,9 @@
 """Direct GitHub REST client for the repository-webhook provisioning tools.
 
 Speaks GitHub's REST v3 API through tai42-kit's curl client — no SDK. Creates, lists and deletes a
-repository's webhooks under token auth, following the ``Link`` response header to page a list to
-exhaustion under a hard page ceiling.
+repository's webhooks under token auth — the token of the acting principal's connection the
+platform resolved for the call, handed to each client call — following the ``Link`` response header
+to page a list to exhaustion under a hard page ceiling.
 
 Facts pinned here are read from GitHub's published REST docs (https://docs.github.com/rest) and
 nowhere else:
@@ -26,9 +27,9 @@ import re
 from typing import Any, cast
 from urllib.parse import quote
 
-from pydantic import SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ResolvedConnection
 from tai42_kit.clients.impl.curl import CurlClient
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -59,7 +60,6 @@ class GithubToolsSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TOOLS_GITHUB_")
 
-    token: SecretStr | None = None
     api_base: str = "https://api.github.com"
     request_timeout_seconds: float = 20
 
@@ -69,28 +69,30 @@ def github_tools_settings() -> GithubToolsSettings:
     return GithubToolsSettings()
 
 
-def _token() -> str:
-    """The configured GitHub token, revealed.
+#: The field of the connector's way that holds the pasted GitHub token.
+TOKEN_FIELD = "token"  # noqa: S105 the name of a field, not a secret value
 
-    Missing and EMPTY are the same failure and both raise naming ``TOOLS_GITHUB_TOKEN``: the
-    settings layer reads an empty env var as unset, and the empty-value check refuses an empty
-    token from any other source, so ``Authorization: Bearer`` with no credential is never sent.
-    This is the module's only read path for the value, so the error is identical on every path.
+
+def _token(connection: ResolvedConnection) -> str:
+    """The GitHub token ``connection`` holds, revealed.
+
+    A connection that holds no token, or an empty one, raises, so ``Authorization: Bearer`` with
+    no credential is never sent. This is the module's only read path for the value.
     """
-    token = github_tools_settings().token
-    if not (token and token.get_secret_value()):
-        raise ValueError("TOOLS_GITHUB_TOKEN is not set (missing or empty)")
+    token = connection.credential.fields.get(TOKEN_FIELD)
+    if token is None or not token.get_secret_value():
+        raise ValueError(f"connection {connection.id} holds no GitHub token")
     return token.get_secret_value()
 
 
-def _headers(*, json_body: bool) -> dict[str, str]:
+def _headers(connection: ResolvedConnection, *, json_body: bool) -> dict[str, str]:
     """The request headers for a GitHub REST call.
 
     The token rides ``Authorization`` and is never echoed into any raised text or return
     value.
     """
     headers = {
-        "Authorization": f"Bearer {_token()}",
+        "Authorization": f"Bearer {_token(connection)}",
         "Accept": GITHUB_ACCEPT,
         "X-GitHub-Api-Version": GITHUB_API_VERSION,
     }
@@ -159,7 +161,9 @@ def _next_page_url(link_header: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-async def create_webhook(repo: str, url: str, events: list[str], secret: str) -> dict[str, Any]:
+async def create_webhook(
+    connection: ResolvedConnection, repo: str, url: str, events: list[str], secret: str
+) -> dict[str, Any]:
     """POST a new repository webhook and return ``{id, url, events, active}``.
 
     ``secret`` is sent inside ``config`` and is NEVER returned or echoed into a raised message --
@@ -170,7 +174,7 @@ async def create_webhook(repo: str, url: str, events: list[str], secret: str) ->
     owner, name = _split_repo(repo)
     body = json.dumps({"config": {"url": url, "content_type": "json", "secret": secret}, "events": events})
     status, _resp_headers, text = await _http_request(
-        "POST", _hooks_url(owner, name), headers=_headers(json_body=True), data=body
+        "POST", _hooks_url(owner, name), headers=_headers(connection, json_body=True), data=body
     )
     if not 200 <= status < 300:
         raise ValueError(f"GitHub webhook create failed: HTTP {status} {text}")
@@ -178,7 +182,7 @@ async def create_webhook(repo: str, url: str, events: list[str], secret: str) ->
     return {"id": hook["id"], "url": hook["config"]["url"], "events": hook["events"], "active": hook["active"]}
 
 
-async def list_webhooks(repo: str) -> list[dict[str, Any]]:
+async def list_webhooks(connection: ResolvedConnection, repo: str) -> list[dict[str, Any]]:
     """GET every webhook on ``repo`` as ``{id, url, events, active}``.
 
     Follows the ``Link`` header to exhaustion under ``_LIST_PAGE_CEILING``. The loop
@@ -193,7 +197,7 @@ async def list_webhooks(repo: str) -> list[dict[str, Any]]:
     while next_url is not None:
         if pages >= _LIST_PAGE_CEILING:
             raise ValueError(f"GitHub webhook list exceeded its {_LIST_PAGE_CEILING}-page ceiling for {repo!r}")
-        status, resp_headers, text = await _http_request("GET", next_url, headers=_headers(json_body=False))
+        status, resp_headers, text = await _http_request("GET", next_url, headers=_headers(connection, json_body=False))
         if not 200 <= status < 300:
             raise ValueError(f"GitHub webhook list failed: HTTP {status} {text}")
         hooks.extend(
@@ -205,7 +209,7 @@ async def list_webhooks(repo: str) -> list[dict[str, Any]]:
     return hooks
 
 
-async def delete_webhook(repo: str, hook_id: int) -> dict[str, Any]:
+async def delete_webhook(connection: ResolvedConnection, repo: str, hook_id: int) -> dict[str, Any]:
     """DELETE one webhook and return ``{"repo", "hook_id", "deleted": True}`` on GitHub's ``204``.
 
     Any status other than ``204`` -- a 404 for an unknown hook, any other non-2xx -- raises loudly
@@ -213,7 +217,7 @@ async def delete_webhook(repo: str, hook_id: int) -> dict[str, Any]:
     """
     owner, name = _split_repo(repo)
     url = f"{_hooks_url(owner, name)}/{hook_id}"
-    status, _resp_headers, text = await _http_request("DELETE", url, headers=_headers(json_body=False))
+    status, _resp_headers, text = await _http_request("DELETE", url, headers=_headers(connection, json_body=False))
     if status != 204:
         raise ValueError(f"GitHub webhook delete failed: HTTP {status} {text}")
     return {"repo": repo, "hook_id": hook_id, "deleted": True}

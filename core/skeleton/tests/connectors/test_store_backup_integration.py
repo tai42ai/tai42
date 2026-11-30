@@ -1,7 +1,7 @@
 """A REAL Postgres + Redis round-trip of the connector backup sections: the encrypted
 connection records restored under their original UUID ids with the ciphertext ``BYTEA``
-carried verbatim, the per-row savepoint that isolates a durable ``UNIQUE (provider_id,
-alias)`` collision to a single reported error while the rest still land, and the category
+carried verbatim, the per-row savepoint that isolates a held slot (the partial unique index of a ``one``
+connector's private connection) to a single reported error while the rest still land, and the category
 import's create/skip counts — behavior the fake pool cannot exhibit (the real constraint,
 the real bytea, the real savepoint).
 
@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, LiteralString
 
 import pytest
+from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
@@ -81,7 +82,7 @@ async def fix() -> AsyncIterator[_Fixture]:
 
 
 async def _wipe(fixture: _Fixture) -> None:
-    await _pg_exec("DELETE FROM connector_connections WHERE provider_id = %s", (fixture.token,))
+    await _pg_exec("DELETE FROM connector_connections WHERE connector_id = %s", (fixture.token,))
     await _pg_exec("DELETE FROM connector_category WHERE id LIKE %s", (f"cat-{fixture.token}%",))
     if fixture.cids:
         async with client_ctx(RedisClient, connector_store_settings().redis) as client:
@@ -89,19 +90,23 @@ async def _wipe(fixture: _Fixture) -> None:
                 await client.delete(fixture.store._rec_key(cid))
 
 
+def _slot(token: str, owner: str) -> ConnectionSlot:
+    return ConnectionSlot(connector_id=token, owner=owner, visibility="private", single=True)
+
+
 async def test_connection_records_round_trip_verbatim(fix: _Fixture) -> None:
     s, token = fix.store, fix.token
     first, second = fix.cid(), fix.cid()
-    await s.put(first, b"cipher-1", create_only=True, provider_id=token, alias="a")
-    await s.put(second, b"cipher-2", create_only=True, provider_id=token, alias="b")
+    await s.put(first, b"cipher-1", create_only=True, slot=_slot(token, "user:alice"))
+    await s.put(second, b"cipher-2", create_only=True, slot=_slot(token, "user:bob"))
 
-    exported = [e for e in await export_connector_connections() if e["provider_id"] == token]
+    exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
     assert len(exported) == 2
     # The ciphertext is carried base64 AS-IS — never decrypted, so the KEK boundary is never
     # crossed by the round-trip.
     assert {base64.b64decode(e["encrypted_blob_b64"]) for e in exported} == {b"cipher-1", b"cipher-2"}
 
-    await _pg_exec("DELETE FROM connector_connections WHERE provider_id = %s", (token,))
+    await _pg_exec("DELETE FROM connector_connections WHERE connector_id = %s", (token,))
     report = await import_connector_connections(exported)
     assert report.errors == []
     assert report.created == 2
@@ -110,33 +115,27 @@ async def test_connection_records_round_trip_verbatim(fix: _Fixture) -> None:
     assert await s.get(second) == b"cipher-2"
 
 
-async def test_alias_collision_isolated_to_one_reported_error(fix: _Fixture) -> None:
+def _entry(connection_id: str, token: str, blob: bytes) -> dict[str, Any]:
+    return {
+        "connection_id": connection_id,
+        "connector_id": token,
+        "owner": "user:alice",
+        "visibility": "private",
+        "single": True,
+        "session_expires_at": None,
+        "encrypted_blob_b64": base64.b64encode(blob).decode("ascii"),
+    }
+
+
+async def test_a_held_slot_is_isolated_to_one_reported_error(fix: _Fixture) -> None:
     s, token = fix.store, fix.token
     good, clash = fix.cid(), fix.cid()
-    payload: list[dict[str, Any]] = [
-        {
-            "connection_id": good,
-            "provider_id": token,
-            "alias": "dup",
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"good").decode("ascii"),
-        },
-        {
-            # A DIFFERENT connection claiming the same (provider_id, alias): the real
-            # ``UNIQUE (provider_id, alias)`` trips inside this row's savepoint, so it is
-            # reported + skipped while the first row still commits.
-            "connection_id": clash,
-            "provider_id": token,
-            "alias": "dup",
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"clash").decode("ascii"),
-        },
-    ]
-    report = await import_connector_connections(payload)
+    # A DIFFERENT connection claiming the same private slot of a ``one`` connector: the real partial
+    # unique index trips inside this row's savepoint, so it is reported + skipped while the first commits.
+    report = await import_connector_connections([_entry(good, token, b"good"), _entry(clash, token, b"clash")])
     assert report.created == 1
     assert report.skipped == 1
-    reported = [err for err in report.errors if "dup" in err and clash in err]
-    assert reported
+    assert [err for err in report.errors if clash in err and "user:alice" in err]
     assert await s.get(good) == b"good"
     assert await s.get(clash) is None
 
@@ -177,9 +176,9 @@ async def _category_display(category_id: str) -> str | None:
 async def test_overwrite_restore_moves_a_warm_cache_to_the_restored_version(fix: _Fixture) -> None:
     s, token = fix.store, fix.token
     cid = fix.cid()
-    await s.put(cid, b"original", create_only=True, provider_id=token, alias="w")
-    exported = [e for e in await export_connector_connections() if e["provider_id"] == token]
-    await s.put(cid, b"rotated", provider_id=token, alias="w")
+    await s.put(cid, b"original", create_only=True, slot=_slot(token, "user:alice"))
+    exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
+    await s.put(cid, b"rotated", slot=_slot(token, "user:alice"))
     assert await s.get(cid) == b"rotated"  # warm at the rotated version
 
     report = await import_connector_connections(exported, mode="overwrite")

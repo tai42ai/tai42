@@ -1,5 +1,5 @@
-"""Validator tests for ``connectors/providers.py`` — the MCP server descriptor, config
-field spec, sub-service descriptor, and the provider-kind invariants (``_check_kind_invariants``)."""
+"""Validator tests for ``connectors/providers.py`` — the MCP server descriptor, the field spec,
+the sub-service descriptor, and the connector block with its ways."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ from pydantic import ValidationError
 
 from tai42_contract.connectors.providers import (
     ConfigFieldSpec,
+    ConnectorDescriptor,
+    ConnectorWay,
     McpServerDescriptor,
     OAuthEndpoints,
-    ProviderDescriptor,
+    OAuthSignIn,
     SubServiceDescriptor,
+    WayCredential,
+    connector_ways_refusal,
 )
 
 # === connectors/providers.py ================================================
@@ -85,11 +89,16 @@ def test_mcp_transport_type_outside_http_and_stdio_raises():
         McpServerDescriptor.model_validate({"type": "websocket", "url": "https://x"})
 
 
-def test_provider_sub_service_transport_error_names_its_field_path():
-    raw = _noauth_provider().model_dump()
-    raw["sub_services"]["files"]["mcp_server"] = {"type": "sse", "url": "https://x"}
+def test_a_sub_service_transport_error_names_its_field_path():
+    raw = {
+        "id": "acme",
+        "ways": [{"id": "token", "label": "Token", "credential": {"kind": "form"}}],
+        "sub_services": {
+            "files": {"id": "files", "display_name": "Files", "mcp_server": {"type": "sse", "url": "https://x"}}
+        },
+    }
     with pytest.raises(ValidationError, match=r"sub_services\.files\.mcp_server\.type"):
-        ProviderDescriptor.model_validate(raw)
+        ConnectorDescriptor.model_validate(raw)
 
 
 # -- ConfigFieldSpec._check_key ----------------------------------------------
@@ -153,329 +162,197 @@ def test_sub_service_launch_both_raises():
         )
 
 
-# -- ProviderDescriptor ------------------------------------------------------
+# -- ConnectorDescriptor -----------------------------------------------------
 
 
-def _oauth_sub(sub_id: str = "gmail") -> SubServiceDescriptor:
+def _oauth_sub(sub_id: str = "mail") -> SubServiceDescriptor:
     return SubServiceDescriptor(
         id=sub_id,
-        display_name="Gmail",
+        display_name="Mail",
         scopes=["scope.read"],
         mcp_server=McpServerDescriptor(type="http", url="https://m"),
     )
 
 
-def _oauth_provider(**overrides: Any) -> ProviderDescriptor:
-    base: dict[str, Any] = {
-        "id": "google",
-        "display_name": "Google",
-        "icon_url": "https://i/icon.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": OAuthEndpoints(authorize="https://a", token="https://t"),
-        "client_id_env": "GOOGLE_CLIENT_ID",
-        "client_secret_env": "GOOGLE_CLIENT_SECRET",
-        "sub_services": {"gmail": _oauth_sub()},
-    }
-    base.update(overrides)
-    return ProviderDescriptor(**base)
-
-
-def _noauth_provider(**overrides: Any) -> ProviderDescriptor:
-    base: dict[str, Any] = {
-        "id": "local",
-        "display_name": "Local",
-        "icon_url": "https://i/icon.png",
-        "kind": "none",
-        "origin": "system",
-        "category": "dev",
-        "sub_services": {"files": _stdio_sub()},
-    }
-    base.update(overrides)
-    return ProviderDescriptor(**base)
-
-
-def test_provider_id_valid():
-    assert _oauth_provider().id == "google"
-
-
-def test_provider_id_invalid_raises():
-    with pytest.raises(ValueError, match="provider id"):
-        _oauth_provider(id="Google")
-
-
-def test_provider_icon_url_accepts_https():
-    assert _oauth_provider(icon_url="https://cdn.example.com/mark.png").icon_url == "https://cdn.example.com/mark.png"
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "http://cdn.example.com/mark.png",  # not https
-        "/static/connector-icons/mark.svg",  # relative, no scheme/host
-        "mark.png",  # bare relative path
-        "",  # empty
-    ],
-)
-def test_provider_icon_url_rejects_non_https(bad: str):
-    with pytest.raises(ValueError, match="icon_url"):
-        _oauth_provider(icon_url=bad)
-
-
-def test_provider_sub_services_empty_raises():
-    with pytest.raises(ValueError, match="at least one sub-service"):
-        _oauth_provider(sub_services={})
-
-
-def test_provider_sub_services_key_mismatch_raises():
-    with pytest.raises(ValueError, match=r"must match sub\.id"):
-        _oauth_provider(sub_services={"wrong": _oauth_sub("gmail")})
-
-
-# pkg_manager-required-when-entry_point rule
-
-
-def test_provider_entry_point_requires_pkg_manager_raises():
-    sub = SubServiceDescriptor(id="gmail", display_name="Gmail", scopes=["s"], entry_point="tai-mcp-x")
-    with pytest.raises(ValueError, match="requires pkg_manager"):
-        _oauth_provider(sub_services={"gmail": sub}, pkg_manager=None)
-
-
-def test_provider_entry_point_with_pkg_manager_valid():
-    sub = SubServiceDescriptor(id="gmail", display_name="Gmail", scopes=["s"], entry_point="tai-mcp-x")
-    p = _oauth_provider(sub_services={"gmail": sub}, pkg_manager="uvx")
-    assert p.pkg_manager == "uvx"
-
-
-# oauth kind invariants
-
-
-def test_provider_oauth_valid():
-    assert _oauth_provider().kind == "oauth"
-
-
-def test_provider_oauth_without_endpoints_and_partial_client_is_refused():
-    # No ``oauth`` block makes the descriptor discovered; the env names then need
-    # their issuer pin.
-    with pytest.raises(ValueError, match="issuer"):
-        _oauth_provider(oauth=None)
-
-
-def test_provider_oauth_requires_client_envs():
-    with pytest.raises(ValueError, match="client_id_env"):
-        _oauth_provider(client_id_env=None)
-    with pytest.raises(ValueError, match="client_id_env"):
-        _oauth_provider(client_secret_env=None)
-
-
-def test_provider_oauth_forbids_config_fields():
-    with pytest.raises(ValueError, match="must not declare config_fields"):
-        _oauth_provider(config_fields=[ConfigFieldSpec(key="k", label="K", target="header")])
-
-
-def test_provider_oauth_requires_nonempty_scopes():
-    sub = SubServiceDescriptor(
-        id="gmail",
-        display_name="Gmail",
-        scopes=[],
-        mcp_server=McpServerDescriptor(type="http", url="https://m"),
-    )
-    with pytest.raises(ValueError, match="scopes must be non-empty"):
-        _oauth_provider(sub_services={"gmail": sub})
-
-
-# no-auth kind invariants
-
-
-def test_provider_noauth_valid():
-    assert _noauth_provider().kind == "none"
-
-
-def test_provider_noauth_forbids_oauth():
-    with pytest.raises(ValueError, match="must not set oauth endpoints"):
-        _noauth_provider(oauth=OAuthEndpoints(authorize="https://a", token="https://t"))
-
-
-def test_provider_noauth_forbids_client_creds():
-    with pytest.raises(ValueError, match="must not set client creds"):
-        _noauth_provider(client_id_env="X")
-    with pytest.raises(ValueError, match="must not set client creds"):
-        _noauth_provider(client_secret_env="X")
-
-
-def test_provider_noauth_config_fields_unique_keys():
-    fields = [
-        ConfigFieldSpec(key="token", label="T", target="env"),
-        ConfigFieldSpec(key="token", label="T2", target="env"),
-    ]
-    with pytest.raises(ValueError, match="keys must be unique"):
-        _noauth_provider(config_fields=fields)
-
-
-def test_provider_noauth_config_fields_single_channel_env_valid():
-    # stdio sub -> env channel; matching config_field target passes.
-    p = _noauth_provider(config_fields=[ConfigFieldSpec(key="token", label="T", target="env")])
-    assert p.config_fields[0].target == "env"
-
-
-def test_provider_noauth_config_fields_header_channel_valid():
-    sub = SubServiceDescriptor(
-        id="api",
-        display_name="API",
-        mcp_server=McpServerDescriptor(type="http", url="https://m"),
-    )
-    p = _noauth_provider(
-        sub_services={"api": sub},
-        config_fields=[ConfigFieldSpec(key="token", label="T", target="header")],
-    )
-    assert p.config_fields[0].target == "header"
-
-
-def test_provider_noauth_mcp_none_treated_as_stdio_channel():
-    # entry_point sub leaves mcp_server None -> detected as the stdio/env channel.
-    sub = SubServiceDescriptor(id="files", display_name="Files", entry_point="tai-mcp-x")
-    p = _noauth_provider(
-        sub_services={"files": sub},
-        pkg_manager="uvx",
-        config_fields=[ConfigFieldSpec(key="token", label="T", target="env")],
-    )
-    assert p.config_fields[0].target == "env"
-
-
-def test_provider_noauth_mixed_channels_raises():
-    subs = {
-        "files": _stdio_sub("files"),
-        "api": SubServiceDescriptor(
-            id="api",
-            display_name="API",
-            mcp_server=McpServerDescriptor(type="http", url="https://m"),
+def _declared_way(way_id: str = "signin") -> ConnectorWay:
+    return ConnectorWay(
+        id=way_id,
+        label="Sign in",
+        credential=WayCredential(
+            kind="oauth",
+            oauth=OAuthSignIn(
+                endpoints=OAuthEndpoints(authorize="https://a.example.invalid", token="https://t.example.invalid"),
+                issuer="https://a.example.invalid",
+            ),
         ),
+    )
+
+
+def _discovered_way(way_id: str = "signin") -> ConnectorWay:
+    return ConnectorWay(id=way_id, label="Sign in", credential=WayCredential(kind="oauth", oauth=OAuthSignIn()))
+
+
+def _form_way(way_id: str = "token", target: str = "env", *, keys: tuple[str, ...] = ("api_key",)) -> ConnectorWay:
+    return ConnectorWay(
+        id=way_id,
+        label="Paste a token",
+        credential=WayCredential(
+            kind="form",
+            fields=[ConfigFieldSpec(key=key, label=key, target=target, secret=True) for key in keys],  # type: ignore[arg-type]
+        ),
+    )
+
+
+def _connector(**overrides: Any) -> ConnectorDescriptor:
+    base: dict[str, Any] = {
+        "id": "acme",
+        "category": "productivity",
+        "ways": [_declared_way()],
+        "sub_services": {"mail": _oauth_sub()},
     }
-    with pytest.raises(ValueError, match="one transport channel"):
-        _noauth_provider(
-            sub_services=subs,
-            config_fields=[ConfigFieldSpec(key="token", label="T", target="env")],
+    base.update(overrides)
+    return ConnectorDescriptor(**base)
+
+
+def test_a_connector_id_is_a_slug():
+    assert _connector(id="acme_mail").id == "acme_mail"
+    with pytest.raises(ValidationError, match="connector id must match"):
+        _connector(id="Acme")
+
+
+def test_sub_service_keys_match_their_ids():
+    with pytest.raises(ValidationError, match=r"must match sub\.id"):
+        _connector(sub_services={"other": _oauth_sub()})
+
+
+def test_a_connector_may_reach_no_sub_service():
+    connector = _connector(ways=[_form_way(target="env")], sub_services={})
+    assert connector.sub_services == {}
+
+
+def test_an_entry_point_sub_service_requires_the_launcher():
+    sub = SubServiceDescriptor(id="files", display_name="Files", entry_point="tai-mcp-files")
+    with pytest.raises(ValidationError, match="requires pkg_manager"):
+        _connector(ways=[_form_way()], sub_services={"files": sub})
+    assert _connector(ways=[_form_way()], sub_services={"files": sub}, pkg_manager="uvx").pkg_manager == "uvx"
+
+
+def test_a_way_id_is_a_slug_and_its_label_is_not_empty():
+    with pytest.raises(ValidationError, match="way id must match"):
+        _form_way("Token")
+    with pytest.raises(ValidationError):
+        ConnectorWay(id="token", label="", credential=WayCredential(kind="form"))
+
+
+def test_an_oauth_credential_has_its_sign_in_and_no_fields():
+    with pytest.raises(ValidationError, match="requires its oauth sign-in"):
+        WayCredential(kind="oauth")
+    with pytest.raises(ValidationError, match="takes no fields"):
+        WayCredential(kind="oauth", oauth=OAuthSignIn(), fields=[ConfigFieldSpec(key="k", label="k", target="env")])
+
+
+def test_a_form_credential_has_no_sign_in_and_unique_field_keys():
+    with pytest.raises(ValidationError, match="takes no oauth sign-in"):
+        WayCredential(kind="form", oauth=OAuthSignIn())
+    with pytest.raises(ValidationError, match="field keys must be unique"):
+        _form_way(keys=("api_key", "api_key"))
+
+
+def test_a_sign_in_declares_its_endpoints_and_issuer_together():
+    with pytest.raises(ValidationError, match="together, or neither"):
+        OAuthSignIn(endpoints=OAuthEndpoints(authorize="https://a", token="https://t"))
+    with pytest.raises(ValidationError, match="together, or neither"):
+        OAuthSignIn(issuer="https://a.example.invalid")
+    assert OAuthSignIn().is_discovered
+
+
+def test_a_sign_in_issuer_is_https_or_loopback_http():
+    assert (
+        OAuthSignIn(
+            endpoints=OAuthEndpoints(authorize="http://127.0.0.1/a", token="http://127.0.0.1/t"),
+            issuer="http://127.0.0.1:9000",
+        ).issuer
+        == "http://127.0.0.1:9000"
+    )
+    with pytest.raises(ValidationError, match="loopback"):
+        OAuthSignIn(
+            endpoints=OAuthEndpoints(authorize="https://a", token="https://t"), issuer="http://a.example.invalid"
         )
 
 
-def test_provider_noauth_target_channel_mismatch_raises():
-    # stdio sub -> env channel, but the field declares header.
-    with pytest.raises(ValueError, match=r"must .*match the transport channel"):
-        _noauth_provider(config_fields=[ConfigFieldSpec(key="token", label="T", target="header")])
+def test_a_connector_declares_one_oauth_way_at_most():
+    with pytest.raises(ValidationError, match="more than one oauth way"):
+        _connector(ways=[_declared_way("one"), _declared_way("two")])
 
 
-def test_provider_icon_url_may_be_absent():
-    assert _oauth_provider(icon_url=None).icon_url is None
-
-
-# discovered mode (kind oauth, no ``oauth`` block)
-
-
-def _mcp_sub(sub_id: str = "files", *, url: str = "https://mcp.example.com/mcp", scopes: list[str] | None = None):
-    return SubServiceDescriptor(
-        id=sub_id,
-        display_name=sub_id.title(),
-        scopes=scopes if scopes is not None else [],
-        mcp_server=McpServerDescriptor(type="http", url=url),
+def test_a_declared_sign_in_needs_scopes_on_every_sub_service():
+    sub = SubServiceDescriptor(
+        id="mail", display_name="Mail", mcp_server=McpServerDescriptor(type="http", url="https://m")
     )
+    with pytest.raises(ValidationError, match="scopes must be non-empty"):
+        _connector(sub_services={"mail": sub})
 
 
-def _discovered(**overrides: Any) -> ProviderDescriptor:
-    base: dict[str, Any] = {
-        "id": "remote",
-        "display_name": "Remote",
-        "kind": "oauth",
-        "origin": "community",
-        "category": "dev",
-        "sub_services": {"files": _mcp_sub()},
-    }
-    base.update(overrides)
-    return ProviderDescriptor(**base)
-
-
-def test_discovered_descriptor_with_stored_client_validates():
-    p = _discovered()
-    assert p.is_discovered
-    assert p.oauth is None
-    assert p.issuer is None
-    assert p.icon_url is None
-    assert p.discovery_url == "https://mcp.example.com/mcp"
-
-
-def test_discovered_descriptor_with_env_client_and_issuer_pin_validates():
-    p = _discovered(client_id_env="R_ID", client_secret_env="R_SECRET", issuer="https://auth.example.com/tenant")
-    assert p.is_discovered
-    assert p.issuer == "https://auth.example.com/tenant"
-
-
-def test_discovered_issuer_may_be_http_on_loopback_only():
-    pinned = {"client_id_env": "R_ID", "client_secret_env": "R_SECRET"}
-    assert _discovered(issuer="http://127.0.0.1:9000", **pinned).issuer == "http://127.0.0.1:9000"
-    assert _discovered(issuer="http://localhost:9000/x", **pinned).issuer == "http://localhost:9000/x"
-    with pytest.raises(ValueError, match="issuer"):
-        _discovered(issuer="http://auth.example.com", **pinned)
-    with pytest.raises(ValueError, match="issuer"):
-        _discovered(issuer="auth.example.com", **pinned)
-
-
-def test_discovered_scopes_may_be_empty_and_several_sub_services_share_one_url():
-    p = _discovered(sub_services={"files": _mcp_sub("files"), "docs": _mcp_sub("docs", scopes=["docs.read"])})
-    assert p.discovery_url == "https://mcp.example.com/mcp"
-
-
-def test_discovered_refuses_a_stdio_sub_service():
+def test_a_discovered_sign_in_reads_one_http_server():
+    connector = _connector(ways=[_discovered_way()], sub_services={"a": _oauth_sub("a"), "b": _oauth_sub("b")})
+    assert connector.is_discovered
+    assert connector.discovery_url == "https://m"
     stdio = SubServiceDescriptor(
-        id="files", display_name="Files", mcp_server=McpServerDescriptor(type="stdio", command="x")
+        id="files", display_name="Files", mcp_server=McpServerDescriptor(type="stdio", command="run")
     )
-    with pytest.raises(ValueError, match="http mcp_server"):
-        _discovered(sub_services={"files": stdio})
+    with pytest.raises(ValidationError, match="must declare an http mcp_server"):
+        _connector(ways=[_discovered_way()], sub_services={"files": stdio})
+    other = SubServiceDescriptor(
+        id="b", display_name="B", mcp_server=McpServerDescriptor(type="http", url="https://other")
+    )
+    with pytest.raises(ValidationError, match="share one mcp_server url"):
+        _connector(ways=[_discovered_way()], sub_services={"a": _oauth_sub("a"), "b": other})
 
 
-def test_discovered_refuses_an_entry_point_sub_service():
-    sub = SubServiceDescriptor(id="files", display_name="Files", entry_point="tai-mcp-x")
-    with pytest.raises(ValueError, match="http mcp_server"):
-        _discovered(sub_services={"files": sub}, pkg_manager="uvx")
+def test_a_declared_connector_has_no_discovery_url():
+    connector = _connector()
+    assert not connector.is_discovered
+    with pytest.raises(RuntimeError, match="no discovered sign-in"):
+        _ = connector.discovery_url
 
 
-def test_discovered_refuses_two_different_urls():
-    subs = {"files": _mcp_sub("files"), "docs": _mcp_sub("docs", url="https://mcp.example.com/other")}
-    with pytest.raises(ValueError, match="one mcp_server url"):
-        _discovered(sub_services=subs)
+def test_a_form_field_target_matches_the_sub_services_channel():
+    stdio = SubServiceDescriptor(
+        id="files", display_name="Files", mcp_server=McpServerDescriptor(type="stdio", command="run")
+    )
+    assert _connector(ways=[_form_way(target="env")], sub_services={"files": stdio})
+    with pytest.raises(ValidationError, match="must match the transport channel"):
+        _connector(ways=[_form_way(target="header")], sub_services={"files": stdio})
+    http = SubServiceDescriptor(
+        id="web", display_name="Web", mcp_server=McpServerDescriptor(type="http", url="https://m")
+    )
+    with pytest.raises(ValidationError, match="one transport channel"):
+        _connector(ways=[_form_way(target="env")], sub_services={"files": stdio, "web": http})
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"client_id_env": "R_ID", "client_secret_env": "R_SECRET"},
-        {"issuer": "https://auth.example.com"},
-        {"client_id_env": "R_ID"},
-        {"client_secret_env": "R_SECRET", "issuer": "https://auth.example.com"},
-    ],
-)
-def test_discovered_env_client_and_issuer_are_all_set_or_all_unset(fields: dict[str, str]):
-    with pytest.raises(ValueError, match="all set or all unset"):
-        _discovered(**fields)
+def test_the_way_lookups():
+    connector = _connector(ways=[_form_way(target="header"), _declared_way()])
+    assert connector.way("token") is not None
+    assert connector.way("nope") is None
+    assert connector.oauth_way is not None
+    assert connector.oauth_way.id == "signin"
+    assert connector.sign_in is not None
+    form_only = _connector(ways=[_form_way(target="header")])
+    assert form_only.oauth_way is None
+    assert form_only.sign_in is None
 
 
-def test_discovered_refuses_config_fields():
-    with pytest.raises(ValueError, match="must not declare config_fields"):
-        _discovered(config_fields=[ConfigFieldSpec(key="k", label="K", target="header")])
+def test_the_ways_refusal_names_the_item_and_the_connector():
+    assert connector_ways_refusal("acme-tools", _connector(ways=[])) == (
+        "plugin item acme-tools: connector acme declares no way"
+    )
+    twice = _connector(ways=[_form_way("token", target="header"), _form_way("token", target="header")])
+    assert connector_ways_refusal("acme-tools", twice) == (
+        "plugin item acme-tools: connector acme declares way token twice"
+    )
+    assert connector_ways_refusal("acme-tools", _connector()) is None
 
 
-def test_declared_descriptor_refuses_an_issuer():
-    with pytest.raises(ValueError, match="issuer"):
-        _oauth_provider(issuer="https://auth.example.com")
-
-
-def test_declared_descriptor_has_no_discovery_url():
-    p = _oauth_provider()
-    assert not p.is_discovered
-    with pytest.raises(RuntimeError, match="declared"):
-        _ = p.discovery_url
-
-
-def test_noauth_descriptor_refuses_an_issuer_and_is_not_discovered():
-    assert not _noauth_provider().is_discovered
-    with pytest.raises(ValueError, match="issuer"):
-        _noauth_provider(issuer="https://auth.example.com")
+def test_an_unknown_key_is_refused():
+    with pytest.raises(ValidationError, match="extra"):
+        ConnectorDescriptor.model_validate({"id": "acme", "ways": [], "client_id_env": "X"})

@@ -120,6 +120,7 @@ def test_mcp_call_of_a_registered_preset_registers_a_run_row_and_trace_root(monk
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome})
@@ -189,6 +190,7 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
@@ -264,6 +266,7 @@ def test_mcp_call_run_row_is_born_with_the_callers_principal_and_key(monkeypatch
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             pass
@@ -464,6 +467,7 @@ def test_mcp_edge_failed_terminal_delivers_the_outcome_whole_and_records_error(m
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome})

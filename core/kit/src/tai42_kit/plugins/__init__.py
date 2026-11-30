@@ -9,6 +9,7 @@ pure contract cannot (the contract has no YAML dependency) and validates loudly:
   and the file/wheel loaders routed through it).
 - :mod:`tai42_kit.plugins.docs` — reading and validating the ``docs/`` tree.
 - :mod:`tai42_kit.plugins.env_requirements` — the env vars a spec requires at install.
+- :mod:`tai42_kit.plugins.value_homes` — one key, one home: a connector field or a setting.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from tai42_kit.plugins.docs import (
 from tai42_kit.plugins.env_requirements import (
     EnvRequirement,
     accepts_env,
+    item_marker_refs,
     required_env,
     required_env_for_spec,
 )
@@ -38,6 +40,7 @@ from tai42_kit.plugins.spec import (
     parse_plugin_spec,
     read_wheel_plugin_spec,
 )
+from tai42_kit.plugins.value_homes import value_home_refusal, value_home_refusals
 
 __all__ = [
     "MAX_DOCS_FILE_BYTES",
@@ -51,6 +54,7 @@ __all__ = [
     "PluginDocsError",
     "PluginSpecLoadError",
     "accepts_env",
+    "item_marker_refs",
     "load_plugin_spec",
     "parse_plugin_spec",
     "read_dir_docs",
@@ -59,4 +63,6 @@ __all__ = [
     "required_env",
     "required_env_for_spec",
     "validate_docs",
+    "value_home_refusal",
+    "value_home_refusals",
 ]

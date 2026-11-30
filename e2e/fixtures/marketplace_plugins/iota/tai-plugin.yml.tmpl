@@ -4,12 +4,11 @@ name: {{NAME}}
 version: {{VERSION}}
 display_name: Iota
 description: >-
-  OAuth connector marketplace fixture (descriptor-only): a yml-only provider
-  descriptor over the harness OAuth/MCP stub. Ships no package.
+  OAuth connector marketplace fixture (descriptor-only): a yml-only mcp-server
+  item shipping its connector over the harness OAuth/MCP stub. Ships no package.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai-e2e-market-iota
-contract: '{{CONTRACT}}'
 categories:
   - connectors
 tags:
@@ -21,27 +20,22 @@ permissions:
   subprocess: false
   filesystem: false
 provides:
-  - kind: connector
-    # The connector item name MUST equal provider.id below (the manifest and
-    # uninstall key); the top-level plugin name is templated separately.
+  - kind: mcp-server
     name: iota
     description: OAuth connector fixture over the harness OAuth/MCP stub.
-    provider:
+    connector:
       id: iota
-      display_name: Iota
-      description: Connect the iota fixture over the harness OAuth/MCP stub.
-      # A FIXED https literal served verbatim by the catalog — never fetched by the
-      # harness (which serves only http), so it is a literal, not the IDP-base-URL placeholder.
-      icon_url: https://raw.githubusercontent.com/tai42ai/tai-e2e-market-iota/main/icon.png
-      kind: oauth
-      # namespace is tai42, so origin MUST be system (the contract binds the two).
-      origin: system
       category: dev-tools
-      oauth:
-        authorize: {{IDP_BASE_URL}}/authorize
-        token: {{IDP_BASE_URL}}/token
-      client_id_env: CONNECTORS_IOTA_CLIENT_ID
-      client_secret_env: CONNECTORS_IOTA_CLIENT_SECRET
+      ways:
+        - id: signin
+          label: Sign in
+          credential:
+            kind: oauth
+            oauth:
+              endpoints:
+                authorize: {{IDP_BASE_URL}}/authorize
+                token: {{IDP_BASE_URL}}/token
+              issuer: {{IDP_BASE_URL}}
       sub_services:
         default:
           id: default

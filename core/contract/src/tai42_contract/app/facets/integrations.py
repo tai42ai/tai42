@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from tai42_contract.access_control.identity import IdentityProvider
-from tai42_contract.connectors.models import ResolvedConnectionAuth
-from tai42_contract.connectors.providers import ProviderDescriptor
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.store import ConnectorTokenStore
 
 if TYPE_CHECKING:
@@ -45,40 +45,48 @@ class AppAccounts(Protocol):
 
 @runtime_checkable
 class AppConnectors(Protocol):
-    """Registration and credential resolution for connector providers."""
+    """Registration of the installed connectors and the resolution of a connection at the moment of use.
 
-    def register_connector(self, descriptor: ProviderDescriptor) -> None:
-        """Register a connector provider from its pure descriptor data.
+    The three resolvers are the one place a connection is handed out: each refuses a connector no
+    installed item ships, applies the one state rule (``connected`` used; ``expired`` refreshed and
+    used, or refused where the refresh fails; ``revoked`` or ``error`` refused, the refusal naming
+    whose connection it is), and raises
+    :class:`~tai42_contract.connectors.errors.ConnectionRefusedByResolverError` with the text the
+    person reads. Their result lives no longer than the act that asked.
+    """
 
-        Called for every manifest ``connectors`` entry at boot/reload, and by any
-        code holding the handle (a connector is pure data, so this is a plain call,
-        not a decorator).
+    def register_connector(self, entry: InstalledConnector) -> None:
+        """Register an installed item's connector.
+
+        Called for every manifest ``connectors`` entry at boot/reload (a connector is pure data, so
+        this is a plain call, not a decorator).
         """
         ...
 
     @property
     def token_store(self) -> ConnectorTokenStore:
-        """The connector token store (single-namespace, keyed by ``connection_id``)."""
+        """The connection store (single-namespace, keyed by ``connection_id``)."""
         ...
 
-    async def resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> ResolvedConnectionAuth | None:
-        """Resolve the credential a connection injects, for the CURRENT caller.
+    async def resolve_connection(
+        self, connector_id: str, principal: str, connection: str | None = None
+    ) -> ResolvedConnection:
+        """``principal``'s connection of ``connector_id``.
 
-        The facade accessor an in-process plugin uses to read a skeleton-resolved
-        credential (OAuth token / static env / static headers) without importing the
-        skeleton — refreshing an expired OAuth token under the connection lock. Async
-        because resolution performs I/O (the OAuth refresh under the connection lock);
-        callers ``await`` it. Returns ``None`` when the connection injects nothing.
-
-        GUARANTEE (enforced by the skeleton implementation): (1) it RAISES a loud
-        constant-message error when NO execution identity is bound — the fail-close
-        raise fires as the awaited coroutine runs, BEFORE resolving, so an
-        identity-less door never gets creds injected; and
-        (2) ``connection_id`` is a REFERENCE supplied by operator settings, NEVER
-        session-supplied, so a session can neither reach an identity-less door's
-        creds nor name another connection. The contract carries no logic — the
-        skeleton owns the fail-close enforcement.
+        A ``one`` connector: the principal's own (private) connection, whatever its state, else the
+        deployment's shared one; ``connection`` is not read. A ``many`` connector: ``connection``
+        names one of the principal's own or the shared ones; absent, exactly one is chosen and
+        several are refused naming them.
         """
+        ...
+
+    async def resolve_shared_connection(self, setting: str, connection_id: str) -> ResolvedConnection:
+        """The connection ``setting`` names, which must be marked ``shared``.
+
+        Refused with no execution identity bound, before any lookup.
+        """
+        ...
+
+    async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
+        """The connection a route names, which must be ``principal``'s own or the deployment's shared one."""
         ...

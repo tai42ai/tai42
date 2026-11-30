@@ -169,10 +169,8 @@ def translate_orphan_env_write() -> Iterator[None]:
     :class:`OperationFailedError` (500).
 
     The one shared translation every door that crosses the combined env+manifest seam
-    wraps around its call: an oauth connector leaving the manifest (installer
-    uninstall/update, a hand ``manifest replace`` / backup restore),
-    ``set_mcp_secret_env``, or any marks-write that lands while the manifest persist
-    exhausts its retries. The error is a partial failure — the env write STANDS as an
+    wraps around its call: the marketplace's install and update of an item that takes env,
+    and ``set_mcp_secret_env``. The error is a partial failure — the env write STANDS as an
     inert, re-runnable orphan — so it is LOUD (a 500), never folded into a client-input
     400.
     """

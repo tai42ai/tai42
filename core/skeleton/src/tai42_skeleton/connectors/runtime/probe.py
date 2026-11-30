@@ -14,7 +14,7 @@ probe of the same config while such a start is in flight joins it instead of sta
 server again. The
 credential is applied by :func:`prepare_managed_request`, the preparation every
 managed dispatch uses: an OAuth token rides the ``authorization`` header on http,
-a no-auth client config merges into the headers (http) or the launch env (stdio).
+a form connection's fields merge into the headers (http) or the launch env (stdio).
 A stdio OAuth token travels per call in ``_meta``, which ``initialize`` and
 ``tools/list`` do not carry, so a stdio child answers the probe without it.
 Liveness is "the server initialised and answered".
@@ -29,14 +29,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from tai42_contract.connectors.providers import ProviderDescriptor
+from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.connectors.runtime.launch import mcp_config_for, resolve_mcp_server
-from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
-from tai42_skeleton.connectors.token_injection import prepare_managed_request
+from tai42_skeleton.connectors.token_injection import ManagedAuth, prepare_managed_request
 from tai42_skeleton.settings.cache import mcp_probe_timeout
 from tai42_skeleton.tools.mcp_start import StartId, outcome_text, start_listing
 
@@ -49,7 +48,7 @@ _PROBE_WAIT_SECONDS = 5.0
 _PROBE_KEY = "connector-liveness-probe"
 
 
-def _build_probe_config(descriptor: ProviderDescriptor, sub_service: str, auth: ManagedAuth | None) -> TaiMCPConfig:
+def _build_probe_config(descriptor: ConnectorDescriptor, sub_service: str, auth: ManagedAuth | None) -> TaiMCPConfig:
     """Build the MCP transport config for a liveness probe of ``sub_service``.
 
     The base entry comes from the descriptor's server alone; ``auth`` is applied by the managed
@@ -66,7 +65,7 @@ def _probe_client(config: TaiMCPConfig):
 
 
 async def probe(
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     sub_service: str,
     *,
     auth: ManagedAuth | None = None,
@@ -84,7 +83,7 @@ async def probe(
     """
     if sub_service not in descriptor.sub_services:
         logger.debug(
-            "connectors: probe — unknown sub_service %r for provider %s",
+            "connectors: probe — unknown sub_service %r for connector %s",
             sub_service,
             descriptor.id,
         )

@@ -29,11 +29,11 @@ from tai42_skeleton.app.bus_settings import BusSettings, bus_settings
 from tai42_skeleton.app.epoch import Epoch, current_epoch_or_none
 from tai42_skeleton.config.boundary import (
     refuse_colliding_spellings,
+    refuse_dangling_env_markers,
     refuse_deployment_owned,
     refuse_incomplete_admin_pair,
     refuse_key_material,
     refuse_unrecyclable_env_change,
-    refuse_unresolved_env,
     refuse_x_band,
 )
 from tai42_skeleton.config.service.base import _ConfigServiceBase
@@ -208,7 +208,7 @@ class _ValidationMixin(_ConfigServiceBase):
         projection. The combos bind over the served tools of ``inputs``.
         """
         env = self._converged_env(self._read_stored_env(), ownership)
-        refuse_unresolved_env(document, env)
+        refuse_dangling_env_markers(document, env)
         with _environ(env, stored_env_file=self._stored_env_file()):
             manifest = self._validated_projection(document, inputs.served)
         workers = serve_workers()
@@ -293,7 +293,7 @@ class _ValidationMixin(_ConfigServiceBase):
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
-            refuse_unresolved_env(preserved, effective)
+            refuse_dangling_env_markers(preserved, effective)
             manifest = self._validated_projection(preserved, inputs.served)
             # Resolve the bus through its settings against the effective env (a fresh
             # read, NOT the cached singleton) so a bus configured only via
@@ -341,7 +341,7 @@ class _ValidationMixin(_ConfigServiceBase):
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
-            refuse_unresolved_env(document, effective)
+            refuse_dangling_env_markers(document, effective)
             manifest = self._validated_projection(document, inputs.served)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
@@ -412,16 +412,9 @@ class _ValidationMixin(_ConfigServiceBase):
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
-        # A connector reads its client-credential env STRAIGHT from ``os.environ`` at connect
-        # time, so it resolves against the FULL process env (current ``os.environ`` overlaid
-        # with the replace band), NOT the narrowed replace band: a deployment-supplied cred a
-        # SPARSE profile omits stays live in the process env, so its connector must not read as
-        # unset. Markers keep the narrowed ``effective`` band — a dropped stored key still
-        # dangles. Captured BEFORE ``_environ`` swaps ``os.environ`` to the modeled band.
-        connector_env = {**os.environ, **effective}
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
-            refuse_unresolved_env(preserved, effective, connector_env=connector_env)
+            refuse_dangling_env_markers(preserved, effective)
             manifest = self._validated_projection(preserved, inputs.served)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled

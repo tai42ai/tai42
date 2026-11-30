@@ -91,9 +91,9 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     # tool-metadata overlay.
     assert await api.get("/api/tool-meta") == {"folders": [], "meta": []}
 
-    # connectors connections + the (store-independent) provider catalog.
-    assert await api.get("/api/connectors/connections") == {"items": [], "total": 0, "unhealthy": 0}
-    assert await api.get("/api/connectors/providers") == {"providers": [], "categories": []}
+    # connections + the (store-independent) directory of installed services with a connector.
+    assert await api.get("/api/connections") == {"items": [], "total": 0, "unhealthy": 0}
+    assert await api.get("/api/connections/connectors") == {"connectors": [], "categories": []}
 
     # presets list degrades to empty, never 501.
     assert await api.get("/api/presets") == []
@@ -134,13 +134,9 @@ async def test_mutations_refuse_501_with_named_code(off_stack: TaiStack) -> None
     await _assert_501_code(off_stack, "POST", "/api/marketplace/update", _MARKETPLACE_CODE, json={"ref": "acme/thing"})
     await _assert_501_code(off_stack, "POST", "/api/marketplace/upgrade-all", _MARKETPLACE_CODE, json={})
 
-    # connectors start.
+    # connections start.
     await _assert_501_code(
-        off_stack,
-        "POST",
-        "/api/connectors/connections/start",
-        _CONNECTORS_CODE,
-        json={"provider_id": "ghost", "alias": "a", "enabled_sub_services": ["svc"]},
+        off_stack, "POST", "/api/connections/start", _CONNECTORS_CODE, json={"connector_id": "ghost"}
     )
 
     # preset write (versioning code — 501, not 503).
@@ -174,20 +170,14 @@ async def test_named_reads_are_404_miss_identical(off_stack: TaiStack) -> None:
         off_stack, "POST", "/api/interactions/ghost/answer", "Interaction not found", json={"answer": "x"}
     )
 
-    # connectors get / delete / reconnect / sub-services — one miss string.
-    await _assert_404_body(off_stack, "GET", "/api/connectors/connections/ghost", "connection not found")
-    await _assert_404_body(off_stack, "DELETE", "/api/connectors/connections/ghost", "connection not found")
+    # connections get / delete / reconnect / sub-services — one miss string.
+    await _assert_404_body(off_stack, "GET", "/api/connections/ghost", "connection not found")
+    await _assert_404_body(off_stack, "DELETE", "/api/connections/ghost", "connection not found")
+    await _assert_404_body(off_stack, "POST", "/api/connections/ghost/reconnect", "connection not found", json={})
     await _assert_404_body(
         off_stack,
-        "POST",
-        "/api/connectors/connections/ghost/reconnect",
-        "connection not found",
-        json={"enabled_sub_services": ["svc"]},
-    )
-    await _assert_404_body(
-        off_stack,
-        "PATCH",
-        "/api/connectors/connections/ghost/sub-services",
+        "PUT",
+        "/api/connections/ghost/sub-services",
         "connection not found",
         json={"enabled_sub_services": ["svc"]},
     )

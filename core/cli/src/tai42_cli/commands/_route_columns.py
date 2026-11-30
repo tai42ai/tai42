@@ -24,17 +24,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("DELETE", "/api/agents-config/entries/{title}"): RouteShape(
         items_key="awaiting_respawn", columns=("name", "keys")
     ),
-    ("DELETE", "/api/connectors/connections/{connection_id}"): RouteShape(
-        items_key=None,
-        columns=(
-            "connection_id",
-            "upstream_revoke_outcome",
-            "upstream_revoke_status",
-            "removed_manifest_entries",
-            "fanout",
-            "span_release_error",
-        ),
-    ),
     ("DELETE", "/api/conversations/persons/{person_id}"): RouteShape(
         items_key=None, columns=("person_id", "removed", "erased", "states_erased", "absorbed_person_ids")
     ),
@@ -82,15 +71,19 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/config/settings-schema"): RouteShape(
         items_key="groups", columns=("name", "module", "qualname", "fields")
     ),
-    ("GET", "/api/connectors/connections"): RouteShape(
+    ("GET", "/api/connections"): RouteShape(
         items_key="items",
         columns=(
             "connection_id",
-            "provider_id",
+            "connector_id",
+            "way",
             "kind",
-            "alias",
+            "owner",
+            "visibility",
             "account_identity",
-            "auth_health_state",
+            "state",
+            "state_error",
+            "vendor_revocation",
             "enabled_sub_services",
             "granted_scopes",
             "scopes_wanted",
@@ -394,6 +387,9 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "route_mounts",
         ),
     ),
+    ("GET", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery"): RouteShape(
+        items_key=None, columns=("authorization_servers", "redirect_uri", "client_set")
+    ),
     ("GET", "/api/marketplace/kinds"): RouteShape(items_key=None, columns=("value",)),
     ("GET", "/api/mcp-status"): RouteShape(
         items_key="failed", columns=("title", "status", "category", "message", "http_status")
@@ -681,6 +677,10 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("POST", "/api/tools/{name}/extensions"): RouteShape(items_key="awaiting_respawn", columns=("name", "keys")),
     ("PUT", "/api/auth/roles/{name}"): RouteShape(
         items_key=None, columns=("condition", "name", "description", "scopes", "base_tier", "allow_all", "grants")
+    ),
+    ("PUT", "/api/connections/{connection_id}/sub-services"): RouteShape(
+        items_key=None,
+        columns=("connection_id", "enabled_sub_services", "consent_required", "flow_id", "authorize_url"),
     ),
     ("PUT", "/api/conversations/persons/{person_id}/locale"): RouteShape(
         items_key="addresses", columns=("door", "routes", "our_identity", "address", "linked_at")

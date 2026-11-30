@@ -55,13 +55,11 @@ async def load_record_with_blob(
     the record meanwhile.
 
     ``include_expired`` is forwarded to ``store.get``: ``False`` for serving reads (expired
-    reads as missing), ``True`` ONLY by disconnect's cleanup so an expired connection stays
-    loadable-to-purge.
+    reads as missing), ``True`` ONLY by the removal doors (the disconnect; the slot claim's purge
+    of a lapsed holder) so an expired connection stays loadable to remove.
 
     A malformed ``connection_id`` surfaces as the same :class:`ConnectionNotFoundError` an
-    absent id does — no oracle for the id's shape. Decrypt failures log at ERROR and
-    re-raise. A missing/malformed ``CONNECTORS_KEK`` is excluded (it raises for EVERY blob),
-    so it propagates unlogged rather than blaming one blob for a deployment fault.
+    absent id does — no oracle for the id's shape. The blob is opened by :func:`open_record`.
     """
     try:
         blob = await token_store().get(connection_id, include_expired=include_expired)
@@ -69,6 +67,15 @@ async def load_record_with_blob(
         raise ConnectionNotFoundError(connection_id) from exc
     if blob is None:
         raise ConnectionNotFoundError(connection_id)
+    return open_record(connection_id, blob), blob
+
+
+def open_record(connection_id: str, blob: bytes) -> ConnectionRecord:
+    """Decrypt + parse the stored ``blob`` of ``connection_id``.
+
+    A decrypt failure logs at ERROR and re-raises; a missing/malformed ``CONNECTORS_KEK``
+    propagates unlogged (it raises for every blob, a deployment fault, not this blob's).
+    """
     try:
         plain = crypto.decrypt(blob, aad=connection_id)
     except crypto.ConnectorEncryptionConfigError:
@@ -80,7 +87,7 @@ async def load_record_with_blob(
             exc_info=True,
         )
         raise
-    return ConnectionRecord.model_validate_json(plain), blob
+    return ConnectionRecord.model_validate_json(plain)
 
 
 async def load_record(connection_id: str, *, include_expired: bool = False) -> ConnectionRecord:
@@ -120,3 +127,13 @@ async def load_record_or_none(connection_id: str) -> ConnectionRecord | None:
             exc_info=True,
         )
         return None
+
+
+async def load_all_records() -> list[ConnectionRecord]:
+    """Every stored connection whose session has not lapsed, decrypted, in the store's order.
+
+    The list-projection read of :func:`load_record_or_none`: an unreadable row is left out of
+    the answer (logged there).
+    """
+    loaded = [await load_record_or_none(connection_id) for connection_id in await token_store().list()]
+    return [record for record in loaded if record is not None]

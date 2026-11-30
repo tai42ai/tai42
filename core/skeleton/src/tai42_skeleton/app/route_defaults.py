@@ -72,7 +72,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.channels",
     "tai42_skeleton.routers.checkpoints",
     "tai42_skeleton.routers.config",
-    "tai42_skeleton.routers.connectors",
+    "tai42_skeleton.routers.connections",
     "tai42_skeleton.routers.conversations",
     "tai42_skeleton.routers.doors",
     "tai42_skeleton.routers.extensions",

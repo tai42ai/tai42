@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_github._internal.tools.github_client import delete_webhook
 
@@ -31,4 +32,4 @@ async def delete_github_webhook(repo: str, hook_id: int) -> dict[str, Any]:
     if isinstance(hook_id, bool) or not isinstance(hook_id, int) or hook_id <= 0:
         raise ValueError(f"hook_id must be a positive integer; got {hook_id!r}")
 
-    return await delete_webhook(repo, hook_id)
+    return await delete_webhook(call_connection(), repo, hook_id)

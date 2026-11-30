@@ -235,8 +235,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     checkpoint provider (conversation continuity lives in the serve worker that ran the
     turn, so a spec pins its inbound fires to one replica), the twilio + whatsapp + web
     channel plugins (twilio/whatsapp outbound pointed at their in-process stubs; web has no
-    vendor — its public chat page, message route and SSE stream ARE the medium), and the
-    ``tools_agent`` + ``langchain_deep_agent`` agents on the scripted LLM stub. Access control is ON so
+    vendor — its public chat page, message route and SSE stream ARE the medium). Access control is ON so
     the API door resolves a caller principal and the turn runs AS a route's bound execution
     key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
@@ -256,7 +255,6 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.channels",
             "tai42_skeleton.routers.checkpoints",
             "tai42_skeleton.routers.api_keys",
-            "tai42_skeleton.routers.agents",
             "tai42_skeleton.routers.notifications",
             "tai42_skeleton.routers.backup",
         ],
@@ -273,14 +271,6 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             # The in-process conversation door tools (send_conversation_message / _event): a run
             # posts to a route or an existing thread under the deployment's own identity.
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},
-        ],
-        "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
-            {
-                "title": "tai-agents-deep",
-                "module": "tai42_agents.langchain_deep_agent",
-                "include": ["langchain_deep_agent"],
-            },
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         # notify_user rides the mounted notifications router (projected via api_tools): the

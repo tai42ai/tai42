@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
@@ -102,7 +103,9 @@ async def create_stripe_payment_link(
         sort_keys=True,
         separators=(",", ":"),
     )
+    connection = call_connection()
     session = await create_checkout_session(
+        connection,
         amount=amount,
         currency=currency,
         product_name=product_name,
@@ -111,5 +114,5 @@ async def create_stripe_payment_link(
         metadata=stamps,
         idempotency_basis=idempotency_basis,
     )
-    _assert_livemode(session)
+    _assert_livemode(connection, session)
     return {"link": session["url"], "session_id": session["id"]}

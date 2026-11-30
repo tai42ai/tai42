@@ -158,7 +158,7 @@ def test_started_none_boot_serves_only_the_curated_routers(monkeypatch):
     ):
         instance.lifecycle.on_startup(audit)
 
-    excluded = ("tai42_skeleton.routers.marketplace", "tai42_skeleton.routers.connectors")
+    excluded = ("tai42_skeleton.routers.marketplace", "tai42_skeleton.routers.connections")
     saved_modules = {name: sys.modules.pop(name, None) for name in excluded}
 
     manifest = Manifest.model_validate(
@@ -187,7 +187,7 @@ def test_started_none_boot_serves_only_the_curated_routers(monkeypatch):
     assert "/health" in served
     # ... and NOTHING from the excluded routers reached the live route table.
     assert not any((path or "").startswith("/api/marketplace") for path in served)
-    assert not any((path or "").startswith("/api/connectors") for path in served)
+    assert not any((path or "").startswith("/api/connections") for path in served)
 
 
 def test_load_all_routes_uses_the_effective_set_when_started_and_whole_package_offline(monkeypatch):

@@ -408,9 +408,9 @@ def build_app() -> TaiMCP:
     so the stored env the boot env bridge applies decides whether they run.
 
     Idempotent: the first call builds the app singleton; later calls return the
-    same app. Provider descriptors come from the code-built registry — each
+    same app. Installed connectors come from the code-built registry — each
     manifest ``connectors`` entry is registered via ``register_connector`` during
-    boot/reload registration — so the resolver's sync ``get_provider`` needs no
+    boot/reload registration — so the resolver's sync ``get_connector`` needs no
     per-boot Postgres read.
 
     The root-logger re-apply and fastmcp's settings re-read are NOT wired here:

@@ -1,7 +1,7 @@
 """The marketplace HTTP surface — ``/api/marketplace/*`` (all AUTHED).
 
-Eleven thin adapters over the operations in
-``tai42_skeleton.operations.marketplace``:
+Thin adapters over the operations in ``tai42_skeleton.operations.marketplace``,
+``tai42_skeleton.operations.marketplace_address`` and ``tai42_skeleton.operations.connector_vendor_app``:
 
 * ``GET  /api/marketplace/search``                 — proxy the registry search (multi-value ``tags``).
 * ``GET  /api/marketplace/plugins/{ns}/{name}``    — one listing's detail composed with its versions.
@@ -10,7 +10,10 @@ Eleven thin adapters over the operations in
 * ``GET  /api/marketplace/installed``              — the installed inventory (per-row compat + update
   availability).
 * ``POST /api/marketplace/install/preview``        — resolve a candidate install/update's routes, no side effects.
-* ``POST /api/marketplace/install``                — install a plugin by ref.
+* ``POST /api/marketplace/install``                — install a plugin by ref, or an MCP server from its address.
+* ``POST /api/marketplace/discover``               — look an MCP server's sign-in up by its address, no side effects.
+* ``PUT|GET|DELETE /api/marketplace/items/{item}/connectors/{connector}/vendor-app`` — the vendor app of an
+  installed item's connector; ``GET …/vendor-app/discovery`` — its sign-in services.
 * ``POST /api/marketplace/uninstall``              — uninstall a plugin by ref.
 * ``POST /api/marketplace/update``                 — update a plugin to a newer/named version.
 * ``POST /api/marketplace/upgrade-all``            — upgrade every installed plugin to its latest
@@ -46,12 +49,20 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.models import DiscoverAddressRequest, VendorAppRequest
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
+from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import read_json_object, validation_error_fields
+from tai42_skeleton.operations.connector_vendor_app import delete_vendor_app as _delete_vendor_app_op
+from tai42_skeleton.operations.connector_vendor_app import discover_vendor_app as _discover_vendor_app_op
+from tai42_skeleton.operations.connector_vendor_app import get_vendor_app as _get_vendor_app_op
+from tai42_skeleton.operations.connector_vendor_app import put_vendor_app as _put_vendor_app_op
 from tai42_skeleton.operations.marketplace import marketplace_advisories as _marketplace_advisories_op
 from tai42_skeleton.operations.marketplace import marketplace_categories as _marketplace_categories_op
 from tai42_skeleton.operations.marketplace import marketplace_install as _marketplace_install_op
@@ -63,6 +74,7 @@ from tai42_skeleton.operations.marketplace import marketplace_search as _marketp
 from tai42_skeleton.operations.marketplace import marketplace_uninstall as _marketplace_uninstall_op
 from tai42_skeleton.operations.marketplace import marketplace_update as _marketplace_update_op
 from tai42_skeleton.operations.marketplace import marketplace_upgrade_all as _marketplace_upgrade_all_op
+from tai42_skeleton.operations.marketplace_address import marketplace_discover as _marketplace_discover_op
 
 #: The marketplace family's door.
 API_MARKETPLACE_DOOR = DoorDeclaration(
@@ -204,4 +216,93 @@ marketplace_advisories = register_operation_route(
     path="/api/marketplace/advisories",
     method="GET",
     action="read",
+)
+
+
+# -- The look-up of an address and the vendor app of an installed item's connector --------------
+
+
+async def _extract_discover(request: Request) -> dict[str, Any]:
+    body = await read_json_object(request)
+    try:
+        req = DiscoverAddressRequest.model_validate(body)
+    except ValidationError as exc:
+        raise BadRequestError("invalid request body", extra={"fields": validation_error_fields(exc)}) from exc
+    return {"address": req.address, "origin": compute_deployment_origin(request)}
+
+
+async def _extract_put_vendor_app(request: Request) -> dict[str, Any]:
+    body = await read_json_object(request)
+    try:
+        req = VendorAppRequest.model_validate(body)
+    except ValidationError as exc:
+        # Field paths + error types only — never the rejected input values (the body carries a secret).
+        raise BadRequestError("invalid request body", extra={"fields": validation_error_fields(exc)}) from exc
+    return {
+        "item": request.path_params["item"],
+        "connector": request.path_params["connector"],
+        "client_id": req.client_id,
+        "client_secret": req.client_secret.get_secret_value() if req.client_secret is not None else None,
+        "token_endpoint_auth_method": req.token_endpoint_auth_method,
+        "issuer": req.issuer,
+    }
+
+
+async def _extract_vendor_app_discovery(request: Request) -> dict[str, Any]:
+    return {
+        "item": request.path_params["item"],
+        "connector": request.path_params["connector"],
+        "origin": compute_deployment_origin(request),
+    }
+
+
+_VENDOR_APP_PATH = "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"
+
+marketplace_discover = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_marketplace_discover_op),
+    door=API_MARKETPLACE_DOOR.name,
+    path="/api/marketplace/discover",
+    method="POST",
+    context_extractor=_extract_discover,
+    # A POST that persists nothing, but it reaches out to an address on an administrator's word.
+    action="fenced",
+)
+
+put_vendor_app = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_put_vendor_app_op),
+    door=API_MARKETPLACE_DOOR.name,
+    path=_VENDOR_APP_PATH,
+    method="PUT",
+    context_extractor=_extract_put_vendor_app,
+    action="fenced",
+)
+
+get_vendor_app = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_get_vendor_app_op),
+    door=API_MARKETPLACE_DOOR.name,
+    path=_VENDOR_APP_PATH,
+    method="GET",
+    action="fenced",
+)
+
+delete_vendor_app = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_delete_vendor_app_op),
+    door=API_MARKETPLACE_DOOR.name,
+    path=_VENDOR_APP_PATH,
+    method="DELETE",
+    action="fenced",
+)
+
+discover_vendor_app = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_discover_vendor_app_op),
+    door=API_MARKETPLACE_DOOR.name,
+    path=f"{_VENDOR_APP_PATH}/discovery",
+    method="GET",
+    context_extractor=_extract_vendor_app_discovery,
+    action="fenced",
 )

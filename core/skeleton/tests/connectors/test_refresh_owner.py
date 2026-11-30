@@ -17,18 +17,27 @@ from datetime import UTC, datetime, timedelta
 import anyio
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionGrant, ConnectionRecord
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import crypto, discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.runtime.resolver import ConnectorReconnectRequiredError, resolve_managed_auth
+from tai42_skeleton.connectors.runtime.refresh import ConnectorErroredError, serve_record
 
-from .conftest import CID, CID2, make_discovered_descriptor
+from .client_store_fake import FakeClientStore
+from .conftest import CID, CID2, install, make_discovered_descriptor
 from .credential_path import job_loop
 from .credential_path import owner_loop as serving_stand_in
 from .oauth_fakes import FakeOAuthServer, Reply, serve
+
+APP = "app-1"
+
+
+def _token(record) -> str:
+    assert record.access_token is not None
+    return record.access_token.get_secret_value()
 
 
 class _Store:
@@ -67,8 +76,6 @@ class _Wiring:
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    monkeypatch.setenv("REMOTE_CLIENT_ID", "remote-env-id")
-    monkeypatch.setenv("REMOTE_CLIENT_SECRET", "remote-env-secret")
     reset_all_settings()
     discovery.reset_discovery_cache()
     refresh_owner.reset()
@@ -83,13 +90,21 @@ def fake() -> Iterator[FakeOAuthServer]:
 
 
 @pytest.fixture
-def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer) -> _Wiring:
+def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer, client_store_fake: FakeClientStore) -> _Wiring:
     w = _Wiring()
     mcp = f"{fake.base}/mcp"
     fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm")
     fake.json("/prm", {"resource": mcp, "authorization_servers": [f"{fake.base}/a"]})
     fake.authorization_server("/a")
-    descriptor = make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a")
+    install(make_discovered_descriptor(mcp_url=mcp))
+    client_store_fake.add_row(
+        connector_id="remote",
+        issuer=f"{fake.base}/a",
+        client_id=APP,
+        source="manual",
+        client_secret="remote-app-secret",
+        auth_method="client_secret_post",
+    )
 
     async def _load(connection_id):
         store = w.stores[connection_id]
@@ -114,14 +129,13 @@ def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer) -> _Wiring:
     async def _claim(cid, seconds):
         return False
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    monkeypatch.setattr(resolver_mod, "connection_lock", _lock)
-    monkeypatch.setattr(resolver_mod, "token_store", lambda: _StoreRouter(w))
-    monkeypatch.setattr(resolver_mod, "get_provider", lambda pid: descriptor)
-    monkeypatch.setattr(resolver_mod, "refresh_cooldown_active", _false)
-    monkeypatch.setattr(resolver_mod, "open_refresh_cooldown", _none)
-    monkeypatch.setattr(resolver_mod, "clear_refresh_cooldown", _none)
-    monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim)
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
+    monkeypatch.setattr(refresh_mod, "token_store", lambda: _StoreRouter(w))
+    monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _false)
+    monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
+    monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
+    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
     return w
 
 
@@ -137,16 +151,17 @@ def _expired(cid: str = CID, *, issuer: str) -> ConnectionRecord:
     now = datetime.now(UTC)
     return ConnectionRecord(
         connection_id=cid,
-        provider_id="remote",
+        connector_id="remote",
         kind="oauth",
-        alias=f"team{cid[0]}",
+        way="signin",
+        owner=DEPLOYMENT_PRINCIPAL,
         account_identity="a@example.com",
         enabled_sub_services=["files"],
         access_token=SecretStr("at-old"),
         refresh_token=SecretStr("rt-old"),
         access_token_expires_at=now - timedelta(seconds=5),
-        auth_health_state=AuthHealthState.HEALTHY,
-        grant=ConnectionGrant(issuer=issuer),
+        state="connected",
+        grant=ConnectionGrant(issuer=issuer, client_id=APP),
         created_at=now,
     )
 
@@ -174,7 +189,7 @@ async def _eventually_rotated(store: _Store, timeout: float = 5.0) -> None:
     while time.monotonic() < deadline:
         stored = store.record()
         if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
-            assert stored.auth_health_state is AuthHealthState.HEALTHY
+            assert stored.state == "connected"
             return
         await asyncio.sleep(0.02)
     raise AssertionError("the refresh did not complete")
@@ -220,7 +235,7 @@ async def test_a_job_loop_caller_leaves_at_its_budget_and_the_refresh_still_comp
     async def _caller() -> float:
         started = time.monotonic()
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
+            await asyncio.wait_for(serve_record(CID), 0.2)
         return time.monotonic() - started
 
     # The outer bound only stops a caller that never leaves from hanging the test.
@@ -243,10 +258,10 @@ async def test_a_caller_on_the_owners_loop_leaves_at_its_budget(
         started = time.monotonic()
         if cancel == "wait_for":
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
+                await asyncio.wait_for(serve_record(CID), 0.2)
         else:
             with anyio.move_on_after(0.2) as scope:
-                await resolve_managed_auth(CID, "remote", "files")
+                await serve_record(CID)
             assert scope.cancelled_caught
         return time.monotonic() - started
 
@@ -264,12 +279,10 @@ async def test_two_callers_for_one_connection_cause_one_token_request(
 ):
     wiring.stores[CID] = _Store(_expired(issuer=f"{fake.base}/a"))
     _slow_token(fake, delay=0.3)
-    first, second = await asyncio.gather(
-        resolve_managed_auth(CID, "remote", "files"), resolve_managed_auth(CID, "remote", "files")
-    )
+    first, second = await asyncio.gather(serve_record(CID), serve_record(CID))
     assert first is not None
     assert second is not None
-    assert first.access_token == second.access_token == "at-new"
+    assert _token(first) == _token(second) == "at-new"
     assert len(fake.requests_to("/a/token")) == 1
 
 
@@ -292,12 +305,10 @@ async def test_callers_for_two_connections_run_concurrently(wiring: _Wiring, fak
             ),
         ],
     )
-    first, second = await asyncio.gather(
-        resolve_managed_auth(CID, "remote", "files"), resolve_managed_auth(CID2, "remote", "files")
-    )
+    first, second = await asyncio.gather(serve_record(CID), serve_record(CID2))
     assert first is not None
     assert second is not None
-    assert {first.access_token, second.access_token} == {"at-1", "at-2"}
+    assert {_token(first), _token(second)} == {"at-1", "at-2"}
     assert not both_in_flight.broken
     assert len(fake.requests_to("/a/token")) == 2
 
@@ -306,12 +317,12 @@ async def test_a_typed_failure_reaches_every_waiting_caller(wiring: _Wiring, fak
     store = wiring.stores[CID] = _Store(_expired(issuer=f"{fake.base}/a"))
     _slow_token(fake, delay=0.3, status=400, body={"error": "invalid_grant"})
     results = await asyncio.gather(
-        resolve_managed_auth(CID, "remote", "files"),
-        resolve_managed_auth(CID, "remote", "files"),
+        serve_record(CID),
+        serve_record(CID),
         return_exceptions=True,
     )
-    assert all(isinstance(result, ConnectorReconnectRequiredError) for result in results)
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    assert all(isinstance(result, ConnectorErroredError) for result in results)
+    assert store.record().state == "error"
     assert len(fake.requests_to("/a/token")) == 1
 
 
@@ -366,7 +377,7 @@ async def test_aclose_with_a_store_that_never_answers_returns_at_its_bound(
     store = wiring.stores[CID] = _Store(_expired(issuer=f"{fake.base}/a"), hang=True)
     _slow_token(fake, delay=0.0)
     monkeypatch.setattr(refresh_owner, "ACLOSE_TIMEOUT_SECONDS", 0.4)
-    caller = asyncio.ensure_future(resolve_managed_auth(CID, "remote", "files"))
+    caller = asyncio.ensure_future(serve_record(CID))
     # The owned refresh is inside its finishing section, waiting on the store's write.
     assert await asyncio.to_thread(store.entered.wait, 10)
     owned = refresh_owner._tasks[CID]
@@ -443,8 +454,8 @@ async def test_aclose_lets_a_section_write_back_and_cancels_a_lock_waiter(
         Reply(hold=_hold_token, body={"access_token": "at-new", "refresh_token": "rt-rotated", "expires_in": 3600}),
     )
     callers = [
-        asyncio.ensure_future(resolve_managed_auth(CID, "remote", "files")),
-        asyncio.ensure_future(resolve_managed_auth(CID2, "remote", "files")),
+        asyncio.ensure_future(serve_record(CID)),
+        asyncio.ensure_future(serve_record(CID2)),
     ]
     # The first section is in flight, the second waits for its lock.
     assert await asyncio.to_thread(token_sent.wait, 10)
@@ -482,7 +493,7 @@ async def test_a_blocked_owner_loop_holds_no_caller_past_its_budget(wiring: _Wir
     owner_loop.call_soon_threadsafe(release.wait)  # the shape of a configuration reload's build
 
     async def _caller():
-        return await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
+        return await asyncio.wait_for(serve_record(CID), 0.2)
 
     started = time.monotonic()
     with job_loop() as job, pytest.raises(TimeoutError):

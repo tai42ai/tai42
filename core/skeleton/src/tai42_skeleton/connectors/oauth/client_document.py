@@ -2,9 +2,7 @@
 
 An authorization server that supports client-identity documents fetches the URL a flow presents as
 its ``client_id`` and reads the client's metadata there. The platform serves one per ``https``
-origin of the redirect allow-list other than the central bridge's: a client with no secret never
-signs in through the bridge, which forwards a code to whichever origin the unverified ``state``
-names. The document lists exactly that origin's own callback.
+origin of the redirect allow-list; the document lists exactly that origin's own callback.
 
 Pure helpers: settings are read at call time.
 """
@@ -23,20 +21,18 @@ _HTTPS_DEFAULT_PORT = 443
 
 
 def document_origins() -> list[str]:
-    """The origins the document is served for: the allow-list's ``https`` entries other than the bridge's.
+    """The origins the document is served for: the allow-list's ``https`` entries.
 
     In the operator's order, each as written in the allow-list.
     """
     config = connector_engine_config()
-    bridge = urlsplit(config.oauth_bridge_url.strip()) if config.oauth_bridge_url else None
-    bridge_key = _host_key(bridge.netloc) if bridge is not None and bridge.scheme.lower() == "https" else None
     out: list[str] = []
     for origin in config.redirect_uri_allowlist_origins:
         parts = urlsplit(origin)
         if parts.scheme.lower() != "https":
             continue
         key = _host_key(parts.netloc)
-        if key is not None and key != bridge_key:
+        if key is not None:
             out.append(origin)
     return out
 

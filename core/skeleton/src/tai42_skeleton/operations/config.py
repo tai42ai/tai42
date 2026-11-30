@@ -105,11 +105,9 @@ async def read_env() -> dict:
     """Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.
 
     ``data.env`` is the stored env key-value map (a never-written store yields
-    an empty map). ``data.secret_keys`` is the DERIVED masked-key set
+    an empty map). ``data.secret_keys`` is the masked-key set
     (:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the
-    operator's stored ``TAI_ENV_SECRET_KEYS`` marks UNIONED with every live
-    ``connectors[*].client_secret_env``, so an oauth connector's client secret is
-    masked on display even with no operator mark. ``data.deployment_keys`` names the
+    operator's stored ``TAI_ENV_SECRET_KEYS`` marks. ``data.deployment_keys`` names the
     stored keys the deployment sets on any worker of the fleet, sorted: a key a worker's
     deployment env sets, or an accepted name of a settings field set under any of its names. Such
     a stored copy never takes effect (the deployment's value wins); a write may remove
@@ -120,7 +118,7 @@ async def read_env() -> dict:
     stored = _stored_env()
     return {
         "env": stored,
-        "secret_keys": list(effective_secret_keys(tai42_app.admin.live_manifest)),
+        "secret_keys": list(effective_secret_keys()),
         "deployment_keys": ownership.owned(stored),
     }
 

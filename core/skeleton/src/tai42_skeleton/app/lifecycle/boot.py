@@ -63,7 +63,6 @@ class BootMixin(LifecycleState):
         self._mcp_listed_tools = {}
         self._mcp_preset_conflicts = {}
         self._mcp_unusable_tools = {}
-        self._mcp_credential_demanded = set()
         self._reset_declaration_registries()
 
         # Drop the cached resource manager: a reload re-imports the storage

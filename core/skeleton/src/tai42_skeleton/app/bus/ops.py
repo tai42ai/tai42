@@ -20,6 +20,7 @@ from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKin
 
 __all__ = [
     "FLEET_OP_ADAPTER",
+    "BindListedMcps",
     "CarryRoll",
     "CarryRollReply",
     "ClearTemplateCache",
@@ -36,7 +37,6 @@ __all__ = [
     "ReloadMcp",
     "ReloadTool",
     "RemoveTool",
-    "ReprobeFailedMcps",
     "carry_roll_reply",
     "fleet_op_wire",
     "recycle_leaving",
@@ -111,10 +111,10 @@ class ReloadFailedMcps(_FleetOp):
     effects: ClassVar[frozenset[FleetOpEffect]] = _REGISTRY
 
 
-class ReprobeFailedMcps(_FleetOp):
-    """Re-probe the named MCP servers that failed to mount, mounting each that answers now."""
+class BindListedMcps(_FleetOp):
+    """Bind the named managed MCP entries from their kept listings, bound or failed before."""
 
-    op: Literal["reprobe_failed_mcps"]
+    op: Literal["bind_listed_mcps"]
     titles: list[str]
     effects: ClassVar[frozenset[FleetOpEffect]] = _REGISTRY
 
@@ -325,7 +325,7 @@ FleetOp = Annotated[
     | ReloadTool
     | RemoveTool
     | ReloadFailedMcps
-    | ReprobeFailedMcps
+    | BindListedMcps
     | ListFailedMcps
     | EvictTemplate
     | ClearTemplateCache

@@ -1,5 +1,5 @@
 """Forged marketplace fixture artifacts and their identity: the pypi/github
-fixture-plugin wheels + tarballs, the descriptor-only (source='spec') connector
+fixture-plugin wheels + tarballs, the descriptor-only (source='spec') item
 templates, and the workspace-contract band every contract-bearing fixture is
 stamped to."""
 
@@ -174,7 +174,7 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 
 # ---- descriptor-only (source='spec') fixtures ---------------------------
 #
-# iota / kappa are yml-only connector descriptors: they ship NO package, so the forge
+# iota / kappa are yml-only ``mcp-server`` items each shipping a connector: they ship NO package, so the forge
 # builds no wheel and the registry classifies them ``source='spec'`` (the raw
 # ``tai-plugin.yml`` at the tag is the artifact, its sha256 the ingest-time integrity
 # digest). The served yml carries real values the model demands (an http(s) MCP url, a
@@ -183,19 +183,17 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 # :func:`render_descriptor_fixture`; the github-API stub serves the rendered text at the
 # tag. The template is never published.
 
-# iota — a yml-only OAuth connector over the harness OAuth/MCP stub. Standalone repo
+# iota — a yml-only item shipping an OAuth connector over the harness OAuth/MCP stub. Standalone repo
 # (``v<version>`` tags); two versions publish, 0.2.0 adding a scope.
 IOTA_NAMESPACE = "tai42"
 IOTA_NAME = "iota"
 IOTA_REF = "tai42/iota"
-IOTA_PROVIDER_ID = "iota"
+IOTA_CONNECTOR_ID = "iota"
 IOTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-iota"
 IOTA_VERSION_V1 = "0.1.0"
 IOTA_VERSION_V2 = "0.2.0"
 IOTA_TAG_V1 = "v0.1.0"
 IOTA_TAG_V2 = "v0.2.0"
-IOTA_CLIENT_ID_ENV = "CONNECTORS_IOTA_CLIENT_ID"
-IOTA_CLIENT_SECRET_ENV = "CONNECTORS_IOTA_CLIENT_SECRET"
 # The single scope 0.1.0 grants and the extra scope 0.2.0 adds (the visible update delta).
 IOTA_SCOPE_V1 = "read"
 IOTA_SCOPE_V2_ADDED = "write"
@@ -216,16 +214,16 @@ IOTA_MONOREPO_SEED_TAG = "tai42-connector-iota-v0.1.0"
 IOTA_MONOREPO_VERSION = "0.2.0"
 IOTA_MONOREPO_TAG = "tai42-connector-iota-v0.2.0"
 
-# kappa — a yml-only no-auth (``kind: none``) connector launching the managed stdio MCP
-# server. One version; installs with NO env dialog, connects with user-supplied config.
+# kappa — a yml-only item shipping a connector of one ``form`` way, launching the managed stdio
+# MCP server. One version; installs with NO env dialog, connects with the values the person supplies.
 KAPPA_NAMESPACE = "tai42"
 KAPPA_NAME = "kappa"
 KAPPA_REF = "tai42/kappa"
-KAPPA_PROVIDER_ID = "kappa"
+KAPPA_CONNECTOR_ID = "kappa"
 KAPPA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-kappa"
 KAPPA_VERSION = "0.1.0"
 KAPPA_TAG = "v0.1.0"
-# The two client-supplied config fields (both target the stdio env channel). The managed
+# The ``form`` way's two fields (both placed in the stdio server's env). The managed
 # server reflects each back through ``reflect_env``.
 KAPPA_CONFIG_FIELD_REQUIRED = "kappa_alpha"
 KAPPA_CONFIG_FIELD_SECRET = "kappa_beta"
@@ -433,37 +431,20 @@ def _descriptor_docs(fixture: str, fixtures_dir: Path | None = None) -> dict[str
 
 
 def render_iota_descriptor(idp_base_url: str, version: str, *, name: str = IOTA_NAME) -> str:
-    """Render the iota OAuth-connector descriptor for ``version`` against ``idp_base_url``.
+    """Render the iota item's ``tai-plugin.yml`` for ``version`` against ``idp_base_url``.
 
     ``0.1.0`` grants the single ``read`` scope; ``0.2.0`` adds ``write`` (the visible
     update delta). ``name`` overrides the top-level plugin name for the monorepo-style
-    listing (its component tag routes to ``<namespace>-<name>``); the provider id stays
-    ``iota`` regardless. The MCP/oauth endpoints resolve to the stack's OAuth/MCP stub.
-
-    The declared ``contract`` range is stamped to the workspace's own contract band
-    (:func:`_workspace_contract_range`), exactly as the wheel forge stamps every
-    contract-bearing fixture: the registry stores the descriptor's declared range and
-    returns it at resolve, where the installer gates it against the running
-    ``tai42-contract`` — a static range would go stale the moment a release window moved
-    the workspace contract past it."""
+    listing (its component tag routes to ``<namespace>-<name>``); the item and its connector
+    stay ``iota`` regardless. The sign-in and the MCP endpoint resolve to the stack's OAuth/MCP
+    stub. An all-``mcp-server`` spec declares no ``contract`` range."""
     scope_lines = [IOTA_SCOPE_V1] if version == IOTA_VERSION_V1 else [IOTA_SCOPE_V1, IOTA_SCOPE_V2_ADDED]
     scopes = "\n".join(f"            - {scope}" for scope in scope_lines)
-    values = {
-        "IDP_BASE_URL": idp_base_url.rstrip("/"),
-        "NAME": name,
-        "VERSION": version,
-        "SCOPES": scopes,
-        "CONTRACT": _workspace_contract_range(),
-    }
+    values = {"IDP_BASE_URL": idp_base_url.rstrip("/"), "NAME": name, "VERSION": version, "SCOPES": scopes}
     return render_descriptor_fixture(_descriptor_template("iota"), values).decode("utf-8")
 
 
 def render_kappa_descriptor(python: str) -> str:
-    """Render the kappa no-auth-connector descriptor, launching the managed stdio MCP
-    server with ``python`` (the SUT interpreter that already has ``tai42_e2e_fixtures``).
-
-    The declared ``contract`` range is stamped to the workspace band
-    (:func:`_workspace_contract_range`) like :func:`render_iota_descriptor`, so the
-    installer's resolve-time contract gate tracks the running ``tai42-contract``."""
-    values = {"PYTHON": python, "CONTRACT": _workspace_contract_range()}
-    return render_descriptor_fixture(_descriptor_template("kappa"), values).decode("utf-8")
+    """Render the kappa item's ``tai-plugin.yml``, launching the managed stdio MCP server with
+    ``python`` (the SUT interpreter that already has ``tai42_e2e_fixtures``)."""
+    return render_descriptor_fixture(_descriptor_template("kappa"), {"PYTHON": python}).decode("utf-8")

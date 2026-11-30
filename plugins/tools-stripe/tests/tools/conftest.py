@@ -13,11 +13,14 @@ import importlib
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ConnectionCredential, ResolvedConnection, bound_call_connection
 from tai42_kit.settings import reset_all_settings
 
 # What a stub responder returns: (status, response-headers, body text).
@@ -139,9 +142,10 @@ def stub_server() -> Iterator[_Stub]:
 
 @pytest.fixture
 def stripe_env(monkeypatch: pytest.MonkeyPatch, interactions_facet: Any) -> Iterator[Callable[..., None]]:
-    """Configure the Stripe settings through real env parsing (so empty-string cases exercise the
-    same path production does) and clear the settings cache. Any ``STRIPE_*`` and the two unprefixed
-    names are removed first so the ambient environment cannot leak in.
+    """Bind the call's Stripe connection and configure the Stripe settings through real env parsing.
+
+    ``secret_key`` is the connection's key field (``None``: no key field at all). Any ``STRIPE_*`` and
+    the two unprefixed names are removed first so the ambient environment cannot leak in.
 
     ``public_base`` is the platform's public base: the fake interactions facet serves the callback
     prefix the platform would mint under it (``""`` leaves the platform with no public base).
@@ -151,6 +155,7 @@ def stripe_env(monkeypatch: pytest.MonkeyPatch, interactions_facet: Any) -> Iter
     for key in list(os.environ):
         if key.startswith("STRIPE_") or key in ("TAI_BRIDGE_CALLBACK_SECRET", "TAI_PUBLIC_BASE_URL"):
             monkeypatch.delenv(key, raising=False)
+    stack = ExitStack()
 
     def configure(
         *,
@@ -160,8 +165,19 @@ def stripe_env(monkeypatch: pytest.MonkeyPatch, interactions_facet: Any) -> Iter
         public_base: str | None = None,
         interval: float | None = None,
     ) -> None:
-        if secret_key is not None:
-            monkeypatch.setenv("STRIPE_SECRET_KEY", secret_key)
+        fields = {} if secret_key is None else {"secret_key": SecretStr(secret_key)}
+        stack.enter_context(
+            bound_call_connection(
+                ResolvedConnection(
+                    id="0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
+                    connector_id="stripe",
+                    shared=False,
+                    way="secret_key",
+                    enabled_sub_services=[],
+                    credential=ConnectionCredential(fields=fields),
+                )
+            )
+        )
         if api_base is not None:
             monkeypatch.setenv("STRIPE_API_BASE", api_base)
         if bridge_secret is not None:
@@ -174,6 +190,7 @@ def stripe_env(monkeypatch: pytest.MonkeyPatch, interactions_facet: Any) -> Iter
 
     interactions_facet.prefix = None
     reset_all_settings()
-    yield configure
+    with stack:
+        yield configure
     interactions_facet.prefix = None
     reset_all_settings()

@@ -197,26 +197,3 @@ _TOOLBOX_EXTRA_TOOL_ENTRIES: list[dict] = [
     },
     {"title": "toolbox-classify", "module": "tai42_toolbox.tools.classify", "include": ["classify"]},
 ]
-
-
-# Every agent in the reference package, one manifest entry each (own module, so
-# ``include`` names the one agent that module registers). All run on the scripted LLM
-# stub + local stack resources.
-_TOOLS_AGENT_ENTRY: dict = {
-    "title": "tai-agents-tools",
-    "module": "tai42_agents.tools_agent",
-    "include": ["tools_agent"],
-}
-
-_AGENT_ENTRIES: list[dict] = [
-    _TOOLS_AGENT_ENTRY,
-    {"title": "tai-agents-deep", "module": "tai42_agents.langchain_deep_agent", "include": ["langchain_deep_agent"]},
-    {"title": "tai-agents-refine", "module": "tai42_agents.refine_agent", "include": ["refine_agent"]},
-    {"title": "tai-agents-voting", "module": "tai42_agents.voting_agent", "include": ["voting_agent"]},
-    {
-        "title": "tai-agents-retrieval",
-        "module": "tai42_agents.retrieval_tools_agent",
-        "include": ["retrieval_tools_agent"],
-    },
-    {"title": "tai-agents-vqa", "module": "tai42_agents.vqa_agent", "include": ["vqa_agent"]},
-]

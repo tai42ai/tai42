@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from tai42_e2e.manifests.channels import _web_channel_env
 from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _redis_agent_state_env
 from tai42_e2e.manifests.tool_entries import (
-    _AGENT_ENTRIES,
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
@@ -21,10 +20,7 @@ if TYPE_CHECKING:
 
 
 def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """MULTIWORKER(1) + metrics — the LLM->tool->LLM loop over a scripted stub.
-
-    Loads the whole reference agents package (``_AGENT_ENTRIES``): every agent
-    runs on the scripted LLM/embedding stub + local stack resources with the
+    """MULTIWORKER(1) + metrics over the scripted LLM/embedding stub + local stack resources with the
     in-process ``memory`` checkpoint/store provider."""
     manifest = {
         "default_routers": "none",
@@ -35,7 +31,6 @@ def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
             _probe_tools_entry(with_backend_branches=False),
             *_builtin_entries(),
         ],
-        "agents": _AGENT_ENTRIES,
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }

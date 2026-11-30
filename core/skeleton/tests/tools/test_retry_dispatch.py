@@ -65,6 +65,8 @@ def _async_return(value):
 
 def _binding_for(fn, *, policies: dict[str, ToolRetryPolicy] | None = None) -> ToolBinding:
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolRetryRegistry()
     for name, policy in (policies or {}).items():
         registry.register(name, policy)

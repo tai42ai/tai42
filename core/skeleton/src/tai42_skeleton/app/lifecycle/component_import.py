@@ -58,7 +58,7 @@ class ComponentImportMixin(LifecycleState):
         # ``_import_manifest_module``). Reserved-prefix violations fail the build here.
         self._mount_map = await self._build_mount_map(installed)
 
-        # Register the manifest's declarative connector providers before importing
+        # Register the manifest's installed connectors before importing
         # any manifest module. A connector is pure data (no import path), so it is
         # registered here during boot/reload through the module-global app handle's
         # ``connectors`` facet — the same ``AppConnectors.register_connector`` seam
@@ -66,8 +66,8 @@ class ComponentImportMixin(LifecycleState):
         # generation above, so every (re)load re-registers from the current manifest.
         # A duplicate id across entries is a boot/epoch-build failure: the registry's
         # duplicate guard raises here rather than continuing.
-        for descriptor in manifest.connectors:
-            tai42_app.connectors.register_connector(descriptor)
+        for entry in manifest.connectors:
+            tai42_app.connectors.register_connector(entry)
 
         # The pass's run-once ledger: a package walk under one role can sweep in a
         # module that is ALSO its own manifest entry under another role (a root package

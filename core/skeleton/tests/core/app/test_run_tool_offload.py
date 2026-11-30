@@ -36,6 +36,8 @@ def _async_return(value):
 
 def _binding_for(fn) -> ToolBinding:
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()
@@ -135,6 +137,8 @@ def test_offload_true_still_resolves_a_ctx_tool():
         return f"x={x}|ctx={type(ctx).__name__}"
 
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
     binding = ToolBinding(app_mock)
     binding.get_tool = _async_return(FunctionTool.from_function(ctx_tool))

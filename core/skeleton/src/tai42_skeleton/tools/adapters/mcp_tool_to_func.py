@@ -11,6 +11,7 @@ import pydantic_core
 from makefun import create_function
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel
@@ -23,7 +24,7 @@ from tai42_kit.utils.data.mcp_output_util import (
 )
 from tai42_kit.utils.data.string_util import makefun_func_name
 
-from tai42_skeleton.connectors.runtime.resolver import (
+from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
@@ -167,6 +168,7 @@ async def _dispatch_once(
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
+    connection: str | None,
 ):
     """Dispatch the call through the managed-credential seam, which drives the token-expired retry inside it.
 
@@ -176,7 +178,7 @@ async def _dispatch_once(
     is classified inside the seam, so it never reaches the reconnect retry as a
     disconnect.
     """
-    return await call_with_auth(config, transport, tool_name, arguments, mcp_client)
+    return await call_with_auth(config, transport, tool_name, arguments, mcp_client, connection=connection)
 
 
 async def _dispatch_with_reconnect(
@@ -185,6 +187,7 @@ async def _dispatch_with_reconnect(
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
+    connection: str | None,
 ):
     """Dispatch through :func:`_dispatch_once` with a single fresh-session retry on a lost/unbuildable session.
 
@@ -200,7 +203,7 @@ async def _dispatch_with_reconnect(
     and re-raises a local misconfiguration or a programming error.
     """
     try:
-        response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client)
+        response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client, connection)
     except ClientDisconnectedError:
         logger.warning(
             "MCP dispatch lost its session or could not connect — retrying once (mcp='%s' tool='%s')",
@@ -208,7 +211,7 @@ async def _dispatch_with_reconnect(
             _log_safe(tool_name),
         )
         try:
-            response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client)
+            response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client, connection)
         except ClientDisconnectedError as exc:
             # The retry also failed (dead session again or a connect that still
             # could not build): the upstream MCP is unavailable. Convert to a
@@ -234,6 +237,8 @@ async def mcp_tool_call_wrapper(
     tool_name: str,
     tool_input_model: type[BaseModel],
     tool_arguments: dict[str, Any],
+    *,
+    connection: str | None = None,
 ):
     """Pre-flight, dispatch, token-expired retry.
 
@@ -244,6 +249,8 @@ async def mcp_tool_call_wrapper(
     (``mcp_client.current(config=...)``), pooled per event-loop. The retry path
     rotates the config (rotated Authorization) and so opens a distinct
     connection — there is no single stable config to pin at this level.
+
+    ``connection`` is the id of the connection the call names, which the managed request acts as.
     """
     mcp_client = FastMCPClient()
     arguments = _build_input_value(tool_input_model, **tool_arguments)
@@ -251,8 +258,13 @@ async def mcp_tool_call_wrapper(
     check_managed_transport(config, transport)
 
     try:
-        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client)
-    except (ConnectorConnectionError, ConnectorAuthExpiredError, ConnectorInsufficientScopeError) as exc:
+        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client, connection)
+    except (
+        ConnectorConnectionError,
+        ConnectorAuthExpiredError,
+        ConnectorInsufficientScopeError,
+        ConnectionRefusedByResolverError,
+    ) as exc:
         # A managed call blocked on user action — invalid_grant (reconnect),
         # refresh budget exhausted, auth still expired after a forced refresh, an
         # entry refused its credential, or the server's scope challenge —
@@ -297,7 +309,12 @@ async def mcp_tool_call_wrapper(
 
 
 def mcp_tool_to_func(
-    config: TaiMCPConfig, tool: mcp.Tool, name: str, module: str, schema_max_depth: int | None = None
+    config: TaiMCPConfig,
+    tool: mcp.Tool,
+    name: str,
+    module: str,
+    schema_max_depth: int | None = None,
+    connection_parameter: Parameter | None = None,
 ) -> Callable:
     """Build a callable wrapping ``tool`` that dispatches to the MCP server.
 
@@ -307,6 +324,9 @@ def mcp_tool_to_func(
     server's own edge, never this one's, and are not re-served: a server key under this
     platform's ``_meta`` namespace would otherwise steer the platform's own tool facets, and this
     edge runs the bound tool as a plain call whatever task support the server declares.
+
+    ``connection_parameter``, where given, is one more keyword the callable takes: the connection the
+    call names, handed to the managed request and never sent to the server.
     """
     # Resolve the schema-depth bound once. The binding pass passes it in — resolved
     # OUTSIDE its per-tool skip guard, so a malformed TAI_MCP_SCHEMA_MAX_DEPTH fails
@@ -317,6 +337,8 @@ def mcp_tool_to_func(
     tool_input_model = _build_input_model(tool, depth)
     inner_output_schema = _build_output_schema(tool)
     sig = _build_signature(tool_input_model, inner_output_schema, depth)
+    if connection_parameter is not None:
+        sig = sig.replace(parameters=[*sig.parameters.values(), connection_parameter])
     # The output schema forwarded above is unwrapped when the child auto-wrapped a
     # non-object return under ``result``; the runtime value must be unwrapped the
     # same way, so re-binding this tool onto THIS server's ``/mcp`` re-wraps it once
@@ -324,7 +346,8 @@ def mcp_tool_to_func(
     wraps_result = _wraps_result_envelope(tool.outputSchema or {})
 
     async def func_impl(**kwargs):
-        output = await mcp_tool_call_wrapper(config, tool_name, tool_input_model, kwargs)
+        connection = None if connection_parameter is None else kwargs.pop(connection_parameter.name, None)
+        output = await mcp_tool_call_wrapper(config, tool_name, tool_input_model, kwargs, connection=connection)
         return _unwrap_result_envelope(output) if wraps_result else output
 
     safe_name = makefun_func_name(name)

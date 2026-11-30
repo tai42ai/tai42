@@ -33,6 +33,23 @@ provides:
       - stripe
       - payments
     group: payment-confirm
+    connector:
+      id: stripe
+      category: other
+      ways:
+        - id: secret_key
+          label: Paste a Stripe secret key
+          credential:
+            kind: form
+            fields:
+              - key: secret_key
+                label: Stripe secret or restricted key
+                target: header
+                secret: true
+    settings:
+      - key: TAI_BRIDGE_CALLBACK_SECRET
+        secret: true
+        stands_for: deployment
   - kind: tool
     name: create_stripe_checkout
     module: tai42_tools_stripe.tools.create_stripe_checkout
@@ -41,6 +58,7 @@ provides:
       - stripe
       - payments
     group: payment-sessions
+    uses_connector: stripe
   - kind: tool
     name: create_stripe_payment_link
     module: tai42_tools_stripe.tools.create_stripe_payment_link
@@ -51,6 +69,7 @@ provides:
       - stripe
       - payments
     group: payment-sessions
+    uses_connector: stripe
   - kind: tool
     name: create_stripe_webhook_endpoint
     module: tai42_tools_stripe.tools.create_stripe_webhook_endpoint
@@ -61,6 +80,7 @@ provides:
       - stripe
       - payments
     group: webhook-endpoints
+    uses_connector: stripe
   - kind: tool
     name: delete_stripe_webhook_endpoint
     module: tai42_tools_stripe.tools.delete_stripe_webhook_endpoint
@@ -69,6 +89,7 @@ provides:
       - stripe
       - payments
     group: webhook-endpoints
+    uses_connector: stripe
   - kind: tool
     name: expire_stripe_checkout
     module: tai42_tools_stripe.tools.expire_stripe_checkout
@@ -77,6 +98,7 @@ provides:
       - stripe
       - payments
     group: payment-sessions
+    uses_connector: stripe
   - kind: tool
     name: list_stripe_webhook_endpoints
     module: tai42_tools_stripe.tools.list_stripe_webhook_endpoints
@@ -85,6 +107,7 @@ provides:
       - stripe
       - payments
     group: webhook-endpoints
+    uses_connector: stripe
   - kind: tool
     name: reconcile_stripe_payments
     module: tai42_tools_stripe.tools.reconcile_stripe_payments
@@ -93,3 +116,8 @@ provides:
       - stripe
       - payments
     group: payment-confirm
+    uses_connector: stripe
+    settings:
+      - key: TAI_BRIDGE_CALLBACK_SECRET
+        secret: true
+        stands_for: deployment

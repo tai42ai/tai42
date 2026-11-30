@@ -32,6 +32,7 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
 )
 
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
+CONN = "11111111-1111-1111-1111-111111111111"
 
 
 # -- faked client -------------------------------------------------------------
@@ -346,35 +347,45 @@ def test_mcp_tool_to_func_call_drives_wrapper():
 
 @pytest.fixture
 def provider_g():
-    """The OAuth provider ``g`` registered, its ``m`` server at ``http://x/mcp`` (the managed entries' url)."""
+    """The connector ``g`` installed (an ``oauth`` way), its ``m`` server at ``http://x/mcp``, the managed url."""
+    from tai42_contract.connectors.installed import InstalledConnector
     from tai42_contract.connectors.providers import (
+        ConnectorDescriptor,
+        ConnectorWay,
         McpServerDescriptor,
         OAuthEndpoints,
-        ProviderDescriptor,
+        OAuthSignIn,
         SubServiceDescriptor,
+        WayCredential,
     )
 
     from tai42_skeleton.connectors.providers import registry
 
+    sign_in = OAuthSignIn(
+        endpoints=OAuthEndpoints(authorize="https://g.test/authorize", token="https://g.test/token"),
+        issuer="https://g.test",
+    )
     registry.reset_registry()
     registry.register_connector(
-        ProviderDescriptor(
-            id="g",
+        InstalledConnector(
+            item="g",
+            cardinality="one",
             display_name="G",
-            kind="oauth",
-            origin="system",
-            category="productivity",
-            oauth=OAuthEndpoints(authorize="https://g.test/authorize", token="https://g.test/token"),
-            client_id_env="G_CLIENT_ID",
-            client_secret_env="G_CLIENT_SECRET",
-            sub_services={
-                "m": SubServiceDescriptor(
-                    id="m",
-                    display_name="M",
-                    scopes=["m.read"],
-                    mcp_server=McpServerDescriptor(type="http", url="http://x/mcp"),
-                ),
-            },
+            connector=ConnectorDescriptor(
+                id="g",
+                category="productivity",
+                ways=[
+                    ConnectorWay(id="signin", label="Sign in", credential=WayCredential(kind="oauth", oauth=sign_in))
+                ],
+                sub_services={
+                    "m": SubServiceDescriptor(
+                        id="m",
+                        display_name="M",
+                        scopes=["m.read"],
+                        mcp_server=McpServerDescriptor(type="http", url="http://x/mcp"),
+                    ),
+                },
+            ),
         )
     )
     yield
@@ -388,14 +399,12 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
 
     from tai42_contract.connectors.models import ConnectorRef
 
-    from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
-    from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
+    from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX, ManagedAuth
 
-    conn = "11111111-1111-1111-1111-111111111111"
     managed = TaiMCPConfig(
         title="srv",
         config=MCPConfig(type="http", url="http://x/mcp", headers={}),
-        managed=ConnectorRef(connection_id=conn, provider_id="g", sub_service="m"),
+        managed=ConnectorRef(connector_id="g", sub_service="m"),
     )
 
     expired = mcp.types.CallToolResult(
@@ -427,14 +436,14 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
             return _S()
 
     client = _RetryClient()
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="t1"))
-    refresher = AsyncMock(return_value=ManagedAuth(access_token="t2"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN, access_token="t1"))
+    refresher = AsyncMock(return_value=ManagedAuth(connection_id=CONN, access_token="t2"))
 
     async def go():
         with (
             patch(_CLIENT, return_value=client),
-            patch("tai42_skeleton.connectors.token_injection.resolve_managed_auth", new=resolver),
-            patch("tai42_skeleton.connectors.token_injection.force_refresh", new=refresher),
+            patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolver),
+            patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresher),
         ):
             return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
 
@@ -451,26 +460,22 @@ def test_wrapper_managed_no_expiry_skips_retry(provider_g):
 
     from tai42_contract.connectors.models import ConnectorRef
 
-    from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
+    from tai42_skeleton.connectors.token_injection import ManagedAuth
 
     managed = TaiMCPConfig(
         title="srv",
         config=MCPConfig(type="http", url="http://x/mcp", headers={}),
-        managed=ConnectorRef(
-            connection_id="11111111-1111-1111-1111-111111111111",
-            provider_id="g",
-            sub_service="m",
-        ),
+        managed=ConnectorRef(connector_id="g", sub_service="m"),
     )
     client = _FakeMcpClient(_ok_result())
-    resolver = AsyncMock(return_value=ManagedAuth(access_token="t1"))
+    resolver = AsyncMock(return_value=ManagedAuth(connection_id=CONN, access_token="t1"))
     refresher = AsyncMock()
 
     async def go():
         with (
             patch(_CLIENT, return_value=client),
-            patch("tai42_skeleton.connectors.token_injection.resolve_managed_auth", new=resolver),
-            patch("tai42_skeleton.connectors.token_injection.force_refresh", new=refresher),
+            patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolver),
+            patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresher),
         ):
             return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
 
@@ -633,7 +638,7 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
     from tai42_contract.connectors.models import ConnectorRef
     from tai42_contract.errors import ClientDisconnectedError
 
-    from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
+    from tai42_skeleton.connectors.token_injection import ManagedAuth
 
     events: list[str] = []
     request = httpx.Request("POST", "http://x/mcp")
@@ -642,7 +647,7 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
     managed = TaiMCPConfig(
         title="srv",
         config=MCPConfig(type="http", url="http://x/mcp", headers={}),
-        managed=ConnectorRef(connection_id="11111111-1111-1111-1111-111111111111", provider_id="g", sub_service="m"),
+        managed=ConnectorRef(connector_id="g", sub_service="m"),
     )
 
     class _Client:
@@ -674,17 +679,17 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
 
     async def resolve(*args, **kwargs):
         events.append("resolve")
-        return ManagedAuth(access_token=next(tokens))
+        return ManagedAuth(connection_id=CONN, access_token=next(tokens))
 
-    async def refresh(connection_id, *, failed_access_token=None):
+    async def refresh(config, served, failed_access_token):
         events.append(f"refresh fenced on {failed_access_token}")
-        return ManagedAuth(access_token="fresh")
+        return ManagedAuth(connection_id=CONN, access_token="fresh")
 
     async def go():
         with (
             patch(_CLIENT, return_value=_Client()),
-            patch("tai42_skeleton.connectors.token_injection.resolve_managed_auth", new=resolve),
-            patch("tai42_skeleton.connectors.token_injection.force_refresh", new=refresh),
+            patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolve),
+            patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresh),
         ):
             return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
 

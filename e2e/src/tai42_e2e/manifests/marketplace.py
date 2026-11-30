@@ -136,16 +136,16 @@ def build_marketplace_authz_stack(res: StackResources, variants: Variants) -> St
 
 
 def build_marketplace_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The marketplace stack with the connectors surface mounted — the home of the
-    descriptor-only (``source='spec'``) connector install lifecycle.
+    """The marketplace stack with the connections surface mounted — the home of the
+    descriptor-only (``source='spec'``) install lifecycle of an item shipping a connector.
 
     Same single-worker marketplace wiring as ``build_marketplace_stack`` (registry
-    client, package index, install door) PLUS the connectors router over a live connector
-    store (bound to the ``default`` database, random per-stack crypto keys) so an
-    installed connector descriptor's provider is listed at ``GET /api/connectors/providers``
-    and a no-auth connect launches its managed stdio MCP server. The stack's OAuth/MCP
-    stub base (``res.idp_base_url``) is the value the seeded iota descriptor's endpoints
-    are rendered against, so the installed manifest's connector matches this stack's IdP.
+    client, package index, install door) PLUS the connections router over a live connector
+    store (bound to the ``default`` database, random per-stack crypto keys) so an installed
+    item's connector is listed at ``GET /api/connections/connectors`` and a ``form`` connect
+    launches its managed stdio MCP server. The stack's OAuth/MCP stub base
+    (``res.idp_base_url``) is the value the seeded iota item's sign-in is rendered against,
+    so the installed manifest's connector matches this stack's IdP.
     One worker so an install's manifest patch + reload is observed on a deterministic
     process."""
     if res.marketplace_url is None or res.package_index_url is None:
@@ -158,7 +158,7 @@ def build_marketplace_connectors_stack(res: StackResources, variants: Variants) 
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.marketplace",
-            "tai42_skeleton.routers.connectors",
+            "tai42_skeleton.routers.connections",
         ],
         # The probe entry attaches a proxy branch, so the proxy extension must load
         # alongside prometheus or extension validation aborts boot.

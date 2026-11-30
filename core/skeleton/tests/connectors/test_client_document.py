@@ -11,12 +11,8 @@ from tai42_skeleton.connectors.oauth import client_document as doc
 
 @pytest.fixture
 def allow(monkeypatch: pytest.MonkeyPatch):
-    def _allow(origins: str, *, bridge: str | None = None, document: bool = True, name: str | None = None) -> None:
+    def _allow(origins: str, *, document: bool = True, name: str | None = None) -> None:
         monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", origins)
-        if bridge is None:
-            monkeypatch.delenv("CONNECTORS_OAUTH_BRIDGE_URL", raising=False)
-        else:
-            monkeypatch.setenv("CONNECTORS_OAUTH_BRIDGE_URL", bridge)
         monkeypatch.setenv("CONNECTORS_CLIENT_ID_DOCUMENT", "true" if document else "false")
         if name is not None:
             monkeypatch.setenv("CONNECTORS_CLIENT_NAME", name)
@@ -48,14 +44,6 @@ def test_the_client_id_is_the_url_the_document_is_served_at(allow):
 def test_document_origins_are_the_https_entries_in_order(allow):
     allow("http://localhost:5173,https://b.example.com,https://a.example.com,http://intranet.example.com")
     assert doc.document_origins() == ["https://b.example.com", "https://a.example.com"]
-
-
-def test_the_bridge_origin_is_never_a_document_origin(allow):
-    allow("https://app.example.com,https://Bridge.example.com:443", bridge="https://bridge.example.com/")
-    assert doc.document_origins() == ["https://app.example.com"]
-    body = doc.client_document("https://app.example.com")
-    assert body["redirect_uris"] == ["https://app.example.com/oauth-bridge.html"]
-    assert not doc.eligible("https://Bridge.example.com:443")
 
 
 def test_one_document_origin_answers_whatever_the_host(allow):

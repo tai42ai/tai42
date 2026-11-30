@@ -1,7 +1,7 @@
 """URL validation shared by the contract and the packages above it.
 
 ``check_web_url`` is the one single-line http(s) URL check (the plugin spec's
-``icon``/``homepage``/``repository`` and the connector ``ProviderDescriptor``
+``icon``/``homepage``/``repository`` and the connector block's
 URLs). ``is_loopback_host`` is the one answer to "does this host name this
 machine", which every http-on-loopback admission asks. The injection-character
 detection ``check_web_url`` needs — the terminal-escape / line-overwrite /

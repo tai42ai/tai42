@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 
 from tai42_skeleton.access_control import user as user_module
@@ -61,13 +62,12 @@ def test_acting_principal_is_absent_and_unrestricted_when_unbound() -> None:
     assert user_module.restricted_identity() is None
 
 
-async def test_resolve_connection_auth_refuses_with_no_identity() -> None:
-    # The connection-credential facade: it reads the execution identity FIRST and refuses
-    # before any resolution when none is bound, so an identity-less door never receives the
-    # operator's service token.
+async def test_resolve_shared_connection_refuses_with_no_identity() -> None:
+    # The shared-connection facade: it reads the execution identity FIRST and refuses before any
+    # lookup when none is bound, so an identity-less door never receives the deployment's credential.
     assert get_execution_identity() is None
-    with pytest.raises(RuntimeError, match="no execution identity bound"):
-        await TaiMCP._resolve_connection_auth(cast(TaiMCP, object()), "conn-1", "prov-1", "sub-1")
+    with pytest.raises(ConnectionRefusedByResolverError, match="no execution identity bound"):
+        await TaiMCP._resolve_shared_connection(cast(TaiMCP, object()), "acme_connection", "conn-1")
 
 
 def test_async_continuation_refuses_with_no_identity() -> None:

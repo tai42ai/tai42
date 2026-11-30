@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_github._internal.tools.github_client import list_webhooks
 
@@ -26,4 +27,4 @@ async def list_github_webhooks(repo: str) -> list[dict[str, Any]]:
     Returns:
         One ``{"id": <hook id>, "url": <delivery url>, "events": [...], "active": <bool>}`` per hook.
     """
-    return await list_webhooks(repo)
+    return await list_webhooks(call_connection(), repo)

@@ -27,12 +27,13 @@
 -- per-token expiries live INSIDE the encrypted blob, not as columns — the store
 -- treats the blob as opaque and nothing queries by them.
 --
--- `provider_id` and `alias` are the ONLY plaintext record fields kept as
--- columns, and only to back the `UNIQUE (provider_id, alias)` constraint: the
--- alias is a user-typed display label (not a secret), so the database enforces
--- per-provider alias uniqueness durably. A racing pair of same-alias connects
--- can no longer both pass a list-scan check and both persist — the second INSERT
--- hits the unique constraint and is rejected as the authority.
+-- `connector_id`, `owner`, `visibility` and `single` are the ONLY plaintext record
+-- fields kept as columns, and only to back the two partial unique indexes that
+-- arbitrate a connector of cardinality `one` (`single`): at most one `private`
+-- connection per (connector, owner) and at most one `shared` connection per
+-- connector. Two racing connects cannot both persist: the second write hits a
+-- slot index and is rejected. A `many` connector's rows (`single` false) are
+-- never arbitrated.
 --
 -- `cache_version` is a per-row monotonic counter bumped on every durable write.
 -- The redis-pg store carries it alongside the cached blob and applies a cache
@@ -41,27 +42,34 @@
 -- writer already installed (cache-coherence fence).
 CREATE TABLE IF NOT EXISTS connector_connections (
     connection_id      UUID         NOT NULL,
-    provider_id        TEXT         NOT NULL,
-    alias              TEXT         NOT NULL,
+    connector_id       TEXT         NOT NULL,
+    owner              TEXT         NOT NULL,
+    visibility         TEXT         NOT NULL CHECK (visibility IN ('private', 'shared')),
+    single             BOOLEAN      NOT NULL,
     encrypted_blob     BYTEA        NOT NULL,
     session_expires_at TIMESTAMPTZ,
     cache_version      BIGINT       NOT NULL DEFAULT 1,
     created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    PRIMARY KEY (connection_id),
-    CONSTRAINT connector_connections_provider_alias_unique UNIQUE (provider_id, alias)
+    PRIMARY KEY (connection_id)
 );
--- The `connection_id` primary key is the sole point-read path
--- (`WHERE connection_id = %s`); the listing read enumerates the table. The
--- `UNIQUE (provider_id, alias)` constraint additionally indexes those two
--- columns to arbitrate concurrent same-alias connects.
+CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_private_slot
+    ON connector_connections (connector_id, owner) WHERE single AND visibility = 'private';
+CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_shared_slot
+    ON connector_connections (connector_id) WHERE single AND visibility = 'shared';
+CREATE INDEX IF NOT EXISTS connector_connections_by_connector
+    ON connector_connections (connector_id, owner);
+-- The `connection_id` primary key is the point-read path (`WHERE connection_id = %s`);
+-- the connector index serves the choice of a principal's connection at use (own
+-- private and shared, one read); the listing read enumerates the table. The two
+-- slot indexes arbitrate concurrent connects and shares of a `one` connector.
 
 -- ------------------------------------------------------------
 -- Connectors — OAuth client store (sealed client credentials)
 -- ------------------------------------------------------------
--- The OAuth clients the engine holds for a provider that names no env client:
--- a MANUAL client an administrator registered by hand, and DYNAMIC clients the
--- engine registered with an authorization server (RFC 7591). Read once per flow
+-- The OAuth clients the engine holds for a connector's sign-in: a MANUAL client,
+-- the connector's vendor app an administrator registered at the vendor, and DYNAMIC
+-- clients the engine registered with an authorization server (RFC 7591). Read once per flow
 -- start and once per refresh, never on the token hot path, so it has no cache.
 --
 -- `encrypted_blob` is AES-GCM ciphertext of a JSON object holding the client
@@ -70,7 +78,7 @@ CREATE TABLE IF NOT EXISTS connector_connections (
 -- to another row or into `connector_connections`.
 --
 -- The lookup columns are plaintext because the store selects by them:
--- `provider_id` and `issuer` (a client is bound to the authorization server that
+-- `connector_id` and `issuer` (a client is bound to the authorization server that
 -- issued it and is never used with another), `client_id` (public by protocol:
 -- it travels in every authorization URL), `source`, `redirect_uri` (the ONE
 -- redirect URI a dynamic client was registered with; NULL for a manual client),
@@ -80,7 +88,7 @@ CREATE TABLE IF NOT EXISTS connector_connections (
 -- registration keep refreshing.
 CREATE TABLE IF NOT EXISTS connector_oauth_clients (
     client_row_id      UUID         NOT NULL,
-    provider_id        TEXT         NOT NULL,
+    connector_id       TEXT         NOT NULL,
     issuer             TEXT         NOT NULL,
     client_id          TEXT         NOT NULL,
     source             TEXT         NOT NULL CHECK (source IN ('manual', 'dynamic')),
@@ -91,12 +99,12 @@ CREATE TABLE IF NOT EXISTS connector_oauth_clients (
     created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (client_row_id),
-    CONSTRAINT connector_oauth_clients_natural_key UNIQUE (provider_id, issuer, client_id)
+    CONSTRAINT connector_oauth_clients_natural_key UNIQUE (connector_id, issuer, client_id)
 );
--- One manual client per provider. The natural-key constraint also indexes
--- `provider_id` as its leading column: every provider-scoped read uses it.
+-- One manual client (the vendor app) per connector. The natural-key constraint also indexes
+-- `connector_id` as its leading column: every connector-scoped read uses it.
 CREATE UNIQUE INDEX IF NOT EXISTS connector_oauth_clients_one_manual
-    ON connector_oauth_clients (provider_id) WHERE source = 'manual';
+    ON connector_oauth_clients (connector_id) WHERE source = 'manual';
 
 -- ------------------------------------------------------------
 -- Connector categories — grouping for the Connectors UI tabs. GLOBAL. One row
@@ -121,6 +129,22 @@ INSERT INTO connector_category (id, display_name, sort_order) VALUES
     ('ai-ml',         'AI & ML',       5),
     ('other',         'Other',         1000)
 ON CONFLICT (id) DO NOTHING;
+
+-- ------------------------------------------------------------
+-- Managed entries' listed tools — GLOBAL, the deployment's, no owner and no
+-- credential. One row per managed manifest entry (`<item>_<sub_service>`): the
+-- server's `tools/list` answer, written by a connection's act that lists the
+-- entry (or by a credential-less listing that answered), replaced by the next
+-- such listing, deleted with the item's entries at the uninstall. Every worker
+-- binds the entry's tools from it with no request to the server
+-- (connectors.store.listing_store).
+CREATE TABLE IF NOT EXISTS managed_entry_listings (
+    title         TEXT         NOT NULL,
+    connector_id  TEXT         NOT NULL,
+    tools         JSONB        NOT NULL,
+    listed_at     TIMESTAMPTZ  NOT NULL,
+    PRIMARY KEY (title)
+);
 
 -- ============================================================
 -- Versioned-document store — the generic versioning primitive
@@ -366,8 +390,9 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
     -- plugin (a PluginSpec whose every item is a data item and which names no
     -- `package`): it resolves from a `spec` pointer and installs nothing but its
     -- manifest entry, carrying its provenance in the same repository_url/tag/
-    -- artifact_ref/sha256 columns a github pin uses.
-    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec')),
+    -- artifact_ref/sha256 columns a github pin uses. `address` is an MCP server
+    -- installed by its address: an item the install created, no registry pin.
+    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec', 'address')),
     -- The git repository URL and tag the github pin came from (both NULL for a
     -- pypi source), kept for display/provenance. The install itself does NOT
     -- clone this tag: it downloads `artifact_ref` and verifies `sha256` (below).

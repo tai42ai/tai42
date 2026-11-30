@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from tai42_contract.access_control.identity import IdentityProvider
     from tai42_contract.agent import Agent
     from tai42_contract.backend import Backend
-    from tai42_contract.connectors.models import ResolvedConnectionAuth
-    from tai42_contract.connectors.providers import ProviderDescriptor
+    from tai42_contract.connectors.installed import InstalledConnector
+    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.connectors.store import ConnectorTokenStore
     from tai42_contract.extensions import ExtensionKind
     from tai42_contract.manifest import ExtensionElement
@@ -265,38 +265,30 @@ class WebhookVerifiersFacet(_Facet):
 
 
 class ConnectorsFacet(_Facet):
-    """``app.connectors`` — connector provider registration + the token store (``AppConnectors``)."""
+    """``app.connectors`` — the installed connectors' registration, the store and the resolvers (``AppConnectors``)."""
 
-    def register_connector(self, descriptor: ProviderDescriptor) -> None:
-        """Register a connector provider from its ``descriptor``."""
-        return self._app._register_connector(descriptor)
+    def register_connector(self, entry: InstalledConnector) -> None:
+        """Register an installed item's connector."""
+        return self._app._register_connector(entry)
 
     @property
     def token_store(self) -> ConnectorTokenStore:
-        """The connector token store."""
+        """The connection store."""
         return self._app._token_store
 
-    async def resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> ResolvedConnectionAuth | None:
-        """Resolve the credential a connection injects for the CURRENT caller.
+    async def resolve_connection(
+        self, connector_id: str, principal: str, connection: str | None = None
+    ) -> ResolvedConnection:
+        """``principal``'s connection of ``connector_id`` under the one state rule."""
+        return await self._app._resolve_connection(connector_id, principal, connection)
 
-        The facade accessor an in-process plugin uses to read a skeleton-resolved
-        credential without importing the skeleton.
+    async def resolve_shared_connection(self, setting: str, connection_id: str) -> ResolvedConnection:
+        """The shared connection ``setting`` names; refused with no execution identity bound."""
+        return await self._app._resolve_shared_connection(setting, connection_id)
 
-        FAILS CLOSE BEFORE any resolution: reads the bound execution identity FIRST and
-        raises a loud, constant-message error when none is bound — so an identity-less
-        door (raw agent-run SSE, sync-HTTP/MCP, background/schedule) can never have the
-        operator's service token injected. Only with a bound identity does it proceed to
-        ``resolve_managed_auth`` (refreshing an expired OAuth token under the connection
-        lock), then MAPS the resulting ``ManagedAuth`` onto the contract
-        :class:`ResolvedConnectionAuth`, conveying all three channels with every value
-        wrapped ``SecretStr``. ``None`` maps to ``None`` (the connection injects nothing).
-        ``connection_id`` is a REFERENCE supplied by operator settings, never
-        session-supplied, so a session can neither reach an identity-less door's creds nor
-        name another identity's connection.
-        """
-        return await self._app._resolve_connection_auth(connection_id, provider_id, sub_service)
+    async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
+        """The connection a route names, ``principal``'s own or the deployment's shared one."""
+        return await self._app._resolve_named_connection(connection_id, principal)
 
 
 class AccountsFacet(_Facet):

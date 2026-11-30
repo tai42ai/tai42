@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ResolvedConnection, call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     CallbackDoorError,
@@ -43,7 +44,9 @@ def _selected_callback_url(session: dict[str, Any]) -> str | None:
     return metadata.get("tai_callback_url") or None
 
 
-async def _answer_session(session: dict[str, Any], callback_url: str) -> tuple[str, dict[str, Any] | None]:
+async def _answer_session(
+    connection: ResolvedConnection, session: dict[str, Any], callback_url: str
+) -> tuple[str, dict[str, Any] | None]:
     """Attempt to answer one paid session.
 
     Returns an outcome key (``answered``/``already_answered``/``expired``/``rejected``/``failed``)
@@ -56,7 +59,7 @@ async def _answer_session(session: dict[str, Any], callback_url: str) -> tuple[s
     """
     session_id = session.get("id")
     try:
-        _assert_livemode(session)
+        _assert_livemode(connection, session)
         body = await post_answer(callback_url, build_answer_payload(session))
     except CallbackDoorError as exc:
         if exc.status == 404:
@@ -109,7 +112,8 @@ async def reconcile_stripe_payments(lookback_hours: int = 26) -> dict[str, Any]:
         raise ValueError(f"lookback_hours must be in 1..168; got {lookback_hours}")
 
     created_gte = int(time.time()) - lookback_hours * 3600
-    sessions = await list_checkout_sessions(created_gte)
+    connection = call_connection()
+    sessions = await list_checkout_sessions(connection, created_gte)
     interval = stripe_settings().reconcile_answer_interval_seconds
 
     counts = {"answered": 0, "already_answered": 0, "expired": 0, "rejected": 0}
@@ -125,7 +129,7 @@ async def reconcile_stripe_payments(lookback_hours: int = 26) -> dict[str, Any]:
             await _sleep(interval)
         selected += 1
 
-        outcome, error = await _answer_session(session, callback_url)
+        outcome, error = await _answer_session(connection, session, callback_url)
         if error is not None:
             failed.append(error)
         else:

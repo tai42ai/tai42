@@ -26,9 +26,9 @@ _RUNNER_ENV = "SANDBOX_FAKE_RUNNER"
 # The env var the scripted stub reads its script name off.
 _RUNNER_SCRIPT_ENV = "SANDBOX_FAKE_RUNNER_SCRIPT"
 
-# The env var the scripted stub reads the pinned SDK version off (resolved here from the plugin
-# pin at spawn time — the stub itself imports nothing vendor).
+# The env var the scripted stub reads the pinned SDK version off, and the version it is handed.
 _SDK_VERSION_ENV = "CLAUDE_AGENT_SDK_VERSION"
+_SDK_VERSION = "0.2.144"
 
 # The argv the ``claude_code`` adapter always drives its in-session runner with.
 _RUNNER_ARGV = ["python", "-m", "tai_runner"]
@@ -49,10 +49,7 @@ def _runner_launch() -> tuple[list[str], dict[str, str]]:
     script = selector[len("stub:") :]
     if not script:
         raise SandboxError(f"{_RUNNER_ENV}={selector!r} names no stub script after 'stub:'")
-    # Imported only on a stack whose claude_code plugin is installed.
-    from tai42_agents.claude_code.protocol import CLAUDE_AGENT_SDK_VERSION
-
-    extra = {_RUNNER_SCRIPT_ENV: script, _SDK_VERSION_ENV: CLAUDE_AGENT_SDK_VERSION}
+    extra = {_RUNNER_SCRIPT_ENV: script, _SDK_VERSION_ENV: _SDK_VERSION}
     return [sys.executable, _STUB_PATH], extra
 
 

@@ -70,6 +70,7 @@ class _SpyStore:
         interaction_id=None,
         resumed_interactions=None,
         attempts=None,
+        connections=None,
         usage=None,
     ):
         self.terminals.append({"run_id": run_id, "outcome": outcome, "attempts": attempts})

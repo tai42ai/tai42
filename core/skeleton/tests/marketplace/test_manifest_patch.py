@@ -9,6 +9,7 @@ collision semantics and the final ``Manifest.model_validate`` acceptance.
 from __future__ import annotations
 
 import pytest
+from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app.route_defaults import STUDIO_SPA_ROUTER
 from tai42_skeleton.manifest import Manifest
@@ -84,44 +85,65 @@ def test_apply_identity_targets_lifecycle_modules() -> None:
     assert manifest["lifecycle_modules"] == ["pkg.idp"]
 
 
-def test_apply_connector_appends_provider_descriptor_to_connectors() -> None:
-    # A connector is a DATA item: its ``provider`` descriptor is appended to the
-    # manifest ``connectors`` list (descriptor_entry), never a module.
-    spec = make_spec(package=None, provides=[connector_item("acme")])
+def _connector_spec() -> PluginSpec:
+    return make_spec(package=None, contract=None, provides=[connector_item("acme")])
+
+
+def test_apply_connector_appends_its_installed_entry_and_a_managed_entry_per_sub_service() -> None:
+    # An item that ships a connector adds its installed-connector entry to ``connectors`` and, for
+    # each sub-service it serves, one managed ``mcp`` entry ``<item>_<sub_service>`` for everyone.
     manifest: dict = {}
-    apply_provides(manifest, spec)
-    assert [entry["id"] for entry in manifest["connectors"]] == ["acme"]
-    assert manifest["connectors"][0]["kind"] == "oauth"
-    assert "module" not in manifest["connectors"][0]
+    apply_provides(manifest, _connector_spec())
+    [entry] = manifest["connectors"]
+    assert (entry["item"], entry["cardinality"], entry["connector"]["id"]) == ("acme", "one", "acme")
+    assert [(e["title"], e["managed"]) for e in manifest["mcp"]] == [
+        ("acme_main", {"connector_id": "acme", "sub_service": "main"})
+    ]
 
 
-def test_connector_collides_on_existing_provider_id() -> None:
-    spec = make_spec(package=None, provides=[connector_item("acme")])
-    manifest: dict = {"connectors": [{"id": "acme", "kind": "none"}]}
+def test_connector_collides_on_an_installed_connector_of_the_same_id() -> None:
+    spec = _connector_spec()
+    installed: dict = {}
+    apply_provides(installed, spec)
+    manifest: dict = {"connectors": installed["connectors"]}
     found = collisions(manifest, spec)
-    assert found == ["connectors entry with id 'acme' already exists"]
+    assert found == ["connectors entry of connector 'acme' already exists"]
     with pytest.raises(ManifestCollisionError):
         apply_provides(manifest, spec)
 
 
-def test_connector_remove_drops_by_id_and_is_convergent() -> None:
-    spec = make_spec(package=None, provides=[connector_item("acme")])
+def test_connector_remove_drops_its_entries_and_is_convergent() -> None:
+    spec = _connector_spec()
     manifest: dict = {}
     apply_provides(manifest, spec)
     assert remove_provides(manifest, spec) is True
     assert manifest["connectors"] == []
+    assert manifest["mcp"] == []
     # A second removal is a convergent no-op, never an error.
     assert remove_provides(manifest, spec) is False
 
 
-def test_connector_and_tool_coexist_in_one_spec() -> None:
-    # A community-style spec mixing a code tool with a data connector: the tool binds
-    # to ``tools`` (config_row) and the connector to ``connectors`` (descriptor_entry).
-    spec = make_spec(provides=[_item("tool", "gen-uuid", "pkg.tools.uuid"), connector_item("iota")])
+def test_a_tool_item_shipping_a_connector_names_it_on_its_row() -> None:
+    # A module item that ships a connector: its row binds to ``tools`` naming the connector, and the
+    # connector's installed entry lands in ``connectors``.
+    tool = _item("tool", "gen-uuid", "pkg.tools.uuid")
+    tool["connector"] = {
+        "id": "iota",
+        "ways": [
+            {
+                "id": "key",
+                "label": "Key",
+                "credential": {
+                    "kind": "form",
+                    "fields": [{"key": "token", "label": "Token", "target": "env", "secret": True}],
+                },
+            }
+        ],
+    }
     manifest: dict = {}
-    apply_provides(manifest, spec)
-    assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]
-    assert [entry["id"] for entry in manifest["connectors"]] == ["iota"]
+    apply_provides(manifest, make_spec(provides=[tool]))
+    assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid", "connector": "iota"}]
+    assert [entry["connector"]["id"] for entry in manifest["connectors"]] == ["iota"]
 
 
 def test_apply_webhook_verifier_appends_to_its_module_list() -> None:

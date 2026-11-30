@@ -8,7 +8,8 @@ reverse unwind, delegating each concern to a sibling module (``locks``, ``resolv
 
 The flows themselves live in focused sibling modules — the shared constructor and
 config and plugins-directory seams in :mod:`~tai42_skeleton.marketplace.installer_base`, the install and
-uninstall flows in :mod:`~tai42_skeleton.marketplace.installer_install`, the update and
+uninstall flows in :mod:`~tai42_skeleton.marketplace.installer_install`, the install of an
+item created from an address in :mod:`~tai42_skeleton.marketplace.installer_address`, the update and
 upgrade-all flows in :mod:`~tai42_skeleton.marketplace.installer_update` — and this
 class composes them into the one public installer.
 
@@ -20,11 +21,11 @@ previous builds with no pip call.
 
 from __future__ import annotations
 
-from tai42_skeleton.marketplace.installer_install import _InstallFlow
+from tai42_skeleton.marketplace.installer_address import _AddressInstallFlow
 from tai42_skeleton.marketplace.installer_update import _UpdateFlow
 
 
-class Installer(_InstallFlow, _UpdateFlow):
+class Installer(_AddressInstallFlow, _UpdateFlow):
     """Install, uninstall, and update marketplace plugins with abort-and-unwind.
 
     Each public method acquires the per-worker fast-path lock and then the

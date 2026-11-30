@@ -1,0 +1,5 @@
+  - kind: tool
+    name: acme_status
+    # The module the package ships; importing it registers the tool.
+    module: acme_tools.tools
+    description: Report the status of an Acme account.

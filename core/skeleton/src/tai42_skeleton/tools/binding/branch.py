@@ -15,6 +15,7 @@ from tai42_contract.tools import TOOL_META_PAUSES, ToolRunKind, declared_run_kin
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.registry import ExtensionRegistry, extension_config, extension_name
+from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
 from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
@@ -414,6 +415,10 @@ class _BranchBindingMixin(_ToolBindingBase):
             description=description if description is not None else inspect.getdoc(func),
             **kwargs,
         )
+        manifest = self._manifest
+        if manifest is not None:
+            # With no manifest started, no ``tools`` row names a connector.
+            declare_connection_argument(manifest, tool_obj)
         return add_surface_tool(self._fast_mcp, tool_obj)
 
     def _branch_base_callable(self, tool_obj: Tool) -> Callable[..., Any]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
@@ -28,10 +29,11 @@ async def list_stripe_webhook_endpoints() -> dict[str, Any]:
     Returns:
         ``{"endpoints": [{"endpoint_id", "url", "status", "enabled_events"}, ...]}``.
     """
-    endpoints = await list_webhook_endpoints()
+    connection = call_connection()
+    endpoints = await list_webhook_endpoints(connection)
     listed: list[dict[str, Any]] = []
     for endpoint in endpoints:
-        _assert_livemode(endpoint)
+        _assert_livemode(connection, endpoint)
         listed.append(
             {
                 "endpoint_id": endpoint["id"],

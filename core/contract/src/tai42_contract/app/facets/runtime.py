@@ -154,8 +154,18 @@ class AppAdmin(Protocol):
         """Retry every MCP that failed to bind and return their statuses."""
         ...
 
-    async def reprobe_failed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
-        """Re-probe those of ``titles`` that failed to bind, bind the recovered ones, and return their statuses."""
+    async def bind_listed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
+        """Bind each of ``titles`` from its kept listing, bound or failed before, and return their statuses."""
+        ...
+
+    async def list_entries_with_connection(
+        self, titles: list[str], connection_id: str, principal: str | None
+    ) -> list[str]:
+        """List each managed entry of ``titles`` with connection ``connection_id`` as ``principal``; keep the answers.
+
+        Returns the titles listed and kept. A failed listing fails that entry alone: it is logged, and
+        recorded failed on this worker where no listing of it is kept.
+        """
         ...
 
     async def advertised_mcp_tools(self, title: str) -> list[dict[str, Any]]:

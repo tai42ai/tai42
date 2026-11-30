@@ -318,6 +318,7 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})
@@ -393,6 +394,7 @@ def _spy_run_terminals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})

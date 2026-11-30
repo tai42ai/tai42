@@ -49,7 +49,7 @@ class PluginSpec(BaseModel):
     Frozen and ``extra="forbid"``: a typo'd key fails validation loudly. The
     listing reference is ``namespace/name`` (:attr:`ref`); ``package`` is the
     normalized pip distribution the listing points at, OPTIONAL because a spec
-    whose every item is a data item (``mcp-server``/``connector``) may ship no
+    whose every item is a data item (``mcp-server``) may ship no
     package — a *descriptor-only* plugin that installs nothing but its manifest
     entry. :attr:`delivery` derives the one word every surface shows
     (``"package"`` when ``package`` is set, ``"descriptor"`` when absent); a
@@ -58,9 +58,8 @@ class PluginSpec(BaseModel):
     ingest validation both pin that); ``contract`` is the tai42-contract
     compatibility range as a PEP 440 specifier set, required unless every
     provided item is kind ``mcp-server`` (such a package imports no contract),
-    and a spec may not mix ``mcp-server`` with any other kind. A connector
-    item's ``provider.origin`` is ``system`` iff the listing namespace is
-    ``tai42`` — a community listing may not claim the system label.
+    and a spec may not mix ``mcp-server`` with any other kind. Two items of one
+    spec never ship one connector id.
     ``display_name`` and ``icon`` are optional marketplace display metadata;
     ``premium`` marks a paid listing.
 
@@ -312,20 +311,16 @@ class PluginSpec(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _connector_origin_matches_namespace(self) -> PluginSpec:
-        # The ``system`` label is reserved for the ``tai42`` namespace: a
-        # community listing may not ship a connector marked ``system`` and a
-        # ``tai42`` listing may not mark one ``community``. The value is never
-        # rewritten — a mismatch is a loud reject.
+    def _one_connector_per_id(self) -> PluginSpec:
+        # A connector id names one connector of the deployment: two items of one spec may not
+        # both ship it.
+        shipped: dict[str, str] = {}
         for item in self.provides:
-            if item.kind is PluginItemKind.CONNECTOR:
-                if item.provider is None:
-                    raise AssertionError
-                if (item.provider.origin == "system") != (self.namespace == "tai42"):
-                    raise ValueError(
-                        f"connector {item.name!r} origin {item.provider.origin!r} must be 'system' "
-                        f"iff namespace is 'tai42' (namespace is {self.namespace!r})"
-                    )
+            if item.connector is None:
+                continue
+            first = shipped.setdefault(item.connector.id, item.name)
+            if first != item.name:
+                raise ValueError(f"items {first!r} and {item.name!r} both ship connector {item.connector.id!r}")
         return self
 
     @model_validator(mode="after")

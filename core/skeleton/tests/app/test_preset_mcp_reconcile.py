@@ -339,14 +339,15 @@ def test_failed_server_batch_records_an_unreadable_preset_store(pg, monkeypatch)
     asyncio.run(run())
 
 
-def test_reprobe_pass_records_an_unreadable_preset_store(pg, monkeypatch):
+def test_the_bind_of_listed_titles_records_an_unreadable_preset_store(pg, monkeypatch):
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("down")))
         async with instance.app.app_context(_manifest()):
             instance.app._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])  # type: ignore[method-assign]
             _raise_on_population_read(monkeypatch)
 
-            assert await instance.app._reprobe_failed_titles(["svc"]) == [{"title": "svc", "status": "error"}]
+            bound = await reload_gate.run(lambda: instance.app.admin.bind_listed_mcps(["svc"]), reimports=False)
+            assert bound == [{"title": "svc", "status": "error"}]
             _assert_failed_on_the_preset_store()
 
     asyncio.run(run())

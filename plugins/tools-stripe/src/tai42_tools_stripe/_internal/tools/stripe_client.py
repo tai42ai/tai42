@@ -34,6 +34,7 @@ from curl_cffi import CurlError
 from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ResolvedConnection
 from tai42_kit.clients.impl.curl import CurlClient
 from tai42_kit.interactions import pin_callback_url
 from tai42_kit.settings import TaiBaseSettings, settings_cache
@@ -103,7 +104,6 @@ class StripeSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="STRIPE_")
 
-    secret_key: SecretStr | None = None
     api_base: str = "https://api.stripe.com"
     request_timeout_seconds: float = 20
     reconcile_answer_interval_seconds: float = Field(default=1.2, ge=0)
@@ -115,44 +115,47 @@ def stripe_settings() -> StripeSettings:
     return StripeSettings()
 
 
-def _secret_key() -> str:
-    """The configured Stripe secret key, revealed.
+#: The field of the connector's way that holds the pasted Stripe secret key.
+SECRET_KEY_FIELD = "secret_key"  # noqa: S105 the name of a field, not a secret value
 
-    Missing and EMPTY are the same failure and both raise naming ``STRIPE_SECRET_KEY``: the
-    settings layer reads an empty env var as unset, and the empty-value check refuses an empty
-    value from any other source, so ``Authorization: Bearer`` with no key never reaches Stripe.
-    This is the module's only read path for the value, so the error is identical on every
-    path -- including the one that never talks to Stripe.
+
+def _secret_key(connection: ResolvedConnection) -> str:
+    """The Stripe secret key ``connection`` holds, revealed.
+
+    A connection that holds no key, or an empty one, raises, so ``Authorization: Bearer`` with no
+    key never reaches Stripe. This is the module's only read path for the value, so the error is
+    identical on every path -- including the one that never talks to Stripe.
     """
-    key = stripe_settings().secret_key
-    if not (key and key.get_secret_value()):
-        raise ValueError("STRIPE_SECRET_KEY is not set (missing or empty)")
+    key = connection.credential.fields.get(SECRET_KEY_FIELD)
+    if key is None or not key.get_secret_value():
+        raise ValueError(f"connection {connection.id} holds no Stripe secret key")
     return key.get_secret_value()
 
 
-def _expected_livemode() -> bool:
+def _expected_livemode(connection: ResolvedConnection) -> bool:
     """The livemode the configured key implies.
 
     ``True`` for ``sk_live_``/``rk_live_``, ``False`` for ``sk_test_``/``rk_test_``. Restricted keys are recognised
     deliberately -- they are Stripe's recommended integration credential. Any other prefix raises rather than
     guessing a mode; the key value is never echoed, so no secret can reach a log.
     """
-    key = _secret_key()
+    key = _secret_key(connection)
     if key.startswith(("sk_live_", "rk_live_")):
         return True
     if key.startswith(("sk_test_", "rk_test_")):
         return False
     raise ValueError(
-        "STRIPE_SECRET_KEY has an unrecognised key prefix; expected one of sk_live_, sk_test_, rk_live_, rk_test_"
+        f"the Stripe secret key of connection {connection.id} has an unrecognised key prefix; "
+        "expected one of sk_live_, sk_test_, rk_live_, rk_test_"
     )
 
 
-def _assert_livemode(obj: dict[str, Any]) -> None:
+def _assert_livemode(connection: ResolvedConnection, obj: dict[str, Any]) -> None:
     """Raise ``StripeLivemodeMismatchError`` unless the Stripe object's ``livemode`` matches the key's mode.
 
     ``livemode`` is a required boolean: a missing or non-bool value raises loudly.
     """
-    expected = _expected_livemode()
+    expected = _expected_livemode(connection)
     actual = obj.get("livemode")
     if not isinstance(actual, bool):
         raise ValueError(f"Stripe object 'livemode' is missing or not a boolean: {actual!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
@@ -192,6 +195,7 @@ async def _http_request(
 
 
 async def create_checkout_session(
+    connection: ResolvedConnection,
     *,
     amount: int,
     currency: str,
@@ -226,7 +230,7 @@ async def create_checkout_session(
 
     idempotency_key = "tai-" + hashlib.sha256(idempotency_basis.encode()).hexdigest()
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
         "Idempotency-Key": idempotency_key,
         "Content-Type": "application/x-www-form-urlencoded",
@@ -238,7 +242,7 @@ async def create_checkout_session(
     return json.loads(text)
 
 
-async def expire_checkout_session(session_id: str) -> dict[str, Any]:
+async def expire_checkout_session(connection: ResolvedConnection, session_id: str) -> dict[str, Any]:
     """POST ``/v1/checkout/sessions/{session_id}/expire`` and return the response JSON whole.
 
     Stripe expires only a session whose ``status`` is ``open``; an already-completed or
@@ -247,7 +251,7 @@ async def expire_checkout_session(session_id: str) -> dict[str, Any]:
     echoed into the raised text.
     """
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
     }
     # ``session_id`` is caller input; percent-encode the whole segment (``safe=""`` encodes ``/ ? #``)
@@ -259,7 +263,7 @@ async def expire_checkout_session(session_id: str) -> dict[str, Any]:
     return json.loads(text)
 
 
-async def list_checkout_sessions(created_gte: int) -> list[dict[str, Any]]:
+async def list_checkout_sessions(connection: ResolvedConnection, created_gte: int) -> list[dict[str, Any]]:
     """GET all completed Checkout Sessions created at or after ``created_gte`` (unix seconds).
 
     Follows Stripe's ``starting_after`` cursor.
@@ -271,7 +275,7 @@ async def list_checkout_sessions(created_gte: int) -> list[dict[str, Any]]:
     """
     url = f"{stripe_settings().api_base}/v1/checkout/sessions"
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
     }
     sessions: list[dict[str, Any]] = []
@@ -301,7 +305,9 @@ async def list_checkout_sessions(created_gte: int) -> list[dict[str, Any]]:
     return sessions
 
 
-async def create_webhook_endpoint(*, url: str, enabled_events: list[str]) -> dict[str, Any]:
+async def create_webhook_endpoint(
+    connection: ResolvedConnection, *, url: str, enabled_events: list[str]
+) -> dict[str, Any]:
     """POST ``/v1/webhook_endpoints`` with the target ``url`` and ``enabled_events`` and return the response JSON whole.
 
     A non-2xx raises loudly with Stripe's status and message (never a silent
@@ -313,7 +319,7 @@ async def create_webhook_endpoint(*, url: str, enabled_events: list[str]) -> dic
     pairs: list[tuple[str, str]] = [("url", url)]
     pairs.extend(("enabled_events[]", event) for event in enabled_events)
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
         "Content-Type": "application/x-www-form-urlencoded",
     }
@@ -324,7 +330,7 @@ async def create_webhook_endpoint(*, url: str, enabled_events: list[str]) -> dic
     return json.loads(text)
 
 
-async def list_webhook_endpoints() -> list[dict[str, Any]]:
+async def list_webhook_endpoints(connection: ResolvedConnection) -> list[dict[str, Any]]:
     """GET all of the account's webhook endpoints, following Stripe's ``starting_after`` cursor.
 
     Stripe never returns a signing ``secret`` on this call -- it is create-only. The loop terminates
@@ -333,7 +339,7 @@ async def list_webhook_endpoints() -> list[dict[str, Any]]:
     """
     url = f"{stripe_settings().api_base}/v1/webhook_endpoints"
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
     }
     endpoints: list[dict[str, Any]] = []
@@ -363,13 +369,13 @@ async def list_webhook_endpoints() -> list[dict[str, Any]]:
     return endpoints
 
 
-async def delete_webhook_endpoint(endpoint_id: str) -> dict[str, Any]:
+async def delete_webhook_endpoint(connection: ResolvedConnection, endpoint_id: str) -> dict[str, Any]:
     """DELETE ``/v1/webhook_endpoints/{endpoint_id}`` and return Stripe's deletion stub whole.
 
     A non-2xx raises loudly with Stripe's status and message; no request-header content is echoed.
     """
     headers = {
-        "Authorization": f"Bearer {_secret_key()}",
+        "Authorization": f"Bearer {_secret_key(connection)}",
         "Stripe-Version": STRIPE_API_VERSION,
     }
     # ``endpoint_id`` is caller input; percent-encode the whole segment (``safe=""`` encodes ``/ ? #``)

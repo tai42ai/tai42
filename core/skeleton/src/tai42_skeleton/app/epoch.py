@@ -688,7 +688,6 @@ async def build_and_swap_epoch(
     proposed_env: Mapping[str, str],
     *,
     ownership: DeploymentOwnership,
-    bring_credentials_up_to_date: Callable[[], Awaitable[Any]] | None = None,
     rebuild: Callable[[Epoch], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
     establish_background_loops: Callable[[], Awaitable[None]] | None = None,
@@ -702,8 +701,6 @@ async def build_and_swap_epoch(
 
     Protocol:
 
-    - first, on the still-free serving loop and under the live settings, bring up to date the credentials
-      the build's listing needs (``bring_credentials_up_to_date``): the build blocks the loop it refreshes on;
     - snapshot ``os.environ``, apply ``proposed_env`` (removed-key reconciled), and
       clear the accessor cache with ``reset_all_settings`` so the build reads it;
     - build the new serving surface OFF TO THE SIDE — ``rebuild`` re-initialises the
@@ -727,12 +724,10 @@ async def build_and_swap_epoch(
       as a discarded build's failure
       (:func:`~tai42_skeleton.app.discarded_build.is_discarded_build_failure`).
 
-    The ``bring_credentials_up_to_date`` / ``rebuild`` / ``build_serving_app`` / ``establish_background_loops``
+    The ``rebuild`` / ``build_serving_app`` / ``establish_background_loops``
     seams default to the running app; injectable so the build/swap/discard contract is exercised in isolation.
     """
     from tai42_skeleton.app.registry_staging import commit_staging_all
-
-    await (bring_credentials_up_to_date or epoch_defaults.default_bring_credentials_up_to_date)()
 
     establish_background_loops = establish_background_loops or epoch_defaults.default_establish_background_loops
     build = await _build_epoch(proposed_env, ownership, rebuild, build_serving_app)

@@ -43,7 +43,7 @@ import pytest
 import yaml
 
 from tai42_e2e import StackConfig, Topology, wait_for, wait_for_async
-from tai42_e2e.manifests import build_bare_stack, build_connectors_stack
+from tai42_e2e.manifests import build_bare_stack, build_connections_stack
 
 if TYPE_CHECKING:
     from tai42_e2e import StackResources
@@ -170,9 +170,9 @@ def build_fleet_env_stack_builder(env_key: str) -> Callable[[StackResources, Var
 
 
 def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The convergence fleet with the connector surface: the ``connectors`` profile (connector
-    router + fixture provider descriptors on the manifest ``connectors`` field + KEK/HMAC +
-    connector store + stub-IdP env) re-shaped to MULTIWORKER(2), no backend WORKER process.
+    """The convergence fleet with the connection surface: the ``connections`` profile (the
+    connections router + the fixture items' connectors and managed entries + KEK/HMAC + connector
+    store) re-shaped to MULTIWORKER(2), no backend WORKER process.
 
     ``backend_module`` stays in the manifest — the profile's probe tools carry
     ``sync_task`` branches whose extension only registers on the backend module's import,
@@ -180,7 +180,7 @@ def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> Sta
     serve workers (no worker process runs), and ``workers > 1`` wires the bus the
     registered backend requires. The connector engine runs in-process on the serve
     workers, so a connect converges the serve fleet with no backend runtime."""
-    cfg = build_connectors_stack(res, variants)
+    cfg = build_connections_stack(res, variants)
     return _replace(
         cfg,
         name="fleet-connectors",
@@ -194,7 +194,7 @@ def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> Sta
 def connectors_resource_kwargs(idp_base_url: str) -> dict[str, str]:
     """The ``resource_kwargs`` the connector fleet needs — the stub-IdP origin plus
     random per-stack connector crypto keys (padded standard base64, as the connector
-    settings' strict decode requires; mirrors the root ``connectors_stack`` fixture)."""
+    settings' strict decode requires; mirrors the root ``connections_stack`` fixture)."""
     return {
         "idp_base_url": idp_base_url,
         "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),

@@ -13,6 +13,7 @@ import pytest
 import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+from tai42_contract.plugins import PluginItemKind
 from tai42_kit.plugins import load_plugin_spec, read_dir_docs, validate_docs
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -265,9 +266,10 @@ def test_a_members_unpublished_trees_attribute_no_release(member_dir: Path):
 def test_descriptor_only_plugins(plugin_dir: Path):
     """A descriptor-only plugin: a valid package-less spec, a first-party docs
     tree, the required sidecar files, version lockstep, and a contract range that
-    admits the workspace contract version.
+    admits the workspace contract version — none where every item is an
+    ``mcp-server`` item, which imports no contract.
 
-    A descriptor-only component carries no pyproject pin to preserve, so its
+    A descriptor-only component carries no pyproject pin to preserve, so a declared
     on-disk ``contract:`` range is held to admitting the workspace contract, and a
     hand-authored pin refusing the contract is caught."""
     spec = load_plugin_spec(plugin_dir / "tai-plugin.yml")
@@ -281,6 +283,9 @@ def test_descriptor_only_plugins(plugin_dir: Path):
     version_txt = (plugin_dir / "version.txt").read_text().strip()
     assert version_txt == spec.version, f"{plugin_dir.name}: version.txt={version_txt} != yml version {spec.version}"
 
+    if all(item.kind is PluginItemKind.MCP_SERVER for item in spec.provides):
+        assert spec.contract is None, f"{plugin_dir.name}: an all-mcp-server plugin declares no contract range"
+        return
     assert spec.contract is not None, f"{plugin_dir.name}: descriptor plugin must declare a contract range"
     assert SpecifierSet(spec.contract).contains(CONTRACT_VERSION, prereleases=True), (
         f"{plugin_dir.name}: contract {spec.contract!r} does not admit workspace contract {CONTRACT_VERSION}"

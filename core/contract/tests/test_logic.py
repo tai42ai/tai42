@@ -1,6 +1,6 @@
 """Non-validator real-logic tests — the concrete behavior the contract carries
 beyond field/model validation: the ``Agent`` terminal-rule drain + default
-stream, the ``ConnectionRecord`` health/serialization helpers, the
+stream, the ``ConnectionRecord`` serialization helper, the
 ``TaiMCPConfig`` transport properties, the storage-root guard, and the
 behavioral error/enum members.
 
@@ -37,8 +37,7 @@ from tai42_contract.agent.events import (
     StructuredOutputUnresolvedFinal,
     SuspendedFinal,
 )
-from tai42_contract.connectors.errors import OperatorMisconfiguredError
-from tai42_contract.connectors.models import AuthHealthState, ConnectionRecord, ConnectorRef
+from tai42_contract.connectors.models import ConnectionRecord, ConnectorRef
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.extensions.kinds import ExtensionFactory
 from tai42_contract.interactions import SuspendedInteraction
@@ -360,12 +359,13 @@ def test_drain_suspended_takes_precedence_over_interrupt():
 
 def _oauth_record(**overrides: Any) -> ConnectionRecord:
     base: dict[str, Any] = {
+        "owner": "alice",
         "connection_id": UUID,
-        "provider_id": "google",
-        "alias": "my-google",
+        "connector_id": "acme",
+        "way": "signin",
         "kind": "oauth",
-        "account_identity": "me@example.com",
-        "enabled_sub_services": ["gmail"],
+        "account_identity": "alice@example.invalid",
+        "enabled_sub_services": ["mail"],
         "access_token": "a-token",
         "refresh_token": "r-token",
         "access_token_expires_at": datetime.now(UTC),
@@ -377,22 +377,17 @@ def _oauth_record(**overrides: Any) -> ConnectionRecord:
 
 def _noauth_record(**overrides: Any) -> ConnectionRecord:
     base: dict[str, Any] = {
+        "owner": "alice",
         "connection_id": UUID,
-        "provider_id": "local",
-        "alias": "files",
-        "kind": "none",
+        "connector_id": "local",
+        "way": "token",
+        "kind": "form",
         "enabled_sub_services": ["files"],
         "config_values": {"api_key": "secret-v"},
         "created_at": datetime.now(UTC),
     }
     base.update(overrides)
     return ConnectionRecord(**base)
-
-
-def test_is_healthy_true_only_for_healthy_state():
-    assert _oauth_record(auth_health_state=AuthHealthState.HEALTHY).is_healthy() is True
-    assert _oauth_record(auth_health_state=AuthHealthState.RECONNECT_REQUIRED).is_healthy() is False
-    assert _oauth_record(auth_health_state=AuthHealthState.REFRESH_FAILING).is_healthy() is False
 
 
 def test_to_storage_json_exposes_oauth_token_plaintext():
@@ -419,7 +414,7 @@ def test_to_storage_json_exposes_config_values_and_null_tokens():
 
 
 def _ref() -> ConnectorRef:
-    return ConnectorRef(connection_id=UUID, provider_id="google", sub_service="gmail")
+    return ConnectorRef(connector_id="acme", sub_service="mail")
 
 
 def test_taimcpconfig_is_managed_true_and_false():
@@ -510,18 +505,6 @@ def test_assert_not_root_rejects_paths_normalizing_to_or_above_root(bad: str):
 def test_assert_not_root_accepts_paths_normalizing_inside_root(ok: str):
     # Internal ".." segments that still resolve to a concrete sub-path are fine.
     assert assert_not_root(ok) is None
-
-
-# === connectors/errors.py — OperatorMisconfiguredError ======================
-
-
-def test_operator_misconfigured_error_carries_fields_and_message():
-    exc = OperatorMisconfiguredError(env_var="GOOGLE_CLIENT_ID", provider_id="google")
-    assert exc.env_var == "GOOGLE_CLIENT_ID"
-    assert exc.provider_id == "google"
-    assert "GOOGLE_CLIENT_ID" in str(exc)
-    assert "google" in str(exc)
-    assert isinstance(exc, RuntimeError)
 
 
 # === extensions — ExtensionKind.multiple ====================================

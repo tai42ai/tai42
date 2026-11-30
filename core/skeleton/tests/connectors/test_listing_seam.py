@@ -1,37 +1,39 @@
-"""The listing seam's edges, the shared server check's edges and the credentials step's bookkeeping.
+"""The managed listing's doors, the shared server check's edges and the call seam's bookkeeping.
 
 A network-free listing: ``open_client`` hands back a client whose ``list_tools`` answers by the
-bearer the effective config carries, so each step's request is observable.
+bearer the effective config carries, so each request is observable; the kept listings are an
+in-memory store.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import mcp.types
 import pytest
-from tai42_contract.connectors.models import ConnectorRef
+from pydantic import SecretStr
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.connectors.models import ConnectionCredential, ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 import tai42_skeleton.connectors.managed_listing as listing_mod
-import tai42_skeleton.connectors.runtime.credentials_step as step_mod
 import tai42_skeleton.connectors.token_injection as ti
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime.own_server import own_server_refusal
-from tai42_skeleton.connectors.runtime.resolver import (
-    ConnectorConnectionError,
-    ConnectorReconnectRequiredError,
-    ConnectorRefreshFailingError,
-    ManagedAuth,
-)
+from tai42_skeleton.connectors.runtime.refresh import ConnectorConnectionError, ConnectorRefreshFailingError
+from tai42_skeleton.connectors.store.listing_store import KeptListing
+from tai42_skeleton.connectors.token_injection import ManagedAuth
 
-from .conftest import CID, make_oauth_descriptor
+from .conftest import CID, installed, make_oauth_descriptor
 
 URL = "https://acme.test/mcp/mail"
+TOOLS = [mcp.types.Tool(name="send", inputSchema={"type": "object"})]
+KEPT_TOOLS = [mcp.types.Tool(name="kept", inputSchema={"type": "object"})]
 
 
 def _status_error(status: int) -> httpx.HTTPStatusError:
@@ -39,12 +41,16 @@ def _status_error(status: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
 
 
-def _entry(*, provider_id: str = "acme", url: str = URL, title: str = "acme_mail_work") -> TaiMCPConfig:
+def _entry(*, connector_id: str = "acme", url: str = URL, title: str = "acme_mail") -> TaiMCPConfig:
     return TaiMCPConfig(
         title=title,
         config=MCPConfig(type="http", url=url),
-        managed=ConnectorRef(connection_id=CID, provider_id=provider_id, sub_service="mail"),
+        managed=ConnectorRef(connector_id=connector_id, sub_service="mail"),
     )
+
+
+def _auth(token: str) -> ManagedAuth:
+    return ManagedAuth(connection_id=CID, access_token=token)
 
 
 class _Server:
@@ -72,134 +78,198 @@ class _Server:
         return _cm()
 
 
-async def _list(config: TaiMCPConfig, server: _Server) -> Any:
-    async def run(client):
-        return await client.list_tools()
+async def _run(client: Any) -> list[mcp.types.Tool]:
+    return await client.list_tools()
 
-    return await listing_mod.list_with_managed_auth(config, listing_mod.ManagedListing(open_client=server.open), run)
+
+class _Kept:
+    """The kept listings as an in-memory store, wired over the listing module's store calls."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, configured: bool = True) -> None:
+        self.rows: dict[str, KeptListing] = {}
+        self.writes: list[str] = []
+
+        async def read(title: str) -> KeptListing | None:
+            return self.rows.get(title)
+
+        async def keep(title: str, connector_id: str, tools) -> KeptListing:
+            self.writes.append(title)
+            self.rows[title] = KeptListing(title, connector_id, list(tools), datetime.now(UTC))
+            return self.rows[title]
+
+        monkeypatch.setattr(listing_mod, "listing_store_configured", lambda: configured)
+        monkeypatch.setattr(listing_mod, "read_kept_listing", read)
+        monkeypatch.setattr(listing_mod, "keep_listing", keep)
+
+    def hold(self, title: str, tools: list[mcp.types.Tool]) -> None:
+        self.rows[title] = KeptListing(title, "acme", tools, datetime(2026, 1, 1, tzinfo=UTC))
+
+
+class _Resolver:
+    """The named-connection resolver the act's listing calls: its calls, and what it answers."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+        async def resolve(connection_id: str, principal: str) -> ResolvedConnection:
+            self.calls.append((connection_id, principal))
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(listing_mod, "resolve_named_connection", resolve)
+
+
+def _resolved(token: str) -> ResolvedConnection:
+    return ResolvedConnection(
+        id=CID,
+        connector_id="acme",
+        shared=False,
+        way="signin",
+        enabled_sub_services=["mail"],
+        expires_at=None,
+        credential=ConnectionCredential(access_token=SecretStr(token)),
+    )
 
 
 @pytest.fixture
 def acme() -> None:
     registry.reset_registry()
-    registry.register_connector(make_oauth_descriptor())
+    registry.register_connector(installed(make_oauth_descriptor()))
 
 
-class _Credentials:
-    """The resolver as the seam sees it: what a read-only read, a resolve and a forced refresh return."""
-
-    def __init__(self, monkeypatch, *, stored=None, resolved: Any = None, refreshed: Any = None, owner=True) -> None:
-        self.calls: list[str] = []
-
-        async def resolve(cid, pid, ss, *, allow_refresh=True):
-            self.calls.append("read" if not allow_refresh else "resolve")
-            value = stored if not allow_refresh else resolved
-            if isinstance(value, BaseException):
-                raise value
-            return value
-
-        async def force(cid, *, failed_access_token=None):
-            self.calls.append(f"refresh {failed_access_token}")
-            if isinstance(refreshed, BaseException):
-                raise refreshed
-            return refreshed
-
-        monkeypatch.setattr(ti, "resolve_managed_auth", resolve)
-        monkeypatch.setattr(ti, "force_refresh", force)
-        monkeypatch.setattr(listing_mod.refresh_owner, "is_live", lambda: owner)
+# -- the listing outside a connection's act -----------------------------------------------------------
 
 
-# -- the listing seam ------------------------------------------------------------------------------
+async def test_a_kept_listing_binds_with_no_request(monkeypatch):
+    kept = _Kept(monkeypatch)
+    kept.hold("acme_mail", KEPT_TOOLS)
+    server = _Server({None: TOOLS})
+    assert await listing_mod.list_entry(_entry(), server.open, _run, ask_server=False) == KEPT_TOOLS
+    assert server.seen == []
 
 
-@pytest.mark.usefixtures("acme")
-async def test_a_just_obtained_credential_the_server_refuses_names_the_connection(monkeypatch):
-    creds = _Credentials(monkeypatch, stored=None, resolved=ManagedAuth(access_token="new"))
-    with pytest.raises(listing_mod.ManagedListingRefusedError, match=f"connection {CID}: reconnect") as caught:
-        await _list(_entry(), _Server({}))
-    assert ti.mcp_http_status(caught.value) == 401
-    assert creds.calls == ["read", "resolve"]
-
-
-@pytest.mark.usefixtures("acme")
-async def test_another_failure_with_a_just_obtained_credential_is_raised_as_it_is(monkeypatch):
-    _Credentials(monkeypatch, stored=None, resolved=ManagedAuth(access_token="new"))
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        await _list(_entry(), _Server({"Bearer new": _status_error(500)}))
-    assert caught.value.response.status_code == 500
-
-
-@pytest.mark.usefixtures("acme")
-async def test_another_failure_with_the_stored_credential_is_raised_as_it_is(monkeypatch):
-    creds = _Credentials(monkeypatch, stored=ManagedAuth(access_token="kept"))
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        await _list(_entry(), _Server({"Bearer kept": _status_error(502)}))
-    assert caught.value.response.status_code == 502
-    assert creds.calls == ["read"]
-
-
-@pytest.mark.usefixtures("acme")
-async def test_a_resolve_that_yields_no_token_fails_with_the_servers_refusal(monkeypatch):
-    _Credentials(monkeypatch, stored=None, resolved=None)
-    server = _Server({})
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        await _list(_entry(), server)
-    assert caught.value.response.status_code == 401
+async def test_with_none_kept_the_answer_with_no_credential_is_kept(monkeypatch):
+    kept = _Kept(monkeypatch)
+    server = _Server({None: TOOLS})
+    assert await listing_mod.list_entry(_entry(), server.open, _run, ask_server=False) == TOOLS
     assert server.seen == [None]
+    assert kept.rows["acme_mail"].tools == TOOLS
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_with_none_kept_a_refusal_records_the_needs_a_connection_text(monkeypatch, status):
+    kept = _Kept(monkeypatch)
+    server = _Server({None: _status_error(status)})
+    with pytest.raises(listing_mod.ManagedEntryNeedsConnectionError) as caught:
+        await listing_mod.list_entry(_entry(), server.open, _run, ask_server=False)
+    assert str(caught.value) == (
+        "acme_mail needs a connection of connector acme: its tools are listed inside a connect, a reconnect or "
+        "a sub-services act of it"
+    )
+    assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
+    assert kept.writes == []
+
+
+async def test_with_none_kept_another_failure_is_raised_as_it_is(monkeypatch):
+    _Kept(monkeypatch)
+    server = _Server({None: _status_error(500)})
+    with pytest.raises(httpx.HTTPStatusError):
+        await listing_mod.list_entry(_entry(), server.open, _run, ask_server=False)
+
+
+async def test_asking_the_server_replaces_the_kept_listing_with_its_answer(monkeypatch):
+    kept = _Kept(monkeypatch)
+    kept.hold("acme_mail", KEPT_TOOLS)
+    server = _Server({None: TOOLS})
+    assert await listing_mod.list_entry(_entry(), server.open, _run, ask_server=True) == TOOLS
+    assert server.seen == [None]
+    assert kept.rows["acme_mail"].tools == TOOLS
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_asking_the_server_leaves_a_kept_listing_bound_on_any_failure(monkeypatch, caplog, status):
+    kept = _Kept(monkeypatch)
+    kept.hold("acme_mail", KEPT_TOOLS)
+    server = _Server({None: _status_error(status)})
+    with caplog.at_level(logging.WARNING, logger=listing_mod.__name__):
+        assert await listing_mod.list_entry(_entry(), server.open, _run, ask_server=True) == KEPT_TOOLS
+    assert kept.writes == []
+    assert "its listing kept at 2026-01-01T00:00:00+00:00 stays bound" in caplog.text
+
+
+async def test_an_entry_that_is_not_managed_is_asked_as_it_is_and_kept_nowhere(monkeypatch):
+    kept = _Kept(monkeypatch)
+    kept.hold("hand", KEPT_TOOLS)
+    server = _Server({None: TOOLS})
+    hand = TaiMCPConfig(title="hand", config=MCPConfig(type="http", url=URL))
+    assert await listing_mod.list_entry(hand, server.open, _run, ask_server=False) == TOOLS
+    assert kept.writes == []
+
+
+async def test_with_no_store_nothing_is_read_or_kept(monkeypatch):
+    kept = _Kept(monkeypatch, configured=False)
+    kept.hold("acme_mail", KEPT_TOOLS)
+    server = _Server({None: TOOLS})
+    assert await listing_mod.list_entry(_entry(), server.open, _run, ask_server=False) == TOOLS
+    assert kept.writes == []
+
+
+# -- the listing inside a connection's act ------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("acme")
+async def test_the_act_lists_with_the_named_connection_as_its_principal_and_keeps_the_answer(monkeypatch, caplog):
+    kept = _Kept(monkeypatch)
+    resolver = _Resolver(monkeypatch, _resolved("the-token"))
+    server = _Server({"Bearer the-token": TOOLS})
+    with caplog.at_level(logging.INFO, logger=listing_mod.__name__):
+        result = await listing_mod.list_with_connection(_entry(), CID, "alice", server.open, _run)
+    assert result.tools == TOOLS
+    assert resolver.calls == [(CID, "alice")]
+    assert server.seen == ["Bearer the-token"]
+    assert kept.rows["acme_mail"].tools == TOOLS
+    assert f"connectors: managed entry 'acme_mail' listed with connection {CID}: 1 tools kept" in caplog.text
 
 
 @pytest.mark.usefixtures("acme")
 @pytest.mark.parametrize(
-    ("error", "reconnect"),
+    ("principal", "resolved", "answer", "cause"),
     [
-        (ConnectorReconnectRequiredError("gone", connection_id=CID), True),
-        (ConnectorRefreshFailingError("down", connection_id=CID), False),
+        (None, _resolved("t"), TOOLS, ConnectionRefusedByResolverError),
+        (
+            "alice",
+            ConnectionRefusedByResolverError("connection c is not yours"),
+            TOOLS,
+            ConnectionRefusedByResolverError,
+        ),
+        ("alice", _resolved("t"), _status_error(401), httpx.HTTPStatusError),
     ],
+    ids=["no principal", "connection refused", "credential refused"],
 )
-async def test_a_connector_error_obtaining_a_credential_names_the_connection(monkeypatch, error, reconnect):
-    _Credentials(monkeypatch, stored=None, resolved=error)
-    with pytest.raises(listing_mod.ManagedListingRefusedError) as caught:
-        await _list(_entry(), _Server({}))
-    assert CID in str(caught.value)
-    assert ("reconnect the account" in str(caught.value)) is reconnect
-
-
-async def test_an_entry_of_an_unregistered_provider_is_refused_after_the_401(monkeypatch, caplog):
-    registry.reset_registry()
-    creds = _Credentials(monkeypatch, stored=ManagedAuth(access_token="kept"))
-    listing = listing_mod.ManagedListing(open_client=_Server({}).open)
-
-    async def run(client):
-        return await client.list_tools()
-
-    with (
-        caplog.at_level(logging.ERROR, logger="tai42_skeleton.connectors.token_injection"),
-        pytest.raises(httpx.HTTPStatusError),
-    ):
-        await listing_mod.list_with_managed_auth(_entry(provider_id="unknown"), listing, run)
-    assert listing.credential_demanded is True
-    assert creds.calls == []
-    assert any("is not registered" in record.getMessage() for record in caplog.records)
+async def test_a_failed_act_listing_names_the_entry_and_the_connection(monkeypatch, principal, resolved, answer, cause):
+    kept = _Kept(monkeypatch)
+    _Resolver(monkeypatch, resolved)
+    server = _Server({"Bearer t": answer})
+    with pytest.raises(listing_mod.ActListingFailedError) as caught:
+        await listing_mod.list_with_connection(_entry(), CID, principal, server.open, _run)
+    assert str(caught.value).startswith(f"acme_mail: the listing with connection {CID} failed: ")
+    assert isinstance(caught.value.__cause__, cause)
+    assert kept.writes == []
 
 
 # -- the shared server check -----------------------------------------------------------------------
 
 
 _LOOKALIKE_REFUSAL = (
-    f"MCP entry 'acme_mail_home' carries the reference of connection {CID} but its url is not the one provider "
-    "'acme' defines for sub-service 'mail', so no credential is sent to it; reconnect the account to rewrite the "
-    "entry the connector wrote for that connection, or remove the reference from this entry if it is not that one"
+    "MCP entry 'acme_mail_home' carries the reference of connector acme but its url is not the one connector "
+    "'acme' defines for sub-service 'mail', so no credential is sent to it; install the item that ships the "
+    "connector again to rewrite its entries, or remove the reference from this entry"
 )
 
 
 class _ClosingPool:
-    """A pool that records what it is asked to close and refuses to open anything."""
-
-    def __init__(self) -> None:
-        self.closed: list[dict[str, Any]] = []
-
-    async def close(self, *, config: dict[str, Any]) -> None:
-        self.closed.append(config)
+    """A pool that refuses to open anything."""
 
     @asynccontextmanager
     async def current(self, *, config: dict[str, Any]):
@@ -215,27 +285,13 @@ async def _door_call(config: TaiMCPConfig) -> None:
 
 
 async def _door_forced_refresh(config: TaiMCPConfig) -> None:
-    await ti._force_refresh(config, "secret")
+    await ti._force_refresh(config, _auth("kept"), "secret")
 
 
-async def _door_resolve_for_config(config: TaiMCPConfig) -> None:
-    await ti.resolve_managed_auth_for_config(config)
-
-
-async def _door_eviction(config: TaiMCPConfig) -> None:
-    pool = _ClosingPool()
-    await ti.evict_pooled_session(config, "http", pool)  # type: ignore[arg-type]
-    assert pool.closed == [config.model_dump()]
-
-
-async def _door_listing(config: TaiMCPConfig) -> None:
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        await _list(config, _Server({}))
-    assert caught.value.response.status_code == 401
-
-
-async def _door_credentials_step(config: TaiMCPConfig) -> None:
-    assert await step_mod.bring_credentials_up_to_date([config], timeout=1.0) == {}
+async def _door_act_listing(config: TaiMCPConfig) -> None:
+    with pytest.raises(listing_mod.ActListingFailedError) as caught:
+        await listing_mod.list_with_connection(config, CID, "alice", _Server({}).open, _run)
+    assert isinstance(caught.value.__cause__, ConnectorConnectionError)
 
 
 @pytest.mark.usefixtures("acme")
@@ -244,17 +300,19 @@ async def _door_credentials_step(config: TaiMCPConfig) -> None:
     [
         (_door_call, True),
         (_door_forced_refresh, True),
-        (_door_resolve_for_config, True),
-        (_door_eviction, False),
-        (_door_listing, False),
-        (_door_credentials_step, False),
+        (_door_act_listing, False),
     ],
-    ids=["call seam", "forced refresh", "resolve for config", "eviction", "listing", "credentials step"],
+    ids=["call seam", "forced refresh", "act listing"],
 )
 async def test_every_door_gives_the_one_refusal_and_resolves_nothing(monkeypatch, caplog, door, raises):
-    creds = _Credentials(monkeypatch, stored=ManagedAuth(access_token="kept"), resolved=ManagedAuth(access_token="new"))
-    monkeypatch.setattr(step_mod.refresh_owner, "is_live", lambda: True)
-    monkeypatch.setattr(step_mod, "resolve_managed_auth", ti.resolve_managed_auth)
+    calls: list[str] = []
+
+    async def resolve(*_args, **_kwargs):
+        calls.append("resolve")
+
+    monkeypatch.setattr(ti, "_resolve_for_config", resolve)
+    monkeypatch.setattr(listing_mod, "resolve_named_connection", resolve)
+    _Kept(monkeypatch)
     lookalike = _entry(url="https://elsewhere.test/mcp", title="acme_mail_home")
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.connectors.token_injection"):
         if raises:
@@ -266,7 +324,7 @@ async def test_every_door_gives_the_one_refusal_and_resolves_nothing(monkeypatch
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
         f"connectors: {_LOOKALIKE_REFUSAL}"
     ]
-    assert creds.calls == []
+    assert calls == []
 
 
 def test_a_descriptor_whose_server_is_not_http_refuses_an_http_entry():
@@ -274,14 +332,14 @@ def test_a_descriptor_whose_server_is_not_http_refuses_an_http_entry():
     descriptor.sub_services["mail"] = SubServiceDescriptor(
         id="mail", display_name="Mail", scopes=["mail.read"], mcp_server=McpServerDescriptor(type="stdio", command="x")
     )
-    assert own_server_refusal(_entry(), descriptor) == "provider 'acme' defines no http server for sub-service 'mail'"
+    assert own_server_refusal(_entry(), descriptor) == "connector 'acme' defines no http server for sub-service 'mail'"
 
 
 def test_a_stdio_entry_is_never_refused():
     stdio = TaiMCPConfig(
-        title="acme_mail_work",
+        title="acme_mail",
         config=MCPConfig(type="stdio", command="uvx", args=["acme-mcp==1"]),
-        managed=ConnectorRef(connection_id=CID, provider_id="acme", sub_service="mail"),
+        managed=ConnectorRef(connector_id="acme", sub_service="mail"),
     )
     assert own_server_refusal(stdio, None) is None
 
@@ -302,83 +360,41 @@ def test_a_failing_refresh_becomes_the_refresh_failing_result():
     assert payload["connection_id"] == CID
 
 
-@pytest.mark.parametrize(("close_error", "level"), [(403, logging.INFO), (500, logging.WARNING)])
-async def test_closing_a_session_logs_its_own_refusal_quietly_and_anything_else_loudly(caplog, close_error, level):
+@pytest.mark.parametrize(
+    ("close_error_of", "inside_except", "level"),
+    [
+        pytest.param(lambda refusal: refusal, True, logging.INFO, id="its-own-refusal-while-handled"),
+        pytest.param(lambda refusal: refusal, False, logging.INFO, id="its-own-refusal"),
+        pytest.param(
+            lambda refusal: RuntimeError("socket not closed"), True, logging.WARNING, id="another-failure-while-handled"
+        ),
+        pytest.param(
+            lambda refusal: ExceptionGroup("close", [refusal, RuntimeError("socket not closed")]),
+            False,
+            logging.WARNING,
+            id="a-group-with-the-refusal-and-another-failure",
+        ),
+        pytest.param(lambda refusal: _status_error(500), False, logging.WARNING, id="another-refusal"),
+    ],
+)
+async def test_closing_a_session_logs_its_own_refusal_quietly_and_anything_else_loudly(
+    caplog, close_error_of, inside_except, level
+):
+    refusal = _status_error(401)
+    close_error = close_error_of(refusal)
+
     class _Pool:
         async def close(self, *, config):
-            raise _status_error(close_error)
+            raise close_error
 
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.connectors.token_injection"):
-        await ti._close_session(_Pool(), {}, _status_error(403), "under test")  # type: ignore[arg-type]
-    assert [r.levelno for r in caplog.records if "pooled MCP session" in r.getMessage()] == [level]
-
-
-# -- the credentials step's bookkeeping ------------------------------------------------------------
-
-
-async def test_the_step_does_nothing_without_a_live_owner(monkeypatch, acme):
-    monkeypatch.setattr(step_mod.refresh_owner, "is_live", lambda: False)
-    assert await step_mod.bring_credentials_up_to_date([_entry()], timeout=1.0) == {}
-
-
-async def test_the_step_covers_only_managed_oauth_http_entries(monkeypatch, acme):
-    monkeypatch.setattr(step_mod.refresh_owner, "is_live", lambda: True)
-    reads: list[str] = []
-
-    async def resolve(cid, pid, ss, *, allow_refresh=True):
-        reads.append(pid)
-        return ManagedAuth(access_token="fresh")
-
-    monkeypatch.setattr(step_mod, "resolve_managed_auth", resolve)
-    hand = TaiMCPConfig(title="hand", config=MCPConfig(type="http", url=URL))
-    stdio = TaiMCPConfig(
-        title="acme_mail_stdio",
-        config=MCPConfig(type="stdio", command="uvx", args=["acme-mcp"]),
-        managed=ConnectorRef(connection_id=CID, provider_id="acme", sub_service="mail"),
-    )
-    assert await step_mod.bring_credentials_up_to_date([hand, stdio, _entry()], timeout=1.0) == {"acme_mail_work": True}
-    assert reads == ["acme"]
-
-
-@pytest.mark.parametrize(
-    ("late", "logged"), [(RuntimeError("boom"), True), (ConnectorRefreshFailingError("x", connection_id=CID), False)]
-)
-async def test_a_wrapper_left_behind_has_its_outcome_consumed(monkeypatch, acme, caplog, late, logged):
-    monkeypatch.setattr(step_mod.refresh_owner, "is_live", lambda: True)
-    release = asyncio.Event()
-
-    async def resolve(cid, pid, ss, *, allow_refresh=True):
-        if not allow_refresh:
-            return None
-        await release.wait()
-        raise late
-
-    monkeypatch.setattr(step_mod, "resolve_managed_auth", resolve)
-    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.connectors.runtime.credentials_step"):
-        assert await step_mod.bring_credentials_up_to_date([_entry()], timeout=0.05) == {"acme_mail_work": False}
-        release.set()
-        for _ in range(5):
-            await asyncio.sleep(0)
-    after_bound = [r for r in caplog.records if "after the step's bound" in r.getMessage()]
-    assert bool(after_bound) is logged
-
-
-async def test_a_cancelled_wrapper_left_behind_logs_nothing(monkeypatch, acme, caplog):
-    monkeypatch.setattr(step_mod.refresh_owner, "is_live", lambda: True)
-    started: list[asyncio.Task[Any]] = []
-
-    async def resolve(cid, pid, ss, *, allow_refresh=True):
-        if not allow_refresh:
-            return None
-        task = asyncio.current_task()
-        assert task is not None
-        started.append(task)
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(step_mod, "resolve_managed_auth", resolve)
-    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.connectors.runtime.credentials_step"):
-        await step_mod.bring_credentials_up_to_date([_entry()], timeout=0.05)
-        started[0].cancel()
-        for _ in range(5):
-            await asyncio.sleep(0)
-    assert not [r for r in caplog.records if "after the step's bound" in r.getMessage()]
+        if inside_except:
+            try:
+                raise refusal
+            except httpx.HTTPStatusError as handled:
+                await ti._close_session(_Pool(), {}, handled, "under test")  # type: ignore[arg-type]
+        else:
+            await ti._close_session(_Pool(), {}, refusal, "under test")  # type: ignore[arg-type]
+    [record] = [r for r in caplog.records if "pooled MCP session" in r.getMessage()]
+    assert record.levelno == level
+    assert (record.exc_info is not None) == (level == logging.WARNING)

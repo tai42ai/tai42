@@ -2,17 +2,22 @@
 
 import inspect
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from typing import Any
 
 from fastmcp.server.dependencies import without_injected_parameters
+from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from fastmcp.utilities.types import get_cached_typeadapter
+from tai42_contract.connectors.call import bound_call_connection
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
+from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.binding.result import (
@@ -50,8 +55,9 @@ class _DispatchMixin(_ResolutionMixin):
         dispatch gate (the preset's use, the tier fence); the dispatch scope
         (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
-        the arguments about to be fired; the retry policy around the invocation; the recording of
-        the result and each attempt on the run's row.
+        the arguments about to be fired; the resolution of the acting principal's connection of the
+        connector the tool's item ships or uses, bound to the call; the retry policy around the
+        invocation; the recording of the result, each attempt and the connection on the run's row.
 
         ``door_call`` is the door's own form of the invocation and of its result
         (:class:`~tai42_skeleton.tools.binding.door_call.DoorCall`) — the MCP ``tools/call`` edge's,
@@ -93,33 +99,61 @@ class _DispatchMixin(_ResolutionMixin):
             if execution_identity is not None:
                 await self._authorize_execution_dispatch(execution_identity, key, arguments)
             if door_call is not None:
-                policy = await self.resolve_retry_policy(key)
-                result = await dispatch_with_retry(
-                    key, policy, lambda: door_call.invoke(arguments), on_attempt=scope.note_attempt
-                )
-                await self._refuse_an_undeclared_park(key, parked=door_call.parked(result))
-                await door_call.settle(scope, result)
-                return result
-            # Refuse a result no JSON encoder can render (a lone UTF-16 surrogate) HERE, so the
-            # innermost tool that produced the bad leaf is named (a nested dispatch raises
-            # before its parent re-walks). A reduction that could not even render a leaf
-            # surfaces as ``UnencodableLeafError`` carrying that leaf's path; a surrogate the
-            # reduction kept walkable is found by the detector. A park sentinel is a marker
-            # object, never a wire result, so it is skipped. The raise unwinds the scope before
-            # ``observe``, so no state binding update applies and the row records the failure.
-            try:
-                result = await self._dispatch_tool(key, arguments, offload_sync=offload_sync, scope=scope)
-            except UnencodableLeafError as exc:
-                raise ToolResultEncodingError(key, exc.path) from exc
-            await self._refuse_an_undeclared_park(
-                key, parked=isinstance(result, (SuspendedInteraction, ResumeBuffered))
-            )
-            if not isinstance(result, (SuspendedInteraction, ResumeBuffered)):
-                offending_path = find_lone_surrogate(result)
-                if offending_path is not None:
-                    raise ToolResultEncodingError(key, offending_path)
-            scope.observe(result)
-            return result
+                door_tool = await self.resolve_door_target(key)
+                with await self._call_connection(door_tool, arguments):
+                    return await self._run_door_call(key, door_tool, arguments, door_call, scope)
+            mcp_tool = await self._resolve_run_target(key)
+            with await self._call_connection(mcp_tool, arguments):
+                return await self._run_in_process(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
+
+    async def _call_connection(self, tool: Tool | None, arguments: dict[str, Any]) -> AbstractContextManager[None]:
+        """Resolve the acting principal's connection of the connector ``tool``'s item names, noted on the run's row.
+
+        Resolved after the gate, on every door; the returned context binds it for the call alone, and binds
+        none where the item names no connector, so a nested call never reads its caller's connection.
+        """
+        fn = None if tool is None else tool_body(tool)
+        connection = None if fn is None else await resolve_call_connection(self._require_manifest(), fn, arguments)
+        if connection is not None:
+            note_connection_used(connection)
+        return bound_call_connection(connection)
+
+    async def _run_door_call(
+        self, key: str, tool: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope
+    ) -> Any:
+        """Run the door's own form of the call under the tool's retry policy, and settle its result on ``scope``."""
+        policy = None if tool is None else self._retry_policy_for(key, tool)
+        result = await dispatch_with_retry(
+            key, policy, lambda: door_call.invoke(arguments), on_attempt=scope.note_attempt
+        )
+        await self._refuse_an_undeclared_park(key, parked=door_call.parked(result))
+        await door_call.settle(scope, result)
+        return result
+
+    async def _run_in_process(
+        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
+    ) -> Any:
+        """Run the tool's in-process body and observe its result on ``scope``.
+
+        A result no JSON encoder can render (a lone UTF-16 surrogate) is refused HERE, so the
+        innermost tool that produced the bad leaf is named (a nested dispatch raises before its
+        parent re-walks). A reduction that could not even render a leaf surfaces as
+        ``UnencodableLeafError`` carrying that leaf's path; a surrogate the reduction kept walkable
+        is found by the detector. A park sentinel is a marker object, never a wire result, so it is
+        skipped. The raise unwinds the scope before ``observe``, so no state binding update applies
+        and the row records the failure.
+        """
+        try:
+            result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
+        except UnencodableLeafError as exc:
+            raise ToolResultEncodingError(key, exc.path) from exc
+        await self._refuse_an_undeclared_park(key, parked=isinstance(result, (SuspendedInteraction, ResumeBuffered)))
+        if not isinstance(result, (SuspendedInteraction, ResumeBuffered)):
+            offending_path = find_lone_surrogate(result)
+            if offending_path is not None:
+                raise ToolResultEncodingError(key, offending_path)
+        scope.observe(result)
+        return result
 
     async def _refuse_an_undeclared_park(self, key: str, *, parked: bool) -> None:
         """Refuse a park signal from ``key`` when it does not declare it can pause.
@@ -131,19 +165,19 @@ class _DispatchMixin(_ResolutionMixin):
             raise UndeclaredPauseError(key)
 
     async def _dispatch_tool(
-        self, key: str, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
+        self, key: str, mcp_tool: Tool, arguments: dict[str, Any], *, offload_sync: bool, scope: DispatchScope
     ) -> Any:
-        """Resolve ``key`` and invoke its in-process body, each attempt recorded on ``scope``.
+        """Invoke ``key``'s resolved tool's in-process body, each attempt recorded on ``scope``.
 
-        Arguments already stripped of the ``UNSET`` marker and authorized (:meth:`run_tool`).
+        Arguments already stripped of the ``UNSET`` marker and authorized, and the call's connection
+        bound (:meth:`run_tool`).
 
         A tool that DECLARED a retry policy has its invocation re-fired through
         :func:`dispatch_with_retry` — inside the runs-index record and attribution
         stamp (one row, one logical dispatch, whatever the attempt count) and after
-        the resolution below, which runs ONCE per dispatch: every attempt re-fires the
-        same resolved target.
+        the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
+        re-fires the same resolved target.
         """
-        mcp_tool = await self._resolve_run_target(key)
         retry_policy = self._retry_policy_for(key, mcp_tool)
         if isinstance(mcp_tool, TransformedTool):
             # A prebuilt transformed tool (e.g. a preset) has no plain callable to
@@ -164,8 +198,7 @@ class _DispatchMixin(_ResolutionMixin):
         # and invocation goes through this same wrapper — calling the raw ``fn``
         # would bypass injection (a ctx tool raises TypeError; a Depends tool
         # receives the unresolved sentinel object).
-        fn = mcp_tool.fn
-        resolved_fn = without_injected_parameters(fn)
+        resolved_fn = without_injected_parameters(mcp_tool.fn)
         # A coroutine tool runs on the loop and is never offloaded: its author keeps CPU
         # work off the loop through ``tai42_app.compute``. Only a sync callable is
         # offloaded, and only when the caller opted in. ``iscoroutinefunction`` tracks the

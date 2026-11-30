@@ -87,7 +87,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
     "/api/resources/get": ({"resource_id"}, set(), set()),
     "/api/tool-runs": ({"tool_name"}, set(), set()),
     "/api/hooks": (set(), {"topic"}, set()),
-    "/api/connectors/connections": (set(), {"health", "limit"}, set()),
+    "/api/connections": (set(), {"state", "limit"}, set()),
     "/api/observability/metrics": (set(), {"from", "to", "granularity"}, set()),
     "/api/runs": (
         set(),
@@ -173,7 +173,7 @@ _CLOSED_QUERY_VALUE_SETS: dict[tuple[str, str, str], list[str]] = {
     ("/api/observability/metrics", "get", "granularity"): ["hour", "day", "week"],
     ("/api/runs", "get", "outcome"): ["running", "success", "error", "parked", "aborted"],
     ("/api/runs/export", "get", "format"): ["csv", "json"],
-    ("/api/connectors/connections", "get", "health"): ["healthy", "reconnect_required", "refresh_failing"],
+    ("/api/connections", "get", "state"): ["connected", "expired", "revoked", "error"],
     ("/api/conversations/{route_name}/transcript", "get", "order"): ["asc", "desc"],
 }
 

@@ -190,14 +190,6 @@ class ServingCoreAccessMixin(LifecycleState):
         self._serving_core._mcp_preset_conflicts = value
 
     @property
-    def _mcp_credential_demanded(self) -> set[str]:
-        return self._serving_core._mcp_credential_demanded
-
-    @_mcp_credential_demanded.setter
-    def _mcp_credential_demanded(self, value: set[str]) -> None:
-        self._serving_core._mcp_credential_demanded = value
-
-    @property
     def _mcp_listed_tools(self) -> dict[str, list["mcp.types.Tool"]]:
         return self._serving_core._mcp_listed_tools
 

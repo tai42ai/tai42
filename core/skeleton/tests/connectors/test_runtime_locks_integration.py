@@ -19,19 +19,22 @@ from datetime import UTC, datetime, timedelta
 import anyio
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionGrant, ConnectionRecord
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import crypto, discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.locks import _acquire, _lock_key, _release, connection_lock
 from tai42_skeleton.connectors.settings import connector_store_settings
+from tai42_skeleton.connectors.store import client_store
 
-from .conftest import make_discovered_descriptor
+from .client_store_fake import FakeClientStore
+from .conftest import install, make_discovered_descriptor
 from .oauth_fakes import FakeOAuthServer, Reply, serve
 
 pytestmark = pytest.mark.integration
@@ -126,11 +129,22 @@ class _Store:
 
 @pytest.mark.parametrize("cancel", ["wait_for", "anyio"])
 async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_key_back(
-    real_redis: list[str], fake: FakeOAuthServer, monkeypatch: pytest.MonkeyPatch, cancel: str
+    real_redis: list[str],
+    fake: FakeOAuthServer,
+    client_store_fake: FakeClientStore,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel: str,
 ) -> None:
     monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.1/32"]')
-    monkeypatch.setenv("REMOTE_CLIENT_ID", "remote-env-id")
-    monkeypatch.setenv("REMOTE_CLIENT_SECRET", "remote-env-secret")
+    monkeypatch.setattr(client_store, "active_client_store", lambda: client_store_fake)
+    client_store_fake.add_row(
+        connector_id="remote",
+        issuer=f"{fake.base}/a",
+        client_id="remote-app",
+        source="manual",
+        client_secret="remote-app-secret",
+        auth_method="client_secret_post",
+    )
     reset_all_settings()
     discovery.reset_discovery_cache()
     refresh_owner.reset()
@@ -148,16 +162,17 @@ async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_
     store = _Store(
         ConnectionRecord(
             connection_id=cid,
-            provider_id="remote",
+            connector_id="remote",
             kind="oauth",
-            alias="team",
+            way="signin",
+            owner=DEPLOYMENT_PRINCIPAL,
             account_identity="a@example.com",
             enabled_sub_services=["files"],
             access_token=SecretStr("at-old"),
             refresh_token=SecretStr("rt-old"),
             access_token_expires_at=now - timedelta(seconds=5),
-            auth_health_state=AuthHealthState.HEALTHY,
-            grant=ConnectionGrant(issuer=f"{fake.base}/a"),
+            state="connected",
+            grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="remote-app"),
             created_at=now,
         )
     )
@@ -165,18 +180,16 @@ async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_
     async def _load(connection_id):
         return store.record(), store.blob
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    monkeypatch.setattr(resolver_mod, "token_store", lambda: store)
-    monkeypatch.setattr(
-        resolver_mod, "get_provider", lambda pid: make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a")
-    )
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
+    install(make_discovered_descriptor(mcp_url=mcp))
     await discovery.discover(mcp, bound_issuer=f"{fake.base}/a")
     if cancel == "wait_for":
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(resolver_mod.resolve_managed_auth(cid, "remote", "files"), 0.2)
+            await asyncio.wait_for(refresh_mod.serve_record(cid), 0.2)
     else:
         with anyio.move_on_after(0.2) as scope:
-            await resolver_mod.resolve_managed_auth(cid, "remote", "files")
+            await refresh_mod.serve_record(cid)
         assert scope.cancelled_caught
     stored = store.record()
     assert stored.refresh_token is not None

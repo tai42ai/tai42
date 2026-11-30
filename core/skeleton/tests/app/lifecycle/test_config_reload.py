@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
-import time
 
 import pytest
 
@@ -13,7 +11,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
 from ...connectors import mcp_fakes
-from ._credential_app import BUDGET, DOORS, OTHER_CONNECTION_ID, AppHarness, bound, roomy_budgets
+from ...connectors.credential_path import as_the_owner
+from ._credential_app import DOORS, AppHarness, bound
 
 
 def test_reload_config_refreshes_env_and_reinitializes(monkeypatch):
@@ -76,134 +75,34 @@ def test_reload_config_drops_env_keys_removed_from_source(monkeypatch):
         os.environ.pop("K2_RC", None)
 
 
-# -- credentials brought up to date before the build ---------------------------------------------
+# -- a reload binds no principal and resolves no credential ---------------------------------------
 #
-# A managed OAuth entry whose server demands a credential, booted and then reloaded through each of
-# the two doors that rebuild an epoch; see ``_credential_app``.
+# A managed OAuth entry, booted and then reloaded through each of the two doors that rebuild an
+# epoch; see ``_credential_app``. The build lists with no principal bound.
 
 
 @pytest.mark.parametrize("door", DOORS)
-def test_an_expired_credential_is_refreshed_before_the_build_and_the_entry_binds(monkeypatch, path, door):
+def test_a_reload_resolves_no_credential_and_leaves_a_protected_entry_unbound(monkeypatch, path, door, caplog):
     harness = AppHarness(monkeypatch, path)
-    path.connect()
+    other = harness.other_connection("connected")
+    path.connect(expires_in=-5)
     path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
     path.token_endpoint()
 
     async def run():
         async with app.app_context(harness.manifest()):
-            assert bound(path.entry.title)
-            path.connect(expires_in=-5)
             await harness.reload(door)
-            assert bound(path.entry.title)
+            for title in (path.entry.title, other.title):
+                assert not bound(title)
+                assert app._failed_mcps[title]["category"] == "auth"
+            assert app._failed_mcps[path.entry.title]["message"] == (
+                f"{path.entry.title} needs a connection of connector acme: its tools are listed inside a connect, "
+                "a reconnect or a sub-services act of it"
+            )
 
     asyncio.run(run())
-    assert path.token_requests == 1
-    assert path.stored().refresh_token.get_secret_value() == "rt-rotated"
-
-
-async def _until_rotated(path, timeout: float = 60.0) -> None:
-    """Wait, without blocking the serving loop the refresh runs on, until the rotated token is stored."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        stored = path.stored()
-        if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("the refresh did not complete and store the rotated token")
-
-
-@pytest.mark.parametrize("door", DOORS)
-def test_a_token_endpoint_slower_than_the_budget_holds_the_reload_one_budget(monkeypatch, path, door):
-    from tai42_skeleton.app import epoch_defaults
-
-    harness = AppHarness(monkeypatch, path)
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
-    # The token endpoint answers only once the build's listing has given the entry up, so the refresh
-    # outlasts the credential pass's budget and the listing whatever the host's speed.
-    answer = threading.Event()
-    path.token_endpoint(hold=lambda: answer.wait(60))
-    record_failed = app._record_failed_mcp
-
-    def recorded_then_answer(config, exc) -> None:
-        record_failed(config, exc)
-        if config.title == path.entry.title:
-            answer.set()
-
-    monkeypatch.setattr(app, "_record_failed_mcp", recorded_then_answer)
-    original = epoch_defaults.default_bring_credentials_up_to_date
-    spent: list[float] = []
-
-    async def timed() -> None:
-        started = time.monotonic()
-        await original()
-        spent.append(time.monotonic() - started)
-
-    monkeypatch.setattr(epoch_defaults, "default_bring_credentials_up_to_date", timed)
-
-    async def run():
-        async with app.app_context(harness.manifest()):
-            path.connect(expires_in=-5)
-            try:
-                await harness.reload(door)
-            finally:
-                answer.set()
-            assert not bound(path.entry.title)
-            await _until_rotated(path)
-            roomy_budgets(monkeypatch)
-            await app._probe_and_apply_failed({path.entry.title: path.entry})
-            assert bound(path.entry.title)
-
-    asyncio.run(run())
-    assert len(spent) == 1
-    assert BUDGET * 0.9 <= spent[0] < BUDGET + 0.5
-    # One refresh, retried by the engine only when the build blocks the serving loop past the refresh's own
-    # 20 s deadline (a loaded host): the build's listing never starts a refresh of its own.
-    assert 1 <= path.token_requests <= 2
-
-
-@pytest.mark.parametrize("door", DOORS)
-def test_a_connector_error_for_one_entry_neither_fails_the_reload_nor_stops_the_others(monkeypatch, path, door):
-    from tai42_contract.connectors.models import AuthHealthState
-
-    harness = AppHarness(monkeypatch, path)
-    other = harness.other_connection(AuthHealthState.RECONNECT_REQUIRED)
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
-    path.token_endpoint()
-
-    async def run():
-        async with app.app_context(harness.manifest()):
-            path.connect(expires_in=-5)
-            await harness.reload(door)
-            assert bound(path.entry.title)
-            assert app._failed_mcps[other.title]["category"] == "auth"
-
-    asyncio.run(run())
-    assert path.token_requests == 1
-
-
-@pytest.mark.parametrize("door", DOORS)
-def test_a_store_error_for_one_entry_is_logged_and_stops_nothing(monkeypatch, path, door, caplog):
-    harness = AppHarness(monkeypatch, path)
-    other = harness.other_connection(ConnectionError("store unreachable"))
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
-    path.token_endpoint()
-
-    async def run():
-        async with app.app_context(harness.manifest()):
-            path.connect(expires_in=-5)
-            caplog.clear()
-            with caplog.at_level(logging.WARNING, logger="tai42_skeleton.connectors.runtime.credentials_step"):
-                await harness.reload(door)
-            assert bound(path.entry.title)
-            assert other.title in app._failed_mcps
-
-    asyncio.run(run())
-    assert any(
-        record.levelno == logging.WARNING and OTHER_CONNECTION_ID in record.getMessage() for record in caplog.records
-    )
+    assert (path.store.usable_reads, path.loads, path.locks, path.token_requests, path.store.writes) == (0, 0, 0, 0, 0)
+    assert path.stored().refresh_token.get_secret_value() == "rt-old"
 
 
 @pytest.mark.parametrize("door", DOORS)
@@ -242,31 +141,13 @@ def test_a_server_that_lists_without_a_credential_causes_no_refresh_and_no_write
 
     async def run():
         async with app.app_context(harness.manifest()):
-            # Used with a fresh token, then reloaded; idle until the token expires; reloaded twice.
-            result = await call_with_auth(path.entry, "http", "ping", {}, FastMCPClient())
+            # Called by the owner with a fresh token, then reloaded; idle until the token expires; reloaded twice.
+            result = await as_the_owner(call_with_auth(path.entry, "http", "ping", {}, FastMCPClient()))
             assert not result.isError
             await harness.reload(door)
             path.connect(expires_in=-5)
             writes_before = path.store.writes
             await harness.reload(door)
-            await harness.reload(door)
-            assert bound(path.entry.title)
-            assert path.store.writes == writes_before
-
-    asyncio.run(run())
-    assert path.token_requests == 0
-    assert path.entry.title not in app._mcp_credential_demanded
-
-
-@pytest.mark.parametrize("door", DOORS)
-def test_a_fresh_stored_credential_causes_no_write_at_a_reload(monkeypatch, path, door):
-    harness = AppHarness(monkeypatch, path)
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
-
-    async def run():
-        async with app.app_context(harness.manifest()):
-            writes_before = path.store.writes
             await harness.reload(door)
             assert bound(path.entry.title)
             assert path.store.writes == writes_before

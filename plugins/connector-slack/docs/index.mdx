@@ -3,7 +3,7 @@ title: "Slack connector"
 description: "Set up the Slack OAuth app, user-token scopes, and credentials for the Slack MCP connector."
 ---
 
-Registers the `slack` connector: one OAuth connection per alias against Slack's
+Registers the `slack` connector: each user's own OAuth connection against Slack's
 hosted MCP server at `https://mcp.slack.com/mcp`. The plugin is pure descriptor
 data and ships no package; the runtime's connector engine runs the OAuth flow,
 seals the tokens, and reaches the MCP server over Streamable HTTP.
@@ -13,49 +13,7 @@ seals the tokens, and reaches the MCP server over Streamable HTTP.
 Install the descriptor into the running server with the CLI:
 
 ```bash
-tai plugins install tai42/connector-slack \
-  --env CONNECTORS_SLACK_CLIENT_ID=... \
-  --secret CONNECTORS_SLACK_CLIENT_SECRET
-```
-
-Or add the provider by hand as a manifest `connectors:` entry:
-
-```yaml manifest.yml
-connectors:
-  - id: slack
-    display_name: Slack
-    description: Connect a Slack workspace over Slack's hosted MCP server.
-    icon_url: https://raw.githubusercontent.com/tai42ai/tai42/main/plugins/connector-slack/icon.png
-    kind: oauth
-    origin: system
-    category: communication
-    oauth:
-      authorize: https://slack.com/oauth/v2_user/authorize
-      token: https://slack.com/api/oauth.v2.user.access
-      revoke: null
-    client_id_env: CONNECTORS_SLACK_CLIENT_ID
-    client_secret_env: CONNECTORS_SLACK_CLIENT_SECRET
-    sub_services:
-      slack:
-        id: slack
-        display_name: Slack
-        description: Read and post across channels, DMs, and search.
-        scopes:
-          - search:read
-          - channels:read
-          - channels:history
-          - groups:read
-          - groups:history
-          - im:read
-          - im:history
-          - mpim:read
-          - mpim:history
-          - users:read
-          - reactions:read
-          - chat:write
-        mcp_server:
-          type: http
-          url: https://mcp.slack.com/mcp
+tai plugins install tai42/connector-slack
 ```
 
 ## Create the Slack app
@@ -67,8 +25,7 @@ there is no dynamic client registration. These are USER-token endpoints:
 - authorize: `https://slack.com/oauth/v2_user/authorize`
 - token: `https://slack.com/api/oauth.v2.user.access`
 
-Add this exact redirect URI, where `{origin}` is your deployment's public origin
-(or `CONNECTORS_OAUTH_BRIDGE_URL` when you run a shared bridge):
+Add this exact redirect URI, where `{origin}` is your deployment's public origin:
 
 ```
 {origin}/oauth-bridge.html
@@ -78,16 +35,16 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 (default `/oauth-bridge.html`); a deployment that declares another path registers
 `{origin}` plus that path instead.
 
-Then set the client credentials on the API process:
-
-```bash
-CONNECTORS_SLACK_CLIENT_ID=...
-CONNECTORS_SLACK_CLIENT_SECRET=...
-```
+Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
+administrator sets its client id and secret in the marketplace on the installed item
+(`PUT /api/marketplace/items/{item}/connectors/{connector}/vendor-app`, item and connector `slack`). The
+secret is stored sealed and never shown again; the platform's own callback above is the one
+redirect URI every connection uses. Each user then connects their own account under Connections
+(`tai connections connect slack`).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
-redirect-URI allowlist (or `CONNECTORS_OAUTH_BRIDGE_URL`) — are shared by every
+redirect-URI allowlist — are shared by every
 connector and are described in [Connectors](/concepts/connectors). The origin
 you registered with Slack must appear in the redirect-URI allowlist, and it must
 be https for anything but a local host.

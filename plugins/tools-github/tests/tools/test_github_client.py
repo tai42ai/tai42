@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_github._internal.tools import github_client
 from tai42_tools_github._internal.tools.github_client import (
@@ -61,7 +62,7 @@ def test_delete_url_uses_encoded_segments(github_env: Callable[..., None], monke
         return 204, {}, ""
 
     monkeypatch.setattr(github_client, "_http_request", fake)
-    asyncio.run(delete_webhook("own#er/re?po", 7))
+    asyncio.run(delete_webhook(call_connection(), "own#er/re?po", 7))
     assert captured["method"] == "DELETE"
     assert captured["url"] == "https://api.github.test/repos/own%23er/re%3Fpo/hooks/7"
 
@@ -75,7 +76,7 @@ def test_create_url_uses_encoded_segments(github_env: Callable[..., None], monke
         return 201, {}, '{"id": 1, "config": {"url": "u"}, "events": [], "active": true}'
 
     monkeypatch.setattr(github_client, "_http_request", fake)
-    asyncio.run(create_webhook("own#er/re?po", "https://h", ["push"], "s"))
+    asyncio.run(create_webhook(call_connection(), "own#er/re?po", "https://h", ["push"], "s"))
     assert captured["url"] == "https://api.github.test/repos/own%23er/re%3Fpo/hooks"
 
 
@@ -110,5 +111,5 @@ def test_list_page_ceiling_raises(github_env: Callable[..., None], monkeypatch: 
 
     monkeypatch.setattr(github_client, "_http_request", fake)
     with pytest.raises(ValueError, match="page ceiling"):
-        asyncio.run(list_webhooks("octo/hello"))
+        asyncio.run(list_webhooks(call_connection(), "octo/hello"))
     assert calls["n"] == _LIST_PAGE_CEILING

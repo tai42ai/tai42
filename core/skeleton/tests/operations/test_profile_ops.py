@@ -13,11 +13,9 @@ from __future__ import annotations
 
 import copy
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_contract.settings_profiles.errors import SettingsProfileNotFoundError
@@ -618,7 +616,6 @@ async def test_apply_absent_is_404() -> None:
     ids=["with-marks-row", "without-marks-row"],
 )
 async def test_save_previous_version_snapshots_the_stored_band_as_a_profile(
-    monkeypatch: pytest.MonkeyPatch,
     view: SettingsProfileStoreView,
     stored: dict[str, str],
     expected_env: dict[str, str],
@@ -626,9 +623,7 @@ async def test_save_previous_version_snapshots_the_stored_band_as_a_profile(
 ) -> None:
     # The @previous snapshot is the pre-apply stored env in the profile shape: the rows without
     # the marks variable, the band's own marks in ``secret_keys``. Applying it writes the
-    # pre-apply band back exactly, whatever the live manifest's connectors declare.
-    live_manifest = {"connectors": [{"id": "acme", "kind": "oauth", "client_secret_env": "ACME_CLIENT_SECRET"}]}
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(live_manifest=live_manifest)))
+    # pre-apply band back exactly.
     await profile_ops._save_previous_version(dict(stored))
 
     body = await view.get_active_body("@previous")

@@ -157,15 +157,15 @@ def test_tool_meta_hidden_is_nullable_tristate() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_baseline_source_check_admits_spec() -> None:
+def test_baseline_source_check_admits_spec_and_address() -> None:
     """The install-attribution ``source`` CHECK admits the descriptor-only ``spec``
-    channel alongside ``pypi``/``github``, folded into the ``CREATE TABLE`` body (no
-    ALTER that widens a live constraint). Text-level guard so a narrowed CHECK fails
-    without a live Postgres."""
+    channel and the install from an ``address`` alongside ``pypi``/``github``, folded
+    into the ``CREATE TABLE`` body (no ALTER that widens a live constraint). Text-level
+    guard so a narrowed CHECK fails without a live Postgres."""
     match = re.search(r"CREATE TABLE IF NOT EXISTS marketplace_installs\s*\((.*?)\n\);", _baseline_sql(), re.DOTALL)
     assert match is not None, "marketplace_installs table not found in the baseline"
     block = match.group(1)
-    assert re.search(r"CHECK\s*\(\s*source IN \('pypi', 'github', 'spec'\)\s*\)", block) is not None
+    assert re.search(r"CHECK\s*\(\s*source IN \('pypi', 'github', 'spec', 'address'\)\s*\)", block) is not None
 
 
 # ---------------------------------------------------------------------------

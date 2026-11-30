@@ -54,7 +54,7 @@ from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAs
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
-from tai42_skeleton.operations.errors import ConflictError, translate_orphan_env_write
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
@@ -86,13 +86,9 @@ async def _import_manifest(payload: dict[str, Any]) -> BackupSectionReport:
 
     # Replaces the persisted manifest as a whole through the pipeline (validate on the
     # resolved projection, persist, reload, broadcast). Validation failure raises here
-    # with nothing persisted; the router records it as this section's error. When the
-    # replacement DROPS an oauth connector the replace crosses the combined env+manifest
-    # seam (to keep the leaving secret masked), so a manifest-persist partial failure is
-    # mapped to a loud, typed OperationFailedError exactly as the marketplace / manifest doors.
+    # with nothing persisted; the router records it as this section's error.
     try:
-        with translate_orphan_env_write():
-            result = await ConfigService.from_app().apply_replace(payload)
+        result = await ConfigService.from_app().apply_replace(payload)
     except FleetBroadcastError as exc:
         return _landed_change_report("manifest", exc, updated=1)
     return _applied_change_report(result, updated=1)

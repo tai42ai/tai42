@@ -36,14 +36,6 @@ Dangling ``!ENV`` refusal
     on a phantom value, so it is caught pre-persist and refused, naming the var
     and the manifest json-pointer — names only, never the marker's value.
 
-Unset connector-env refusal
-    An ``oauth`` connector in the manifest ``connectors`` list names a
-    ``client_id_env`` and a ``client_secret_env`` the OAuth client reads at
-    connect time; unlike an ``!ENV`` marker these names live in the descriptor,
-    not in a scanned marker, so the dangling-marker scan cannot see them. A change
-    that leaves either var absent from the effective env is refused, naming the
-    ``(VAR, json-pointer)`` pairs exactly like the marker refusal.
-
 Colliding-spelling refusal
     An env may not set one name under two spellings (``TAI_LOG_LEVEL`` and ``tai_log_level``):
     the settings layer reads names folded, so which value a process reads is not fixed by the
@@ -58,9 +50,7 @@ Unrecyclable-change refusal
     would store, both without the keys the deployment sets, so a key carried unchanged and a
     stored copy of a deployment key, removed or carried, are never refused.
 
-The single-call authority :func:`refuse_unresolved_env` runs BOTH the dangling
-``!ENV`` and the unset connector-env refusals — every config-pipeline writer and
-the offline lint cross it.
+Every config-pipeline writer and the offline lint cross :func:`refuse_dangling_env_markers`.
 """
 
 from __future__ import annotations
@@ -78,7 +68,6 @@ from tai42_skeleton.config.recycle_policy import (
     _refuse_unrecyclable,
     _replace_diff_keys,
 )
-from tai42_skeleton.connectors.manifest_env import connector_client_env_refs
 
 if TYPE_CHECKING:
     from tai42_kit.settings import ReloadClass, SettingsFieldInfo
@@ -342,53 +331,3 @@ def refuse_dangling_env_markers(preserved_manifest: Mapping[str, Any], effective
             "Refusing a change that leaves manifest !ENV markers dangling — these "
             'references resolve to no env var and would silently run on "N/A": ' + ", ".join(dangling) + "."
         )
-
-
-def refuse_unset_connector_env(preserved_manifest: Mapping[str, Any], effective_env: Mapping[str, str]) -> None:
-    """Refuse a change that leaves an ``oauth`` connector's client-credential env unset.
-
-    Each ``connectors[*]`` entry with ``kind == "oauth"`` names a ``client_id_env`` and
-    a ``client_secret_env`` the OAuth client reads STRAIGHT from ``os.environ`` at connect
-    time. These names live in the descriptor, not in a scanned ``!ENV`` marker, so
-    :func:`refuse_dangling_env_markers` cannot see them. *effective_env* is the FULL
-    process environment the connector will see at connect time (never a narrowed profile
-    band — a profile that omits a deployment-supplied cred does not remove it from the
-    process env), so both must be present in it, else :class:`ValueError` naming each
-    ``(VAR, json-pointer)`` pair (names only, never a value) — the operations layer maps
-    it to a 400.
-    """
-    unset = [
-        f"{ref.var} (at /connectors/{ref.index}/{ref.field})"
-        for ref in connector_client_env_refs(preserved_manifest)
-        if ref.var not in effective_env
-    ]
-    if unset:
-        raise ValueError(
-            "Refusing a change that leaves an oauth connector's client-credential env unset — "
-            "these variables the connector needs at connect time resolve to no env var: " + ", ".join(unset) + "."
-        )
-
-
-def refuse_unresolved_env(
-    preserved_manifest: Mapping[str, Any],
-    effective_env: Mapping[str, str],
-    *,
-    connector_env: Mapping[str, str] | None = None,
-) -> None:
-    """The single env-resolution authority: run BOTH the dangling ``!ENV`` refusal and the unset connector-env refusal.
-
-    Markers resolve against *effective_env* — the modeled post-change band. Connector
-    client-credential env resolves against *connector_env* (defaulting to *effective_env*):
-    the FULL process environment the OAuth client reads at connect time. A whole-env REPLACE
-    (a settings-profile apply) models a NARROWED band for markers — a dropped stored key must
-    still dangle — but the connector reads the live ``os.environ`` a profile does not own, so
-    the replace path passes the wider *connector_env* to keep a deployment-supplied cred from
-    reading as unset.
-
-    Every former :func:`refuse_dangling_env_markers` caller (the config pipeline's four
-    validate seams and the offline ``tai manifest validate`` / ``tai config lint`` door)
-    crosses this one function, so a manifest write is refused whenever it would leave EITHER
-    a marker or an oauth connector's credential env unresolved.
-    """
-    refuse_dangling_env_markers(preserved_manifest, effective_env)
-    refuse_unset_connector_env(preserved_manifest, effective_env if connector_env is None else connector_env)

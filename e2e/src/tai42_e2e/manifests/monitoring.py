@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
 from tai42_e2e.manifests.tool_entries import (
-    _AGENT_ENTRIES,
     _CORE_ROUTERS,
     _PROJECTED_API_TOOLS,
     _builtin_entries,
@@ -76,10 +75,6 @@ def build_monitoring_stack(res: StackResources, variants: Variants) -> StackConf
         # e2e_echo_monitor traces each standalone call as a TOOL span, giving the langfuse
         # observability test a real run to read back.
         "tools": [_probe_tools_entry(with_backend_branches=False, with_monitor_branch=True), *_builtin_entries()],
-        # The base reference agent, traced natively through the agents plugin's
-        # monitoring callbacks, gives the observability test an agent run to read back
-        # alongside the tool run.
-        "agents": [_AGENT_ENTRIES[0]],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }

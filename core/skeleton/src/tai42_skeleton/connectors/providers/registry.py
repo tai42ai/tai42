@@ -1,39 +1,30 @@
-"""Provider registry — the engine's in-memory map of supported third-parties.
+"""Connector registry — the engine's in-memory map of the connectors the installed items ship.
 
-The catalog endpoint reads the registry, so adding a provider needs no UI
-changes. The skeleton ships no concrete provider: registration is
-manifest-driven. Each ``connectors`` entry in the manifest is registered through
-``tai42_app.connectors.register_connector(descriptor)`` during boot/reload, which
-forwards to :func:`register_connector` here. Descriptors are validated when built
-so a misconfigured provider fails deployment loudly rather than at first user click.
+The directory endpoint reads the registry, so installing an item with a connector needs no UI
+change. The skeleton ships no concrete connector: registration is manifest-driven. Each
+``connectors`` entry in the manifest (an :class:`~tai42_contract.connectors.InstalledConnector`,
+written by the item's install) is registered through
+``tai42_app.connectors.register_connector(entry)`` during boot/reload, which forwards to
+:func:`register_connector` here. Entries are validated when built so a misconfigured connector
+fails deployment loudly rather than at first user click.
 
-The descriptor models live in :mod:`tai42_contract.connectors.providers`; this
-module owns only the registry STATE (the code-built ``_REGISTRY``) and the
-registration / lookup functions.
+This module owns only the registry STATE (the code-built generations) and the registration /
+lookup functions.
 """
 
 from __future__ import annotations
 
 import logging
 
-from tai42_contract.connectors.errors import (  # noqa: F401  (re-exported)
-    OperatorMisconfiguredError,
-)
-from tai42_contract.connectors.providers import (  # noqa: F401  (re-exported)
-    ConfigFieldSpec,
-    McpServerDescriptor,
-    OAuthEndpoints,
-    ProviderDescriptor,
-    SubServiceDescriptor,
-)
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_kit.registry import StagedGeneration
 
 logger = logging.getLogger(__name__)
 
 # Code-side mirror of the connector_category seed rows in the init SQL.
-# register_connector validates registry descriptors against it because
-# registration runs during boot/reload, before the DB is reachable. A provider's
-# category is a foreign key into connector_category, so a descriptor must name a
+# register_connector validates registry entries against it because
+# registration runs during boot/reload, before the DB is reachable. A connector's
+# category is a foreign key into connector_category, so an entry must name a
 # seeded category.
 SEED_CATEGORY_IDS = (
     "communication",
@@ -47,31 +38,30 @@ SEED_CATEGORY_IDS = (
 
 # -- Registry ----------------------------------------------------------------
 # The reload seam calls register_connector for each manifest ``connectors`` entry.
-# The COMMITTED generation is what the request path (catalog, resolver) reads; an
+# The COMMITTED generation is what the request path (directory, resolver) reads; an
 # epoch build stages into a fresh generation promoted atomically on success and
-# dropped on failure — so a failed build leaves the live catalog untouched.
+# dropped on failure — so a failed build leaves the live directory untouched.
 
-_GENERATION: StagedGeneration[dict[str, ProviderDescriptor]] = StagedGeneration(dict)
+_GENERATION: StagedGeneration[dict[str, InstalledConnector]] = StagedGeneration(dict)
 
 
-def register_connector(descriptor: ProviderDescriptor) -> None:
-    """Register ``descriptor`` in the write-target generation, rejecting a duplicate id or unseeded category."""
+def register_connector(entry: InstalledConnector) -> None:
+    """Register ``entry`` in the write-target generation, rejecting a duplicate id or unseeded category."""
     target = _GENERATION.write_target()
-    if descriptor.id in target:
-        raise ValueError(f"Provider {descriptor.id!r} already registered")
-    # Registration runs during boot/reload, before the DB is reachable, so the
-    # category check goes against the code-side seed constants.
-    if descriptor.category not in SEED_CATEGORY_IDS:
+    connector_id = entry.connector.id
+    if connector_id in target:
+        raise ValueError(f"connector {connector_id!r} already registered")
+    if entry.connector.category not in SEED_CATEGORY_IDS:
         raise ValueError(
-            f"provider {descriptor.id!r} category {descriptor.category!r} is not "
+            f"connector {connector_id!r} category {entry.connector.category!r} is not "
             f"a seed category (expected one of {', '.join(SEED_CATEGORY_IDS)})"
         )
-    target[descriptor.id] = descriptor
-    logger.info("connectors: registered provider %s", descriptor.id)
+    target[connector_id] = entry
+    logger.info("connectors: registered connector %s of item %s", connector_id, entry.item)
 
 
 def reset_registry() -> None:
-    """Clear the write-target provider registry.
+    """Clear the write-target registry.
 
     The target is the STAGED generation while a build is staging (``start()`` clears the fresh
     staged map before re-registering the manifest's ``connectors`` entries, never the committed
@@ -80,35 +70,40 @@ def reset_registry() -> None:
     _GENERATION.write_target().clear()
 
 
-def get_provider(provider_id: str) -> ProviderDescriptor:
-    """Resolve a descriptor from the COMMITTED generation — the request-path accessor."""
-    descriptor = _GENERATION.committed().get(provider_id)
-    if descriptor is None:
-        raise KeyError(f"Unknown Connectors provider: {provider_id!r}")
-    return descriptor
+def not_installed_message(connector_id: str) -> str:
+    """The refusal text for a connector no installed item ships."""
+    return f"connector {connector_id} is not installed"
 
 
-def get_provider_staged(provider_id: str) -> ProviderDescriptor:
-    """Resolve a descriptor from the generation in force where the caller runs.
+def get_connector(connector_id: str) -> InstalledConnector:
+    """The installed connector from the COMMITTED generation — the request-path accessor.
+
+    Raises ``KeyError`` when no installed item ships ``connector_id``.
+    """
+    entry = _GENERATION.committed().get(connector_id)
+    if entry is None:
+        raise KeyError(not_installed_message(connector_id))
+    return entry
+
+
+def get_connector_staged(connector_id: str) -> InstalledConnector:
+    """The installed connector from the generation in force where the caller runs.
 
     The STAGED generation while a build is staging (the one being built), else the committed one.
     """
-    descriptor = _GENERATION.write_target().get(provider_id)
-    if descriptor is None:
-        raise KeyError(f"Unknown Connectors provider: {provider_id!r}")
-    return descriptor
+    entry = _GENERATION.write_target().get(connector_id)
+    if entry is None:
+        raise KeyError(not_installed_message(connector_id))
+    return entry
 
 
-def list_providers() -> list[ProviderDescriptor]:
-    """Every COMMITTED descriptor — the request-path catalog view."""
+def list_connectors() -> list[InstalledConnector]:
+    """Every COMMITTED installed connector — the request-path directory view."""
     return list(_GENERATION.committed().values())
 
 
-def list_providers_staged() -> list[ProviderDescriptor]:
-    """Every descriptor in the STAGED generation if a build is staging, else the committed one.
-
-    The build's own view (kind status).
-    """
+def list_connectors_staged() -> list[InstalledConnector]:
+    """Every installed connector in the STAGED generation if a build is staging, else the committed one."""
     return list(_GENERATION.write_target().values())
 
 

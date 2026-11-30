@@ -10,7 +10,7 @@ from tai42_e2e.manifests.channels import _web_channel_env
 from tai42_e2e.manifests.connectors import (
     _FIXTURE_IDP_BASE_FALLBACK,
     MANAGED_SERVER_RELOAD_PROBE_ENV,
-    _fixture_connector_descriptors,
+    fixture_connector_manifest,
 )
 from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env
 from tai42_e2e.manifests.marketplace import stack_plugins_dir
@@ -52,6 +52,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     ``ACCESS_CONTROL_PATH_PATTERNS`` or an always-public prefix."""
     if res.studio_dist_path is None:
         raise RuntimeError("build_studio_stack requires resources.studio_dist_path (the built Studio dist)")
+    fixtures = fixture_connector_manifest(res.idp_base_url or _FIXTURE_IDP_BASE_FALLBACK)
     manifest = {
         "default_routers": "all",
         "lifecycle_modules": [
@@ -62,9 +63,9 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_accounts_postgres",
             "tai42_webhook_verifier_github",
         ],
-        # The fixture OAuth connector provider rides the manifest ``connectors`` field —
-        # registered SUT-side through the ``tai42_app.connectors.register_connector`` facet.
-        "connectors": _fixture_connector_descriptors(res.idp_base_url or _FIXTURE_IDP_BASE_FALLBACK),
+        # The fixture items' connectors and managed entries, as their installs write them.
+        "connectors": fixtures["connectors"],
+        "mcp": fixtures["mcp"],
         # The ``"all"`` default set already mounts every core + feature router; the only
         # routers NOT in it are the accounts plugin's own routes, so they are the sole
         # extras named here. The SPA catch-all is force-appended last by the loader.
@@ -85,9 +86,6 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             # the op); notify_user(channel=None) records to the internal sink the
             # notifications screen renders.
             *_builtin_entries(),
-        ],
-        "agents": [
-            {"title": "tai-agents", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
         ],
         # Installed studio plugins whose built ``studio/`` dists the skeleton serves via
         # the injected import map: the reference plugin. The accounts plugin ships no Studio
@@ -167,16 +165,13 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # The connectors surface: the connector store binds to the ``default`` database
     # (skeleton component) _base_env already declares, so it is live (store-configured);
     # its Redis cache rides the shared ``_redis_feature_env``. Wire the fixture provider's
-    # crypto keys + stub-IdP client credentials when the runner supplied them — mirroring
-    # build_connectors_stack. The fixture OAuth endpoints are stamped into the manifest
-    # ``connectors`` descriptor above.
+    # crypto keys when the runner supplied them — mirroring build_connections_stack. The fixture
+    # OAuth endpoints are stamped into the installed connectors above; a spec sets the vendor app
+    # through the marketplace's vendor-app route.
     if res.connectors_kek is not None:
         env["CONNECTORS_KEK"] = res.connectors_kek
     if res.connectors_state_hmac_key is not None:
         env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
-    if res.idp_base_url is not None:
-        env["E2E_IDP_CLIENT_ID"] = "e2e-client"
-        env["E2E_IDP_CLIENT_SECRET"] = "e2e-secret"
     # Optional marketplace wiring for the browser leg. The marketplace router is always
     # mounted under ``"all"``, so this block only points it at the harness-run registry;
     # with marketplace_url unset the router still answers non-404 but has no registry to

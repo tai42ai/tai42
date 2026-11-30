@@ -44,6 +44,8 @@ from tai42_contract.errors import OperationError, UnavailableError
 
 from tai42_skeleton.marketplace.errors import (
     ArtifactIntegrityError,
+    ConnectorDeclarationError,
+    ConnectorInUseError,
     ContractIncompatibleError,
     InstallEnvError,
     InstallStateError,
@@ -162,9 +164,12 @@ _ERROR_RULES: tuple[tuple[Callable[[MarketplaceError], bool], Callable[[Marketpl
     # required !ENV value, a composed manifest the config pipeline refuses, or a
     # route_mounts override naming a non-route item / bad base.
     (
-        lambda e: isinstance(e, MalformedRefError | InstallEnvError | ManifestRefusedError | RouteMountError),
+        lambda e: isinstance(
+            e, MalformedRefError | InstallEnvError | ManifestRefusedError | RouteMountError | ConnectorDeclarationError
+        ),
         lambda e: BadRequestError(operator_message(e)),
     ),
+    (lambda e: isinstance(e, ConnectorInUseError), lambda e: ConflictError(operator_message(e))),
     (lambda e: isinstance(e, PublicRoutesNotAcceptedError), _public_routes_error),
     (lambda e: isinstance(e, RouteCollisionError), _route_collision_error),
     (lambda e: isinstance(e, ReservedRoutePrefixError), _reserved_prefix_error),

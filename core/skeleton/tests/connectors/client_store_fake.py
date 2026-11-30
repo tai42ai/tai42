@@ -33,13 +33,13 @@ class FakeClientStore:
         self.rows: list[StoredClientRow] = []
         self.calls: list[str] = []
 
-    def _newest_first(self, provider_id: str) -> list[StoredClientRow]:
-        return [row for row in reversed(self.rows) if row.provider_id == provider_id]
+    def _newest_first(self, connector_id: str) -> list[StoredClientRow]:
+        return [row for row in reversed(self.rows) if row.connector_id == connector_id]
 
     def add_row(
         self,
         *,
-        provider_id: str,
+        connector_id: str,
         issuer: str,
         client_id: str,
         source: str,
@@ -53,7 +53,7 @@ class FakeClientStore:
         now = datetime.now(UTC)
         row = StoredClientRow(
             client_row_id=row_id,
-            provider_id=provider_id,
+            connector_id=connector_id,
             issuer=issuer,
             client_id=client_id,
             source=source,  # type: ignore[arg-type]
@@ -67,39 +67,52 @@ class FakeClientStore:
         self.rows.append(row)
         return row
 
-    async def find_for_flow(self, provider_id: str, issuer: str, redirect_uri: str) -> StoredClient | None:
+    async def find_for_flow(self, connector_id: str, issuer: str, redirect_uri: str) -> StoredClient | None:
         self.calls.append("find_for_flow")
         row = select_for_flow(
-            self._newest_first(provider_id), issuer=issuer, redirect_uri=redirect_uri, now=datetime.now(UTC)
+            self._newest_first(connector_id), issuer=issuer, redirect_uri=redirect_uri, now=datetime.now(UTC)
         )
         return None if row is None else open_row(row)
 
-    async def get(self, provider_id: str, issuer: str, client_id: str) -> StoredClient | None:
+    async def get(self, connector_id: str, issuer: str, client_id: str) -> StoredClient | None:
         self.calls.append("get")
-        for row in self._newest_first(provider_id):
+        for row in self._newest_first(connector_id):
             if row.client_id == client_id and same_issuer(row.issuer, issuer):
                 return open_row(row)
         return None
 
-    async def manual_issuer(self, provider_id: str) -> str | None:
+    async def manual_issuer(self, connector_id: str) -> str | None:
         self.calls.append("manual_issuer")
-        for row in self._newest_first(provider_id):
+        for row in self._newest_first(connector_id):
             if row.source == "manual":
                 return row.issuer
         return None
 
+    async def manual(self, connector_id: str) -> StoredClient | None:
+        self.calls.append("manual")
+        for row in self._newest_first(connector_id):
+            if row.source == "manual":
+                return open_row(row)
+        return None
+
+    async def delete_manual(self, connector_id: str) -> bool:
+        self.calls.append("delete_manual")
+        before = len(self.rows)
+        self.rows = [row for row in self.rows if not (row.connector_id == connector_id and row.source == "manual")]
+        return len(self.rows) < before
+
     async def put_manual(
         self,
-        provider_id: str,
+        connector_id: str,
         issuer: str,
         client_id: str,
         client_secret: str | None,
         auth_method: ClientAuthMethod,
     ) -> StoredClient:
         self.calls.append("put_manual")
-        self.rows = [row for row in self.rows if not (row.provider_id == provider_id and row.source == "manual")]
+        self.rows = [row for row in self.rows if not (row.connector_id == connector_id and row.source == "manual")]
         row = self.add_row(
-            provider_id=provider_id,
+            connector_id=connector_id,
             issuer=issuer,
             client_id=client_id,
             source="manual",
@@ -108,10 +121,10 @@ class FakeClientStore:
         )
         return open_row(row)
 
-    async def add_dynamic(self, provider_id: str, issuer: str, registered: RegisteredClient) -> StoredClient:
+    async def add_dynamic(self, connector_id: str, issuer: str, registered: RegisteredClient) -> StoredClient:
         self.calls.append("add_dynamic")
         row = self.add_row(
-            provider_id=provider_id,
+            connector_id=connector_id,
             issuer=issuer,
             client_id=registered.client_id,
             source="dynamic",
@@ -130,31 +143,31 @@ class FakeClientStore:
                 return True
         return False
 
-    async def delete_for_provider(self, provider_id: str) -> int:
-        self.calls.append("delete_for_provider")
+    async def delete_for_connector(self, connector_id: str) -> int:
+        self.calls.append("delete_for_connector")
         before = len(self.rows)
-        self.rows = [row for row in self.rows if row.provider_id != provider_id]
+        self.rows = [row for row in self.rows if row.connector_id != connector_id]
         return before - len(self.rows)
 
-    async def has_rows(self, provider_id: str) -> bool:
+    async def has_rows(self, connector_id: str) -> bool:
         self.calls.append("has_rows")
-        return any(row.provider_id == provider_id for row in self.rows)
+        return any(row.connector_id == connector_id for row in self.rows)
 
-    async def sources(self, provider_ids: Sequence[str]) -> dict[str, StoredClientSource]:
+    async def sources(self, connector_ids: Sequence[str]) -> dict[str, StoredClientSource]:
         self.calls.append("sources")
         now = datetime.now(UTC)
         out: dict[str, StoredClientSource] = {}
-        for provider_id in provider_ids:
-            rows = [row for row in self.rows if row.provider_id == provider_id]
+        for connector_id in connector_ids:
+            rows = [row for row in self.rows if row.connector_id == connector_id]
             if any(row.source == "manual" for row in rows):
-                out[provider_id] = "manual"
+                out[connector_id] = "manual"
             elif any(
                 row.source == "dynamic"
                 and not row.dead
                 and (row.secret_expires_at is None or row.secret_expires_at > now)
                 for row in rows
             ):
-                out[provider_id] = "dynamic"
+                out[connector_id] = "dynamic"
         return out
 
     async def enumerate_rows(self) -> list[StoredClientRow]:
@@ -181,11 +194,11 @@ class FakeClientStore:
             def conflicts(row: StoredClientRow, incoming: StoredClientRow = incoming) -> bool:
                 return (
                     row.client_row_id == incoming.client_row_id
-                    or (row.provider_id, row.issuer, row.client_id)
-                    == (incoming.provider_id, incoming.issuer, incoming.client_id)
+                    or (row.connector_id, row.issuer, row.client_id)
+                    == (incoming.connector_id, incoming.issuer, incoming.client_id)
                     or (
                         incoming.source == "manual"
-                        and row.provider_id == incoming.provider_id
+                        and row.connector_id == incoming.connector_id
                         and row.source == "manual"
                     )
                 )

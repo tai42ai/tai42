@@ -19,6 +19,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
 from tai42_skeleton.config.service import ApplyResult, joined_span_release_errors
 from tai42_skeleton.marketplace import (
+    connector_rules,
     env_apply,
     manifest_apply,
     notes,
@@ -142,7 +143,9 @@ class _InstallFlow(_InstallerBase):
         # Early, readable env pre-check before any pip work: a required var neither
         # supplied, stored, nor in the process env fails now, naming it.
         env_apply.precheck_required_env(self._cm(), spec, env)
-        found = collisions(self._svc().read_manifest_document(), spec)
+        manifest_document = self._svc().read_manifest_document()
+        connector_rules.refuse_connector_declarations(spec, manifest_document)
+        found = collisions(manifest_document, spec)
         if found:
             raise ManifestCollisionError("; ".join(found))
 
@@ -341,18 +344,21 @@ class _InstallFlow(_InstallerBase):
         """Uninstall a marketplace-installed plugin — convergent and registry-free.
 
         Order: read the stored record (unknown ref → not-installed); reconstruct the spec
-        from LOCAL truth; for a packaged plugin, rebuild the layer without it and swap it in
-        (an ``mcp-server`` package builds nothing and its ``current`` is withdrawn); unpatch
-        the manifest through the one door and converge it the way this installer's door
-        converges — the fleet reloads now, or the deployment loads it at its next start (a
-        re-run re-attempts a prior failed deregister; skipped only for an all-env-selected
-        plugin); drop the row; delete the unused builds, or the server package's whole
-        environment; then, with the fleet key downgraded to shared, roll the fleet recycle the
-        convergence owes (:func:`guarded_operation`). A failed deregister or row delete swaps the
-        environment back and re-raises, leaving whatever manifest change landed in place;
-        re-running forward is the recovery. A cancellation that lands once the environment is
-        swapped waits for the removal to end whole and then propagates. The receipt's
-        ``manifest_written`` says whether the manifest was written.
+        from LOCAL truth; refuse a shipped connector with a connection in use; for a packaged
+        plugin, rebuild the layer without it and swap it in (an ``mcp-server`` package builds
+        nothing and its ``current`` is withdrawn); unpatch the manifest through the one door and
+        converge it the way this installer's door converges — the fleet reloads now, or the
+        deployment loads it at its next start (a re-run re-attempts a prior failed deregister;
+        skipped only for an all-env-selected plugin); forget each shipped connector's vendor app
+        and its items' kept listings; drop the row; delete the unused builds, or the server
+        package's whole environment; then, with the fleet key downgraded to shared, roll the fleet
+        recycle the convergence owes (:func:`guarded_operation`). Every step that can refuse or
+        be swapped back runs before the forgets, the first deletions nothing restores. A failed
+        deregister, forget or row delete swaps the environment back and re-raises, the row
+        standing and whatever manifest change landed in place; re-running forward is the
+        recovery. A cancellation that lands once the environment is swapped waits for the
+        removal to end whole and then propagates. The receipt's ``manifest_written`` says
+        whether the manifest was written.
         """
         async with guarded_operation(self._fleet_lock, self._svc, change=f"the uninstall of {ref}") as operation:
             receipt = await self._uninstall_locked(ref)
@@ -364,6 +370,7 @@ class _InstallFlow(_InstallerBase):
         if row is None:
             raise InstallStateError(f"{ref} is not installed", not_installed=True)
         spec = resolve.spec_from_row(row)
+        await connector_rules.refuse_connectors_in_use(spec)
         placed = place_row(row)
         change: OperationChange | None = None
         if placed is not None:
@@ -384,9 +391,9 @@ class _InstallFlow(_InstallerBase):
     async def _commit_uninstall(
         self, ref: str, spec: PluginSpec, change: OperationChange | None
     ) -> tuple[bool, ApplyResult | None, list[str]]:
-        """Deregister ``spec``, drop its row, then finish ``change``.
+        """Deregister ``spec``, forget its connectors' vendor apps and kept listings, drop its row, finish ``change``.
 
-        A failed deregister or row delete swaps ``change`` back and re-raises. Returns whether
+        A failed deregister, forget or row delete swaps ``change`` back and re-raises. Returns whether
         the manifest was written, the deregister's convergence result and the environment notes
         of the finish (:meth:`OperationChange.finish`).
         """
@@ -394,6 +401,12 @@ class _InstallFlow(_InstallerBase):
             manifest_written, reload_result = await self._deregister(spec)
         except Exception as deregister_error:
             await self._unwind(deregister_error, change=change, provides_undo=None, env_written=None)
+            raise
+        try:
+            await connector_rules.forget_vendor_apps(spec)
+            await connector_rules.forget_managed_listings(spec)
+        except Exception as forget_error:
+            await self._unwind(forget_error, change=change, provides_undo=None, env_written=None)
             raise
         try:
             await self._store.delete(ref)

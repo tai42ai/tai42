@@ -1,5 +1,6 @@
 """Finish a connection from the OAuth callback: fresh connect, reconnect/toggle token
-replacement, the post-exchange failure revoke policy, and the write-under-lock guarantee."""
+replacement, the re-make of a form connection under the oauth way, and the post-exchange
+failure revoke policy."""
 
 from __future__ import annotations
 
@@ -8,38 +9,29 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.connectors.service import AliasInUseError, CompleteConnectResult, FlowOperation
+from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError, FlowOperation
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus.ops import ReprobeFailedMcps
+from tai42_skeleton.app.bus.ops import BindListedMcps
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors.oauth import client as oauth_client
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import (
     ConcurrentConnectionUpdateError,
     complete_connect,
-    start_connect,
 )
 from tai42_skeleton.operations import _broadcast
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from ..._fakes.bus import FakeBus
-from ..conftest import CID, make_oauth_record
-from .conftest import _FANOUT, ORIGIN, REDIRECT, _depth_lock, _flow, _token_response
+from ..conftest import CID, OWNER, make_form_record, make_oauth_record
+from .conftest import REDIRECT, _flow, _token_response
 
 
-async def test_complete_connect_alias_in_use(harness, monkeypatch):
-    """Two concurrent oauth flows with the same alias both pass start_connect;
-    the loser's create-only insert trips the durable uniqueness at completion."""
-    _, _, store, flows, _, _ = harness
-    store.aliases[("acme", "work")] = "existing-cid"
-    flow = _flow()
-    flows[flow.flow_id] = flow
-
-    async def fake_exchange(**kwargs):
-        return _token_response()
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
-    with pytest.raises(AliasInUseError):
-        await complete_connect(flow_id=flow.flow_id, code="auth")
+async def _exchange_ok(**kwargs):
+    return _token_response()
 
 
 async def test_complete_connect_unknown_flow(harness, monkeypatch):
@@ -47,23 +39,40 @@ async def test_complete_connect_unknown_flow(harness, monkeypatch):
         await complete_connect(flow_id="no-such", code="c")
 
 
-async def test_complete_connect_creates_record(harness, monkeypatch):
-    _, _records, store, flows, events, _ = harness
+async def test_complete_connect_creates_the_record_of_the_flow_way_and_owner(harness, monkeypatch):
+    _, records, store, flows, _, _ = harness
     flow = _flow()
     flows[flow.flow_id] = flow
-
-    async def fake_exchange(**kwargs):
-        return _token_response()
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
     result = await complete_connect(flow_id=flow.flow_id, code="auth")
     assert isinstance(result, CompleteConnectResult)
     assert result.operation == FlowOperation.CONNECT
-    assert store.puts
-    assert store.puts[0][1] is True
-    assert events["added"]
-    # The fresh-connect manifest-add always crosses the pipeline ⇒ fleet report.
-    assert result.fanout == _FANOUT
+    assert store.puts == [(result.connection_id, True)]
+    record = records[result.connection_id]
+    assert (record.owner, record.way, record.kind, record.state) == (OWNER, "signin", "oauth", "connected")
+    assert record.enabled_sub_services == ["mail"]
+
+
+async def test_complete_connect_refuses_a_second_private_connection_and_revokes_the_fresh_grant(harness, monkeypatch):
+    """Two flows of one owner both pass start_connect; the slot refuses the loser at completion."""
+    _, _, store, flows, _, _ = harness
+    store.slots[("acme", OWNER, "private")] = "22222222-2222-4222-8222-222222222222"
+    flow = _flow()
+    flows[flow.flow_id] = flow
+    revoked: list[str] = []
+
+    async def fresh(**kwargs):
+        return _token_response(refresh_token="fresh-rt")
+
+    async def fake_revoke(*, descriptor, resolved, client, token):
+        revoked.append(token)
+        return oauth_client.RevokeOutcome(outcome="success", http_status=200)
+
+    monkeypatch.setattr(oauth_client, "exchange_code", fresh)
+    monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
+    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+        await complete_connect(flow_id=flow.flow_id, code="auth")
+    assert revoked == ["fresh-rt"]
 
 
 async def test_require_refresh_token_true_for_connect_false_for_reconnect(harness, monkeypatch):
@@ -83,29 +92,18 @@ async def test_require_refresh_token_true_for_connect_false_for_reconnect(harnes
     await complete_connect(flow_id=connect_flow.flow_id, code="auth")
     assert seen == [True]
 
-    # Another connection of the same provider (its own alias, so its own entry titles).
-    records[CID] = make_oauth_record(connection_id=CID, alias="home", enabled_sub_services=["mail"])
+    records[CID] = make_oauth_record(owner="user:bob")
     reconnect_flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
     flows[reconnect_flow.flow_id] = reconnect_flow
     await complete_connect(flow_id=reconnect_flow.flow_id, code="auth")
     assert seen == [True, False]
 
 
-async def test_complete_connect_reconnect_replaces_tokens(harness, monkeypatch):
-    cs_mod, records, _store, flows, events, providers = harness
-    existing = make_oauth_record(
-        connection_id=CID,
-        alias="work",
-        enabled_sub_services=["mail"],
-        granted_scopes=["mail.read", "mail.send"],
-    )
-    records[CID] = existing
-    # Seed the prior mail entry so the reconnect's toggle-off is observed leaving.
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
+async def test_complete_connect_reconnect_replaces_tokens_and_sub_services(harness, monkeypatch):
+    _, records, _store, flows, _events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"], state="revoked")
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
-    flow.enabled_sub_services = ["cal"]  # drop mail, add cal
+    flow.enabled_sub_services = ["cal"]
     flows[flow.flow_id] = flow
 
     async def fake_exchange(**kwargs):
@@ -114,54 +112,31 @@ async def test_complete_connect_reconnect_replaces_tokens(harness, monkeypatch):
     monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
     result = await complete_connect(flow_id=flow.flow_id, code="auth")
     assert result.connection_id == CID
-    assert existing.access_token is not None
-    assert existing.access_token.get_secret_value() == "new-at"
-    assert existing.enabled_sub_services == ["cal"]
-    # mail removed + cal added in ONE pipeline transaction (single mutator).
-    assert result.removed_manifest_entries == ["acme_mail_work"]
-    assert result.added_manifest_entries == ["acme_cal_work"]
-    assert events["removed"] == ["acme_mail_work"]
-    assert events["added"] == ["acme_cal_work"]
-    # A single apply_change ⇒ one validate + reload + broadcast for remove+add.
-    assert cs_mod.ConfigService.from_app().applies == 1
-    # The remove+add mutated the manifest, so the fleet report rides back.
-    assert result.fanout == _FANOUT
+    updated = records[CID]
+    assert updated.access_token is not None
+    assert updated.access_token.get_secret_value() == "new-at"
+    assert updated.enabled_sub_services == ["cal"]
+    assert updated.state == "connected"
 
 
-async def test_complete_reconnect_no_sub_service_delta_carries_no_fanout(harness, monkeypatch):
-    """A reconnect that changes no sub-services rotates tokens only — no manifest
-    mutation runs, so the result honestly carries no fleet report (``fanout`` is
-    ``None``)."""
-    cs_mod, records, _store, flows, _events, _providers = harness
-    records[CID] = make_oauth_record(
-        connection_id=CID,
-        alias="work",
-        enabled_sub_services=["mail"],
-        granted_scopes=["mail.read", "mail.send"],
-    )
-    # The connection's entry is in the manifest as the builder wrote it, and the reconnect
-    # flow's enabled set equals the record's ⇒ nothing to append, remove or rewrite.
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=_providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
+async def test_a_reconnect_under_the_oauth_way_remakes_a_form_connection(harness, monkeypatch):
+    """The form record takes the oauth way, kind and grant, its values gone; id, owner, visibility kept."""
+    _, records, _store, flows, _events, _ = harness
+    records[CID] = make_form_record(connector_id="acme", visibility="shared", enabled_sub_services=["mail"]).model_copy(
+        update={"way": "token"}
     )
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
     flows[flow.flow_id] = flow
-
-    async def fake_exchange(**kwargs):
-        return _token_response(access_token="new-at")
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
-    result = await complete_connect(flow_id=flow.flow_id, code="auth")
-
-    assert result.added_manifest_entries == []
-    assert result.removed_manifest_entries == []
-    assert result.fanout is None
-    assert cs_mod.ConfigService.from_app().applies == 0
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+    await complete_connect(flow_id=flow.flow_id, code="auth")
+    remade = records[CID]
+    assert (remade.connection_id, remade.owner, remade.visibility) == (CID, OWNER, "shared")
+    assert (remade.way, remade.kind, remade.config_values) == ("signin", "oauth", {})
+    assert remade.refresh_token is not None
+    assert remade.grant is not None
 
 
 async def test_reconnect_clears_refresh_cooldown(harness, monkeypatch):
-    # An explicit reconnect restores fresh tokens + HEALTHY, so it must drop any
-    # refresh-cooldown breaker a prior failing run armed.
     cs_mod, records, _store, flows, _events, _ = harness
     cleared: list[str] = []
 
@@ -169,21 +144,10 @@ async def test_reconnect_clears_refresh_cooldown(harness, monkeypatch):
         cleared.append(cid)
 
     monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", fake_clear)
-
-    records[CID] = make_oauth_record(
-        connection_id=CID,
-        alias="work",
-        enabled_sub_services=["mail"],
-        granted_scopes=["mail.read", "mail.send"],
-    )
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
-    flow.enabled_sub_services = ["mail"]
     flows[flow.flow_id] = flow
-
-    async def fake_exchange(**kwargs):
-        return _token_response(access_token="new-at")
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
     await complete_connect(flow_id=flow.flow_id, code="auth")
     assert cleared == [CID]
 
@@ -234,43 +198,15 @@ async def test_complete_connect_reconnect_without_cid_raises(harness, monkeypatc
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
 
-async def test_complete_connect_provider_removed_mid_flow(harness, monkeypatch):
-    """A provider unregistered between authorize-start and completion surfaces as
+async def test_complete_connect_connector_uninstalled_mid_flow(harness, monkeypatch):
+    """A connector uninstalled between authorize-start and completion surfaces as
     a typed OAuthError (the router maps it to a 4xx failed body, not a 500)."""
-    cs_mod, _, _, flows, _, _ = harness
+    _, _, _, flows, _, _ = harness
     flow = _flow()
     flows[flow.flow_id] = flow
-
-    def _boom(pid):
-        raise KeyError(pid)
-
-    monkeypatch.setattr(cs_mod, "get_provider", _boom)
-    with pytest.raises(oauth_client.OAuthError, match="no longer registered"):
+    registry.reset_registry()
+    with pytest.raises(oauth_client.OAuthError, match="connector acme is not installed"):
         await complete_connect(flow_id=flow.flow_id, code="auth")
-
-
-async def test_fresh_connect_failure_revokes_grant(harness, monkeypatch):
-    """A fresh CONNECT whose create-only persist fails (alias collision) revokes
-    the just-issued, unshared grant so the upstream consent is not orphaned."""
-    _, _, store, flows, _, _ = harness
-    store.aliases[("acme", "work")] = "existing-cid"  # collide the create-only insert
-    flow = _flow()
-    flows[flow.flow_id] = flow
-
-    revoked: list[str] = []
-
-    async def fake_exchange(**kwargs):
-        return _token_response(refresh_token="fresh-rt")
-
-    async def fake_revoke(*, descriptor, resolved, client, token):
-        revoked.append(token)
-        return oauth_client.RevokeOutcome(outcome="success", http_status=200)
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
-    monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
-    with pytest.raises(AliasInUseError):
-        await complete_connect(flow_id=flow.flow_id, code="auth")
-    assert revoked == ["fresh-rt"]
 
 
 async def test_reconnect_cas_miss_does_not_revoke(harness, monkeypatch):
@@ -278,12 +214,7 @@ async def test_reconnect_cas_miss_does_not_revoke(harness, monkeypatch):
     connection keeps its (possibly shared, non-rotating) refresh token, so the
     reconnect path must NOT revoke — that would kill a live connection."""
     cs_mod, records, store, flows, _, _ = harness
-    records[CID] = make_oauth_record(
-        connection_id=CID,
-        alias="work",
-        enabled_sub_services=["mail"],
-        granted_scopes=["mail.read", "mail.send"],
-    )
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
     flow.enabled_sub_services = ["mail"]
     flows[flow.flow_id] = flow
@@ -313,97 +244,31 @@ async def test_reconnect_cas_miss_does_not_revoke(harness, monkeypatch):
     assert revoked == []
 
 
-async def test_fresh_connect_persist_and_manifest_locked(harness, monkeypatch):
-    """The fresh CONNECT persists + adds manifest entries INSIDE connection_lock,
-    so a concurrent disconnect cannot strand the added entries."""
-    cs_mod, _, store, flows, _, _ = harness
-    flow = _flow()
-    flows[flow.flow_id] = flow
-    depth = {"n": 0}
-    put_held: list[bool] = []
-    add_held: list[bool] = []
-
-    monkeypatch.setattr(cs_mod, "connection_lock", lambda cid: _depth_lock(depth, cid))
-
-    orig_put = store.put
-
-    async def spy_put(*a, **k):
-        put_held.append(depth["n"] > 0)
-        return await orig_put(*a, **k)
-
-    store.put = spy_put
-    real_add = cs_mod.manifest_writer.add_managed_entries
-
-    def spy_add(document, **kwargs):
-        add_held.append(depth["n"] > 0)
-        return real_add(document, **kwargs)
-
-    monkeypatch.setattr(cs_mod.manifest_writer, "add_managed_entries", spy_add)
-
-    async def fake_exchange(**kwargs):
-        return _token_response()
-
-    monkeypatch.setattr(oauth_client, "exchange_code", fake_exchange)
-    await complete_connect(flow_id=flow.flow_id, code="auth")
-    assert put_held == [True]
-    assert add_held == [True]
+# -- each completion lists the connection's entries with it, then binds the listed ones fleet-wide --------
 
 
-async def test_no_auth_connect_persist_and_manifest_locked(harness, monkeypatch):
-    """The no-auth create path also persists + adds manifest entries under the
-    connection lock."""
-    cs_mod, _, store, _, _, _ = harness
-    depth = {"n": 0}
-    put_held: list[bool] = []
-    add_held: list[bool] = []
-
-    monkeypatch.setattr(cs_mod, "connection_lock", lambda cid: _depth_lock(depth, cid))
-
-    orig_put = store.put
-
-    async def spy_put(*a, **k):
-        put_held.append(depth["n"] > 0)
-        return await orig_put(*a, **k)
-
-    store.put = spy_put
-    real_add = cs_mod.manifest_writer.add_managed_entries
-
-    def spy_add(document, **kwargs):
-        add_held.append(depth["n"] > 0)
-        return real_add(document, **kwargs)
-
-    monkeypatch.setattr(cs_mod.manifest_writer, "add_managed_entries", spy_add)
-    await start_connect(
-        provider_id="widgets",
-        alias="main",
-        enabled_sub_services=["search"],
-        config_values={"api_key": "k"},
-        return_url="/x",
-        redirect_uri=REDIRECT,
-        origin=ORIGIN,
-    )
-    assert put_held == [True]
-    assert add_held == [True]
-
-
-# -- a reconnect asks the fleet to re-probe the connection's failed entries ----------------------
-
-
-class _ReprobeAdmin:
-    """The admin facet's set-scoped re-probe, recording the titles it was asked for (or failing)."""
+class _ActAdmin:
+    """The admin facet's act listing and bind: records what it is asked for (the bind failing on ``error``)."""
 
     def __init__(self, error: Exception | None = None) -> None:
-        self.asked: list[list[str]] = []
+        self.listed: list[tuple[list[str], str, str | None]] = []
+        self.bound: list[list[str]] = []
         self.error = error
 
-    async def reprobe_failed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
-        self.asked.append(list(titles))
+    async def list_entries_with_connection(
+        self, titles: list[str], connection_id: str, principal: str | None
+    ) -> list[str]:
+        self.listed.append((list(titles), connection_id, principal))
+        return list(titles)
+
+    async def bind_listed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
+        self.bound.append(list(titles))
         if self.error is not None:
             raise self.error
         return [{"title": t, "status": "ok"} for t in titles]
 
 
-def _real_broadcast(monkeypatch, cs_mod, admin: _ReprobeAdmin) -> FakeBus:
+def _real_broadcast(monkeypatch, cs_mod, admin: _ActAdmin) -> FakeBus:
     bus = FakeBus(remotes=["serve-sibling"])
     monkeypatch.setattr(instance.app, "_bus", bus)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=admin))
@@ -422,75 +287,36 @@ async def _new_tokens(**kwargs):
     return _token_response(access_token="new-at")
 
 
-async def test_a_reconnect_with_unchanged_entries_asks_the_fleet_to_reprobe_them(harness, monkeypatch):
-    cs_mod, records, _store, flows, _events, providers = harness
-    records[CID] = make_oauth_record(connection_id=CID, alias="work", enabled_sub_services=["mail", "cal"])
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail", "cal"], alias="work", connection_id=CID
-    )
-    admin = _ReprobeAdmin()
+def _as(principal: str):
+    return execution_identity_scope(CallerIdentity(user_id=principal, principal=principal, key_fingerprint=""))
+
+
+async def test_a_reconnect_lists_its_entries_as_the_acting_principal_and_binds_them_fleet_wide(harness, monkeypatch):
+    cs_mod, records, _store, flows, _events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail", "cal"])
+    admin = _ActAdmin()
     bus = _real_broadcast(monkeypatch, cs_mod, admin)
     flow = _reconnect_flow(flows, ["mail", "cal"])
     monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
 
-    result = await complete_connect(flow_id=flow.flow_id, code="auth")
+    with _as(OWNER):
+        result = await complete_connect(flow_id=flow.flow_id, code="auth")
 
-    titles = ["acme_cal_work", "acme_mail_work"]
-    # No manifest change: no pipeline run and no manifest fan-out to report.
-    assert cs_mod.ConfigService.from_app().applies == 0
-    assert result.fanout is None
-    # This worker re-probed the titles, and the same op went to the fleet.
-    assert admin.asked == [titles]
+    titles = ["acme_cal", "acme_mail"]
+    assert result.connection_id == CID
+    assert admin.listed == [(titles, CID, OWNER)]
+    # This worker bound the listed titles from their kept listings, and the same op went to the fleet.
+    assert admin.bound == [titles]
     ((op, targets, local),) = bus.publish_calls
-    assert op == {"op": "reprobe_failed_mcps", "titles": titles}
+    assert op == {"op": "bind_listed_mcps", "titles": titles}
     assert targets is None
     assert local is not None
     assert local.outcome.value == "applied"
 
 
-async def test_a_reconnect_that_changes_entries_runs_the_pipeline_then_asks_for_the_reprobe(harness, monkeypatch):
-    cs_mod, records, _store, flows, events, providers = harness
-    records[CID] = make_oauth_record(connection_id=CID, alias="work", enabled_sub_services=["mail"])
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
-    order: list[str] = []
-    service = cs_mod.ConfigService.from_app()
-    original_apply = service.apply_change
-
-    async def apply_change(mutator):
-        order.append("pipeline")
-        return await original_apply(mutator)
-
-    monkeypatch.setattr(service, "apply_change", apply_change)
-
-    async def recording_broadcast(op, targets, apply, *, publish_on_local_failure=()):
-        order.append("reprobe")
-        events["broadcasts"].append({"op": op, "publish_on_local_failure": publish_on_local_failure})
-        return {}
-
-    monkeypatch.setattr(cs_mod, "broadcast", recording_broadcast)
-    flow = _reconnect_flow(flows, ["mail", "cal"])
-    monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
-
-    result = await complete_connect(flow_id=flow.flow_id, code="auth")
-
-    assert order == ["pipeline", "reprobe"]
-    assert result.fanout == _FANOUT
-    assert events["broadcasts"] == [
-        {
-            "op": ReprobeFailedMcps(op="reprobe_failed_mcps", titles=["acme_cal_work", "acme_mail_work"]),
-            "publish_on_local_failure": (Exception,),
-        }
-    ]
-
-
-async def test_a_toggle_on_completion_asks_for_the_reprobe_too(harness, monkeypatch):
-    cs_mod, records, _store, flows, events, providers = harness
-    records[CID] = make_oauth_record(connection_id=CID, alias="work", enabled_sub_services=["mail"])
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
+async def test_a_toggle_on_completion_lists_the_sub_services_it_enables(harness, monkeypatch):
+    _, records, _store, flows, events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _flow(operation=FlowOperation.TOGGLE_SUBSERVICE_ON, reconnect_cid=CID)
     flow.enabled_sub_services = ["mail", "cal"]
     flows[flow.flow_id] = flow
@@ -498,21 +324,47 @@ async def test_a_toggle_on_completion_asks_for_the_reprobe_too(harness, monkeypa
 
     await complete_connect(flow_id=flow.flow_id, code="auth")
 
+    assert events["listings"] == [(["acme_cal", "acme_mail"], CID, None)]
     assert [b["op"] for b in events["broadcasts"]] == [
-        ReprobeFailedMcps(op="reprobe_failed_mcps", titles=["acme_cal_work", "acme_mail_work"])
+        BindListedMcps(op="bind_listed_mcps", titles=["acme_cal", "acme_mail"])
     ]
     assert events["broadcasts"][0]["publish_on_local_failure"] == (Exception,)
 
 
-async def test_a_failing_local_reprobe_still_reaches_the_fleet_and_raises(harness, monkeypatch):
-    """The reconnect is already persisted, so the siblings are asked even when this worker's pass fails;
+async def test_a_fresh_connects_completion_lists_its_entries(harness, monkeypatch):
+    _, records, _store, flows, events, _ = harness
+    flow = _flow()
+    flows[flow.flow_id] = flow
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+
+    result = await complete_connect(flow_id=flow.flow_id, code="auth")
+
+    enabled = records[result.connection_id].enabled_sub_services
+    assert enabled
+    assert events["listings"] == [([f"acme_{sub}" for sub in enabled], result.connection_id, None)]
+
+
+async def test_a_listing_that_lists_nothing_binds_nothing_and_the_act_stands(harness, monkeypatch):
+    _, records, _store, flows, events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
+    flow = _reconnect_flow(flows, ["mail"])
+    monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
+    tai42_app.admin.refused = True  # type: ignore[attr-defined]
+
+    result = await complete_connect(flow_id=flow.flow_id, code="auth")
+
+    assert result.connection_id == CID
+    assert events["listings"] == [(["acme_mail"], CID, None)]
+    assert events["broadcasts"] == []
+    assert records[CID].access_token.get_secret_value() == "new-at"
+
+
+async def test_a_failing_local_bind_still_reaches_the_fleet_and_raises(harness, monkeypatch):
+    """The reconnect is already persisted, so the siblings are asked even when this worker's bind fails;
     the failure then surfaces loudly."""
-    cs_mod, records, _store, flows, _events, providers = harness
-    records[CID] = make_oauth_record(connection_id=CID, alias="work", enabled_sub_services=["mail"])
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
-    admin = _ReprobeAdmin(error=RuntimeError("probe pass broke"))
+    cs_mod, records, _store, flows, _events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
+    admin = _ActAdmin(error=RuntimeError("bind broke"))
     bus = _real_broadcast(monkeypatch, cs_mod, admin)
     flow = _reconnect_flow(flows, ["mail"])
     monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
@@ -521,7 +373,27 @@ async def test_a_failing_local_reprobe_still_reaches_the_fleet_and_raises(harnes
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
     ((op, _targets, local),) = bus.publish_calls
-    assert op == {"op": "reprobe_failed_mcps", "titles": ["acme_mail_work"]}
+    assert op == {"op": "bind_listed_mcps", "titles": ["acme_mail"]}
     assert local is not None
     assert local.outcome.value == "failed"
-    assert records[CID].auth_health_state.value == "healthy"
+    assert records[CID].state == "connected"
+
+
+async def test_an_administrator_remaking_the_shared_connection_lists_with_the_shared_one_while_holding_their_own(
+    harness, monkeypatch
+):
+    _, records, _store, flows, events, _ = harness
+    shared = "22222222-2222-4222-8222-222222222222"
+    records[CID] = make_oauth_record(owner="admin", enabled_sub_services=["mail"])
+    records[shared] = make_oauth_record(
+        connection_id=shared, owner=DEPLOYMENT_PRINCIPAL, visibility="shared", enabled_sub_services=["mail"]
+    )
+    flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=shared)
+    flow.enabled_sub_services = ["mail"]
+    flows[flow.flow_id] = flow
+    monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
+
+    with _as("admin"):
+        await complete_connect(flow_id=flow.flow_id, code="auth")
+
+    assert events["listings"] == [(["acme_mail"], shared, "admin")]

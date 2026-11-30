@@ -668,10 +668,10 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
     assert exits == [WRITER_EXIT_REASON]
 
 
-async def test_install_malformed_body_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A body missing the required ``ref`` fails the request-model parse (422).
+async def test_install_naming_neither_a_ref_nor_an_address_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
     resp = await router.marketplace_install(_post({"version": "1.0.0"}))
-    assert resp.status_code == 422
+    assert resp.status_code == 400
+    assert _data(resp)["error"] == "give exactly one of ref or address"
 
 
 async def test_install_bad_ref_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -849,6 +849,18 @@ async def test_uninstall_and_update_wrap_data(monkeypatch: pytest.MonkeyPatch) -
     r2 = await router.marketplace_update(_post({"ref": "tai42/toolbox", "version": "2.0.0"}))
     assert _data(r1)["data"]["ok"] is True
     assert _data(r2)["data"]["ok"] is True
+
+
+async def test_uninstall_refused_while_a_connection_is_in_use_answers_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tai42_skeleton.marketplace.errors import ConnectorInUseError
+
+    async def _in_use(ref, version):
+        raise ConnectorInUseError("connector acme has 1 connection(s) in use; disconnect them first")
+
+    _use_installer(monkeypatch, install=_in_use)
+    resp = await router.marketplace_uninstall(_post({"ref": "acme/acme"}))
+    assert resp.status_code == 409
+    assert "connector acme has 1 connection(s) in use" in _data(resp)["error"]
 
 
 async def test_install_preview_wraps_data(monkeypatch: pytest.MonkeyPatch) -> None:

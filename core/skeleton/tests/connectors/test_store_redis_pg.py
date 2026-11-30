@@ -1,24 +1,23 @@
 """RedisPgConnectorTokenStore: round-trip, cache fallback, error degradation,
-version-fenced cache coherence, and durable alias uniqueness."""
+version-fenced cache coherence, and the slot arbitration of a ``one`` connector."""
 
 from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.errors import ConnectorError, MalformedConnectionIdError
-from tai42_contract.connectors.service import AliasInUseError
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, UsableConnection
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.redis_pg import (
-    _ALIAS_UNIQUE_CONSTRAINT,
     RedisPgConnectorTokenStore,
     RestoreRowResult,
     StoredConnection,
@@ -36,11 +35,17 @@ def _expired(exp) -> bool:
     return exp is not None and exp <= datetime.now(UTC)
 
 
-class _AliasUniqueViolation(UniqueViolation):
-    """A UniqueViolation carrying the alias constraint name, as psycopg raises it
-    when the durable ``UNIQUE (provider_id, alias)`` is tripped."""
+def _slot_of(params: tuple) -> dict:
+    return {"connector_id": params[1], "owner": params[2], "visibility": params[3], "single": params[4]}
 
-    diag: Any = SimpleNamespace(constraint_name=_ALIAS_UNIQUE_CONSTRAINT)
+
+def _slot_violation(slot: dict) -> UniqueViolation:
+    """A UniqueViolation carrying the slot index name, as psycopg raises it when a slot index is tripped."""
+
+    class _SlotViolation(UniqueViolation):
+        diag: Any = SimpleNamespace(constraint_name=f"connector_connections_{slot['visibility']}_slot")
+
+    return _SlotViolation()
 
 
 # -- Stateful fakes ----------------------------------------------------------
@@ -121,57 +126,92 @@ class FakeCursor:
             if row is not None and filters_expired and _expired(row["exp"]):
                 row = None
             self._result_one = None if row is None else (row["blob"], row["exp"], row["ver"])
-        elif norm.startswith("SELECT connection_id, provider_id, alias, encrypted_blob, session_expires_at"):
+        elif norm.startswith("SELECT connection_id, connector_id, owner, visibility, single, encrypted_blob"):
             # The full-row reads: every row (expired included), or one row by id.
             def full(c):
                 r = self._pg.rows[c]
-                return (uuid.UUID(c), r["provider_id"], r["alias"], r["blob"], r["exp"])
+                return (uuid.UUID(c), r["connector_id"], r["owner"], r["visibility"], r["single"], r["blob"], r["exp"])
 
             if "WHERE connection_id = %s" in norm:
                 cid = str(params[0])
                 self._result_one = full(cid) if cid in self._pg.rows else None
             else:
                 self._result_all = [full(c) for c in sorted(self._pg.rows)]
+        elif norm.startswith("SELECT connection_id, owner, visibility, encrypted_blob FROM"):
+            # The choice read: the connector's live rows the principal may use (own private, any shared).
+            connector_id, principal = params
+            self._result_all = [
+                (uuid.UUID(c), r["owner"], r["visibility"], r["blob"])
+                for c, r in sorted(self._pg.rows.items())
+                if r["connector_id"] == connector_id
+                and (r["visibility"] == "shared" or r["owner"] == principal)
+                and not _expired(r["exp"])
+            ]
         elif norm.startswith("SELECT connection_id FROM connector_connections WHERE connection_id = ANY"):
             wanted = {str(u) for u in params[0]}
             self._result_all = [(uuid.UUID(c),) for c in self._pg.rows if c in wanted]
+        elif norm.startswith("SELECT connection_id") and "session_expires_at <= now()" in norm:
+            # The lapsed holders of a single slot.
+            connector_id, *owner = params
+            self._result_all = [
+                (uuid.UUID(c),)
+                for c, r in self._pg.rows.items()
+                if r["connector_id"] == connector_id
+                and r["single"]
+                and _expired(r["exp"])
+                and r["visibility"] == ("private" if owner else "shared")
+                and (not owner or r["owner"] == owner[0])
+            ]
         elif norm.startswith("SELECT connection_id"):
             # list() applies the same session-expiry filter as get().
             self._result_all = [(uuid.UUID(c),) for c in sorted(self._pg.rows) if not _expired(self._pg.rows[c]["exp"])]
         elif norm.startswith("INSERT") and "DO NOTHING" in norm:
-            # create_only: params = (cid, provider_id, alias, blob, exp)
-            cid, provider_id, alias, blob, exp = str(params[0]), params[1], params[2], params[3], params[4]
+            # create_only: params = (cid, connector_id, owner, visibility, single, blob, exp)
+            cid, blob, exp = str(params[0]), params[5], params[6]
+            slot = _slot_of(params)
             if cid in self._pg.rows:
                 self.rowcount = 0
                 self._result_one = None  # connection_id conflict
-            elif self._pg.alias_taken(provider_id, alias):
-                raise _AliasUniqueViolation()
+            elif self._pg.slot_held(slot, cid):
+                raise _slot_violation(slot)
             else:
-                self._pg.rows[cid] = {"blob": blob, "exp": exp, "ver": 1, "provider_id": provider_id, "alias": alias}
+                self._pg.rows[cid] = {"blob": blob, "exp": exp, "ver": 1, **slot}
                 self.rowcount = 1
                 self._result_one = (1,)
         elif norm.startswith("INSERT") and "DO UPDATE" in norm:
-            # upsert: params = (cid, provider_id, alias, blob, exp). The DO UPDATE
-            # now sets provider_id/alias too, so a changed alias can trip the
-            # durable UNIQUE (provider_id, alias) against a DIFFERENT connection.
-            cid, provider_id, alias, blob, exp = str(params[0]), params[1], params[2], params[3], params[4]
-            for other_cid, r in self._pg.rows.items():
-                if other_cid != cid and r["provider_id"] == provider_id and r["alias"] == alias:
-                    raise _AliasUniqueViolation()
+            # upsert: params = (cid, connector_id, owner, visibility, single, blob, exp); the DO UPDATE
+            # writes the slot too, so a moved slot can trip an index against a DIFFERENT connection.
+            cid, blob, exp = str(params[0]), params[5], params[6]
+            slot = _slot_of(params)
+            if self._pg.slot_held(slot, cid):
+                raise _slot_violation(slot)
             existing = self._pg.rows.get(cid)
             if existing is None:
-                self._pg.rows[cid] = {"blob": blob, "exp": exp, "ver": 1, "provider_id": provider_id, "alias": alias}
+                self._pg.rows[cid] = {"blob": blob, "exp": exp, "ver": 1, **slot}
                 ver = 1
             else:
                 ver = existing["ver"] + 1
-                existing.update(blob=blob, exp=exp, ver=ver, provider_id=provider_id, alias=alias)
+                existing.update(blob=blob, exp=exp, ver=ver, **slot)
             self.rowcount = 1
             self._result_one = (ver,)
         elif norm.startswith("UPDATE"):
-            # CAS: params = (new_blob, session_expires_at, conn_uuid, expected_blob)
-            cid = str(params[2])
+            # CAS: params = (new_blob, exp, conn_uuid, expected_blob), or with the slot
+            # (new_blob, exp, connector_id, owner, visibility, single, conn_uuid, expected_blob).
+            moves_slot = len(params) == 8
+            cid = str(params[6] if moves_slot else params[2])
+            expected = params[7] if moves_slot else params[3]
             row = self._pg.rows.get(cid)
-            if row is not None and row["blob"] == params[3]:
+            if row is not None and row["blob"] == expected:
+                if moves_slot:
+                    slot = {
+                        "connector_id": params[2],
+                        "owner": params[3],
+                        "visibility": params[4],
+                        "single": params[5],
+                    }
+                    if self._pg.slot_held(slot, cid):
+                        raise _slot_violation(slot)
+                    row.update(slot)
                 row.update(blob=params[0], exp=params[1], ver=row["ver"] + 1)
                 self.rowcount = 1
                 self._result_one = (row["ver"],)
@@ -240,15 +280,40 @@ class FakePg:
         self.rows: dict[str, dict] = {}
         self.executed: list[tuple[str, tuple]] = []
 
-    def alias_taken(self, provider_id, alias) -> bool:
-        return any(r["provider_id"] == provider_id and r["alias"] == alias for r in self.rows.values())
+    def slot_held(self, slot: dict, cid: str) -> bool:
+        """Whether a ``single`` slot is held by another connection, as the two partial unique indexes say."""
+        if not slot["single"]:
+            return False
+        for other, r in self.rows.items():
+            if other == cid or not r["single"] or r["connector_id"] != slot["connector_id"]:
+                continue
+            if r["visibility"] != slot["visibility"]:
+                continue
+            if slot["visibility"] == "shared" or r["owner"] == slot["owner"]:
+                return True
+        return False
 
     def connection(self):
         return FakeConn(self)
 
 
-def _row(blob: bytes, exp=None, *, ver: int = 1, provider_id: str = "acme", alias: str = "work") -> dict:
-    return {"blob": blob, "exp": exp, "ver": ver, "provider_id": provider_id, "alias": alias}
+SLOT = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private", single=True)
+
+
+def _slot(owner: str, visibility: str = "private") -> ConnectionSlot:
+    return ConnectionSlot(connector_id="acme", owner=owner, visibility=visibility, single=True)  # type: ignore[arg-type]
+
+
+def _row(blob: bytes, exp=None, *, ver: int = 1, slot: ConnectionSlot = SLOT) -> dict:
+    return {
+        "blob": blob,
+        "exp": exp,
+        "ver": ver,
+        "connector_id": slot.connector_id,
+        "owner": slot.owner,
+        "visibility": slot.visibility,
+        "single": slot.single,
+    }
 
 
 @pytest.fixture
@@ -309,15 +374,15 @@ def test_as_uuid_invalid_raises():
 async def test_put_then_get_cache_hit(store_fakes):
     _redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"cipher", provider_id="acme", alias="work")
+    await store.put(CID, b"cipher", slot=SLOT)
     # served from the redis cache (no SELECT executed)
     assert await store.get(CID) == b"cipher"
     assert not any(s.startswith("SELECT encrypted_blob") for s, _ in pg.executed)
 
 
-async def test_put_requires_provider_id_and_alias_for_insert(store_fakes):
+async def test_put_requires_the_slot_for_insert(store_fakes):
     store = RedisPgConnectorTokenStore()
-    with pytest.raises(ValueError, match="provider_id and alias are required"):
+    with pytest.raises(ValueError, match="the slot is required for an insert"):
         await store.put(CID, b"x", create_only=True)
 
 
@@ -354,48 +419,82 @@ async def test_get_cache_error_degrades_to_pg(monkeypatch):
 
 async def test_put_create_only_conflict_raises(store_fakes):
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, provider_id="acme", alias="work")
+    await store.put(CID, b"first", create_only=True, slot=SLOT)
     with pytest.raises(ConnectorError, match="already exists"):
-        await store.put(CID, b"second", create_only=True, provider_id="acme", alias="work2")
+        await store.put(CID, b"second", create_only=True, slot=SLOT)
 
 
-async def test_put_create_only_duplicate_alias_raises_alias_in_use(store_fakes):
-    """A second connection with the same (provider_id, alias) trips the durable
-    UNIQUE constraint, surfaced as AliasInUseError — the alias-uniqueness authority."""
+async def test_put_create_only_held_slot_raises_slot_taken(store_fakes):
+    """A second private connection of one owner of a ``one`` connector trips the private slot index,
+    surfaced as ConnectionSlotTakenError — the store is the slot's authority."""
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, provider_id="acme", alias="work")
-    with pytest.raises(AliasInUseError, match="already in use"):
-        await store.put(CID2, b"second", create_only=True, provider_id="acme", alias="work")
+    await store.put(CID, b"first", create_only=True, slot=SLOT)
+    with pytest.raises(ConnectionSlotTakenError, match="already holds a private connection"):
+        await store.put(CID2, b"second", create_only=True, slot=SLOT)
+
+
+async def test_lapsed_slot_holders_names_the_lapsed_private_holder_and_not_a_live_one(store_fakes):
+    """A connection whose session lapsed is served by no read, so it holds no slot: the read names it
+    for removal; a live holder is never named."""
+    _redis, pg, _ = store_fakes
+    store = RedisPgConnectorTokenStore()
+    lapsed = datetime.now(UTC) - timedelta(hours=1)
+    live = datetime.now(UTC) + timedelta(hours=1)
+    await store.put(CID, b"lapsed", create_only=True, slot=SLOT, session_expires_at=lapsed)
+    await store.put(CID2, b"other", create_only=True, slot=_slot("user:bob"), session_expires_at=live)
+    assert await store.lapsed_slot_holders(SLOT) == [CID]
+    assert await store.lapsed_slot_holders(_slot("user:bob")) == []
+    assert CID in pg.rows
+
+
+async def test_lapsed_slot_holders_names_the_lapsed_shared_holder(store_fakes):
+    _redis, _pg, _ = store_fakes
+    store = RedisPgConnectorTokenStore()
+    lapsed = datetime.now(UTC) - timedelta(hours=1)
+    await store.put(CID, b"lapsed", create_only=True, slot=_slot("user:bob", "shared"), session_expires_at=lapsed)
+    assert await store.lapsed_slot_holders(_slot("user:carol", "shared")) == [CID]
+    assert await store.lapsed_slot_holders(_slot("user:bob")) == []
+
+
+async def test_a_live_connection_keeps_its_slot(store_fakes):
+    _redis, pg, _ = store_fakes
+    store = RedisPgConnectorTokenStore()
+    live = datetime.now(UTC) + timedelta(hours=1)
+    await store.put(CID, b"live", create_only=True, slot=SLOT, session_expires_at=live)
+    with pytest.raises(ConnectionSlotTakenError):
+        await store.put(CID2, b"new", create_only=True, slot=SLOT)
+    assert CID in pg.rows
 
 
 async def test_put_upsert_overwrites(store_fakes):
     _redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, provider_id="acme", alias="work")
-    await store.put(CID, b"second", provider_id="acme", alias="work")
+    await store.put(CID, b"first", create_only=True, slot=SLOT)
+    await store.put(CID, b"second", slot=SLOT)
     assert pg.rows[CID]["blob"] == b"second"
 
 
-async def test_put_upsert_overwrites_provider_id_and_alias(store_fakes):
-    """A plain upsert with a changed identity writes the new provider_id/alias to
-    the durable columns (they back the uniqueness constraint), not just the blob."""
+async def test_put_upsert_overwrites_the_slot(store_fakes):
+    """A plain upsert with a changed slot writes the new slot columns (they back the slot
+    indexes), not just the blob."""
     _redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, provider_id="acme", alias="work")
-    await store.put(CID, b"second", provider_id="beta", alias="renamed")
-    assert pg.rows[CID]["provider_id"] == "beta"
-    assert pg.rows[CID]["alias"] == "renamed"
+    await store.put(CID, b"first", create_only=True, slot=SLOT)
+    await store.put(
+        CID, b"second", slot=ConnectionSlot(connector_id="beta", owner="user:bob", visibility="shared", single=False)
+    )
+    assert (pg.rows[CID]["connector_id"], pg.rows[CID]["owner"]) == ("beta", "user:bob")
+    assert (pg.rows[CID]["visibility"], pg.rows[CID]["single"]) == ("shared", False)
 
 
-async def test_put_upsert_colliding_alias_raises_alias_in_use(store_fakes):
-    """An upsert that changes a connection's alias to one a DIFFERENT connection
-    already holds trips the durable UNIQUE constraint, surfaced as AliasInUseError
-    (the same translation the create-only path applies)."""
+async def test_put_upsert_into_a_held_slot_raises_slot_taken(store_fakes):
+    """An upsert that moves a connection into a slot a DIFFERENT connection holds trips the slot
+    index, surfaced as ConnectionSlotTakenError (the same translation the create-only path applies)."""
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"a", create_only=True, provider_id="acme", alias="work")
-    await store.put(CID2, b"b", create_only=True, provider_id="acme", alias="other")
-    with pytest.raises(AliasInUseError, match="already in use"):
-        await store.put(CID2, b"b2", provider_id="acme", alias="work")
+    await store.put(CID, b"a", create_only=True, slot=SLOT)
+    await store.put(CID2, b"b", create_only=True, slot=_slot("user:bob"))
+    with pytest.raises(ConnectionSlotTakenError, match="already holds a private connection"):
+        await store.put(CID2, b"b2", slot=SLOT)
 
 
 async def test_put_cas_match_commits_and_returns_true(store_fakes):
@@ -457,21 +556,21 @@ async def test_put_cas_refreshes_cache_when_version_newer(store_fakes):
 async def test_put_rejects_non_bytes(store_fakes):
     store = RedisPgConnectorTokenStore()
     with pytest.raises(TypeError, match="blob must be bytes"):
-        await store.put(CID, "not-bytes", provider_id="acme", alias="work")  # type: ignore[arg-type]
+        await store.put(CID, "not-bytes", slot=SLOT)  # type: ignore[arg-type]
 
 
 async def test_put_with_session_expiry_sets_expireat(store_fakes):
     redis, _pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
     exp = datetime(2030, 6, 1, tzinfo=UTC)
-    await store.put(CID, b"x", session_expires_at=exp, provider_id="acme", alias="work")
+    await store.put(CID, b"x", session_expires_at=exp, slot=SLOT)
     assert redis.expired[-1] == (f"connectors:rec:{CID}", int(exp.timestamp()))
 
 
 async def test_put_without_expiry_persists_key(store_fakes):
     redis, _pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"x", provider_id="acme", alias="work")
+    await store.put(CID, b"x", slot=SLOT)
     assert f"connectors:rec:{CID}" in redis.persisted
 
 
@@ -517,7 +616,7 @@ async def test_cache_write_failure_invalidates_stale_entry(monkeypatch):
 
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"durable", provider_id="acme", alias="work")  # eval fails
+    await store.put(CID, b"durable", slot=SLOT)  # eval fails
     assert pg.rows[CID]["blob"] == b"durable"  # durable commit stands
     # stale cache entry invalidated so the next read repopulates from Postgres
     assert f"connectors:rec:{CID}" not in redis.store
@@ -539,7 +638,7 @@ async def test_cache_write_and_invalidate_both_fail_is_loud(monkeypatch, caplog)
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     store = RedisPgConnectorTokenStore()
     with caplog.at_level(logging.ERROR):
-        await store.put(CID, b"durable", provider_id="acme", alias="work")  # no raise
+        await store.put(CID, b"durable", slot=SLOT)  # no raise
     assert pg.rows[CID]["blob"] == b"durable"
     assert any(rec.levelno == logging.ERROR for rec in caplog.records)
 
@@ -554,14 +653,14 @@ async def test_cache_write_failure_does_not_mask_commit(monkeypatch):
 
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"durable", provider_id="acme", alias="work")  # no raise
+    await store.put(CID, b"durable", slot=SLOT)  # no raise
     assert pg.rows[CID]["blob"] == b"durable"
 
 
 async def test_delete_drops_durable_and_cache(store_fakes):
     redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"x", provider_id="acme", alias="work")
+    await store.put(CID, b"x", slot=SLOT)
     await store.delete(CID)
     assert CID not in pg.rows
     # A tombstone (version-only marker, no blob) replaces the entry so a racing
@@ -675,8 +774,8 @@ async def test_get_serves_unexpired_row(store_fakes):
 
 
 async def test_get_include_expired_returns_expired_row_without_repopulating_cache(store_fakes):
-    """The cleanup read (include_expired=True) returns a session-expired row so
-    disconnect can still purge it — but it must NOT repopulate the hot cache, whose
+    """The removal doors' read (include_expired=True) returns a session-expired row so
+    it can still be removed — but it must NOT repopulate the hot cache, whose
     EXPIREAT would be in the past (an expired record may never be served)."""
     redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
@@ -705,15 +804,15 @@ async def test_list_excludes_session_expired_rows(store_fakes):
     is dropped from the listing while live and no-expiry rows remain."""
     _redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = _row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, alias="dead")
-    pg.rows[CID2] = _row(b"live", None, ver=1, alias="live")
+    pg.rows[CID] = _row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead"))
+    pg.rows[CID2] = _row(b"live", None, ver=1, slot=_slot("user:live"))
     assert await store.list() == [CID2]
 
 
 async def test_list_returns_sorted_ids(store_fakes):
     store = RedisPgConnectorTokenStore()
-    await store.put(CID2, b"b", create_only=True, provider_id="acme", alias="second")
-    await store.put(CID, b"a", create_only=True, provider_id="acme", alias="first")
+    await store.put(CID2, b"b", create_only=True, slot=_slot("user:second"))
+    await store.put(CID, b"a", create_only=True, slot=_slot("user:first"))
     assert await store.list() == sorted([CID, CID2])
 
 
@@ -737,23 +836,20 @@ def _stored(
     blob: bytes,
     exp: datetime | None = None,
     *,
-    provider_id: str = "acme",
-    alias: str = "work",
+    slot: ConnectionSlot = SLOT,
 ) -> StoredConnection:
-    return StoredConnection(
-        connection_id=cid, provider_id=provider_id, alias=alias, encrypted_blob=blob, session_expires_at=exp
-    )
+    return StoredConnection(connection_id=cid, slot=slot, encrypted_blob=blob, session_expires_at=exp)
 
 
 async def test_list_all_including_expired_returns_every_row_sorted(store_fakes):
     _redis, pg, _ = store_fakes
     past = datetime(2000, 1, 1, tzinfo=UTC)
-    pg.rows[CID2] = _row(b"live", None, provider_id="acme", alias="b")
-    pg.rows[CID] = _row(b"lapsed", past, provider_id="acme", alias="a")
+    pg.rows[CID2] = _row(b"live", None, slot=_slot("user:b"))
+    pg.rows[CID] = _row(b"lapsed", past, slot=_slot("user:a"))
     rows = await RedisPgConnectorTokenStore().list_all_including_expired()
     assert rows == [
-        _stored(CID, b"lapsed", past, alias="a"),
-        _stored(CID2, b"live", None, alias="b"),
+        _stored(CID, b"lapsed", past, slot=_slot("user:a")),
+        _stored(CID2, b"live", None, slot=_slot("user:b")),
     ]
 
 
@@ -784,7 +880,7 @@ async def test_restore_creates_updates_and_skips_existing(store_fakes):
     assert pg.rows[CID]["blob"] == b"old"
 
     results = await store.restore(
-        [_stored(CID, b"new"), _stored(cid3, b"third", alias="third")],
+        [_stored(CID, b"new"), _stored(cid3, b"third", slot=_slot("user:third"))],
         overwrite=True,
     )
     assert results == [
@@ -796,16 +892,16 @@ async def test_restore_creates_updates_and_skips_existing(store_fakes):
     assert pg.rows[cid3]["blob"] == b"third"
 
 
-async def test_restore_reports_alias_in_use_per_row_and_restores_the_rest(store_fakes):
+async def test_restore_reports_a_held_slot_per_row_and_restores_the_rest(store_fakes):
     _redis, pg, _ = store_fakes
-    pg.rows[CID] = _row(b"holder", None, alias="work")
+    pg.rows[CID] = _row(b"holder", None, slot=SLOT)
     cid3 = "33333333-3333-4333-8333-333333333333"
     results = await RedisPgConnectorTokenStore().restore(
-        [_stored(CID2, b"clash", alias="work"), _stored(cid3, b"clean", alias="home")],
+        [_stored(CID2, b"clash", slot=SLOT), _stored(cid3, b"clean", slot=_slot("user:home"))],
         overwrite=False,
     )
     assert results == [
-        RestoreRowResult(connection_id=CID2, outcome="alias_in_use"),
+        RestoreRowResult(connection_id=CID2, outcome="slot_taken"),
         RestoreRowResult(connection_id=cid3, outcome="created"),
     ]
     assert CID2 not in pg.rows
@@ -880,7 +976,7 @@ async def test_restore_expired_row_tombstone_failure_raises(monkeypatch):
         await RedisPgConnectorTokenStore().restore([_stored(CID, b"lapsed", past)], overwrite=True)
 
 
-async def test_restore_reraises_a_non_alias_unique_violation(monkeypatch, store_fakes):
+async def test_restore_reraises_a_non_slot_unique_violation(monkeypatch, store_fakes):
 
     class _PkViolation(UniqueViolation):
         diag: Any = SimpleNamespace(constraint_name="connector_connections_pkey")
@@ -895,3 +991,22 @@ async def test_restore_reraises_a_non_alias_unique_violation(monkeypatch, store_
     monkeypatch.setattr(FakeCursor, "execute", failing_execute)
     with pytest.raises(UniqueViolation):
         await RedisPgConnectorTokenStore().restore([_stored(CID, b"x")], overwrite=True)
+
+
+async def test_usable_connections_reads_the_principals_own_and_the_shared_live_rows_once(store_fakes):
+    redis, pg, _ = store_fakes
+    shared = ConnectionSlot(connector_id="acme", owner="user:bob", visibility="shared", single=True)
+    pg.rows[CID] = _row(b"a", None, slot=SLOT)
+    pg.rows[CID2] = _row(b"b", None, slot=shared)
+    pg.rows["33333333-3333-4333-8333-333333333333"] = _row(b"c", datetime(2000, 1, 1, tzinfo=UTC), slot=_slot("user:c"))
+    pg.rows["44444444-4444-4444-8444-444444444444"] = _row(
+        b"d", None, slot=ConnectionSlot(connector_id="beta", owner="user:alice", visibility="private", single=False)
+    )
+    pg.rows["55555555-5555-4555-8555-555555555555"] = _row(b"e", None, slot=_slot("user:bob"))
+    executed_before = len(pg.executed)
+    assert await RedisPgConnectorTokenStore().usable_connections("acme", "user:alice") == [
+        UsableConnection(connection_id=CID, owner="user:alice", visibility="private", blob=b"a"),
+        UsableConnection(connection_id=CID2, owner="user:bob", visibility="shared", blob=b"b"),
+    ]
+    assert len(pg.executed) == executed_before + 1
+    assert redis.store == {}

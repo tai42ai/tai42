@@ -289,6 +289,7 @@ def test_a_resume_buffered_partial_records_the_same_run_outcome_at_the_mcp_edge_
             interaction_id=None,
             resumed_interactions=None,
             attempts=None,
+            connections=None,
             usage=None,
         ):
             terminals.append({"outcome": outcome, "interaction_id": interaction_id})

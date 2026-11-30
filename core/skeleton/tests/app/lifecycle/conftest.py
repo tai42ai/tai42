@@ -32,10 +32,15 @@ def oauth_server() -> Iterator[FakeOAuthServer]:
 def path(monkeypatch: pytest.MonkeyPatch, mcp_server, oauth_server) -> Iterator[CredentialPath]:
     """The connection, every probe budget set to ``BUDGET``; no refresh owner bound."""
     from tai42_skeleton.connectors.runtime import refresh_owner
+    from tai42_skeleton.connectors.store import client_store
+
+    from ...connectors.client_store_fake import FakeClientStore
 
     monkeypatch.setenv("TAI_MCP_MCP_PROBE_TIMEOUT", str(BUDGET))
     monkeypatch.setenv("TAI_MCP_MCP_RELOAD_PROBE_TIMEOUT", str(BUDGET))
-    wiring = CredentialPath(monkeypatch, mcp_server, oauth_server)
+    store = FakeClientStore()
+    monkeypatch.setattr(client_store, "active_client_store", lambda: store)
+    wiring = CredentialPath(monkeypatch, mcp_server, oauth_server, store)
     reset_all_settings()
     yield wiring
     refresh_owner.reset()

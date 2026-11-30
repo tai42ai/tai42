@@ -93,37 +93,21 @@ _CONNECT_READ_TIMEOUT = 290.0
     "setting:managed-mcp-server",
     "setting:manifest:connectors-fixtures",
 )
-async def test_concurrent_connects_both_persist(
-    fresh_stack: Callable[..., TaiStack], oauth_idp: OAuthIdp, uniq: Callable[[str], str]
-) -> None:
-    """Two connector connects fired at once each APPEND a manifest entry; both
-    survive in the persisted document. Two DISTINCT no-auth providers so the pair is
-    two independent appends (an mcp-config section REPLACE racing an append could
-    lawfully overwrite; two appends cannot). Each retries past the reload gate's 503,
-    and the assertion is the FINAL persisted state, not first-attempt success."""
+async def test_concurrent_connects_both_persist(fresh_stack: Callable[..., TaiStack], oauth_idp: OAuthIdp) -> None:
+    """Two connects of two DISTINCT fixture items' connectors fired at once both persist: each is
+    its own record in the connection store (a connect writes no manifest), and both are listed."""
     stack = fresh_stack(build_fleet_connectors_stack, resource_kwargs=connectors_resource_kwargs(oauth_idp.base_url))
     api = stack.api()
 
-    async def connect(provider_id: str, alias: str) -> dict:
+    async def connect(connector_id: str) -> dict:
         return await api.post(
-            "/api/connectors/connections/start",
-            json={"provider_id": provider_id, "alias": alias, "enabled_sub_services": ["default"]},
-            timeout=_CONNECT_READ_TIMEOUT,
+            "/api/connections/start", json={"connector_id": connector_id}, timeout=_CONNECT_READ_TIMEOUT
         )
 
-    # Fire both writers simultaneously — the race the lost-update regression lives
-    # in (a read-modify-write pair with no serialization would drop one append).
-    alpha, beta = await asyncio.gather(
-        connect("e2e_noauth_alpha", uniq("alpha")),
-        connect("e2e_noauth_beta", uniq("beta")),
-    )
-    alpha_entry = alpha["added_manifest_entries"][0]
-    beta_entry = beta["added_manifest_entries"][0]
+    alpha, beta = await asyncio.gather(connect("e2e_noauth_alpha"), connect("e2e_noauth_beta"))
 
-    document = yaml.safe_load(manifest_file(stack).read_text()) or {}
-    titles = [entry["title"] for entry in document.get("mcp", [])]
-    assert alpha_entry in titles, f"the alpha append was lost by the concurrent writer: {titles}"
-    assert beta_entry in titles, f"the beta append was lost by the concurrent writer: {titles}"
+    listed = {item["connection_id"] for item in (await api.get("/api/connections"))["items"]}
+    assert {alpha["connection_id"], beta["connection_id"]} <= listed, f"a concurrent connect was lost: {listed}"
 
 
 # ---- comment preservation ------------------------------------------------

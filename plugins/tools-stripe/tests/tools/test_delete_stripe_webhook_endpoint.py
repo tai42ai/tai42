@@ -58,7 +58,7 @@ def test_empty_endpoint_id_raises() -> None:
 @pytest.mark.parametrize("secret_key", [None, ""])
 def test_missing_or_empty_secret_key_raises(stripe_env: Callable[..., None], secret_key: str | None) -> None:
     stripe_env(secret_key=secret_key)
-    with pytest.raises(ValueError, match="STRIPE_SECRET_KEY"):
+    with pytest.raises(ValueError, match="Stripe secret key"):
         _call()
 
 

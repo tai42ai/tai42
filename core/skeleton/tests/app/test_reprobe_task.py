@@ -18,9 +18,8 @@ Sections:
   done-callback logs a runtime death at ERROR; a dead or returned perpetual task
   is marked on ``LifecycleState`` and requests a graceful exit; and the real process ``app`` proves
   ``app_context`` spawns the task and cancels it cleanly at shutdown.
-* The named-title pass: ``_reprobe_failed_titles`` probes only the named failed
-  titles in the manifest, off the gate on the whole start budget, and leaves the
-  loop's backoff alone.
+* The bind of named titles a connection's act fires: ``_bind_listed_titles`` binds each
+  named title in the manifest, bound or failed, without asking its server.
 * The shared apply seam: the loop, the reload-failed door and a late start bind
   through one apply, which skips a title cleared or edited while probing and
   leaves a title whose start is in progress to that start.
@@ -642,117 +641,30 @@ async def test_clean_return_of_perpetual_task_marks_returned(monkeypatch, caplog
     assert "returned unexpectedly" in caplog.text
 
 
-# -- the set-scoped re-probe of named titles -------------------------------------
+# -- the fleet op a connection's act fires: bind the named titles from their kept listings -------------
 
 
-async def test_reprobe_failed_titles_probes_only_the_named_failed_titles_in_the_manifest():
-    """Exactly the named titles that are failed AND in the manifest are probed; a recovered one is bound and
-    leaves the failed set, a still-down one stays failed, and a named title that is bound or not in the
-    manifest is never probed."""
+async def test_bind_listed_titles_binds_each_named_title_whether_bound_or_failed_with_no_request_asked():
+    """Every named title in the manifest is probed without asking its server (its kept listing answers)
+    and bound; a bound one is rebound, a failed one leaves the failed set; one not in the manifest
+    answers ``error``."""
     m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg(t).model_dump() for t in ("up", "down", "bound", "other")]})
-    m._failed_mcps = {"up": _row(), "down": _row(), "other": _row(), "gone": _row()}
-    probed: list[str] = []
+    m._manifest = Manifest.model_validate({"mcp": [_cfg(t).model_dump() for t in ("bound", "failed")]})
+    m._mcp_bound_tools = {"bound": {"old_t"}}
+    m._failed_mcps = {"failed": _row(category="auth")}
+    probed: list[tuple[str, bool]] = []
 
-    async def probe(config, *, wait=None):
-        probed.append(config.title)
-        if config.title == "down":
-            raise TimeoutError("still down")
+    async def probe(config, *, wait=None, ask_server=False):
+        probed.append((config.title, ask_server))
         return [_FakeMcpTool()]
 
     m._probe_mcp = probe  # type: ignore[method-assign]
 
-    results = await m._reprobe_failed_titles(["up", "down", "bound", "gone"])
+    results = await m._bind_listed_titles(["bound", "failed", "gone"])
 
-    assert sorted(probed) == ["down", "up"]
-    assert sorted((r["title"], r["status"]) for r in results) == [("down", "unavailable"), ("up", "ok")]
-    assert m._mcp_bound_tools.get("up") == {"up_t"}
-    assert set(m._failed_mcps) == {"down", "other", "gone"}
-
-
-async def test_reprobe_failed_titles_with_no_failed_title_probes_nothing():
-    m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
-    m._failed_mcps = {}
-    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-
-    assert await m._reprobe_failed_titles(["svc"]) == []
-    m._probe_mcp.assert_not_awaited()
-
-
-async def test_reprobe_failed_titles_probes_off_the_gate_on_the_whole_start_budget():
-    """The named re-probe holds the reload gate only to snapshot and apply, never across the probe."""
-    m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
-    m._failed_mcps = {"svc": _row()}
-    probing = asyncio.Event()
-    release = asyncio.Event()
-    seen: dict[str, Any] = {}
-
-    async def parked_probe(_config, *, wait=None):
-        seen["wait"] = wait
-        probing.set()
-        await release.wait()
-        return [_FakeMcpTool()]
-
-    m._probe_mcp = parked_probe  # type: ignore[method-assign]
-
-    task = asyncio.create_task(m._reprobe_failed_titles(["svc"]))
-    try:
-        await asyncio.wait_for(probing.wait(), timeout=5)
-
-        async def gated_write() -> str:
-            async with reload_gate.synchronized():
-                return "ok"
-
-        assert await asyncio.wait_for(gated_write(), timeout=1) == "ok"
-        assert seen["wait"] is None  # the whole start budget
-    finally:
-        release.set()
-    assert [r["status"] for r in await task] == ["ok"]
-    assert "svc" not in m._failed_mcps
-
-
-async def test_reprobe_failed_titles_leaves_the_loop_backoff_alone(monkeypatch):
-    """A title the named re-probe recovered is simply absent from the loop's next snapshot; the loop's
-    interval goes on from where it was."""
-    m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg("a").model_dump(), _cfg("b").model_dump()]})
-    m._failed_mcps = {"a": _row(), "b": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
-    loop_probed: list[list[str]] = []
-    up: set[str] = set()
-
-    async def probe(config, *, wait=None):
-        if config.title not in up:
-            raise TimeoutError("down")
-        return [_FakeMcpTool()]
-
-    m._probe_mcp = probe  # type: ignore[method-assign]
-    original = m._probe_and_apply_failed
-
-    async def recording(snapshot):
-        loop_probed.append(sorted(snapshot))
-        return await original(snapshot)
-
-    intervals: list[float] = []
-
-    async def fake_sleep(seconds):
-        intervals.append(seconds)
-        if len(intervals) == 2:
-            # Between the loop's passes ``b`` comes back and the named re-probe binds it.
-            up.add("b")
-            await m._reprobe_failed_titles(["b"])
-            m._probe_and_apply_failed = recording  # type: ignore[method-assign]
-        if len(intervals) == 4:
-            raise _Stop
-
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
-    with pytest.raises(_Stop):
-        await m._reprobe_failed_mcps_loop()
-
-    assert loop_probed == [["a"], ["a"]]
-    assert intervals == [1.0, 2.0, 4.0, 8.0]
+    assert probed == [("bound", False), ("failed", False)]
+    assert [(r["title"], r["status"]) for r in results] == [("bound", "ok"), ("failed", "ok"), ("gone", "error")]
+    assert m._failed_mcps == {}
 
 
 # -- one apply seam: the loop, the reload-failed door and a late start bind through it -------------
@@ -836,17 +748,7 @@ async def _loop_pass(m: _Mixin) -> None:
         await m._reprobe_failed_mcps_loop()
 
 
-async def _named_pass(m: _Mixin) -> None:
-    await m._reprobe_failed_titles(["svc"])
-
-
-async def _boot_credential_pass(m: _Mixin) -> None:
-    m._bring_listed_credentials_up_to_date = AsyncMock(return_value={"svc": True})  # type: ignore[method-assign]
-    await m._bring_boot_credentials_up_to_date()
-
-
-@pytest.mark.parametrize("door", [_loop_pass, _named_pass, _boot_credential_pass], ids=["loop", "named", "boot"])
-async def test_a_reprobe_door_leaves_a_title_whose_start_is_in_progress_to_that_start(monkeypatch, door):
+async def test_the_reprobe_loop_leaves_a_title_whose_start_is_in_progress_to_that_start(monkeypatch):
     """A ``starting`` title waits on its own start, whose outcome is applied to it; no second start is launched."""
     monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
     m = _Mixin()
@@ -854,7 +756,7 @@ async def test_a_reprobe_door_leaves_a_title_whose_start_is_in_progress_to_that_
     m._record_failed_mcp(_cfg("svc"), McpStartPending("svc", 3.0, 15.0, start=StartId()))
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
 
-    await door(m)
+    await _loop_pass(m)
 
     m._probe_mcp.assert_not_awaited()
     assert m._failed_mcps["svc"]["category"] == "starting"

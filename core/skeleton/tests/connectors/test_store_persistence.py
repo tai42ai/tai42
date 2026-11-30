@@ -48,10 +48,11 @@ class _FakeStore:
         return self._blob
 
 
-class _FakeListingStore:
-    """The store as ``list_connections`` reads it: the ids it enumerates."""
+class _FakeListingStore(_FakeStore):
+    """The store as ``list_connections`` reads it: the ids it enumerates, each holding ``blob``."""
 
-    def __init__(self, ids: list[str]) -> None:
+    def __init__(self, ids: list[str], blob: bytes) -> None:
+        super().__init__(blob)
         self._ids = ids
 
     async def list(self) -> list[str]:
@@ -291,14 +292,13 @@ async def test_load_record_with_blob_malformed_id_is_not_found(install_malformed
         await load_record_with_blob("not-a-uuid", include_expired=True)
 
 
-async def test_list_connections_projection_raises_on_broken_kek_config(install_store, monkeypatch):
+async def test_list_connections_projection_raises_on_broken_kek_config(monkeypatch):
     # The projection the tolerance exists for: with the KEK gone it must fail loudly
     # rather than render an empty connection list over a deployment that has two.
-    from tai42_skeleton.operations import connectors as conn_ops
+    from tai42_skeleton.operations import connections as conn_ops
 
     blob, _ = _encrypted_record()
-    install_store(blob)
-    monkeypatch.setattr(conn_ops, "token_store", lambda: _FakeListingStore([CID, CID2]))
+    monkeypatch.setattr(persistence, "token_store", lambda: _FakeListingStore([CID, CID2], blob))
     monkeypatch.delenv("CONNECTORS_KEK", raising=False)
     reset_all_settings()
 

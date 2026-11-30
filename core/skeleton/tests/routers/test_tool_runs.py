@@ -691,6 +691,8 @@ def _real_binding_for(fn) -> ToolBinding:
     validate/call/offload path the sync door and the supervisor drive, with no
     mocked adapter."""
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()

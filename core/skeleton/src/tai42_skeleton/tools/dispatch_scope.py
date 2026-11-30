@@ -29,6 +29,7 @@ from tai42_contract.tools import (
 
 from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run
+from tai42_skeleton.runs.connections_used import noting_connections
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.tools.attribution import stamp_preset_attribution, stamp_run_attribution
@@ -45,6 +46,7 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.tools import ToolRunKind
 
     from tai42_skeleton.app.server import TaiMCP
@@ -93,6 +95,11 @@ class DispatchScope:
         """Record one attempt's outcome on the run's row; a no-op where no row was opened."""
         if self._run is not None:
             self._run.note_attempt(outcome)
+
+    def note_connection(self, connection: ResolvedConnection) -> None:
+        """Record a connection the dispatch used on the run's row; a no-op where no row was opened."""
+        if self._run is not None:
+            self._run.note_connection({"connection_id": connection.id, "shared": connection.shared})
 
     def observe_park(self, interaction_id: str, *, output: object) -> None:
         """Record a park recognized from the MCP wire ``interaction_id`` — never a clean success.
@@ -171,7 +178,9 @@ async def dispatch_scope(
     and the principal and key it acts as off the bound context, its preset where ``key`` is a
     REGISTERED preset with a retained active version. The row's id is deposited on a copy of the
     door's context for the dispatch, so every write staged inside it names its run; nothing
-    inside re-deposits it. A registered preset also layers its version stamp, nested or not.
+    inside re-deposits it. The row's ``connections`` are every connection the resolver hands out
+    inside the dispatch, nested dispatches and their managed requests included: only the outermost
+    dispatch notes them. A registered preset also layers its version stamp, nested or not.
     Retry and bound-identity authorization live in the caller's dispatch, not here.
 
     ``continues_chain`` (the in-process seam keyword forwarded from ``run_tool``) SETS the
@@ -200,6 +209,9 @@ async def dispatch_scope(
     invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
     binding_token = _binding_scope_armed.set(True)
     stage_scope: AbstractContextManager[None] = run_stage_scope() if outermost else nullcontext()
+    connection_notes: AbstractContextManager[None] = (
+        noting_connections(scope.note_connection) if outermost else nullcontext()
+    )
     try:
         # The run entry waits for the outstanding pending saves of the door's subjects first,
         # outside the turn budget (the wait is an earlier save's, not this turn's work); a held
@@ -213,6 +225,7 @@ async def dispatch_scope(
                 tool_call_frame(name=key, extras=extras, continues_chain=continues_chain),
                 stamp_run_attribution(),
                 stage_scope,
+                connection_notes,
             ):
                 async with turn_budget():
                     manager = app.preset_manager

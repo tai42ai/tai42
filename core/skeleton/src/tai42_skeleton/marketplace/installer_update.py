@@ -20,6 +20,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.config.recycle_roll import RollOutcome
 from tai42_skeleton.config.service import ApplyResult, joined_span_release_errors
 from tai42_skeleton.marketplace import (
+    connector_rules,
     env_apply,
     manifest_apply,
     notes,
@@ -159,6 +160,7 @@ class _UpdateFlow(_InstallerBase):
         env_apply.precheck_required_env(self._cm(), new_spec, env)
         preview = self._svc().read_manifest_document()
         remove_provides(preview, old_spec)
+        connector_rules.refuse_connector_declarations(new_spec, preview)
         found = collisions(preview, new_spec)
         if found:
             raise ManifestCollisionError("; ".join(found))

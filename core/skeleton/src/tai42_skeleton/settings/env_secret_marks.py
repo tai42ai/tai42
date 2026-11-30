@@ -10,14 +10,12 @@ them. Masking driven by these marks is display-side (Studio); the marks
 themselves are plain data.
 """
 
-from collections.abc import Iterable, Mapping
-from typing import Annotated, Any, Final
+from collections.abc import Iterable
+from typing import Annotated, Final
 
 from pydantic import Field, field_validator
 from pydantic_settings import NoDecode
 from tai42_kit.settings import TaiBaseSettings, settings_cache
-
-from tai42_skeleton.connectors.manifest_env import connector_client_env_refs
 
 # The env var holding the operator's marks: a comma-separated list of env key names.
 SECRET_MARKS_ENV_VAR: Final = "TAI_ENV_SECRET_KEYS"  # noqa: S105 constant identifier, not a secret value
@@ -65,17 +63,6 @@ def env_secret_marks_settings() -> EnvSecretMarksSettings:
     return EnvSecretMarksSettings()
 
 
-def effective_secret_keys(manifest: Mapping[str, Any]) -> tuple[str, ...]:
-    """The env key names masked as secret, deduped and sorted.
-
-    The stored operator marks (``EnvSecretMarksSettings.secret_keys``) UNIONED with
-    every live oauth connector's ``client_secret_env``.
-    Secret-ness of a connector's client secret is an invariant the manifest already
-    STATES, so it is DERIVED here at read time rather than duplicated into the env
-    store — an oauth connector's secret value stays masked even with no operator mark.
-    ``manifest`` is the live manifest as a dumped dict (``tai42_app.admin.live_manifest``);
-    a missing or malformed ``connectors`` key contributes nothing.
-    """
-    keys = set(env_secret_marks_settings().secret_keys)
-    keys.update(ref.var for ref in connector_client_env_refs(manifest) if ref.secret)
-    return tuple(sorted(keys))
+def effective_secret_keys() -> tuple[str, ...]:
+    """The env key names masked as secret — the stored operator marks — deduped and sorted."""
+    return tuple(sorted(set(env_secret_marks_settings().secret_keys)))

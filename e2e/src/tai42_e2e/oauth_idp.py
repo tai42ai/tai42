@@ -23,14 +23,18 @@ class _OAuthState:
     # When set, ``/authorize`` redirects back with an OAuth error instead of a
     # code — the scripted authorization-denied path the browser-e2e negative drives.
     deny: bool = False
+    # Every token ``/revoke`` was asked to revoke, and whether it refuses the next request.
+    revoked_tokens: list[str] = field(default_factory=list)
+    refuse_revocation: bool = False
 
 
 class OAuthIdp:
     """A deterministic in-memory OAuth2 authorization server for the connector suite.
 
     ``/authorize`` redirects back to the connector callback with a code, ``/token``
-    grants and refreshes access tokens, and refresh grants are counted for the
-    refresh-lock test. Access tokens are opaque; the lifetime ``/token`` reports is
+    grants and refreshes access tokens, refresh grants are counted for the
+    refresh-lock test, and ``/revoke`` records each revoked token (its refusal scriptable,
+    :meth:`set_refuse_revocation`). Access tokens are opaque; the lifetime ``/token`` reports is
     controllable so a test can force the next-issued token already expired. The
     authorization decision is scriptable (:meth:`set_deny`, or the ``/_deny`` /
     ``/_allow`` control endpoints over HTTP) so a test can drive the refused-consent
@@ -70,6 +74,15 @@ class OAuthIdp:
         instead of granting one — the authorization-refused negative."""
         self._state.deny = deny
 
+    @property
+    def revoked_tokens(self) -> list[str]:
+        """Every token ``/revoke`` was asked to revoke, in order."""
+        return list(self._state.revoked_tokens)
+
+    def set_refuse_revocation(self, refuse: bool) -> None:
+        """Script ``/revoke``: when ``refuse`` is true it answers ``503`` (the revocation fails)."""
+        self._state.refuse_revocation = refuse
+
     def start(self) -> None:
         self._server.start()
 
@@ -106,6 +119,14 @@ class OAuthIdp:
                     "scope": "read",
                 }
             )
+
+        @app.post("/revoke")
+        async def revoke(request: Request) -> JSONResponse:
+            body = await _form_or_json(request)
+            self._state.revoked_tokens.append(str(body.get("token", "")))
+            if self._state.refuse_revocation:
+                return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+            return JSONResponse({})
 
         # Out-of-process control: a Playwright spec in a separate Node process flips the
         # denial knob over HTTP (the in-process ``set_deny`` cannot cross the boundary).

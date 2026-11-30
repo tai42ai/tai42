@@ -11,7 +11,6 @@ from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
     _TOOLBOX_EXTRA_TOOL_ENTRIES,
-    _TOOLS_AGENT_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
     _toolbox_tools_entry,
@@ -384,7 +383,6 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
             _probe_tools_entry(with_backend_branches=True, with_async_branch=True),
             *_builtin_entries(),
         ],
-        "agents": [_TOOLS_AGENT_ENTRY],
         # ``apply_profile`` is authority-changing (off the default projected surface): named so a
         # backend job can apply a profile.
         "api_tools": {**_PROJECTED_API_TOOLS, "include": ["apply_profile"]},

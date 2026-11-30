@@ -61,6 +61,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._broadcast import apply_response, roll_outcome_body
 from tai42_skeleton.operations._marketplace_errors import to_operation_error
 from tai42_skeleton.operations.errors import translate_orphan_env_write
+from tai42_skeleton.operations.marketplace_address import address_install_spec, refuse_a_mixed_install
 from tai42_skeleton.operations.response_models.marketplace import (
     AdvisorySnapshot,
     InstalledInventory,
@@ -79,28 +80,35 @@ _NOT_CONFIGURED_NOUN = "marketplace install store"
 
 
 class MarketplaceInstall(BaseModel):
-    """Install a marketplace plugin by ref, optionally pinning a version.
+    """Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.
 
-    ``env`` / ``secret_keys`` are accepted for an install whose spec declares
-    install-time env (an mcp entry's required ``!ENV`` markers or an oauth connector's
-    client-credential env): these values are written to the env store in the same
-    transaction that writes the provides entry (never deferred), and ``secret_keys``
-    marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``; an oauth
-    connector's client secret is masked by derivation with no mark needed). Declared on
-    the model so a Studio body carrying them is not silently dropped (pydantic ignores
-    unknown fields).
+    By ref: ``version`` pins a version; ``env`` / ``secret_keys`` are accepted for an install whose
+    spec declares install-time env (an item's required ``!ENV`` markers): these values are written
+    to the env store in the same transaction that writes the provides entry (never deferred), and
+    ``secret_keys`` marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).
+    ``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);
+    ``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT
+    authentication (required when any public route is declared).
 
-    ``route_mounts`` remaps a route-carrying item's declared base (``{item_name:
-    base}``); ``accept_public_routes`` acknowledges that the install's public routes
-    answer WITHOUT authentication (required when any public route is declared).
+    From an address: an ``mcp-server`` item with its connector is created — ``name`` its name and
+    its connector's id (else one suggested from the host), ``display_name`` and ``description`` the
+    item's, ``icon_url`` its icon, ``category`` the listing's, ``scopes`` the scopes its sign-in
+    requests. A field of one form beside the other is refused.
     """
 
-    ref: str
+    ref: str | None = None
     version: str | None = None
     env: dict[str, str] | None = None
     secret_keys: list[str] | None = None
     route_mounts: dict[str, str] | None = None
     accept_public_routes: bool = False
+    address: str | None = None
+    name: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    icon_url: str | None = None
+    category: str | None = None
+    scopes: list[str] | None = None
 
 
 class MarketplaceUninstall(BaseModel):
@@ -112,11 +120,11 @@ class MarketplaceUninstall(BaseModel):
 class MarketplaceUpdate(BaseModel):
     """Update an installed plugin to a newer (or named) version.
 
-    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version
-    adding a required ``!ENV`` marker or connector-env is loudly refused unless its
-    value is supplied here. ``route_mounts`` remaps a route-carrying item's base (a
-    surviving item with no override keeps its stored base); ``accept_public_routes``
-    acknowledges public routes NOT already approved in the installed version.
+    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version adding a
+    required ``!ENV`` marker is loudly refused unless its value is supplied here.
+    ``route_mounts`` remaps a route-carrying item's base (a surviving item with no override
+    keeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already
+    approved in the installed version.
     """
 
     ref: str
@@ -128,15 +136,22 @@ class MarketplaceUpdate(BaseModel):
 
 
 class MarketplaceInstallPreview(BaseModel):
-    """Preview an install/update by ref, WITHOUT changing state.
+    """Preview an install/update by ``ref``, or an install from an ``address``, WITHOUT changing state.
 
-    Resolve the target spec and report its routes with any ``route_mounts`` base
-    overrides applied.
+    The same body and refusals as the install: a ref's target spec resolved and its routes
+    reported with any ``route_mounts`` base overrides applied.
     """
 
-    ref: str
+    ref: str | None = None
     version: str | None = None
     route_mounts: dict[str, str] | None = None
+    address: str | None = None
+    name: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    icon_url: str | None = None
+    category: str | None = None
+    scopes: list[str] | None = None
 
 
 class MarketplaceSearchQuery(BaseModel):
@@ -426,32 +441,73 @@ def render_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
     response_model=InstallResult,
 )
 async def marketplace_install(
-    ref: str,
+    ref: str | None = None,
     version: str | None = None,
     env: dict[str, str] | None = None,
     secret_keys: list[str] | None = None,
     route_mounts: dict[str, str] | None = None,
     accept_public_routes: bool = False,
+    address: str | None = None,
+    name: str | None = None,
+    display_name: str | None = None,
+    description: str | None = None,
+    icon_url: str | None = None,
+    category: str | None = None,
+    scopes: list[str] | None = None,
 ) -> Any:
-    """Resolve, pip install, patch the manifest, reload, and record attribution.
+    """Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.
 
-    Nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
+    By ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
     failure (see :meth:`Installer.install`). When the spec declares install-time env
-    ``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers or connector-env in
-    the same combined transaction. ``route_mounts`` remaps declared route bases;
-    ``accept_public_routes`` acknowledges public routes. The result's ``routes`` lists
-    every route the install mounted. An install-time env change carrying a recycle-class key
-    rolls a worker recycle (the receipt's ``reload.recycle``); when it converged and this worker
-    needs its own restart, it recycles itself after replying.
+    ``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers in the same combined
+    transaction. ``route_mounts`` remaps declared route bases; ``accept_public_routes``
+    acknowledges public routes. The result's ``routes`` lists every route the install mounted.
+    An install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's
+    ``reload.recycle``); when it converged and this worker needs its own restart, it recycles
+    itself after replying. From an address: the item created (see
+    :meth:`Installer.install_address`), recorded under its name.
     """
+    refuse_a_mixed_install(
+        ref=ref,
+        address=address,
+        given={
+            "version": version,
+            "env": env,
+            "secret_keys": secret_keys,
+            "route_mounts": route_mounts,
+            "accept_public_routes": accept_public_routes,
+            "name": name,
+            "display_name": display_name,
+            "description": description,
+            "icon_url": icon_url,
+            "category": category,
+            "scopes": scopes,
+        },
+    )
     # OFF gate — BEFORE the fleet PG advisory lock: with no attribution store the
     # install cannot record, so it refuses with a named, machine-readable reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
-    # ``translate_orphan_env_write`` maps a combined env+manifest partial failure (a marks
-    # write landed while the manifest persist exhausted retries) to a loud 500 — the same
-    # typed error a connector drop through ``manifest replace`` gets — so a connector
-    # install/uninstall/update never 500s untyped at the boundary.
+    if address is not None:
+        item_name, spec = await address_install_spec(
+            address,
+            name=name,
+            display_name=display_name,
+            description=description,
+            icon_url=icon_url,
+            category=category,
+            scopes=scopes,
+        )
+        with translate_orphan_env_write():
+            try:
+                receipt = await Installer().install_address(item_name, spec)
+            except MarketplaceError as exc:
+                raise to_operation_error(exc) from exc
+        return render_receipt(receipt)
+    assert ref is not None  # noqa: S101 refuse_a_mixed_install leaves exactly one form
+    # ``translate_orphan_env_write`` maps a combined env+manifest partial failure (an env
+    # write landed while the manifest persist exhausted retries) to a loud 500, so an
+    # install or update never 500s untyped at the boundary.
     with translate_orphan_env_write():
         try:
             receipt = await Installer().install(
@@ -475,22 +531,56 @@ async def marketplace_install(
     response_model=InstallPreview,
 )
 async def marketplace_install_preview(
-    ref: str,
+    ref: str | None = None,
     version: str | None = None,
     route_mounts: dict[str, str] | None = None,
+    address: str | None = None,
+    name: str | None = None,
+    display_name: str | None = None,
+    description: str | None = None,
+    icon_url: str | None = None,
+    category: str | None = None,
+    scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Resolve a candidate install/update and report its routes WITHOUT changing any state.
 
     The resolved routes per item with ``route_mounts`` overrides applied, the
     collisions against the live registry (excluding the plugin's own routes on an
     update preview), the public routes requiring acceptance, and the ``new`` public
-    rows an update has not already approved (see :meth:`Installer.preview`).
+    rows an update has not already approved (see :meth:`Installer.preview`). An install
+    from an address takes the install's body and refusals (:meth:`Installer.preview_address`).
     """
+    refuse_a_mixed_install(
+        ref=ref,
+        address=address,
+        given={
+            "version": version,
+            "route_mounts": route_mounts,
+            "name": name,
+            "display_name": display_name,
+            "description": description,
+            "icon_url": icon_url,
+            "category": category,
+            "scopes": scopes,
+        },
+    )
     # OFF gate: preview is the install's dry-run; with no attribution store an install
     # cannot proceed, so the preview refuses with the same named reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     try:
+        if address is not None:
+            item_name, spec = await address_install_spec(
+                address,
+                name=name,
+                display_name=display_name,
+                description=description,
+                icon_url=icon_url,
+                category=category,
+                scopes=scopes,
+            )
+            return await Installer().preview_address(item_name, spec)
+        assert ref is not None  # noqa: S101 refuse_a_mixed_install leaves exactly one form
         return await Installer().preview(ref, version, route_mounts=route_mounts)
     except MarketplaceError as exc:
         raise to_operation_error(exc) from exc
@@ -503,24 +593,24 @@ async def marketplace_install_preview(
     reload_gated=True,
     holds_writer_exit=True,
     authority_changing=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError, UnavailableError, OperationFailedError],
+    errors=[BadRequestError, NotFoundError, ConflictError, NotSupportedError, UnavailableError, OperationFailedError],
     request_model=MarketplaceUninstall,
     response_model=UninstallResult,
 )
 async def marketplace_uninstall(ref: str) -> Any:
     """Swap in the plugin environment without the plugin, unpatch the manifest and reload, then drop its record.
 
-    Convergent and registry-free (see :meth:`Installer.uninstall`).
+    Convergent and registry-free (see :meth:`Installer.uninstall`). Refused with a 409 while a connection of a
+    connector the plugin ships is in use.
     """
     # OFF gate — BEFORE the fleet PG advisory lock: with no attribution store there
     # is nothing recorded to uninstall, so it refuses with a named reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
-    with translate_orphan_env_write():
-        try:
-            receipt = await Installer().uninstall(ref)
-        except MarketplaceError as exc:
-            raise to_operation_error(exc) from exc
+    try:
+        receipt = await Installer().uninstall(ref)
+    except MarketplaceError as exc:
+        raise to_operation_error(exc) from exc
     return render_receipt(receipt)
 
 
@@ -555,7 +645,7 @@ async def marketplace_update(
 
     Nothing is pip-upgraded for a descriptor-only plugin; the same pre-flights apply
     as install (see :meth:`Installer.update`). ``env`` / ``secret_keys`` satisfy a new
-    version's required ``!ENV`` markers or connector-env. ``route_mounts`` remaps
+    version's required ``!ENV`` markers. ``route_mounts`` remaps
     declared route bases (surviving items keep their stored base);
     ``accept_public_routes`` acknowledges public routes not already approved. The
     result's ``routes`` lists every route the update mounted. An update-time env change

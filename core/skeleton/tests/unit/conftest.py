@@ -33,58 +33,61 @@ def _reset_settings_caches_between_tests() -> Iterator[None]:
 
 @pytest.fixture
 def managed_providers() -> Iterator[None]:
-    """The providers the managed entries of the dispatch tests reference, each entry on its provider's own server.
+    """The connectors the managed entries of the dispatch tests reference, each entry on its connector's own server.
 
-    ``google`` (OAuth; ``gmail`` at ``https://gmail.test/sse``) and ``acme`` (no-auth; ``api`` at
-    ``https://acme.test/mcp``), so the provider's-own-server check passes them.
+    ``relay`` (an ``oauth`` way; ``inbox`` at ``https://inbox.test/sse``) and ``acme`` (a ``form`` way;
+    ``api`` at ``https://acme.test/mcp``), so the connector's-own-server check passes them.
     """
+    from tai42_contract.connectors.installed import InstalledConnector
     from tai42_contract.connectors.providers import (
         ConfigFieldSpec,
+        ConnectorDescriptor,
+        ConnectorWay,
         McpServerDescriptor,
         OAuthEndpoints,
-        ProviderDescriptor,
+        OAuthSignIn,
         SubServiceDescriptor,
+        WayCredential,
     )
 
     from tai42_skeleton.connectors.providers import registry
 
+    sign_in = OAuthSignIn(
+        endpoints=OAuthEndpoints(authorize="https://relay.test/authorize", token="https://relay.test/token"),
+        issuer="https://relay.test",
+    )
+    relay = ConnectorDescriptor(
+        id="relay",
+        category="productivity",
+        ways=[ConnectorWay(id="signin", label="Sign in", credential=WayCredential(kind="oauth", oauth=sign_in))],
+        sub_services={
+            "inbox": SubServiceDescriptor(
+                id="inbox",
+                display_name="Inbox",
+                scopes=["inbox.read"],
+                mcp_server=McpServerDescriptor(type="http", url="https://inbox.test/sse"),
+            ),
+        },
+    )
+    key = ConfigFieldSpec(key="x_api_key", label="Key", target="header")
+    acme = ConnectorDescriptor(
+        id="acme",
+        category="data",
+        ways=[ConnectorWay(id="key", label="Key", credential=WayCredential(kind="form", fields=[key]))],
+        sub_services={
+            "api": SubServiceDescriptor(
+                id="api",
+                display_name="API",
+                mcp_server=McpServerDescriptor(type="http", url="https://acme.test/mcp"),
+            ),
+        },
+    )
     registry.reset_registry()
-    registry.register_connector(
-        ProviderDescriptor(
-            id="google",
-            display_name="Google",
-            kind="oauth",
-            origin="system",
-            category="productivity",
-            oauth=OAuthEndpoints(authorize="https://google.test/authorize", token="https://google.test/token"),
-            client_id_env="GOOGLE_CLIENT_ID",
-            client_secret_env="GOOGLE_CLIENT_SECRET",
-            sub_services={
-                "gmail": SubServiceDescriptor(
-                    id="gmail",
-                    display_name="Gmail",
-                    scopes=["gmail.read"],
-                    mcp_server=McpServerDescriptor(type="http", url="https://gmail.test/sse"),
-                ),
-            },
+    for descriptor in (relay, acme):
+        registry.register_connector(
+            InstalledConnector(
+                item=descriptor.id, cardinality="one", display_name=descriptor.id.capitalize(), connector=descriptor
+            )
         )
-    )
-    registry.register_connector(
-        ProviderDescriptor(
-            id="acme",
-            display_name="Acme",
-            kind="none",
-            origin="system",
-            category="data",
-            config_fields=[ConfigFieldSpec(key="x_api_key", label="Key", target="header")],
-            sub_services={
-                "api": SubServiceDescriptor(
-                    id="api",
-                    display_name="API",
-                    mcp_server=McpServerDescriptor(type="http", url="https://acme.test/mcp"),
-                ),
-            },
-        )
-    )
     yield
     registry.reset_registry()

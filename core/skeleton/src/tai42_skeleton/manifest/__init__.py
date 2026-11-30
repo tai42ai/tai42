@@ -235,13 +235,21 @@ class Manifest(ManifestContract):
 
     def find_title(self, module: str) -> str:
         """The tool title configured for ``module`` (nearest parent-package match), or ``module`` itself."""
-        parts = module.split(".")
-        candidates = [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
-        found = [candidate for candidate in candidates if candidate in self.tools_module_title_map]
-        if found:
-            return self.tools_module_title_map[found[0]]
+        row = self._tools_row_of(module)
+        return module if row is None else row.title
 
-        return module
+    def connector_of_module(self, module: str) -> str | None:
+        """The connector the ``tools`` row of ``module`` (nearest parent-package match) names, or ``None``."""
+        row = self._tools_row_of(module)
+        return None if row is None else row.connector
+
+    def _tools_row_of(self, module: str) -> ToolsConfig | None:
+        parts = module.split(".")
+        for i in range(len(parts), 0, -1):
+            row = self.tools_map.get(".".join(parts[:i]))
+            if row is not None:
+                return row
+        return None
 
     def _is_plugin_module(self, module: str) -> bool:
         """Whether ``module`` belongs to an explicitly-loaded plugin the manifest names directly.

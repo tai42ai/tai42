@@ -417,7 +417,7 @@ async def seed_iota_listing(
     *,
     versions: Sequence[str] = (IOTA_VERSION_V1, IOTA_VERSION_V2),
 ) -> None:
-    """Publish the standalone iota OAuth-connector descriptor for each of ``versions``
+    """Publish the standalone iota descriptor-only item (shipping an OAuth connector) for each of ``versions``
     (in order) through the real admin-seed + ingest pipeline, rendered against
     ``idp_base_url`` (the stack's OAuth/MCP stub). ``0.2.0`` adds a scope over ``0.1.0``.
 
@@ -467,7 +467,7 @@ async def seed_iota_monorepo_listing(mp: MarketplaceService, index: FixturePacka
 
 
 async def seed_kappa_listing(mp: MarketplaceService, index: FixturePackageIndex, python: str) -> None:
-    """Publish the kappa no-auth (``kind: none``) connector descriptor through the real
+    """Publish the kappa descriptor-only item (shipping a connector of one ``form`` way) through the real
     admin-seed + ingest pipeline, launching the managed stdio MCP server with ``python``.
 
     Kept OUT of :func:`seed_fixture_catalog` like the other descriptor fixtures — the

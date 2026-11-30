@@ -38,11 +38,8 @@ _SANDBOX_EXEC_ENTRY = {"title": "builtin-sandbox-exec", "module": "tai42_skeleto
 _STUB_SESSION_IMAGE = "img@sha256:" + "0" * 64
 
 
-# The two agent-implementation entries (their vendor names ride ONLY the agent ids). Each is a
-# package whose import registers the agent's run tool under its id.
-_CLAUDE_AGENT_ENTRY = {"title": "tai-agents-claude", "module": "tai42_agents.claude_code", "include": ["claude_code"]}
-
-
+# The deep agent's entry (its vendor name rides ONLY the agent id): a package whose import
+# registers the agent's run tool under its id.
 _DEEP_AGENT_ENTRY = {
     "title": "tai-agents-deep",
     "module": "tai42_agents.langchain_deep_agent",
@@ -141,7 +138,6 @@ def build_sandbox_local_deep_stack(res: StackResources, variants: Variants) -> S
             _SANDBOX_EXEC_ENTRY,
             *_builtin_entries(),
         ],
-        "agents": [_DEEP_AGENT_ENTRY],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
@@ -176,7 +172,6 @@ def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) ->
             _SANDBOX_EXEC_ENTRY,
             *_builtin_entries(),
         ],
-        "agents": [_CLAUDE_AGENT_ENTRY],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
@@ -227,7 +222,6 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
             _SANDBOX_EXEC_ENTRY,
             *_builtin_entries(),
         ],
-        "agents": [_CLAUDE_AGENT_ENTRY],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }

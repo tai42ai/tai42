@@ -1,32 +1,34 @@
-"""Validator tests for ``connectors/models.py`` — the connection record, connector ref,
-and the request models that cap ``enabled_sub_services``."""
+"""Validator tests for ``connectors/models.py`` — the connection record, the connector ref,
+the resolver's result and the request models of ``/api/connections/*``."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import ValidationError
 
-from tai42_contract.connectors import ConnectorClientRequiredError
+from tai42_contract.connectors import (
+    ConnectionRefusedByResolverError,
+    ConnectorClientRequiredError,
+)
 from tai42_contract.connectors.models import (
-    ConnectedAccountView,
+    CONNECTION_KIND,
+    ConnectionCredential,
     ConnectionGrant,
     ConnectionRecord,
     ConnectorRef,
     PatchSubServicesRequest,
-    ProviderCatalogEntry,
+    ReconnectRequest,
+    ResolvedConnection,
     StartConnectRequest,
-    StartReconnectRequest,
 )
 from tai42_contract.errors import ErrorKind, error_kind
+from tai42_contract.ownership import OwnershipLevel
 
 UUID = "12345678-1234-1234-1234-123456789ABC"
-
-# === connectors/models.py ===================================================
 
 
 def _now() -> datetime:
@@ -35,12 +37,13 @@ def _now() -> datetime:
 
 def _oauth_record(**overrides: Any) -> ConnectionRecord:
     base: dict[str, Any] = {
+        "owner": "alice",
         "connection_id": UUID,
-        "provider_id": "google",
-        "alias": "my-google",
+        "connector_id": "acme",
+        "way": "signin",
         "kind": "oauth",
-        "account_identity": "me@example.com",
-        "enabled_sub_services": ["gmail"],
+        "account_identity": "alice@example.invalid",
+        "enabled_sub_services": ["mail"],
         "access_token": "a-token",
         "refresh_token": "r-token",
         "access_token_expires_at": _now(),
@@ -50,12 +53,13 @@ def _oauth_record(**overrides: Any) -> ConnectionRecord:
     return ConnectionRecord(**base)
 
 
-def _noauth_record(**overrides: Any) -> ConnectionRecord:
+def _form_record(**overrides: Any) -> ConnectionRecord:
     base: dict[str, Any] = {
+        "owner": "alice",
         "connection_id": UUID,
-        "provider_id": "local",
-        "alias": "files",
-        "kind": "none",
+        "connector_id": "local",
+        "way": "token",
+        "kind": "form",
         "enabled_sub_services": ["files"],
         "config_values": {"api_key": "v"},
         "created_at": _now(),
@@ -64,180 +68,174 @@ def _noauth_record(**overrides: Any) -> ConnectionRecord:
     return ConnectionRecord(**base)
 
 
-def test_record_connection_id_normalized_lowercase():
+# -- ConnectionRecord ---------------------------------------------------------
+
+
+def test_a_connection_is_a_personal_owned_kind_shareable_with_everyone():
+    assert CONNECTION_KIND.level is OwnershipLevel.PERSONAL
+    assert CONNECTION_KIND.key == "connections"
+    shared = _oauth_record(visibility="shared", shared_with="*")
+    assert shared.shared
+    assert not _oauth_record().shared
+    with pytest.raises(ValidationError, match="shared with the whole deployment or not at all"):
+        _oauth_record(visibility="shared", shared_with=["bob"])
+
+
+def test_a_connection_has_an_owner():
+    with pytest.raises(ValidationError, match="owner"):
+        _oauth_record(owner="")
+
+
+def test_a_connection_is_never_disabled():
+    with pytest.raises(ValidationError, match="never disabled"):
+        _oauth_record(enabled=False)
+
+
+def test_the_connection_id_is_normalized_and_checked():
     assert _oauth_record().connection_id == UUID.lower()
+    with pytest.raises(ValidationError, match="not a valid UUID"):
+        _oauth_record(connection_id="nope")
 
 
-def test_record_connection_id_invalid_raises():
-    with pytest.raises(ValueError, match="not a valid UUID"):
-        _oauth_record(connection_id="not-a-uuid")
+def test_the_connector_and_the_way_are_slugs():
+    with pytest.raises(ValidationError, match="lowercase"):
+        _oauth_record(connector_id="Acme")
+    with pytest.raises(ValidationError, match="lowercase"):
+        _oauth_record(way="Sign-In")
 
 
-def test_record_provider_id_slug_invalid_raises():
-    with pytest.raises(ValueError, match="lowercase"):
-        _oauth_record(provider_id="Google")
+def test_sub_services_are_slugs_and_may_be_none():
+    assert _form_record(enabled_sub_services=[]).enabled_sub_services == []
+    with pytest.raises(ValidationError, match="lowercase"):
+        _form_record(enabled_sub_services=["Files"])
 
 
-def test_record_alias_invalid_raises():
-    with pytest.raises(ValueError, match="alias must be"):
-        _oauth_record(alias="-bad")
-
-
-def test_record_enabled_sub_services_slug_invalid_raises():
-    with pytest.raises(ValueError, match="lowercase"):
-        _oauth_record(enabled_sub_services=["Bad"])
-
-
-def test_record_naive_datetime_raises():
-    with pytest.raises(ValueError, match="timezone-aware"):
+def test_datetimes_are_timezone_aware_and_utc():
+    with pytest.raises(ValidationError, match="timezone-aware"):
         _oauth_record(created_at=datetime(2026, 1, 1))
+    plus_two = timezone(timedelta(hours=2))
+    record = _oauth_record(created_at=datetime(2026, 1, 1, 12, tzinfo=plus_two))
+    assert record.created_at.tzinfo == UTC
 
 
-def test_record_datetime_converted_to_utc():
-    plus2 = timezone(timedelta(hours=2))
-    rec = _oauth_record(created_at=datetime(2026, 1, 1, 12, 0, tzinfo=plus2))
-    assert rec.created_at.tzinfo == UTC
-    assert rec.created_at.hour == 10
-
-
-def test_record_oauth_valid():
-    assert _oauth_record().kind == "oauth"
-
-
-def test_record_oauth_requires_an_access_token():
-    with pytest.raises(ValueError, match="requires an access token"):
+def test_an_oauth_connection_holds_a_token_and_an_identity_and_no_values():
+    with pytest.raises(ValidationError, match="requires an access token"):
         _oauth_record(access_token=None)
-
-
-def test_record_oauth_requires_account_identity():
-    with pytest.raises(ValueError, match="requires account_identity"):
+    with pytest.raises(ValidationError, match="requires account_identity"):
         _oauth_record(account_identity=None)
-
-
-def test_record_oauth_forbids_config_values():
-    with pytest.raises(ValueError, match="must not carry config_values"):
+    with pytest.raises(ValidationError, match="config_values"):
         _oauth_record(config_values={"k": "v"})
 
 
-def test_record_noauth_valid():
-    assert _noauth_record().kind == "none"
+def test_a_form_connection_holds_values_and_no_token_grant_or_scopes():
+    with pytest.raises(ValidationError, match="must not carry tokens"):
+        _form_record(access_token="x")
+    with pytest.raises(ValidationError, match="grant"):
+        _form_record(grant=ConnectionGrant(issuer="https://auth.example.invalid"))
+    with pytest.raises(ValidationError, match="scopes_wanted"):
+        _form_record(scopes_wanted=["x"])
 
 
-def test_record_noauth_forbids_tokens_identity_expiry():
-    with pytest.raises(ValueError, match="must not carry tokens"):
-        _noauth_record(access_token="x")
-    with pytest.raises(ValueError, match="must not carry tokens"):
-        _noauth_record(account_identity="me@x.com")
-    with pytest.raises(ValueError, match="must not carry tokens"):
-        _noauth_record(access_token_expires_at=_now())
+def test_the_state_carries_its_error_text_exactly_in_error():
+    assert _oauth_record().state == "connected"
+    errored = _oauth_record(state="error", state_error="the vendor app is gone")
+    assert errored.state_error == "the vendor app is gone"
+    with pytest.raises(ValidationError, match="state_error"):
+        _oauth_record(state="error")
+    with pytest.raises(ValidationError, match="state_error"):
+        _oauth_record(state="revoked", state_error="x")
 
 
-# -- ConnectorRef ------------------------------------------------------------
+def test_the_vendor_revocation_is_one_of_three_answers_or_none():
+    assert _oauth_record().vendor_revocation is None
+    assert _oauth_record(vendor_revocation="failed").vendor_revocation == "failed"
+    with pytest.raises(ValidationError):
+        _oauth_record(vendor_revocation="maybe")
 
 
-def test_connector_ref_valid():
-    ref = ConnectorRef(connection_id=UUID, provider_id="google", sub_service="gmail")
-    assert ref.connection_id == UUID.lower()
-
-
-def test_connector_ref_uuid_invalid_raises():
-    with pytest.raises(ValueError, match="not a valid UUID"):
-        ConnectorRef(connection_id="nope", provider_id="google", sub_service="gmail")
-
-
-def test_connector_ref_slug_invalid_raises():
-    with pytest.raises(ValueError, match="lowercase"):
-        ConnectorRef(connection_id=UUID, provider_id="Google", sub_service="gmail")
-    with pytest.raises(ValueError, match="lowercase"):
-        ConnectorRef(connection_id=UUID, provider_id="google", sub_service="Gmail")
-
-
-# === connectors — request models cap enabled_sub_services at 64 =============
-
-
-def _build_start_connect(subs: list[str]) -> BaseModel:
-    return StartConnectRequest(provider_id="google", alias="a", enabled_sub_services=subs)
-
-
-def _build_start_reconnect(subs: list[str]) -> BaseModel:
-    return StartReconnectRequest(enabled_sub_services=subs)
-
-
-def _build_patch_sub_services(subs: list[str]) -> BaseModel:
-    return PatchSubServicesRequest(enabled_sub_services=subs)
-
-
-@pytest.mark.parametrize(
-    "build",
-    [_build_start_connect, _build_start_reconnect, _build_patch_sub_services],
-)
-def test_request_enabled_sub_services_length_bounds(build: Callable[[list[str]], BaseModel]):
-    # min_length=1 and max_length=64 both enforced at the request layer, so an
-    # oversize list is rejected with 422 instead of exploding at record build.
-    assert build([f"s{i}" for i in range(64)])
-    with pytest.raises(ValueError, match="at most 64"):
-        build([f"s{i}" for i in range(65)])
-    with pytest.raises(ValueError, match="at least 1"):
-        build([])
-
-
-# -- grant, optional refresh token and expiry --------------------------------
-
-
-def test_record_oauth_without_refresh_token_or_expiry_validates():
-    rec = _oauth_record(refresh_token=None, access_token_expires_at=None)
-    assert rec.refresh_token is None
-    assert rec.access_token_expires_at is None
-
-
-def test_record_grant_round_trips_through_storage_json():
-    grant = ConnectionGrant(issuer="https://auth.example.com", resource="https://mcp.example.com/mcp", client_id="c-1")
-    rec = _oauth_record(grant=grant, scopes_wanted=["files.write"])
-    loaded = ConnectionRecord.model_validate_json(rec.to_storage_json())
+def test_the_storage_json_exposes_the_secrets_and_round_trips():
+    grant = ConnectionGrant(issuer="https://auth.example.invalid", resource="https://mcp.example.invalid/mcp")
+    record = _oauth_record(grant=grant, scopes_wanted=["files.write"], vendor_revocation="revoked")
+    stored = json.loads(record.to_storage_json())
+    assert stored["access_token"] == "a-token"
+    loaded = ConnectionRecord.model_validate_json(record.to_storage_json())
     assert loaded.grant == grant
-    assert loaded.scopes_wanted == ["files.write"]
-    assert loaded.refresh_token is not None
-    assert loaded.refresh_token.get_secret_value() == "r-token"
+    assert loaded.vendor_revocation == "revoked"
+    assert loaded.owner == "alice"
+    form = ConnectionRecord.model_validate_json(_form_record().to_storage_json())
+    assert form.config_values["api_key"].get_secret_value() == "v"
 
 
-def test_record_grant_defaults_to_none_and_a_stored_record_without_the_key_loads():
-    data = json.loads(_oauth_record().to_storage_json())
-    data.pop("grant")
-    data.pop("scopes_wanted")
-    loaded = ConnectionRecord.model_validate(data)
-    assert loaded.grant is None
-    assert loaded.scopes_wanted == []
+def test_a_connection_record_refuses_an_unknown_key():
+    data = json.loads(_form_record().to_storage_json())
+    data["nickname"] = "files"
+    with pytest.raises(ValidationError, match="nickname"):
+        ConnectionRecord.model_validate(data)
 
 
-def test_record_noauth_refuses_a_grant():
-    with pytest.raises(ValueError, match="grant"):
-        _noauth_record(grant=ConnectionGrant(issuer="https://auth.example.com"))
+# -- ConnectorRef -------------------------------------------------------------
 
 
-def test_record_noauth_refuses_scopes_wanted():
-    with pytest.raises(ValueError, match="scopes_wanted"):
-        _noauth_record(scopes_wanted=["x"])
+def test_a_connector_ref_names_the_connector_and_its_sub_service():
+    ref = ConnectorRef(connector_id="acme", sub_service="mail")
+    assert ref.sub_service == "mail"
+    assert ConnectorRef(connector_id="acme").sub_service is None
+    with pytest.raises(ValidationError, match="lowercase"):
+        ConnectorRef(connector_id="Acme")
+    with pytest.raises(ValidationError, match="extra"):
+        ConnectorRef.model_validate({"connector_id": "acme", "connection_id": UUID})
 
 
-def test_connected_account_view_carries_scopes_wanted():
-    assert "scopes_wanted" in ConnectedAccountView.model_fields
+# -- ResolvedConnection -------------------------------------------------------
 
 
-def test_catalog_entry_icon_url_may_be_absent():
-    entry = ProviderCatalogEntry(
-        id="remote",
-        display_name="Remote",
-        icon_url=None,
-        kind="oauth",
-        origin="community",
-        category="dev",
-        sub_services=[],
+def test_the_resolved_credential_keeps_its_values_secret():
+    resolved = ResolvedConnection(
+        id=UUID.lower(),
+        connector_id="acme",
+        shared=False,
+        way="token",
+        enabled_sub_services=[],
+        credential=ConnectionCredential(fields={"api_key": "plain-value"}),  # type: ignore[dict-item]
     )
-    assert entry.icon_url is None
+    assert "plain-value" not in repr(resolved)
+    assert resolved.credential.fields["api_key"].get_secret_value() == "plain-value"
+    assert resolved.expires_at is None
 
 
-def test_connector_client_required_error_names_the_provider_and_its_kind():
+# -- request models -----------------------------------------------------------
+
+
+def test_the_start_body_names_a_connector_and_optionally_a_way():
+    body = StartConnectRequest(connector_id="acme")
+    assert body.way is None
+    assert body.fields == {}
+    with pytest.raises(ValidationError, match="extra"):
+        StartConnectRequest.model_validate({"connector_id": "acme", "alias": "x"})
+
+
+def test_the_reconnect_body_takes_a_way_its_fields_and_a_return_url():
+    body = ReconnectRequest(way="token", fields={"api_key": "v"}, return_url="/done")
+    assert body.way == "token"
+
+
+def test_the_sub_services_patch_is_bounded():
+    assert PatchSubServicesRequest(enabled_sub_services=[f"s{i}" for i in range(64)])
+    with pytest.raises(ValidationError, match="at most 64"):
+        PatchSubServicesRequest(enabled_sub_services=[f"s{i}" for i in range(65)])
+    with pytest.raises(ValidationError, match="at least 1"):
+        PatchSubServicesRequest(enabled_sub_services=[])
+
+
+# -- errors -------------------------------------------------------------------
+
+
+def test_the_vendor_app_error_names_the_connector_and_its_kind():
     exc = ConnectorClientRequiredError("remote")
-    assert exc.provider_id == "remote"
-    assert "remote" in str(exc)
+    assert exc.connector_id == "remote"
+    assert "vendor app" in str(exc)
     assert error_kind(exc) is ErrorKind.UNAVAILABLE
+
+
+def test_a_resolver_refusal_is_bad_input():
+    assert error_kind(ConnectionRefusedByResolverError("connector acme is not installed")) is ErrorKind.BAD_INPUT

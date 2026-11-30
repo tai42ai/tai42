@@ -123,10 +123,9 @@ class _FakeConfigManager(ExclusiveWriteStore):
 
 
 class _FakeAdmin:
-    def __init__(self, manager, live_manifest=None):
+    def __init__(self, manager):
         self._manager = manager
         self.reloads = 0
-        self._live_manifest = live_manifest if live_manifest is not None else {}
 
     async def reload_config(self):
         self.reloads += 1
@@ -134,18 +133,12 @@ class _FakeAdmin:
 
     served_mcp_names = staticmethod(no_mcp_listing)
 
-    @property
-    def live_manifest(self):
-        # The dumped live manifest the derived secret-marks read consults for
-        # ``connectors[*].client_secret_env``; empty unless a test sets one.
-        return self._live_manifest
-
 
 @pytest.fixture
 def install(monkeypatch):
-    def _install(env=None, live_manifest=None):
+    def _install(env=None):
         manager = _FakeConfigManager(env if env is not None else {})
-        admin = _FakeAdmin(manager, live_manifest=live_manifest)
+        admin = _FakeAdmin(manager)
         # No worker bus: the reload stays local-only (the fan-out itself is
         # covered by the dedicated propagation test).
         impl = SimpleNamespace(
@@ -173,22 +166,6 @@ async def test_read_env(install, monkeypatch):
     assert _json(resp) == {
         "data": {"env": {"API_KEY": "abc", "DEBUG": "1"}, "secret_keys": ["API_KEY"], "deployment_keys": []}
     }
-
-
-async def test_read_env_derives_connector_secret_key_from_live_manifest(install, monkeypatch):
-    # A live oauth connector's ``client_secret_env`` is DERIVED into the masked secret_keys
-    # beyond the operator's own marks — so the connector's client secret shows as masked even
-    # with no operator mark for it.
-    install(
-        {"API_KEY": "abc"},
-        live_manifest={"connectors": [{"id": "acme", "kind": "oauth", "client_secret_env": "ACME_CLIENT_SECRET"}]},
-    )
-    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "API_KEY")
-    env_secret_marks_settings.cache_clear()
-    resp = await router.read_env(_req())
-    assert resp.status_code == 200
-    # The operator mark AND the connector-derived key both appear (sorted, deduped).
-    assert _json(resp)["data"]["secret_keys"] == ["ACME_CLIENT_SECRET", "API_KEY"]
 
 
 async def test_read_env_names_the_stored_keys_the_deployment_sets(install, monkeypatch):

@@ -7,7 +7,7 @@ from fastmcp import FastMCP
 from fastmcp.server.http import StarletteWithLifespan, create_sse_app
 from fastmcp.server.server import Transport
 from starlette.middleware import Middleware
-from tai42_contract.connectors.providers import ProviderDescriptor
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.store import ConnectorTokenStore
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.storage import Storage
@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.app import PendingMessage, TaiApp
     from tai42_contract.channels import SendOutcome
-    from tai42_contract.connectors.models import ResolvedConnectionAuth
+    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
     from tai42_contract.interactions.models import IngestedMedia, LocationElement, MediaItem, MediaOrigin, StoredMedia
     from tai42_contract.presets import PresetStore
@@ -515,17 +515,16 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
     # -- Connectors (AppConnectors facet body) -------------------------------
 
-    def _register_connector(self, descriptor: ProviderDescriptor) -> None:
-        """Register a connector provider from its pure descriptor data.
+    def _register_connector(self, entry: InstalledConnector) -> None:
+        """Register an installed item's connector.
 
-        Forwarded by the ``tai42_app.connectors`` handle for every manifest
-        ``connectors`` entry during boot/reload registration. A connector is pure
-        data, so this is a plain call, not a decorator — it stores the descriptor
-        in the engine registry.
+        Forwarded by the ``tai42_app.connectors`` handle for every manifest ``connectors`` entry
+        during boot/reload registration. A connector is pure data, so this is a plain call, not a
+        decorator — it stores the entry in the engine registry.
         """
         from tai42_skeleton.connectors.providers.registry import register_connector
 
-        register_connector(descriptor)
+        register_connector(entry)
 
     @property
     def _token_store(self) -> ConnectorTokenStore:
@@ -537,37 +536,25 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
         return token_store()
 
-    async def _resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> "ResolvedConnectionAuth | None":
-        """The ``app.connectors.resolve_connection_auth`` facade body.
+    async def _resolve_connection(
+        self, connector_id: str, principal: str, connection: str | None
+    ) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_connection`` facade body."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_connection
 
-        Fail-close chokepoint: reads the bound execution identity FIRST and refuses
-        BEFORE any resolution when none is bound, so an identity-less door never gets
-        the operator's service token injected. The mapping wraps every credential value
-        in ``SecretStr``, conveying the OAuth ``access_token`` plus static ``env`` /
-        ``headers`` channels; ``None`` maps to ``None``.
-        """
-        from pydantic import SecretStr
-        from tai42_contract.connectors.models import ResolvedConnectionAuth
+        return await resolve_connection(connector_id, principal, connection)
 
-        from tai42_skeleton.authz.execution_identity import get_execution_identity
-        from tai42_skeleton.connectors.runtime.resolver import resolve_managed_auth
+    async def _resolve_shared_connection(self, setting: str, connection_id: str) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_shared_connection`` facade body; fails closed on an identity-less door."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_shared_connection
 
-        if get_execution_identity() is None:
-            raise RuntimeError(
-                "resolve_connection_auth refuses to inject a connection credential with no execution "
-                "identity bound: an identity-less door must never receive the operator's credential"
-            )
+        return await resolve_shared_connection(setting, connection_id)
 
-        managed = await resolve_managed_auth(connection_id, provider_id, sub_service, allow_refresh=True)
-        if managed is None:
-            return None
-        return ResolvedConnectionAuth(
-            access_token=SecretStr(managed.access_token) if managed.access_token is not None else None,
-            env={key: SecretStr(value) for key, value in managed.env.items()},
-            headers={key: SecretStr(value) for key, value in managed.headers.items()},
-        )
+    async def _resolve_named_connection(self, connection_id: str, principal: str) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_named_connection`` facade body."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_named_connection
+
+        return await resolve_named_connection(connection_id, principal)
 
     # -- Conversations (AppConversations facet body) --------------------------
     # ``app.conversations`` forwards here; the bridge core lives in its own module

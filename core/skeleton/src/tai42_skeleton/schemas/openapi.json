@@ -1,80 +1,6 @@
 {
   "components": {
     "schemas": {
-      "AddServerRequest": {
-        "description": "Add the MCP server at ``url`` as a discovered provider.",
-        "properties": {
-          "category": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Category"
-          },
-          "description": {
-            "default": "",
-            "title": "Description",
-            "type": "string"
-          },
-          "display_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Display Name"
-          },
-          "icon_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Icon Url"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Id"
-          },
-          "scopes": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Scopes",
-            "type": "array"
-          },
-          "url": {
-            "title": "Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "title": "AddServerRequest",
-        "type": "object"
-      },
       "AdvisorySnapshot": {
         "description": "The advisory snapshot for the installed plugins.\n\nEach advisory row is an upstream registry object forwarded verbatim (its shape is owned by the\nregistry); ``fetched_at`` is the ISO-8601 fetch time.",
         "properties": {
@@ -2006,16 +1932,6 @@
         "title": "AttachUpdateAck",
         "type": "object"
       },
-      "AuthHealthState": {
-        "description": "Connection-level auth health.\n\nReachability is separate and computed live by the status probe (never stored on the record).",
-        "enum": [
-          "healthy",
-          "reconnect_required",
-          "refresh_failing"
-        ],
-        "title": "AuthHealthState",
-        "type": "string"
-      },
       "AwaitingWorker": {
         "description": "One worker an operation names as still awaiting a respawn.\n\nIts recycle-class ``keys`` changed in the stored env since its process bound them (at boot, or\nwhen the plugin that declares them was loaded), and nothing in the operation respawns it.",
         "properties": {
@@ -3749,7 +3665,7 @@
       },
       "ConfigFieldSpec": {
         "additionalProperties": false,
-        "description": "One client-supplied static config value for a no-auth provider.\n\n``target`` picks the injection channel and MUST match the server transport\n(``env`` for stdio, ``header`` for http). ``secret`` flags a value\nmasked in the UI and never logged; ``required`` gates connect-time validation.",
+        "description": "One field a person fills when connecting a ``form`` way.\n\n``target`` picks the injection channel and MUST match the server transport\n(``env`` for stdio, ``header`` for http). ``secret`` flags a value\nmasked in the UI and never logged; ``required`` gates connect-time validation.",
         "properties": {
           "key": {
             "title": "Key",
@@ -3801,8 +3717,8 @@
         "title": "ConfigModeView",
         "type": "object"
       },
-      "ConnectedAccountView": {
-        "description": "Wire view of one connected account served by /api/connectors/*.",
+      "ConnectionView": {
+        "description": "Wire view of one connection served by ``/api/connections/*``.",
         "properties": {
           "account_identity": {
             "anyOf": [
@@ -3816,15 +3732,12 @@
             "default": null,
             "title": "Account Identity"
           },
-          "alias": {
-            "title": "Alias",
-            "type": "string"
-          },
-          "auth_health_state": {
-            "$ref": "#/components/schemas/AuthHealthState"
-          },
           "connection_id": {
             "title": "Connection Id",
+            "type": "string"
+          },
+          "connector_id": {
+            "title": "Connector Id",
             "type": "string"
           },
           "created_at": {
@@ -3849,13 +3762,13 @@
           "kind": {
             "enum": [
               "oauth",
-              "none"
+              "form"
             ],
             "title": "Kind",
             "type": "string"
           },
-          "provider_id": {
-            "title": "Provider Id",
+          "owner": {
+            "title": "Owner",
             "type": "string"
           },
           "scopes_wanted": {
@@ -3865,33 +3778,86 @@
             "title": "Scopes Wanted",
             "type": "array"
           },
+          "state": {
+            "enum": [
+              "connected",
+              "expired",
+              "revoked",
+              "error"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "state_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State Error"
+          },
           "unreachable_sub_services": {
             "items": {
               "type": "string"
             },
             "title": "Unreachable Sub Services",
             "type": "array"
+          },
+          "vendor_revocation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "revoked",
+                  "skipped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Vendor Revocation"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          },
+          "way": {
+            "title": "Way",
+            "type": "string"
           }
         },
         "required": [
           "connection_id",
-          "provider_id",
+          "connector_id",
+          "way",
           "kind",
-          "alias",
-          "auth_health_state",
+          "owner",
+          "visibility",
+          "state",
           "enabled_sub_services",
           "granted_scopes",
           "created_at"
         ],
-        "title": "ConnectedAccountView",
+        "title": "ConnectionView",
         "type": "object"
       },
       "ConnectionsListResponse": {
-        "description": "Wire response listing connected accounts with the unhealthy badge count.",
+        "description": "The caller's own connections and the shared ones, with the count not ``connected``.",
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/ConnectedAccountView"
+              "$ref": "#/components/schemas/ConnectionView"
             },
             "title": "Items",
             "type": "array"
@@ -3914,7 +3880,7 @@
         "type": "object"
       },
       "ConnectorCategoryView": {
-        "description": "One ``connector_category`` grouping row — the UI's label and sort key for its providers.\n\nServed alongside the provider catalog so clients can group/order/label providers by category.",
+        "description": "One ``connector_category`` grouping row — the UI's label and sort key for its connectors.",
         "properties": {
           "display_name": {
             "title": "Display Name",
@@ -4009,31 +3975,164 @@
       },
       "ConnectorRef": {
         "additionalProperties": false,
-        "description": "Marker on a manifest entry pointing back at a Connection.\n\nHand-authored entries leave ``managed`` as ``None`` and are unaffected.",
+        "description": "Marker on a managed manifest entry: the connector whose connection it is served with, and its sub-service.\n\n``sub_service`` is ``None`` on the entry of an ``mcp-server`` item that uses a connector another\nitem ships (its own server, no sub-service). Hand-authored entries leave ``managed`` as ``None``.",
         "properties": {
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "string"
-          },
-          "provider_id": {
+          "connector_id": {
             "maxLength": 64,
             "minLength": 1,
-            "title": "Provider Id",
+            "title": "Connector Id",
             "type": "string"
           },
           "sub_service": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Sub Service",
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sub Service"
+          }
+        },
+        "required": [
+          "connector_id"
+        ],
+        "title": "ConnectorRef",
+        "type": "object"
+      },
+      "ConnectorView": {
+        "description": "One installed service with a connector: the item, the connector's ways and its cardinality.",
+        "properties": {
+          "cardinality": {
+            "enum": [
+              "one",
+              "many"
+            ],
+            "title": "Cardinality",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "item": {
+            "title": "Item",
+            "type": "string"
+          },
+          "sub_services": {
+            "items": {
+              "$ref": "#/components/schemas/SubServiceView"
+            },
+            "title": "Sub Services",
+            "type": "array"
+          },
+          "ways": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorWayView"
+            },
+            "title": "Ways",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "item",
+          "display_name",
+          "category",
+          "cardinality",
+          "ways",
+          "sub_services"
+        ],
+        "title": "ConnectorView",
+        "type": "object"
+      },
+      "ConnectorWayView": {
+        "description": "One way of a connector as ``GET /api/connections/connectors`` reports it.",
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigFieldSpec"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "oauth",
+              "form"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
             "type": "string"
           }
         },
         "required": [
-          "connection_id",
-          "provider_id",
-          "sub_service"
+          "id",
+          "label",
+          "kind"
         ],
-        "title": "ConnectorRef",
+        "title": "ConnectorWayView",
+        "type": "object"
+      },
+      "ConnectorsResponse": {
+        "description": "The directory of installed services that carry a connector, and the categories they group under.",
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorCategoryView"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorView"
+            },
+            "title": "Connectors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connectors",
+          "categories"
+        ],
+        "title": "ConnectorsResponse",
         "type": "object"
       },
       "ConsumerLink": {
@@ -5287,38 +5386,6 @@
             "title": "Connection Id",
             "type": "string"
           },
-          "fanout": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fanout"
-          },
-          "removed_manifest_entries": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Removed Manifest Entries",
-            "type": "array"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
-          },
           "upstream_revoke_outcome": {
             "enum": [
               "success",
@@ -5343,41 +5410,9 @@
         },
         "required": [
           "connection_id",
-          "upstream_revoke_outcome",
-          "removed_manifest_entries"
+          "upstream_revoke_outcome"
         ],
         "title": "DisconnectResponse",
-        "type": "object"
-      },
-      "DiscoverServerRequest": {
-        "description": "Look up an MCP server's authorization: by its address, or the server of an existing discovered provider.",
-        "properties": {
-          "provider_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Provider Id"
-          },
-          "url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Url"
-          }
-        },
-        "title": "DiscoverServerRequest",
         "type": "object"
       },
       "DiscoveredServerView": {
@@ -5393,18 +5428,6 @@
           "automatic_client": {
             "title": "Automatic Client",
             "type": "boolean"
-          },
-          "client_issuer": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Client Issuer"
           },
           "issuer": {
             "title": "Issuer",
@@ -9117,13 +9140,77 @@
         "title": "ManifestReplace",
         "type": "object"
       },
+      "MarketplaceDiscover": {
+        "additionalProperties": false,
+        "description": "Look up the MCP server at ``address`` before any install.",
+        "properties": {
+          "address": {
+            "description": "The MCP server's address.",
+            "title": "Address",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "MarketplaceDiscover",
+        "type": "object"
+      },
       "MarketplaceInstall": {
-        "description": "Install a marketplace plugin by ref, optionally pinning a version.\n\n``env`` / ``secret_keys`` are accepted for an install whose spec declares\ninstall-time env (an mcp entry's required ``!ENV`` markers or an oauth connector's\nclient-credential env): these values are written to the env store in the same\ntransaction that writes the provides entry (never deferred), and ``secret_keys``\nmarks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``; an oauth\nconnector's client secret is masked by derivation with no mark needed). Declared on\nthe model so a Studio body carrying them is not silently dropped (pydantic ignores\nunknown fields).\n\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name:\nbase}``); ``accept_public_routes`` acknowledges that the install's public routes\nanswer WITHOUT authentication (required when any public route is declared).",
+        "description": "Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.\n\nBy ref: ``version`` pins a version; ``env`` / ``secret_keys`` are accepted for an install whose\nspec declares install-time env (an item's required ``!ENV`` markers): these values are written\nto the env store in the same transaction that writes the provides entry (never deferred), and\n``secret_keys`` marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);\n``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT\nauthentication (required when any public route is declared).\n\nFrom an address: an ``mcp-server`` item with its connector is created — ``name`` its name and\nits connector's id (else one suggested from the host), ``display_name`` and ``description`` the\nitem's, ``icon_url`` its icon, ``category`` the listing's, ``scopes`` the scopes its sign-in\nrequests. A field of one form beside the other is refused.",
         "properties": {
           "accept_public_routes": {
             "default": false,
             "title": "Accept Public Routes",
             "type": "boolean"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Address"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Name"
           },
           "env": {
             "anyOf": [
@@ -9140,9 +9227,41 @@
             "default": null,
             "title": "Env"
           },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
           "ref": {
-            "title": "Ref",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
           },
           "route_mounts": {
             "anyOf": [
@@ -9158,6 +9277,21 @@
             ],
             "default": null,
             "title": "Route Mounts"
+          },
+          "scopes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scopes"
           },
           "secret_keys": {
             "anyOf": [
@@ -9187,18 +9321,95 @@
             "title": "Version"
           }
         },
-        "required": [
-          "ref"
-        ],
         "title": "MarketplaceInstall",
         "type": "object"
       },
       "MarketplaceInstallPreview": {
-        "description": "Preview an install/update by ref, WITHOUT changing state.\n\nResolve the target spec and report its routes with any ``route_mounts`` base\noverrides applied.",
+        "description": "Preview an install/update by ``ref``, or an install from an ``address``, WITHOUT changing state.\n\nThe same body and refusals as the install: a ref's target spec resolved and its routes\nreported with any ``route_mounts`` base overrides applied.",
         "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Address"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Name"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
           "ref": {
-            "title": "Ref",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
           },
           "route_mounts": {
             "anyOf": [
@@ -9215,6 +9426,21 @@
             "default": null,
             "title": "Route Mounts"
           },
+          "scopes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scopes"
+          },
           "version": {
             "anyOf": [
               {
@@ -9228,9 +9454,6 @@
             "title": "Version"
           }
         },
-        "required": [
-          "ref"
-        ],
         "title": "MarketplaceInstallPreview",
         "type": "object"
       },
@@ -9249,7 +9472,7 @@
         "type": "object"
       },
       "MarketplaceUpdate": {
-        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version\nadding a required ``!ENV`` marker or connector-env is loudly refused unless its\nvalue is supplied here. ``route_mounts`` remaps a route-carrying item's base (a\nsurviving item with no override keeps its stored base); ``accept_public_routes``\nacknowledges public routes NOT already approved in the installed version.",
+        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version adding a\nrequired ``!ENV`` marker is loudly refused unless its value is supplied here.\n``route_mounts`` remaps a route-carrying item's base (a surviving item with no override\nkeeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already\napproved in the installed version.",
         "properties": {
           "accept_public_routes": {
             "default": false,
@@ -10860,7 +11083,7 @@
         "title": "OAuthCompletionResult"
       },
       "OAuthFailed": {
-        "description": "A post-exchange completion failure, served 400.\n\n``reason`` is the failure class name (invalid state, alias collision, CAS miss, removed\nprovider).",
+        "description": "A post-exchange completion failure, served 400.\n\n``reason`` is the failure class name (invalid state, a held slot, CAS miss, a connector no\nlonger installed).",
         "properties": {
           "kind": {
             "const": "failed",
@@ -10895,14 +11118,11 @@
         "type": "object"
       },
       "OAuthSuccess": {
-        "description": "A completed connection (served 200).\n\nThe new connection's id, the same-origin ``return_url`` to send the operator back to, and\nthe fleet reload fan-out. ``span_release_error`` is ``null`` when the config store released\nits exclusive write span after the manifest write, otherwise the store's error: the\nconnection stands and its reload and broadcast ran, but the store may still hold the span\nuntil the writer process exits, so a later write can block or be refused until then.",
+        "description": "A completed connection (served 200): its id and the same-origin ``return_url`` to send the person back to.",
         "properties": {
           "connection_id": {
             "title": "Connection Id",
             "type": "string"
-          },
-          "fanout": {
-            "$ref": "#/components/schemas/FanoutSummary"
           },
           "kind": {
             "const": "success",
@@ -10912,25 +11132,12 @@
           "return_url": {
             "title": "Return Url",
             "type": "string"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
           }
         },
         "required": [
           "kind",
           "connection_id",
-          "return_url",
-          "fanout"
+          "return_url"
         ],
         "title": "OAuthSuccess",
         "type": "object"
@@ -11388,13 +11595,6 @@
       "PatchSubServicesResponse": {
         "description": "Wire response for a sub-service change, including any forked consent flow.",
         "properties": {
-          "added_manifest_entries": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Added Manifest Entries",
-            "type": "array"
-          },
           "authorize_url": {
             "anyOf": [
               {
@@ -11422,19 +11622,6 @@
             "title": "Enabled Sub Services",
             "type": "array"
           },
-          "fanout": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fanout"
-          },
           "flow_id": {
             "anyOf": [
               {
@@ -11446,25 +11633,6 @@
             ],
             "default": null,
             "title": "Flow Id"
-          },
-          "removed_manifest_entries": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Removed Manifest Entries",
-            "type": "array"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
           }
         },
         "required": [
@@ -14179,166 +14347,6 @@
         "title": "ProviderCapability",
         "type": "object"
       },
-      "ProviderCatalogEntry": {
-        "description": "Wire view of one provider offered in the connector catalog.",
-        "properties": {
-          "category": {
-            "title": "Category",
-            "type": "string"
-          },
-          "client_source": {
-            "anyOf": [
-              {
-                "enum": [
-                  "env",
-                  "manual",
-                  "dynamic",
-                  "unset"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Client Source"
-          },
-          "config_fields": {
-            "items": {
-              "$ref": "#/components/schemas/ConfigFieldSpec"
-            },
-            "title": "Config Fields",
-            "type": "array"
-          },
-          "description": {
-            "default": "",
-            "title": "Description",
-            "type": "string"
-          },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "icon_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Icon Url"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "oauth",
-              "none"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "origin": {
-            "enum": [
-              "system",
-              "community"
-            ],
-            "title": "Origin",
-            "type": "string"
-          },
-          "removable": {
-            "default": false,
-            "title": "Removable",
-            "type": "boolean"
-          },
-          "sub_services": {
-            "items": {
-              "$ref": "#/components/schemas/SubServiceView"
-            },
-            "title": "Sub Services",
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "display_name",
-          "kind",
-          "origin",
-          "category",
-          "sub_services"
-        ],
-        "title": "ProviderCatalogEntry",
-        "type": "object"
-      },
-      "ProviderCatalogResponse": {
-        "description": "The provider catalog listing: the providers and the category groupings the UI arranges them under.",
-        "properties": {
-          "categories": {
-            "items": {
-              "$ref": "#/components/schemas/ConnectorCategoryView"
-            },
-            "title": "Categories",
-            "type": "array"
-          },
-          "providers": {
-            "items": {
-              "$ref": "#/components/schemas/ProviderCatalogEntry"
-            },
-            "title": "Providers",
-            "type": "array"
-          }
-        },
-        "required": [
-          "providers",
-          "categories"
-        ],
-        "title": "ProviderCatalogResponse",
-        "type": "object"
-      },
-      "ProviderMutationResponse": {
-        "description": "The provider's catalog entry after a change, and the fleet report of the manifest write it made.",
-        "properties": {
-          "fanout": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fanout"
-          },
-          "provider": {
-            "$ref": "#/components/schemas/ProviderCatalogEntry"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
-          }
-        },
-        "required": [
-          "provider"
-        ],
-        "title": "ProviderMutationResponse",
-        "type": "object"
-      },
       "PruneResult": {
         "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed pending save whose subjects kept their records.",
         "properties": {
@@ -14431,6 +14439,45 @@
           "url"
         ],
         "title": "PublicRouteUnpin",
+        "type": "object"
+      },
+      "ReconnectRequest": {
+        "additionalProperties": false,
+        "description": "``POST /api/connections/{id}/reconnect``: the recorded way, or another of the connector's ways.",
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "return_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Return Url"
+          },
+          "way": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Way"
+          }
+        },
+        "title": "ReconnectRequest",
         "type": "object"
       },
       "RecordCheckItem": {
@@ -14766,50 +14813,6 @@
           "error",
           "reloading"
         ],
-        "type": "object"
-      },
-      "RemoveProviderResponse": {
-        "description": "A removed provider, how many stored clients went with it, and the fleet report of the manifest write.",
-        "properties": {
-          "fanout": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fanout"
-          },
-          "provider_id": {
-            "title": "Provider Id",
-            "type": "string"
-          },
-          "removed_clients": {
-            "title": "Removed Clients",
-            "type": "integer"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
-          }
-        },
-        "required": [
-          "provider_id",
-          "removed_clients"
-        ],
-        "title": "RemoveProviderResponse",
         "type": "object"
       },
       "RemovedByName": {
@@ -17184,64 +17187,6 @@
         "title": "ServedStateView",
         "type": "object"
       },
-      "SetConnectorClientRequest": {
-        "description": "Store the client credentials of an app registered by hand for a discovered provider.",
-        "properties": {
-          "client_id": {
-            "minLength": 1,
-            "title": "Client Id",
-            "type": "string"
-          },
-          "client_secret": {
-            "anyOf": [
-              {
-                "format": "password",
-                "type": "string",
-                "writeOnly": true
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Client Secret"
-          },
-          "issuer": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Issuer"
-          },
-          "token_endpoint_auth_method": {
-            "anyOf": [
-              {
-                "enum": [
-                  "client_secret_post",
-                  "client_secret_basic",
-                  "none"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Token Endpoint Auth Method"
-          }
-        },
-        "required": [
-          "client_id"
-        ],
-        "title": "SetConnectorClientRequest",
-        "type": "object"
-      },
       "SetMcpSecretEnv": {
         "description": "The combined env+manifest secret op body (``POST /api/mcp-config/secret-env``).\n\n``value`` is the raw secret pasted by the operator. The env KEY it is stored under is\nEITHER an explicit ``key`` OR generated from ``key_hint`` — exactly one is given\n(``{value, key | key_hint, manifest_pointer}``). The server writes ``value`` to the env\nstore under that key (marked secret) and writes an ``!ENV ${KEY}`` MARKER at\n``manifest_pointer`` — so the secret lives only in the env store and the manifest carries\na placeholder. An explicit ``key`` that collides with an existing stored key holding a\nDIFFERENT value is refused with a loud 400 naming the key (never a silent overwrite\nof a live secret). ``manifest_pointer`` is a slash-delimited, no-leading-slash path (e.g.\n``mcp/0/config/headers/Authorization``) whose HEAD segment MUST be ``mcp`` (the same\nmcp-only authority ``set_mcp_config`` holds). The generated key is NOT returned.",
         "properties": {
@@ -18061,90 +18006,32 @@
         "title": "SpanView",
         "type": "object"
       },
-      "StartConnectNoAuthResponse": {
-        "description": "No-auth start: connection is created immediately, no OAuth flow.",
-        "properties": {
-          "added_manifest_entries": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Added Manifest Entries",
-            "type": "array"
-          },
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "string"
-          },
-          "fanout": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fanout"
-          },
-          "span_release_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Span Release Error"
-          }
-        },
-        "required": [
-          "connection_id"
-        ],
-        "title": "StartConnectNoAuthResponse",
-        "type": "object"
-      },
       "StartConnectOutcome": {
         "anyOf": [
           {
             "$ref": "#/components/schemas/StartConnectResponse"
           },
           {
-            "$ref": "#/components/schemas/StartConnectNoAuthResponse"
+            "$ref": "#/components/schemas/ConnectionView"
           }
         ],
-        "description": "A Connect start.\n\nEither an OAuth authorize URL (``StartConnectResponse``) or an immediate no-auth connection\n(``StartConnectNoAuthResponse``).",
+        "description": "A connect or a reconnect.\n\nAn ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record\n(``ConnectionView``).",
         "title": "StartConnectOutcome"
       },
       "StartConnectRequest": {
-        "description": "Request body to start connecting a provider.",
+        "additionalProperties": false,
+        "description": "``POST /api/connections/start``: the connector, the way, a form way's fields, where the flow ends.",
         "properties": {
-          "alias": {
-            "title": "Alias",
+          "connector_id": {
+            "title": "Connector Id",
             "type": "string"
           },
-          "config_values": {
+          "fields": {
             "additionalProperties": {
               "type": "string"
             },
-            "title": "Config Values",
+            "title": "Fields",
             "type": "object"
-          },
-          "enabled_sub_services": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 64,
-            "minItems": 1,
-            "title": "Enabled Sub Services",
-            "type": "array"
-          },
-          "provider_id": {
-            "title": "Provider Id",
-            "type": "string"
           },
           "return_url": {
             "anyOf": [
@@ -18157,18 +18044,28 @@
             ],
             "default": null,
             "title": "Return Url"
+          },
+          "way": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Way"
           }
         },
         "required": [
-          "provider_id",
-          "alias",
-          "enabled_sub_services"
+          "connector_id"
         ],
         "title": "StartConnectRequest",
         "type": "object"
       },
       "StartConnectResponse": {
-        "description": "OAuth start: the caller opens ``authorize_url`` in a popup.",
+        "description": "An ``oauth`` way's start: the caller opens ``authorize_url`` in a popup.",
         "properties": {
           "authorize_url": {
             "title": "Authorize Url",
@@ -18184,37 +18081,6 @@
           "authorize_url"
         ],
         "title": "StartConnectResponse",
-        "type": "object"
-      },
-      "StartReconnectRequest": {
-        "description": "Request body to start reconnecting an existing connection.",
-        "properties": {
-          "enabled_sub_services": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 64,
-            "minItems": 1,
-            "title": "Enabled Sub Services",
-            "type": "array"
-          },
-          "return_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Return Url"
-          }
-        },
-        "required": [
-          "enabled_sub_services"
-        ],
-        "title": "StartReconnectRequest",
         "type": "object"
       },
       "StateAttach-Input": {
@@ -20562,7 +20428,7 @@
         "type": "object"
       },
       "SubServiceView": {
-        "description": "Wire view of one sub-service offered by a provider in the catalog.",
+        "description": "Wire view of one sub-service a connector offers.",
         "properties": {
           "description": {
             "default": "",
@@ -22403,8 +22269,20 @@
       },
       "ToolsConfig": {
         "additionalProperties": false,
-        "description": "A tools block: a ``module`` import path plus selection and extension config.",
+        "description": "A tools block: a ``module`` import path plus selection and extension config.\n\n``connector`` is the id of the connector the block's item ships or uses: each of its tools\nreceives the acting principal's connection of it, resolved at the call.",
         "properties": {
+          "connector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connector"
+          },
           "exclude": {
             "items": {
               "type": "string"
@@ -23087,6 +22965,133 @@
           "message"
         ],
         "title": "ValidationReason",
+        "type": "object"
+      },
+      "VendorAppDiscoveryView": {
+        "description": "``GET …/vendor-app/discovery``: the sign-in services, the redirect URI, whether a client is set.",
+        "properties": {
+          "authorization_servers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authorization Servers",
+            "type": "array"
+          },
+          "client_set": {
+            "title": "Client Set",
+            "type": "boolean"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Redirect Uri"
+          }
+        },
+        "required": [
+          "authorization_servers",
+          "client_set"
+        ],
+        "title": "VendorAppDiscoveryView",
+        "type": "object"
+      },
+      "VendorAppRequest": {
+        "additionalProperties": false,
+        "description": "``PUT …/vendor-app``: the client of the app the administrator registered at the vendor.",
+        "properties": {
+          "client_id": {
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_secret": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Client Secret"
+          },
+          "issuer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issuer"
+          },
+          "token_endpoint_auth_method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "client_secret_post",
+                  "client_secret_basic",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Token Endpoint Auth Method"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "VendorAppRequest",
+        "type": "object"
+      },
+      "VendorAppView": {
+        "description": "A connector's vendor app as ``GET …/vendor-app`` answers it: never the secret, only whether one is set.",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "secret_set": {
+            "title": "Secret Set",
+            "type": "boolean"
+          },
+          "token_endpoint_auth_method": {
+            "enum": [
+              "client_secret_post",
+              "client_secret_basic",
+              "none"
+            ],
+            "title": "Token Endpoint Auth Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "token_endpoint_auth_method",
+          "issuer",
+          "secret_set"
+        ],
+        "title": "VendorAppView",
         "type": "object"
       },
       "Wording": {
@@ -26982,7 +26987,7 @@
     },
     "/api/config/env": {
       "get": {
-        "description": "Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.\n\n``data.env`` is the stored env key-value map (a never-written store yields\nan empty map). ``data.secret_keys`` is the DERIVED masked-key set\n(:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the\noperator's stored ``TAI_ENV_SECRET_KEYS`` marks UNIONED with every live\n``connectors[*].client_secret_env``, so an oauth connector's client secret is\nmasked on display even with no operator mark. ``data.deployment_keys`` names the\nstored keys the deployment sets on any worker of the fleet, sorted: a key a worker's\ndeployment env sets, or an accepted name of a settings field set under any of its names. Such\na stored copy never takes effect (the deployment's value wins); a write may remove\nit or carry it unchanged, never set it to a new value. A deployment key with no\nstored copy is not named.",
+        "description": "Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.\n\n``data.env`` is the stored env key-value map (a never-written store yields\nan empty map). ``data.secret_keys`` is the masked-key set\n(:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the\noperator's stored ``TAI_ENV_SECRET_KEYS`` marks. ``data.deployment_keys`` names the\nstored keys the deployment sets on any worker of the fleet, sorted: a key a worker's\ndeployment env sets, or an accepted name of a settings field set under any of its names. Such\na stored copy never takes effect (the deployment's value wins); a write may remove\nit or carry it unchanged, never set it to a new value. A deployment key with no\nstored copy is not named.",
         "operationId": "get_api_config_env",
         "responses": {
           "200": {
@@ -28047,23 +28052,24 @@
         ]
       }
     },
-    "/api/connectors/connections": {
+    "/api/connections": {
       "get": {
-        "description": "The installed connections as secret-free views.\n\n``health`` filters the returned items to a single ``auth_health_state``\n(``healthy`` / ``reconnect_required`` / ``refresh_failing``); an unrecognised\nvalue is a loud 400. ``limit`` caps the number of returned items (a positive\ninteger no larger than the hard guard); ``total`` still reports the full match\ncount so a caller sees there is more beyond the page. ``unhealthy`` counts every\nnot-healthy connection across the whole set, independent of the filter and limit.",
-        "operationId": "get_api_connectors_connections",
+        "description": "The caller's own connections and the deployment's shared ones, as secret-free views, each with its ``way``.\n\n``state`` filters the returned items; ``limit`` caps their number (``total`` still reports the\nfull match count). ``unhealthy`` counts every listed connection not ``connected``, independent\nof the filter and limit.",
+        "operationId": "get_api_connections",
         "parameters": [
           {
-            "description": "Restrict items to this auth-health state; omit for all connections.",
+            "description": "Restrict items to this state; omit for all.",
             "in": "query",
-            "name": "health",
+            "name": "state",
             "required": false,
             "schema": {
               "enum": [
-                "healthy",
-                "reconnect_required",
-                "refresh_failing"
+                "connected",
+                "expired",
+                "revoked",
+                "error"
               ],
-              "title": "Health",
+              "title": "State",
               "type": "string"
             }
           },
@@ -28127,14 +28133,134 @@
         ],
         "summary": "List connections",
         "tags": [
-          "connectors"
+          "connections"
         ]
       }
     },
-    "/api/connectors/connections/start": {
+    "/api/connections/connectors": {
+      "get": {
+        "description": "The installed services that carry a connector — each with its ways and cardinality — and the categories.\n\nConnectors come from the in-memory registry (populated from the manifest's ``connectors`` list\nat boot/reload), so they list regardless of store configuration. The category groupings live in\nthe connector store's Postgres, so they are served only when that store is configured.",
+        "operationId": "get_api_connections_connectors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ConnectorsResponse"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List the installed services with a connector",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/oauth/complete": {
       "post": {
-        "description": "Begin a Connect (OAuth authorize URL, or an immediate no-auth connection).",
-        "operationId": "post_api_connectors_connections_start",
+        "description": "Complete an OAuth connection flow, serving the discriminated ``/oauth/complete`` body.",
+        "operationId": "post_api_connections_oauth_complete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthComplete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/OAuthCompletionResult"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Complete an OAuth connection flow",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/start": {
+      "post": {
+        "description": "Connect the acting principal's account under exactly one of the connector's ways.\n\nAn ``oauth`` way answers the authorize URL; a ``form`` way stores the connection and answers it.",
+        "operationId": "post_api_connections_start",
         "requestBody": {
           "content": {
             "application/json": {
@@ -28203,16 +28329,6 @@
               }
             },
             "description": "Error."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeavingError"
-                }
-              }
-            },
-            "description": "This worker is leaving and begins no change; retry shortly."
           }
         },
         "security": [
@@ -28220,17 +28336,72 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Start a connection flow",
+        "summary": "Connect an account",
         "tags": [
-          "connectors"
+          "connections"
         ],
         "x-destructive": true
       }
     },
-    "/api/connectors/connections/{connection_id}": {
+    "/api/connections/tokens/reencrypt": {
+      "post": {
+        "description": "Re-encrypt every stored connection and client credential under the current ``CONNECTORS_KEK``.\n\nThe KEK-rotation convergence sweep: after ``CONNECTORS_KEK`` is rotated (new current key, old\nkey moved to ``CONNECTORS_KEK_PREVIOUS``), this rewrites every connection blob and every stored\nOAuth client blob still under a previous key so the previous key can be retired. Idempotent — a\nblob already under the current key is skipped. A blob no configured key can open is counted and\nnamed, never silently dropped. A missing/malformed current ``CONNECTORS_KEK`` is a named 501.",
+        "operationId": "post_api_connections_tokens_reencrypt",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ConnectorReencryptResult"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Re-encrypt connection tokens and client credentials under the current KEK",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/{connection_id}": {
       "delete": {
-        "description": "Disconnect (purge) a connection; a genuinely-absent connection is a 404.",
-        "operationId": "delete_api_connectors_connections_connection_id",
+        "description": "Disconnect (purge) a connection, its grant revoked at the vendor; the owner's act.",
+        "operationId": "delete_api_connections_connection_id",
         "parameters": [
           {
             "in": "path",
@@ -28270,6 +28441,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -28280,15 +28461,15 @@
             },
             "description": "Resource not found."
           },
-          "503": {
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LeavingError"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             },
-            "description": "This worker is leaving and begins no change; retry shortly."
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -28298,13 +28479,13 @@
         ],
         "summary": "Disconnect a connection",
         "tags": [
-          "connectors"
+          "connections"
         ],
         "x-destructive": true
       },
       "get": {
-        "description": "One connection's secret-free view, with live sub-service reachability.\n\nAn unknown id is a loud 404.",
-        "operationId": "get_api_connectors_connections_connection_id",
+        "description": "One connection's secret-free view, with live sub-service reachability; an unknown id is a 404.",
+        "operationId": "get_api_connections_connection_id",
         "parameters": [
           {
             "in": "path",
@@ -28322,7 +28503,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/ConnectedAccountView"
+                      "$ref": "#/components/schemas/ConnectionView"
                     }
                   },
                   "required": [
@@ -28344,6 +28525,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -28353,6 +28544,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -28362,14 +28563,14 @@
         ],
         "summary": "Get a connection",
         "tags": [
-          "connectors"
+          "connections"
         ]
       }
     },
-    "/api/connectors/connections/{connection_id}/reconnect": {
+    "/api/connections/{connection_id}/reconnect": {
       "post": {
-        "description": "Re-run the OAuth flow for an existing connection; an unknown id is a 404.",
-        "operationId": "post_api_connectors_connections_connection_id_reconnect",
+        "description": "Re-run the connection's recorded way, or re-make it under another; the owner's act.",
+        "operationId": "post_api_connections_connection_id_reconnect",
         "parameters": [
           {
             "in": "path",
@@ -28384,7 +28585,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StartReconnectRequest"
+                "$ref": "#/components/schemas/ReconnectRequest"
               }
             }
           },
@@ -28397,7 +28598,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/StartConnectResponse"
+                      "$ref": "#/components/schemas/StartConnectOutcome"
                     }
                   },
                   "required": [
@@ -28429,6 +28630,16 @@
             },
             "description": "Missing or invalid api key."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -28438,6 +28649,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
@@ -28455,17 +28676,122 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Start a reconnect flow",
+        "summary": "Reconnect a connection",
         "tags": [
-          "connectors"
+          "connections"
         ],
         "x-destructive": true
       }
     },
-    "/api/connectors/connections/{connection_id}/sub-services": {
-      "patch": {
-        "description": "Toggle a connection's enabled sub-services; an unknown id is a 404.",
-        "operationId": "patch_api_connectors_connections_connection_id_sub_services",
+    "/api/connections/{connection_id}/share": {
+      "post": {
+        "description": "Mark the connection the deployment's shared one of its connector; the administrator owner's act.\n\nA connection is shared with ``*`` alone: any other ``with`` is a 400.",
+        "operationId": "post_api_connections_connection_id_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share a connection with the deployment",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
+    "/api/connections/{connection_id}/sub-services": {
+      "put": {
+        "description": "Toggle a connection's enabled sub-services; the owner's act.",
+        "operationId": "put_api_connections_connection_id_sub_services",
         "parameters": [
           {
             "in": "path",
@@ -28525,7 +28851,7 @@
             },
             "description": "Missing or invalid api key."
           },
-          "404": {
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -28533,407 +28859,7 @@
                 }
               }
             },
-            "description": "Resource not found."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeavingError"
-                }
-              }
-            },
-            "description": "This worker is leaving and begins no change; retry shortly."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Patch a connection's enabled sub-services",
-        "tags": [
-          "connectors"
-        ],
-        "x-destructive": true
-      }
-    },
-    "/api/connectors/oauth/complete": {
-      "post": {
-        "description": "Complete an OAuth connection flow, serving the discriminated ``/oauth/complete`` body.",
-        "operationId": "post_api_connectors_oauth_complete",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OAuthComplete"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/OAuthCompletionResult"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Internal server error."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeavingError"
-                }
-              }
-            },
-            "description": "This worker is leaving and begins no change; retry shortly."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Complete an OAuth connection flow",
-        "tags": [
-          "connectors"
-        ]
-      }
-    },
-    "/api/connectors/providers": {
-      "get": {
-        "description": "The provider catalog — one entry per registered connector provider, plus category groupings.\n\nThe category groupings are those the UI arranges the providers under.\nProviders come from the in-memory registry (populated from the manifest's\n``connectors`` list at boot/reload), so they list regardless of store\nconfiguration; each says whether the provider door may remove it and where its\nsign-in client comes from (``unset`` for a stored-client provider and never\nremovable while the store is not configured). The category\ngroupings live in the connector store's Postgres, so they are served only when\nthat store is configured (otherwise an empty grouping list, mirroring the\nOFF-state connections read).",
-        "operationId": "get_api_connectors_providers",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/ProviderCatalogResponse"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "List connector providers",
-        "tags": [
-          "connectors"
-        ]
-      },
-      "post": {
-        "description": "Add the MCP server at ``url`` as a discovered provider, written to the manifest and broadcast to the fleet.\n\nIts id is ``provider_id`` or a suggestion from the host. An id that is not free — a provider in the\nmanifest, a stored connection record (live or lapsed), or a stored client row under it — is a 409\nnaming which; nothing is deleted.",
-        "operationId": "post_api_connectors_providers",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AddServerRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/ProviderMutationResponse"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Conflict with the current resource state."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ReloadingError"
-                    },
-                    {
-                      "$ref": "#/components/schemas/LeavingError"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "The server is applying a config reload, or this worker is leaving and begins no change; retry shortly.",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying; carried by the reloading answer.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Add an MCP server as a connector provider",
-        "tags": [
-          "connectors"
-        ],
-        "x-destructive": true
-      }
-    },
-    "/api/connectors/providers/discover": {
-      "post": {
-        "description": "Look up the sign-in of the MCP server at ``url``, or of the server of the discovered provider ``provider_id``.\n\nPersists nothing. ``origin`` is the deployment origin a sign-in would start from: it decides the\ncallback address an app registered by hand must allow and whether this deployment's client-identity\ndocument can serve the login. An unknown provider is a 404; a declared one a 400.",
-        "operationId": "post_api_connectors_providers_discover",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DiscoverServerRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/DiscoveredServerView"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Resource not found."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Look up an MCP server's sign-in",
-        "tags": [
-          "connectors"
-        ]
-      }
-    },
-    "/api/connectors/providers/{provider_id}": {
-      "delete": {
-        "description": "Remove a removable provider and its stored clients.\n\nA provider that is not removable here is a 409 naming where it is managed; a provider with a\nLIVE connection is a 409 naming the count. A connection whose session has lapsed is purged first,\nthrough the disconnect routine. The manifest change comes before the client rows are deleted, so a\nfailed change leaves them; a failed deletion after it is raised, and running the remove again\ndeletes the rows left under the id (nothing else holds it any more; no manifest change, so no\nfan-out). ``span_release_error`` names every one of these manifest writes — each purge and the\nremoval — whose config-store write span failed to release, joined with ``\"; \"`` in write order;\nwhen the removal persists but its propagation raises :class:`FleetBroadcastError`, the raised\nerror's ``span_release_error`` names them the same way.",
-        "operationId": "delete_api_connectors_providers_provider_id",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "provider_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/RemoveProviderResponse"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -28964,31 +28890,6 @@
               }
             },
             "description": "Error."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ReloadingError"
-                    },
-                    {
-                      "$ref": "#/components/schemas/LeavingError"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "The server is applying a config reload, or this worker is leaving and begins no change; retry shortly.",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying; carried by the reloading answer.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -28996,37 +28897,27 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Remove a connector provider added by its address",
+        "summary": "Change a connection's enabled sub-services",
         "tags": [
-          "connectors"
+          "connections"
         ],
         "x-destructive": true
       }
     },
-    "/api/connectors/providers/{provider_id}/client": {
-      "put": {
-        "description": "Store the client credentials of an app registered by hand for the discovered provider ``provider_id``.\n\nThe credentials are stored for one sign-in service the provider's server lists: ``issuer`` when\ngiven (400 when the server does not list it), else the one the provider's manual client is already\nstored for while the server still lists it; with neither, a 400 ``connector-client-issuer-required``\nnaming the listed ones — the secret is never sent to a sign-in service nobody chose. Only a\ndiscovered provider that names no env client takes stored credentials.",
-        "operationId": "put_api_connectors_providers_provider_id_client",
+    "/api/connections/{connection_id}/unshare": {
+      "post": {
+        "description": "Make the deployment's shared connection private to its owner again; the owner's act.",
+        "operationId": "post_api_connections_connection_id_unshare",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "connection_id",
             "required": true,
             "schema": {
               "type": "string"
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetConnectorClientRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {
@@ -29034,7 +28925,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/ProviderMutationResponse"
+                      "$ref": "#/components/schemas/SharedRecordView"
                     }
                   },
                   "required": [
@@ -29046,16 +28937,6 @@
             },
             "description": "Success."
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
           "401": {
             "content": {
               "application/json": {
@@ -29065,6 +28946,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
           },
           "404": {
             "content": {
@@ -29076,7 +28967,7 @@
             },
             "description": "Resource not found."
           },
-          "501": {
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -29084,7 +28975,7 @@
                 }
               }
             },
-            "description": "Error."
+            "description": "Conflict with the current resource state."
           }
         },
         "security": [
@@ -29092,64 +28983,9 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Set the client credentials of a connector provider",
+        "summary": "Unshare a connection",
         "tags": [
-          "connectors"
-        ]
-      }
-    },
-    "/api/connectors/tokens/reencrypt": {
-      "post": {
-        "description": "Re-encrypt every stored connector token and client credential under the current ``CONNECTORS_KEK``.\n\nThe KEK-rotation convergence sweep: after ``CONNECTORS_KEK`` is rotated (new current\nkey, old key moved to ``CONNECTORS_KEK_PREVIOUS``), this rewrites every connection blob\nand every stored OAuth client blob still under a previous key so the previous key can\nbe retired. Idempotent — a blob already under the current key is skipped. A blob no\nconfigured key can open is counted and named in ``failed_connection_ids`` /\n``failed_client_row_ids``, never silently dropped. A missing/malformed\ncurrent ``CONNECTORS_KEK`` is a deployment-wide config fault and surfaces as a named\n``NotSupportedError`` (501), never an unnamed 500.",
-        "operationId": "post_api_connectors_tokens_reencrypt",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/ConnectorReencryptResult"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Error."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Re-encrypt connector tokens and client credentials under the current KEK",
-        "tags": [
-          "connectors"
+          "connections"
         ]
       }
     },
@@ -35015,9 +34851,84 @@
         ]
       }
     },
+    "/api/marketplace/discover": {
+      "post": {
+        "description": "Look up the sign-in of the MCP server at ``address``; persists nothing.\n\n``origin`` is the deployment origin a sign-in would start from: it decides the callback address\nan app registered by hand must allow and whether this deployment's client-identity document can\nserve the login.",
+        "operationId": "post_api_marketplace_discover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketplaceDiscover"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/DiscoveredServerView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Look up an MCP server's sign-in by its address",
+        "tags": [
+          "marketplace"
+        ]
+      }
+    },
     "/api/marketplace/install": {
       "post": {
-        "description": "Resolve, pip install, patch the manifest, reload, and record attribution.\n\nNothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). When the spec declares install-time env\n``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers or connector-env in\nthe same combined transaction. ``route_mounts`` remaps declared route bases;\n``accept_public_routes`` acknowledges public routes. The result's ``routes`` lists\nevery route the install mounted. An install-time env change carrying a recycle-class key\nrolls a worker recycle (the receipt's ``reload.recycle``); when it converged and this worker\nneeds its own restart, it recycles itself after replying.",
+        "description": "Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.\n\nBy ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). When the spec declares install-time env\n``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers in the same combined\ntransaction. ``route_mounts`` remaps declared route bases; ``accept_public_routes``\nacknowledges public routes. The result's ``routes`` lists every route the install mounted.\nAn install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's\n``reload.recycle``); when it converged and this worker needs its own restart, it recycles\nitself after replying. From an address: the item created (see\n:meth:`Installer.install_address`), recorded under its name.",
         "operationId": "post_api_marketplace_install",
         "requestBody": {
           "content": {
@@ -35161,7 +35072,7 @@
     },
     "/api/marketplace/install/preview": {
       "post": {
-        "description": "Resolve a candidate install/update and report its routes WITHOUT changing any state.\n\nThe resolved routes per item with ``route_mounts`` overrides applied, the\ncollisions against the live registry (excluding the plugin's own routes on an\nupdate preview), the public routes requiring acceptance, and the ``new`` public\nrows an update has not already approved (see :meth:`Installer.preview`).",
+        "description": "Resolve a candidate install/update and report its routes WITHOUT changing any state.\n\nThe resolved routes per item with ``route_mounts`` overrides applied, the\ncollisions against the live registry (excluding the plugin's own routes on an\nupdate preview), the public routes requiring acceptance, and the ``new`` public\nrows an update has not already approved (see :meth:`Installer.preview`). An install\nfrom an address takes the install's body and refusals (:meth:`Installer.preview_address`).",
         "operationId": "post_api_marketplace_install_preview",
         "requestBody": {
           "content": {
@@ -35324,6 +35235,385 @@
           }
         ],
         "summary": "List installed marketplace plugins",
+        "tags": [
+          "marketplace"
+        ]
+      }
+    },
+    "/api/marketplace/items/{item}/connectors/{connector}/vendor-app": {
+      "delete": {
+        "description": "Remove the vendor app of ``item``'s ``connector`` and nothing else; answers the vendor app removed.\n\nThe connections already made stay their owners' records; a refresh that then needs it refuses.",
+        "operationId": "delete_api_marketplace_items_item_connectors_connector_vendor_app",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/VendorAppView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Remove the vendor app of an installed item's connector",
+        "tags": [
+          "marketplace"
+        ],
+        "x-destructive": true
+      },
+      "get": {
+        "description": "The vendor app of ``item``'s ``connector``: its client id, method and issuer, and whether a secret is set.",
+        "operationId": "get_api_marketplace_items_item_connectors_connector_vendor_app",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/VendorAppView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read the vendor app of an installed item's connector",
+        "tags": [
+          "marketplace"
+        ]
+      },
+      "put": {
+        "description": "Store the vendor app — the client the administrator registered at the vendor — of ``item``'s ``connector``.\n\nIt belongs to one sign-in service: a declared sign-in's issuer, or one a discovered sign-in's\nserver lists (``issuer``, else the one the stored vendor app names while the server still lists\nit). The secret goes only to the sealed client store and is sent to no other sign-in service.",
+        "operationId": "put_api_marketplace_items_item_connectors_connector_vendor_app",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/VendorAppView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Set the vendor app of an installed item's connector",
+        "tags": [
+          "marketplace"
+        ]
+      }
+    },
+    "/api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery": {
+      "get": {
+        "description": "The sign-in services the connector lists, the redirect URI an app must allow, whether a client is set.\n\nA discovered sign-in's server is asked; a declared one answers its one issuer, no call made.\nPersists nothing.",
+        "operationId": "get_api_marketplace_items_item_connectors_connector_vendor_app_discovery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/VendorAppDiscoveryView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Discover the sign-in services of an installed item's connector",
         "tags": [
           "marketplace"
         ]
@@ -35629,7 +35919,7 @@
     },
     "/api/marketplace/uninstall": {
       "post": {
-        "description": "Swap in the plugin environment without the plugin, unpatch the manifest and reload, then drop its record.\n\nConvergent and registry-free (see :meth:`Installer.uninstall`).",
+        "description": "Swap in the plugin environment without the plugin, unpatch the manifest and reload, then drop its record.\n\nConvergent and registry-free (see :meth:`Installer.uninstall`). Refused with a 409 while a connection of a\nconnector the plugin ships is in use.",
         "operationId": "post_api_marketplace_uninstall",
         "requestBody": {
           "content": {
@@ -35689,6 +35979,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "500": {
             "content": {
@@ -35753,7 +36053,7 @@
     },
     "/api/marketplace/update": {
       "post": {
-        "description": "Resolve the target, pip upgrade, re-patch the manifest, reload, and upsert attribution.\n\nNothing is pip-upgraded for a descriptor-only plugin; the same pre-flights apply\nas install (see :meth:`Installer.update`). ``env`` / ``secret_keys`` satisfy a new\nversion's required ``!ENV`` markers or connector-env. ``route_mounts`` remaps\ndeclared route bases (surviving items keep their stored base);\n``accept_public_routes`` acknowledges public routes not already approved. The\nresult's ``routes`` lists every route the update mounted. An update-time env change\ncarrying a recycle-class key rolls a worker recycle (the receipt's ``reload.recycle``);\nwhen it converged and this worker needs its own restart, it recycles itself after replying.",
+        "description": "Resolve the target, pip upgrade, re-patch the manifest, reload, and upsert attribution.\n\nNothing is pip-upgraded for a descriptor-only plugin; the same pre-flights apply\nas install (see :meth:`Installer.update`). ``env`` / ``secret_keys`` satisfy a new\nversion's required ``!ENV`` markers. ``route_mounts`` remaps\ndeclared route bases (surviving items keep their stored base);\n``accept_public_routes`` acknowledges public routes not already approved. The\nresult's ``routes`` lists every route the update mounted. An update-time env change\ncarrying a recycle-class key rolls a worker recycle (the receipt's ``reload.recycle``);\nwhen it converged and this worker needs its own restart, it recycles itself after replying.",
         "operationId": "post_api_marketplace_update",
         "requestBody": {
           "content": {
@@ -36718,7 +37018,7 @@
     },
     "/api/mcp-status/reload-failed": {
       "post": {
-        "description": "Re-probe every MCP server currently in the failed list and attach the ones now viable.\n\nApplied on this worker through the gate and broadcast to the fleet (all workers, or only\n``targets``); the response embeds the per-worker fleet report.",
+        "description": "Re-probe every MCP server currently in the failed list and attach the ones now viable.\n\nEach server is asked with no credential, as the single-server reload asks it.\n\nApplied on this worker through the gate and broadcast to the fleet (all workers, or only\n``targets``); the response embeds the per-worker fleet report.",
         "operationId": "post_api_mcp_status_reload_failed",
         "requestBody": {
           "content": {
@@ -36961,7 +37261,7 @@
     },
     "/api/mcp-status/{title}/reload": {
       "post": {
-        "description": "Re-probe a single MCP server by ``title`` (unknown title → loud 404) and reattach it.\n\nApplied on this worker through the gate and broadcast to the fleet (all workers, or only\n``targets``); the response embeds the per-worker fleet report. A worker's outcome has\n``status`` ``ok``, or ``unavailable`` when the probe failed. A failed probe, or a bind that\nfails after a good probe, is recorded as the server's failure and reads back from\n``GET /api/mcp-status/failed``; the failed bind raises, and if the local reload raises\nnothing is broadcast.",
+        "description": "Re-probe a single MCP server by ``title`` (unknown title → loud 404) and reattach it.\n\nApplied on this worker through the gate and broadcast to the fleet (all workers, or only\n``targets``); the response embeds the per-worker fleet report. A worker's outcome has\n``status`` ``ok``, or ``unavailable`` when the probe failed. A failed probe, or a bind that\nfails after a good probe, is recorded as the server's failure and reads back from\n``GET /api/mcp-status/failed``; the failed bind raises, and if the local reload raises\nnothing is broadcast. A connector's managed entry is asked with no credential, its listing\nkept or not: an answer replaces the kept listing; any failure leaves a kept listing bound,\nand with none kept a refusal records the entry as needing a connection.",
         "operationId": "post_api_mcp_status_title_reload",
         "parameters": [
           {

@@ -54,12 +54,12 @@ from tai42_skeleton.app.bus import (
     presence_fresh,
 )
 from tai42_skeleton.app.bus.ops import (
+    BindListedMcps,
     CarryRoll,
     ClearTemplateCache,
     EvictTemplate,
     FleetOp,
     ReloadConfig,
-    ReprobeFailedMcps,
 )
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
@@ -68,6 +68,7 @@ from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.lifecycle import bus_subscription as bus_subscription_module
 from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
 from tai42_skeleton.app.recycle import RECYCLED, RecycleError, RecycleReport, RecycleRow, RecycleStop
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config import recycle_roll as recycle_roll_module
 from tai42_skeleton.config.recycle_policy import CENSUS_TARGET_KINDS, UNREACHABLE_REPORT
 from tai42_skeleton.manifest import Manifest
@@ -954,20 +955,22 @@ async def test_a_first_connect_that_withdraws_nothing_joins_as_a_clean_worker(mo
     assert joined == [{"awaiting_respawn": []}]
 
 
-async def test_dispatch_reprobe_failed_mcps_reaches_the_admin_with_the_titles(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[list[str]] = []
+async def test_dispatch_bind_listed_mcps_reaches_the_admin_with_the_titles_through_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[list[str], bool]] = []
 
-    async def reprobe(titles: list[str]) -> list[dict[str, Any]]:
-        seen.append(list(titles))
+    async def bind(titles: list[str]) -> list[dict[str, Any]]:
+        seen.append((list(titles), reload_gate.reloading))
         return [{"title": t, "status": "ok"} for t in titles]
 
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(reprobe_failed_mcps=reprobe)))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(bind_listed_mcps=bind)))
 
-    result = await _Mixin()._dispatch_bus_op(ReprobeFailedMcps(op="reprobe_failed_mcps", titles=["a", "b"]))
+    result = await _Mixin()._dispatch_bus_op(BindListedMcps(op="bind_listed_mcps", titles=["a", "b"]))
 
     # The bare per-title list, the shape the publisher's own apply rides on its self entry.
     assert result == [{"title": "a", "status": "ok"}, {"title": "b", "status": "ok"}]
-    assert seen == [["a", "b"]]
+    assert seen == [(["a", "b"], True)]
 
 
 # -- the fleet's deployment names: the join withdraw and the join notice ------

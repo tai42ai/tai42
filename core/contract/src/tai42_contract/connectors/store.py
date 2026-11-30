@@ -16,7 +16,50 @@ method so callers ``await`` directly.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
+
+from tai42_contract.connectors.errors import ConnectorError
+from tai42_contract.errors import ErrorKind
+
+
+@dataclass(frozen=True)
+class ConnectionSlot:
+    """The plaintext identity a store keeps beside the ciphertext, to arbitrate a connector's cardinality.
+
+    ``single`` marks a connector of cardinality ``one``: the store holds at most one ``private``
+    connection per ``(connector_id, owner)`` and at most one ``shared`` one per ``connector_id``
+    of it. A ``many`` connector's connections are never arbitrated.
+    """
+
+    connector_id: str
+    owner: str
+    visibility: Literal["private", "shared"]
+    single: bool
+
+
+@dataclass(frozen=True)
+class UsableConnection:
+    """A live connection a principal may use, with its plaintext slot and its ciphertext as stored."""
+
+    connection_id: str
+    owner: str
+    visibility: Literal["private", "shared"]
+    blob: bytes
+
+
+class ConnectionSlotTakenError(ConnectorError):
+    """A write the store refused because the connector's one slot of that visibility is held."""
+
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+    def __init__(self, slot: ConnectionSlot):
+        """Build the error naming the ``slot`` that is held."""
+        super().__init__(
+            f"connector {slot.connector_id!r} already holds a {slot.visibility} connection of {slot.owner!r}"
+        )
+        self.slot = slot
 
 
 class ConnectorTokenStore(ABC):
@@ -34,9 +77,9 @@ class ConnectorTokenStore(ABC):
         missing (returns ``None``): token-serving reads and list projections must
         never surface an expired session. ``include_expired=True`` lifts that
         filter and returns the still-stored blob of an expired record — used ONLY
-        by the cleanup path (disconnect), so an expired connection remains
-        purgeable (revoke upstream + delete blob + strip manifest entries) instead
-        of stranding its ciphertext and managed entries forever.
+        by the removal doors (the disconnect; the slot claim's purge of a lapsed
+        holder), so an expired connection remains removable (revoke upstream +
+        delete blob) instead of stranding its ciphertext forever.
 
         Implementations MUST raise on every failure that is NOT a clean
         "the record does not exist" — never return ``None`` to mask a
@@ -52,8 +95,7 @@ class ConnectorTokenStore(ABC):
         create_only: bool = False,
         expected_blob: bytes | None = None,
         session_expires_at: datetime | None = None,
-        provider_id: str | None = None,
-        alias: str | None = None,
+        slot: ConnectionSlot | None = None,
     ) -> bool:
         """Write the blob.
 
@@ -83,15 +125,12 @@ class ConnectorTokenStore(ABC):
         and persists it as a column so a cache miss repopulates with the
         remaining lifetime. ``None`` means no caller-supplied expiry.
 
-        ``provider_id`` and ``alias`` are the connection's non-secret identity,
-        persisted alongside the ciphertext to enforce durable per-provider alias
-        uniqueness (a ``UNIQUE(provider_id, alias)`` constraint). They are
-        required whenever ``expected_blob`` is ``None`` — a ``create_only`` insert
-        or any plain upsert, whether it ends up inserting or updating. A
-        ``create_only`` insert that collides on the constraint raises
-        ``AliasInUseError``. They are not required for an ``expected_blob``
-        compare-and-set replace of an existing record, whose identity never
-        changes (``None`` is accepted there).
+        ``slot`` is the connection's plaintext identity (:class:`ConnectionSlot`), persisted
+        alongside the ciphertext so the store arbitrates a ``one`` connector's slots durably. It is
+        required whenever ``expected_blob`` is ``None`` — a ``create_only`` insert or any plain
+        upsert — and a write that would take a held slot raises :class:`ConnectionSlotTakenError`.
+        A compare-and-set replace of an existing record writes the slot it is given and keeps the
+        stored one for ``None``.
         """
 
     @abstractmethod
@@ -101,3 +140,22 @@ class ConnectorTokenStore(ABC):
     @abstractmethod
     async def list(self) -> list[str]:
         """Return all ``connection_id`` values currently stored."""
+
+    @abstractmethod
+    async def usable_connections(self, connector_id: str, principal: str) -> list[UsableConnection]:
+        """The live connections of ``connector_id`` that ``principal`` may use, in ``connection_id`` order.
+
+        The principal's own ``private`` connections and every ``shared`` one, each with its
+        ciphertext, in one durable read (a lapsed session filtered out as ``get`` filters it); no
+        other principal's private connection is returned.
+        """
+
+    @abstractmethod
+    async def lapsed_slot_holders(self, slot: ConnectionSlot) -> list[str]:
+        """The ``connection_id`` of every record holding ``slot`` whose session has lapsed.
+
+        A ``single`` slot's holders are the records the slot's index arbitrates — the owner's
+        ``private`` one, or the deployment's ``shared`` one — with a ``session_expires_at`` that
+        has passed. A lapsed record is served by no read, so the slot it holds is free to that
+        record's owner alone; its removal is the caller's, before the owner's write that claims the slot.
+        """

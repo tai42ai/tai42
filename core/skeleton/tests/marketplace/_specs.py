@@ -73,81 +73,47 @@ def router_item(
     }
 
 
-def connector_item(
-    provider_id: str = "acme",
-    *,
-    kind: str = "oauth",
-    origin: str = "system",
-    client_id_env: str | None = None,
-    client_secret_env: str | None = None,
-    discovered: bool = False,
-) -> dict[str, Any]:
-    """A ``connector``-kind provides item carrying a ``ProviderDescriptor`` (no module).
+def connector_item(connector_id: str = "acme", *, way: str = "oauth", discovered: bool = False) -> dict[str, Any]:
+    """An ``mcp-server``-kind provides item named ``connector_id`` that ships the connector ``connector_id``.
 
-    Abstract synthetic providers only (``acme``/``iota``/``kappa``/``relay``): an
-    ``oauth`` provider names its ``client_id_env`` / ``client_secret_env`` (defaulting to
-    ``<ID>_CLIENT_ID`` / ``<ID>_CLIENT_SECRET``); a ``none`` provider carries neither and
-    needs no install-time env; a ``discovered`` oauth provider names no endpoints and no env.
-    The item ``name`` equals ``provider.id`` (the manifest /
-    uninstall key). ``origin`` must be ``system`` for the ``tai42`` namespace.
+    The connector serves one sub-service ``main``. ``way`` is the credential kind of its one way: ``oauth``
+    (a declared sign-in, or, ``discovered``, one naming no endpoints) or ``form`` (one secret header field).
     """
-    if kind == "oauth" and discovered:
-        # A discovered provider with a stored client: no endpoints, no env names.
-        provider: dict[str, Any] = {
-            "id": provider_id,
-            "display_name": provider_id.title(),
-            "kind": "oauth",
-            "origin": origin,
-            "category": "productivity",
-            "sub_services": {
-                "main": {
-                    "id": "main",
-                    "display_name": "Main",
-                    "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-                }
-            },
+    if way == "oauth":
+        sign_in: dict[str, Any] = (
+            {}
+            if discovered
+            else {
+                "endpoints": {
+                    "authorize": "https://auth.example.com/authorize",
+                    "token": "https://auth.example.com/token",
+                },
+                "issuer": "https://auth.example.com",
+            }
+        )
+        credential: dict[str, Any] = {"kind": "oauth", "oauth": sign_in}
+    else:
+        credential = {
+            "kind": "form",
+            "fields": [{"key": "x_api_key", "label": "API key", "target": "header", "secret": True}],
         }
-    elif kind == "oauth":
-        provider = {
-            "id": provider_id,
-            "display_name": provider_id.title(),
-            "icon_url": f"https://example.com/{provider_id}.png",
-            "kind": "oauth",
-            "origin": origin,
-            "category": "productivity",
-            "oauth": {"authorize": "https://auth.example.com/authorize", "token": "https://auth.example.com/token"},
-            "client_id_env": client_id_env or f"{provider_id.upper()}_CLIENT_ID",
-            "client_secret_env": client_secret_env or f"{provider_id.upper()}_CLIENT_SECRET",
-            "sub_services": {
-                "main": {
-                    "id": "main",
-                    "display_name": "Main",
-                    "scopes": ["read"],
-                    "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-                }
-            },
-        }
-    else:  # none
-        provider = {
-            "id": provider_id,
-            "display_name": provider_id.title(),
-            "icon_url": f"https://example.com/{provider_id}.png",
-            "kind": "none",
-            "origin": origin,
-            "category": "productivity",
-            "sub_services": {
-                "main": {
-                    "id": "main",
-                    "display_name": "Main",
-                    "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-                }
-            },
-        }
+    main: dict[str, Any] = {
+        "id": "main",
+        "display_name": "Main",
+        "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
+    }
+    if way == "oauth" and not discovered:
+        main["scopes"] = ["read"]
     return {
-        "kind": "connector",
-        "name": provider_id,
-        "provider": provider,
-        "description": f"The {provider_id} connector",
+        "kind": "mcp-server",
+        "name": connector_id,
+        "description": f"The {connector_id} connector",
+        "connector": {
+            "id": connector_id,
+            "category": "productivity",
+            "ways": [{"id": way, "label": f"Connect with {way}", "credential": credential}],
+            "sub_services": {"main": main},
+        },
     }
 
 
@@ -163,8 +129,8 @@ def make_spec(
     """A valid :class:`PluginSpec` with one tool item unless ``provides`` is given.
 
     ``package=None`` builds a descriptor-only plugin (valid only when every provides item
-    is a data item — an mcp-server or a connector); ``contract=None`` declares no contract
-    range, as an all-mcp-server spec must."""
+    is a data item, an mcp-server); ``contract=None`` declares no contract range, as an
+    all-mcp-server spec must."""
     document: dict[str, Any] = {
         "spec_version": 1,
         "namespace": namespace,

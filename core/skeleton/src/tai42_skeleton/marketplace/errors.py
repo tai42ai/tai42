@@ -167,6 +167,20 @@ class InstallEnvError(MarketplaceError):
     """
 
 
+class ConnectorDeclarationError(MarketplaceError):
+    """An item's connector declaration the install refuses: a key in two homes, or a connector it uses no item ships.
+
+    The caller's own input, mapped at the boundary to a 400 carrying the refusal text.
+    """
+
+
+class ConnectorInUseError(MarketplaceError):
+    """An uninstall refused while a ``connected`` or ``expired`` connection of a connector the plugin ships exists.
+
+    Mapped at the boundary to a 409; nothing was changed.
+    """
+
+
 class EnvRevertConflictError(MarketplaceError):
     """An unwind cannot revert an env key the operation wrote: another write replaced its value since.
 

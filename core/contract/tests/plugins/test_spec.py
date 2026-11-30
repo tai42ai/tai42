@@ -1,8 +1,9 @@
 """Tests for ``PluginSpec`` — its fields, migrations, premium flag, delivery axis,
-contract-vs-kind and connector-origin rules, and the ``Manifest`` connectors round-trip."""
+contract-vs-kind rules, the one-connector-per-id rule, and the ``Manifest`` connectors round-trip."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -55,45 +56,24 @@ def _all_mcp_kwargs(**overrides: Any) -> dict[str, Any]:
     return kwargs
 
 
-def _connector_provider(**overrides: Any) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        "id": "acme",
-        "display_name": "Acme",
-        "icon_url": "https://cdn.example.com/acme.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": {"authorize": "https://acme.example.com/authorize", "token": "https://acme.example.com/token"},
-        "client_id_env": "ACME_CLIENT_ID",
-        "client_secret_env": "ACME_CLIENT_SECRET",
-        "sub_services": {
-            "mail": {
-                "id": "mail",
-                "display_name": "Mail",
-                "scopes": ["mail.read"],
-                "mcp_server": {"type": "http", "url": "https://acme.example.com/mcp"},
-            }
-        },
-    }
-    base.update(overrides)
-    return base
-
-
-def _connector_item(**overrides: Any) -> dict[str, Any]:
+def _connector_item(block: dict[str, Any], **overrides: Any) -> dict[str, Any]:
     item: dict[str, Any] = {
-        "kind": "connector",
+        "kind": "mcp-server",
         "name": "acme",
-        "provider": _connector_provider(),
-        "description": "Acme connector.",
+        "connector": block,
+        "description": "Acme server with its connector.",
     }
     item.update(overrides)
     return item
 
 
-def _connector_spec_kwargs(**overrides: Any) -> dict[str, Any]:
-    kwargs = _spec_kwargs(namespace="tai42", name="acme", provides=[_connector_item()], categories=["productivity"])
-    # Descriptor-only by default: an all-data spec ships no package.
+def _connector_spec_kwargs(block: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    kwargs = _spec_kwargs(
+        namespace="tai42", name="acme", provides=[_connector_item(block)], categories=["productivity"]
+    )
+    # Descriptor-only by default: an all-data spec ships no package and names no contract.
     kwargs["package"] = None
+    kwargs.pop("contract", None)
     kwargs.update(overrides)
     return kwargs
 
@@ -529,18 +509,18 @@ def test_non_mcp_spec_requires_contract():
         PluginSpec(**kwargs)
 
 
-def test_connector_only_spec_without_package_is_descriptor():
+def test_connector_only_spec_without_package_is_descriptor(connector_block: Callable[..., dict[str, Any]]):
     from tai42_contract.plugins import PluginSpec
 
-    spec = PluginSpec(**_connector_spec_kwargs())
+    spec = PluginSpec(**_connector_spec_kwargs(connector_block()))
     assert spec.package is None
     assert spec.delivery == "descriptor"
 
 
-def test_connector_spec_with_package_is_package_delivery():
+def test_connector_spec_with_package_is_package_delivery(connector_block: Callable[..., dict[str, Any]]):
     from tai42_contract.plugins import PluginSpec
 
-    spec = PluginSpec(**_connector_spec_kwargs(package="tai42-acme"))
+    spec = PluginSpec(**_connector_spec_kwargs(connector_block(), package="tai42-acme"))
     assert spec.package == "tai42-acme"
     assert spec.delivery == "package"
 
@@ -576,24 +556,13 @@ def test_tool_spec_without_package_rejected():
         PluginSpec(**kwargs)
 
 
-def test_connector_spec_without_contract_rejected():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginSpec
-
-    kwargs = _connector_spec_kwargs()
-    del kwargs["contract"]
-    with pytest.raises(ValidationError, match="'contract' is required"):
-        PluginSpec(**kwargs)
-
-
-def test_migrations_without_package_rejected():
+def test_migrations_without_package_rejected(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 
     from tai42_contract.plugins import PluginSpec
 
     with pytest.raises(ValidationError, match="migrations require a package"):
-        PluginSpec(**_connector_spec_kwargs(migrations="migrations"))
+        PluginSpec(**_connector_spec_kwargs(connector_block(), migrations="migrations"))
 
 
 def test_requires_defaults_to_none_required():
@@ -629,50 +598,23 @@ def test_requires_rejects_duplicates():
         PluginSpec(**_spec_kwargs(requires=["versioning", "versioning"]))
 
 
-def test_requires_without_a_code_item_rejected():
+def test_requires_without_a_code_item_rejected(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 
     from tai42_contract.plugins import PluginSpec
 
     with pytest.raises(ValidationError, match="requires needs a code item"):
-        PluginSpec(**_connector_spec_kwargs(requires=["connectors"]))
+        PluginSpec(**_connector_spec_kwargs(connector_block(), requires=["connectors"]))
 
 
-def test_connector_origin_system_ok_for_tai42_namespace():
-    from tai42_contract.plugins import PluginSpec
-
-    spec = PluginSpec(**_connector_spec_kwargs())
-    assert spec.namespace == "tai42"
-    assert spec.provides[0].provider is not None
-    assert spec.provides[0].provider.origin == "system"
-
-
-def test_connector_origin_system_rejected_for_community_namespace():
+def test_two_items_of_one_spec_never_ship_one_connector(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 
     from tai42_contract.plugins import PluginSpec
 
-    with pytest.raises(ValidationError, match="must be 'system' iff"):
-        PluginSpec(**_connector_spec_kwargs(namespace="iota"))
-
-
-def test_connector_origin_community_rejected_for_tai42_namespace():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginSpec
-
-    item = _connector_item(provider=_connector_provider(origin="community"))
-    with pytest.raises(ValidationError, match="must be 'system' iff"):
-        PluginSpec(**_connector_spec_kwargs(provides=[item]))
-
-
-def test_connector_origin_community_ok_for_community_namespace():
-    from tai42_contract.plugins import PluginSpec
-
-    item = _connector_item(provider=_connector_provider(origin="community"))
-    spec = PluginSpec(**_connector_spec_kwargs(namespace="iota", provides=[item]))
-    assert spec.provides[0].provider is not None
-    assert spec.provides[0].provider.origin == "community"
+    items = [_connector_item(connector_block()), _connector_item(connector_block(), name="acme_two")]
+    with pytest.raises(ValidationError, match="items 'acme' and 'acme_two' both ship connector 'acme'"):
+        PluginSpec(**_connector_spec_kwargs(connector_block(), provides=items))
 
 
 def test_spec_rejects_mixed_mcp_server_and_other_kinds():
@@ -692,20 +634,23 @@ def test_spec_rejects_mixed_mcp_server_and_other_kinds():
         PluginSpec(**kwargs)
 
 
-def test_manifest_connectors_round_trip():
-    from tai42_contract.connectors.providers import ProviderDescriptor
+def _installed(block: dict[str, Any], item: str) -> dict[str, Any]:
+    return {"item": item, "cardinality": "one", "display_name": item.title(), "connector": block}
+
+
+def test_manifest_connectors_round_trip(connector_block: Callable[..., dict[str, Any]]):
+    from tai42_contract.connectors import InstalledConnector
     from tai42_contract.manifest import Manifest
 
-    provider = _connector_provider(id="iota")
-    manifest = Manifest.model_validate({"connectors": [provider]})
-    assert [d.id for d in manifest.connectors] == ["iota"]
-    assert all(isinstance(d, ProviderDescriptor) for d in manifest.connectors)
+    manifest = Manifest.model_validate({"connectors": [_installed(connector_block(id="iota"), "iota")]})
+    assert [entry.connector.id for entry in manifest.connectors] == ["iota"]
+    assert all(isinstance(entry, InstalledConnector) for entry in manifest.connectors)
 
     dumped = manifest.model_dump(mode="json")
-    assert dumped["connectors"][0]["id"] == "iota"
+    assert dumped["connectors"][0]["connector"]["id"] == "iota"
 
     reloaded = Manifest.model_validate(dumped)
-    assert [d.id for d in reloaded.connectors] == ["iota"]
+    assert [entry.connector.id for entry in reloaded.connectors] == ["iota"]
 
 
 def test_manifest_connectors_default_empty():
@@ -714,10 +659,11 @@ def test_manifest_connectors_default_empty():
     assert Manifest().connectors == []
 
 
-def test_manifest_rejects_duplicate_connector_ids():
+def test_manifest_rejects_duplicate_connector_ids(connector_block: Callable[..., dict[str, Any]]):
     from pydantic import ValidationError
 
     from tai42_contract.manifest import Manifest
 
+    entries = [_installed(connector_block(id="kappa"), "one"), _installed(connector_block(id="kappa"), "two")]
     with pytest.raises(ValidationError, match="duplicate connector id 'kappa'"):
-        Manifest.model_validate({"connectors": [_connector_provider(id="kappa"), _connector_provider(id="kappa")]})
+        Manifest.model_validate({"connectors": entries})

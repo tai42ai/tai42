@@ -87,7 +87,7 @@ class AdminFacet(_Facet):
     """``app.admin`` — runtime management surface (``AppAdmin``)."""
 
     async def reload_mcp(self, title: str) -> dict[str, Any]:
-        """Reload the sub-MCP app titled ``title`` and report the outcome."""
+        """Reload the sub-MCP app titled ``title``, asking its server, and report the outcome."""
         return await self._app._reload_mcp(title)
 
     async def deregister_mcp(self, title: str) -> dict[str, Any]:
@@ -110,12 +110,22 @@ class AdminFacet(_Facet):
         """Retry every sub-MCP app that failed to load and report each outcome."""
         return await self._app._reload_failed_mcps()
 
-    async def reprobe_failed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
-        """Re-probe those of ``titles`` that failed to load, bind the recovered ones, and report each outcome.
+    async def bind_listed_mcps(self, titles: list[str]) -> list[dict[str, Any]]:
+        """Bind each of ``titles`` from its kept listing, bound or failed before, and report each outcome.
 
-        Probes off the reload gate, waiting the whole start budget, and takes the gate only to bind.
+        The caller holds the reload gate.
         """
-        return await self._app._reprobe_failed_titles(titles)
+        return await self._app._bind_listed_titles(titles)
+
+    async def list_entries_with_connection(
+        self, titles: list[str], connection_id: str, principal: str | None
+    ) -> list[str]:
+        """List each managed entry of ``titles`` with connection ``connection_id`` as ``principal``; keep the answers.
+
+        Returns the titles listed and kept; a failed listing is logged, and recorded failed on this
+        worker where no listing of it is kept.
+        """
+        return await self._app._list_entries_with_connection(titles, connection_id, principal)
 
     async def advertised_mcp_tools(self, title: str) -> list[dict[str, Any]]:
         """List every tool in the listing this worker bound MCP server ``title`` from, before the selection.
