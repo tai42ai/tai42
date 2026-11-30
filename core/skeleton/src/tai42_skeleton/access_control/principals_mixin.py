@@ -163,10 +163,12 @@ class _PrincipalGuard:
     gates commit or roll back together — never a count in one transaction and the write in
     another. The identity-provider revocation a delete also needs touches Redis and cannot
     join this transaction; the caller runs it AFTER the guarded transaction commits (see
-    :func:`~tai42_skeleton.access_control.roles.delete_principal`).
+    :func:`~tai42_skeleton.access_control.roles.delete_principal`). Another store's write joins the
+    transaction on :attr:`connection`.
     """
 
-    def __init__(self, cur: Any, store: Any) -> None:
+    def __init__(self, conn: AsyncConnection[TupleRow], cur: Any, store: Any) -> None:
+        self.connection = conn
         self._cur = cur
         self._store = store
 
@@ -365,7 +367,7 @@ class PrincipalsStoreMixin(ABC):
             conn.cursor() as cur,
         ):
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
-            yield _PrincipalGuard(cur, self)
+            yield _PrincipalGuard(conn, cur, self)
 
     @asynccontextmanager
     async def principals_under_shared_guard(

@@ -101,6 +101,9 @@ class _NeutralActionsProvider(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return self._listing
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return next((m for m in self._listing.members if principal_id in m.principal_ids), None)
+
     def member_actions(self) -> list[MemberAction]:
         return [
             MemberAction(

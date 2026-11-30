@@ -163,16 +163,10 @@ def test_principals_reader_uses_the_accessor(accessor_providers: dict[str, Any])
     assert principals._login_attaching_providers() == [("b-accounts", accessor_providers["b-accounts"])]
 
 
-def test_member_actions_reader_uses_the_accessor(accessor_providers: dict[str, Any]) -> None:
-    from tai42_skeleton.operations import member_actions
+def test_accounts_providers_reader_uses_the_accessor(accessor_providers: dict[str, Any]) -> None:
+    from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
-    assert member_actions._active_accounts_provider_items() == [("b-accounts", accessor_providers["b-accounts"])]
-
-
-def test_login_reader_uses_the_accessor(accessor_providers: dict[str, Any]) -> None:
-    from tai42_skeleton.operations import login
-
-    assert login._active_accounts_providers() == [accessor_providers["b-accounts"]]
+    assert active_accounts_providers() == [("b-accounts", accessor_providers["b-accounts"])]
 
 
 def test_setup_reader_uses_the_accessor(accessor_providers: dict[str, Any]) -> None:

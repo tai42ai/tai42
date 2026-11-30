@@ -113,6 +113,7 @@ from tai42_e2e.manifests.feature_env import (
     _redis_feature_env,
 )
 from tai42_e2e.manifests.hook_runs import build_hook_runs_replicas_stack, build_hook_runs_stack
+from tai42_e2e.manifests.limits import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS, build_limits_stack
 from tai42_e2e.manifests.manifest_mcp import (
     MISBEHAVING_MCP_TITLE,
     POSTGRES_MCP_PROBE_ROW_NAME,
@@ -190,6 +191,8 @@ __all__ = [
     "DOCUMENT_ORIGIN",
     "GITHUB_CLIENT_ID",
     "GOOGLE_CLIENT_ID",
+    "LIMITS_NEUTRAL_MEMBERS",
+    "LIMITS_RIVAL_MEMBERS",
     "MANAGED_SERVER_RELOAD_PROBE_ENV",
     "MCP_DOOR_AUTHORIZATION_SERVER",
     "MCP_DOOR_STATIC_TOKEN",
@@ -266,6 +269,7 @@ __all__ = [
     "build_extensions_stack",
     "build_hook_runs_replicas_stack",
     "build_hook_runs_stack",
+    "build_limits_stack",
     "build_marketplace_authz_stack",
     "build_marketplace_connectors_stack",
     "build_marketplace_quarantine_stack",

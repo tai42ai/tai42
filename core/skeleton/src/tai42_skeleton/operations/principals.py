@@ -36,6 +36,7 @@ from tai42_skeleton.access_control import management, roles
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
 
 class PrincipalCreate(BaseModel):
@@ -69,25 +70,14 @@ class PrincipalDeleted(BaseModel):
     deleted: bool
 
 
-def _recorded_providers() -> list[tuple[str, object]]:
-    """The CURRENT epoch's live auth providers, name-sorted for a deterministic owner choice.
-
-    The same registry :mod:`~tai42_skeleton.operations.setup` and
-    :mod:`~tai42_skeleton.operations.login` read: the app's recorded auth providers.
-    """
-    from tai42_skeleton.app.instance import app
-
-    return sorted(app.recorded_auth_providers().items())
-
-
 def _login_owning_providers() -> list[tuple[str, LoginOwningProvider]]:
     """The live accounts providers that keep login records — the ones asked before a DELETE."""
-    return [(name, p) for name, p in _recorded_providers() if isinstance(p, LoginOwningProvider)]
+    return [(name, p) for name, p in active_accounts_providers() if isinstance(p, LoginOwningProvider)]
 
 
 def _login_attaching_providers() -> list[tuple[str, LoginAttachingProvider]]:
     """The live accounts providers that hold an interactive credential — the ones asked before a DISABLE."""
-    return [(name, p) for name, p in _recorded_providers() if isinstance(p, LoginAttachingProvider)]
+    return [(name, p) for name, p in active_accounts_providers() if isinstance(p, LoginAttachingProvider)]
 
 
 async def _refuse_if_claimed(
@@ -205,7 +195,8 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard. A missing principal is a
-    404.
+    404. A ``human`` principal no provider claims is its own person: its per-person settings
+    override goes with it.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -215,7 +206,7 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
         raise NotFoundError(f"principal not found: {user_id!r}")
     await _refuse_if_claimed(user_id, _login_owning_providers(), change="remove it")
     try:
-        await roles.delete_principal(user_id)
+        await roles.delete_principal(user_id, person=user_id)
     except LastAdminError as exc:
         raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
     except KeyError as exc:

@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 _EMAIL_UNIQUE = "accounts_users_email_unique"
 _USER_ID_UNIQUE = "accounts_users_user_id_unique"
+# An invitation is open until consumed; the predicate over ``accounts_invites`` aliased ``i``.
+_INVITE_IS_OPEN = "i.consumed_at IS NULL"
 
 
 class EmailTakenError(LoginConflictError):
@@ -113,6 +115,21 @@ class UsersStore:
         ):
             await cur.execute(
                 "SELECT user_id, email, password_hash, disabled, created_at FROM accounts_users WHERE user_id = %s",
+                (user_id,),
+            )
+            return await cur.fetchone()
+
+    async def get_member(self, user_id: str) -> dict[str, Any] | None:
+        """The user row for ``user_id``, flagged ``invited`` while an invitation is open, in one read; else ``None``."""
+        async with (
+            client_ctx(PostgresClient, self._settings) as pool,
+            read_connection(pool) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
+                "SELECT u.user_id, u.email, u.created_at, EXISTS ("  # noqa: S608 -- constant predicate
+                f"SELECT 1 FROM accounts_invites i WHERE i.user_id = u.user_id AND {_INVITE_IS_OPEN}"
+                ") AS invited FROM accounts_users u WHERE u.user_id = %s",
                 (user_id,),
             )
             return await cur.fetchone()
@@ -305,8 +322,8 @@ class InvitesStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT u.user_id, u.email, u.created_at, i.expires_at "
+                "SELECT u.user_id, u.email, u.created_at, i.expires_at "  # noqa: S608 -- constant predicate
                 "FROM accounts_invites i JOIN accounts_users u ON u.user_id = i.user_id "
-                "WHERE i.consumed_at IS NULL ORDER BY u.created_at"
+                f"WHERE {_INVITE_IS_OPEN} ORDER BY u.created_at"
             )
             return list(await cur.fetchall())

@@ -18,6 +18,7 @@ from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -40,6 +41,9 @@ class _RecordsOnly(LoginOwningProvider):
 
     async def list_members(self) -> MemberListing:  # pragma: no cover - unused
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:  # pragma: no cover - unused
+        return None
 
     def display_name(self) -> str:
         return "Alpha"

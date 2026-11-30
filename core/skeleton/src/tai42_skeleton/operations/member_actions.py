@@ -50,6 +50,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.adapter import validation_error_fields
 
 _HANDLE_PROVIDER_KEY = "p"
@@ -110,23 +111,9 @@ def _decode_action_key(token: str) -> tuple[str, str]:
     return provider, action_id
 
 
-def _active_accounts_provider_items() -> list[tuple[str, AccountsProvider]]:
-    """The CURRENT epoch's live accounts providers as name-sorted ``(name, provider)`` pairs.
-
-    The registry name is the platform routing key the opaque tokens embed, so the Members
-    surface enumerates providers WITH their names. Reads the app's recorded providers, which a
-    request resolves on the live generation — the same source ``list_members`` and ``login``
-    read.
-    """
-    from tai42_skeleton.app.instance import app
-
-    recorded = app.recorded_auth_providers()
-    return [(name, provider) for name, provider in sorted(recorded.items()) if isinstance(provider, AccountsProvider)]
-
-
 def _resolve_active_accounts_provider(name: str) -> AccountsProvider:
     """The live accounts provider registered under ``name``, or raise :class:`NotFoundError`."""
-    for provider_name, provider in _active_accounts_provider_items():
+    for provider_name, provider in active_accounts_providers():
         if provider_name == name:
             return provider
     raise NotFoundError(f"no active accounts provider {name!r}")
@@ -151,7 +138,7 @@ async def list_member_actions() -> MemberActionCatalog:
     require_admin(caller)
     resource_manager = tai42_app.storage.resource_manager
     descriptors: list[MemberActionDescriptor] = []
-    for name, provider in _active_accounts_provider_items():
+    for name, provider in active_accounts_providers():
         provider_name = provider.display_name()
         for action in provider.member_actions():
             label = await resource_manager.render_templated_text(action.label)

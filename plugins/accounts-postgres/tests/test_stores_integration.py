@@ -59,6 +59,24 @@ async def test_provider_has_login_tracks_the_row(accounts_db: PostgresConnection
     assert await provider.has_login(uid) is True
 
 
+async def test_get_member_flags_an_open_invitation(accounts_db: PostgresConnectionSettings) -> None:
+    users, invites = UsersStore(accounts_db), InvitesStore(accounts_db)
+    member = await _make_user(users, "member@a-42.example", password_hash="argon2$x")
+    invited = await _make_user(users, "invited@a-42.example")
+    await invites.create(f"th-{invited}", invited, _future())
+    consumed = await _make_user(users, "consumed@a-42.example", password_hash="argon2$x")
+    await invites.create(f"th-{consumed}", consumed, _future())
+    assert await invites.consume(f"th-{consumed}", _now()) == consumed
+
+    got = await users.get_member(member)
+    assert got is not None
+    assert (got["user_id"], got["email"], got["invited"]) == (member, "member@a-42.example", False)
+    assert got["created_at"].tzinfo is not None
+    assert (await users.get_member(invited) or {})["invited"] is True
+    assert (await users.get_member(consumed) or {})["invited"] is False
+    assert await users.get_member("usr-nobody") is None
+
+
 async def test_create_read_and_list(accounts_db: PostgresConnectionSettings) -> None:
     store = UsersStore(accounts_db)
     uid = await _make_user(store, "alice@a-42.example", password_hash="argon2$alice")

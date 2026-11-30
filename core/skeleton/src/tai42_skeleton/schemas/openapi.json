@@ -5160,6 +5160,26 @@
         "title": "CountdownWording",
         "type": "object"
       },
+      "CountedLimitFigure": {
+        "additionalProperties": false,
+        "description": "A counted limit in effect and how much of it the person uses now.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit",
+          "used"
+        ],
+        "title": "CountedLimitFigure",
+        "type": "object"
+      },
       "CrontabCadence": {
         "additionalProperties": false,
         "description": "Fire on a five-field crontab (minute, hour, day of month, month, day of week).",
@@ -8655,6 +8675,45 @@
         ],
         "type": "object"
       },
+      "LimitValues": {
+        "additionalProperties": false,
+        "description": "The five per-person settings in effect: each the override's value, else the deployment default.",
+        "properties": {
+          "idle_shutdown_seconds": {
+            "title": "Idle Shutdown Seconds",
+            "type": "integer"
+          },
+          "max_agents": {
+            "title": "Max Agents",
+            "type": "integer"
+          },
+          "max_lifetime_seconds": {
+            "title": "Max Lifetime Seconds",
+            "type": "integer"
+          },
+          "max_open_sessions": {
+            "title": "Max Open Sessions",
+            "type": "integer"
+          },
+          "network_reach": {
+            "enum": [
+              "open",
+              "tools-only"
+            ],
+            "title": "Network Reach",
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_open_sessions",
+          "max_agents",
+          "max_lifetime_seconds",
+          "idle_shutdown_seconds",
+          "network_reach"
+        ],
+        "title": "LimitValues",
+        "type": "object"
+      },
       "LineWording": {
         "additionalProperties": false,
         "description": "The caller's words for the lines of a delivery message, for ONE send. Frozen, strict keys.\n\n``answer_link`` is the sentence carrying the tappable answer link and MUST contain the ``{url}``\ntoken (the channel fills it by a plain substitution); ``deadline`` names the deadline and MUST\ncontain ``{deadline}`` (the channel fills it with its own formatted instant); ``reply`` tells\nthe end user how to reply and carries no token; ``options`` lists the choices and MUST contain\n``{options}`` (the channel fills it with its own joined list). Each is the sender's own words,\nin the end-user's language; absent, the surface shows its own generic word. A set value is\nnon-blank; an empty object names nothing and is refused; an unknown key is refused.",
@@ -10127,6 +10186,43 @@
           "public"
         ],
         "title": "MountedRoute",
+        "type": "object"
+      },
+      "MyLimits": {
+        "additionalProperties": false,
+        "description": "The caller's per-person settings in effect, the counted ones with the caller's current counts.",
+        "properties": {
+          "idle_shutdown_seconds": {
+            "title": "Idle Shutdown Seconds",
+            "type": "integer"
+          },
+          "max_agents": {
+            "$ref": "#/components/schemas/CountedLimitFigure"
+          },
+          "max_lifetime_seconds": {
+            "title": "Max Lifetime Seconds",
+            "type": "integer"
+          },
+          "max_open_sessions": {
+            "$ref": "#/components/schemas/CountedLimitFigure"
+          },
+          "network_reach": {
+            "enum": [
+              "open",
+              "tools-only"
+            ],
+            "title": "Network Reach",
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_open_sessions",
+          "max_agents",
+          "max_lifetime_seconds",
+          "idle_shutdown_seconds",
+          "network_reach"
+        ],
+        "title": "MyLimits",
         "type": "object"
       },
       "NotificationListing": {
@@ -11710,6 +11806,109 @@
           "absorbed_person_ids"
         ],
         "title": "PersonDeleteResult",
+        "type": "object"
+      },
+      "PersonLimits": {
+        "additionalProperties": false,
+        "description": "A person's override (a field absent where the default applies), the values in effect, and the row's key.",
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/LimitValues"
+          },
+          "override": {
+            "$ref": "#/components/schemas/PersonLimitsOverride"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person",
+          "override",
+          "effective"
+        ],
+        "title": "PersonLimits",
+        "type": "object"
+      },
+      "PersonLimitsOverride": {
+        "additionalProperties": false,
+        "description": "A person's override of the per-person settings; a field left ``None`` falls to the deployment default.",
+        "properties": {
+          "idle_shutdown_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 9223372036854775807,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idle Shutdown Seconds"
+          },
+          "max_agents": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 9223372036854775807,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Agents"
+          },
+          "max_lifetime_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 9223372036854775807,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Lifetime Seconds"
+          },
+          "max_open_sessions": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 9223372036854775807,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Open Sessions"
+          },
+          "network_reach": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "tools-only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Network Reach"
+          }
+        },
+        "title": "PersonLimitsOverride",
         "type": "object"
       },
       "PolicyRollback": {
@@ -24854,7 +25053,7 @@
     },
     "/api/auth/principals/{user_id}": {
       "delete": {
-        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard. A missing principal is a\n404.",
+        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard. A missing principal is a\n404. A ``human`` principal no provider claims is its own person: its per-person settings\noverride goes with it.",
         "operationId": "delete_api_auth_principals_user_id",
         "parameters": [
           {
@@ -34063,6 +34262,214 @@
         ]
       }
     },
+    "/api/limits/{person}": {
+      "get": {
+        "description": "A person's override, the values in effect and the row's key (admin only).\n\n``person`` is a member id or any principal id of a person; an id that names no person\n— a service principal's and the deployment's own among them — is a 404.",
+        "operationId": "get_api_limits_person",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PersonLimits"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read a person's limits",
+        "tags": [
+          "limits"
+        ]
+      },
+      "put": {
+        "description": "Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.\n\nEach limit is a positive integer of at most 9223372036854775807 and the network reach\n``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.\nTwo writes of one person land one after the other, each checked against the override the\nother left.",
+        "operationId": "put_api_limits_person",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonLimitsOverride"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PersonLimits"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Set a person's limits",
+        "tags": [
+          "limits"
+        ]
+      }
+    },
     "/api/login/claim": {
       "post": {
         "description": "Burn a one-time claim token and return the raw API key it carried — the public exchange leg.\n\nThe public exchange leg of QR onboarding: its route is public by declaration\n(``authed=False``) and a pre-authentication surface (``pre_auth=True``), so a presented\ncredential is never verified.\n\nThe claim record is single-use: a used / unknown / expired token all answer the SAME\n404 (no oracle distinguishing them). The handed-out key is guaranteed not-REVOKED\n(re-validated at exchange), NOT owner-alive — owner-death is enforced by the gate on\nevery request. Response mirrors the ``loginResult`` wire shape:\n``{\"data\": {\"token\": <raw key>, \"user_id\": ...}}``.\n\n``authority_changing=True`` keeps this OFF the default MCP tool surface: a\ncredential-exchange login door is not an agent tool (it sits outside the\n``/api/auth/*`` prefix, so the flag is what excludes it, not the prefix).",
@@ -36538,6 +36945,81 @@
           "manifest"
         ],
         "x-destructive": true
+      }
+    },
+    "/api/me/limits": {
+      "get": {
+        "description": "The caller's per-person settings in effect, with the caller's person's current counts.\n\nA minted key reads its principal's person's figures.",
+        "operationId": "get_api_me_limits",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/MyLimits"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read my limits",
+        "tags": [
+          "limits"
+        ]
       }
     },
     "/api/notifications": {

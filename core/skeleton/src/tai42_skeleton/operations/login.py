@@ -25,30 +25,18 @@ import logging
 
 from pydantic import BaseModel, Field
 from tai42_contract.access_control import get_current_user_id
-from tai42_contract.accounts import AccountsProvider, LoginAttachingProvider
+from tai42_contract.accounts import LoginAttachingProvider
 from tai42_contract.accounts.models import InviteCredential, PasswordCredential
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import exchange_claim_token as _exchange_claim_token
 from tai42_skeleton.operations import NotFoundError, operation
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.response_models.login import ClaimExchangeResult, LoginMethodsListing, LogoutResult
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 
 logger = logging.getLogger(__name__)
-
-
-def _active_accounts_providers() -> list[AccountsProvider]:
-    """The CURRENT epoch's live accounts-provider instances, name-sorted for a deterministic aggregate.
-
-    Filters the epoch's recorded identity providers to the accounts ones (an accounts
-    provider IS an identity provider); reads the app's recorded providers, which a request resolves
-    on the live generation.
-    """
-    from tai42_skeleton.app.instance import app
-
-    recorded = app.recorded_auth_providers()
-    return [p for _name, p in sorted(recorded.items()) if isinstance(p, AccountsProvider)]
 
 
 class ClaimExchange(BaseModel):
@@ -80,7 +68,7 @@ async def login_methods() -> dict:
     """
     methods: list[dict] = []
     has_login_attaching = False
-    for provider in _active_accounts_providers():
+    for _name, provider in active_accounts_providers():
         methods.extend(method.model_dump(exclude_none=True) for method in provider.login_methods())
         if isinstance(provider, LoginAttachingProvider):
             has_login_attaching = True
@@ -148,7 +136,7 @@ async def logout(candidates: list[str]) -> dict:
     log naming the caller so probing/replay stays visible. Provider errors propagate
     (fail closed).
     """
-    providers = _active_accounts_providers()
+    providers = [provider for _name, provider in active_accounts_providers()]
 
     # Tokens outer, providers inner (registry order): the first provider to own any
     # presented candidate revokes it and wins.

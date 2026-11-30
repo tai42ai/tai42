@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
-from tai42_contract.accounts.models import LoginMethod, MemberAction, MemberListing, SessionRevocation
+from tai42_contract.accounts.models import LoginMethod, MemberAction, MemberEntry, MemberListing, SessionRevocation
 from tai42_contract.accounts.provider import AccountsProvider
 from tai42_kit.access_control import registry
 from tai42_kit.accounts import registry as accounts_registry
@@ -128,6 +128,9 @@ class _FakeAccountsProvider(AccountsProvider):
 
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
 
     def member_actions(self) -> list[MemberAction]:
         return []

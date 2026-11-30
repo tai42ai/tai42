@@ -278,10 +278,10 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     """Delete a member or cancel an invitation.
 
     The principal's policy goes first through the admin services (revoking owned keys),
-    which refuse the last enabled admin (a conflict, nothing removed); then the sessions,
-    the invites and the row. A mid-way failure leaves a re-deletable user, never an
-    orphaned live credential: a re-run finds the principal already removed and completes
-    the remaining steps.
+    which refuse the last enabled admin (a conflict, nothing removed); then the person's
+    per-person settings override, the sessions, the invites and the row. A mid-way failure
+    leaves a re-deletable user, never an orphaned live credential: a re-run finds the
+    principal already removed and completes the remaining steps.
     """
     if target is None:
         raise MemberActionBadRequestError("removing a member requires a target member")
@@ -297,6 +297,7 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
             await admin.remove_policy(target)
         except LastAdminError as exc:
             raise MemberActionConflictError(str(exc)) from exc
+    await admin.remove_person_limits(target)
     await service.sessions_store().delete_for_user(target)
     await service.invites_store().delete_for_user(target)
     await store.delete(target)

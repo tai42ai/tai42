@@ -89,6 +89,7 @@ from ._fakes.bus import FakeBus
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
 from ._fakes.ownership_check import admit_every_use
+from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._module_identity import restore_states_module_identity
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
@@ -347,6 +348,12 @@ def _stored_file_records_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     from tests._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 
     install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+@pytest.fixture(autouse=True)
+def person_limits(monkeypatch: pytest.MonkeyPatch) -> MemoryPersonLimits:
+    """Keep the per-person overrides in memory, empty; a test of their Postgres store installs its own."""
+    return install_person_limits(monkeypatch, MemoryPersonLimits())
 
 
 @pytest.fixture(autouse=True)

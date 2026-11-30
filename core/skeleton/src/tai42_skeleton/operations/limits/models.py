@@ -1,0 +1,43 @@
+"""The wire shapes of the limits doors' answers: a person's own figures, and a person's override."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict
+
+from tai42_skeleton.operations.limits.defaults import NetworkReach
+from tai42_skeleton.operations.limits.effective import LimitValues
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
+
+
+class CountedLimitFigure(BaseModel):
+    """A counted limit in effect and how much of it the person uses now."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int
+    used: int
+
+
+class MyLimits(BaseModel):
+    """The caller's per-person settings in effect, the counted ones with the caller's current counts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_open_sessions: CountedLimitFigure
+    max_agents: CountedLimitFigure
+    max_lifetime_seconds: int
+    idle_shutdown_seconds: int
+    network_reach: NetworkReach
+
+
+class PersonLimits(BaseModel):
+    """A person's override (a field absent where the default applies), the values in effect, and the row's key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    person: str
+    override: PersonLimitsOverride
+    effective: LimitValues
+
+
+__all__ = ["CountedLimitFigure", "MyLimits", "PersonLimits"]

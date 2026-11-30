@@ -1,0 +1,138 @@
+"""The limits operations: a person's own figures, and an administrator's read and write of a person's override."""
+
+from __future__ import annotations
+
+from typing import Any, Final, get_args
+
+from tai42_contract.errors import UnavailableError
+
+from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError,
+    NotSupportedError,
+    OperationFailedError,
+)
+from tai42_skeleton.operations.limits.defaults import NetworkReach
+from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
+from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
+from tai42_skeleton.operations.limits.person import Person, person_named
+from tai42_skeleton.operations.limits.store import (
+    LIMIT_VALUE_MAX,
+    OVERRIDE_FIELDS,
+    PersonLimitsOverride,
+    person_limits_store,
+)
+from tai42_skeleton.operations.limits.usage import usage_of
+
+#: The override's fields whose value is a positive integer a limit's column holds.
+_COUNT_FIELDS: Final = tuple(field for field in OVERRIDE_FIELDS if field != "network_reach")
+
+_NETWORK_REACHES: Final = get_args(NetworkReach)
+
+
+def _person_limits(person: Person, override: PersonLimitsOverride) -> dict[str, Any]:
+    """The answer of the two administrator doors: the override with its unset fields absent."""
+    assert person.key is not None  # noqa: S101 — person_named answers a person with a key
+    return {
+        "person": person.key,
+        "override": override.model_dump(mode="json", exclude_none=True),
+        "effective": values_in_effect(override).model_dump(mode="json"),
+    }
+
+
+def _checked_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    """``patch`` once every field it names is a setting and holds a value that setting admits, or ``null``."""
+    for field, value in patch.items():
+        if field in _COUNT_FIELDS:
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise BadRequestError(f"{field} must be a positive integer")
+            if value > LIMIT_VALUE_MAX:
+                raise BadRequestError(f"{field} must be at most {LIMIT_VALUE_MAX}")
+        elif field == "network_reach":
+            if value is not None and value not in _NETWORK_REACHES:
+                raise BadRequestError("network_reach must be open or tools-only")
+        else:
+            raise BadRequestError(f"{field} is not a per-person setting")
+    return patch
+
+
+@operation(
+    summary="Read my limits",
+    tags=["limits"],
+    errors=[NotSupportedError, OperationFailedError, UnavailableError],
+    response_model=MyLimits,
+)
+async def get_my_limits() -> MyLimits:
+    """The caller's per-person settings in effect, with the caller's person's current counts.
+
+    A minted key reads its principal's person's figures.
+    """
+    principal_id = acting_principal()
+    if principal_id is None:
+        raise OperationFailedError("no principal acts, so no person's limits apply")
+    limits = await effective_limits(principal_id)
+    values = limits.values
+    principals = limits.person.principal_ids
+    return MyLimits(
+        max_open_sessions=CountedLimitFigure(
+            limit=values.max_open_sessions, used=await usage_of("max_open_sessions", principals)
+        ),
+        max_agents=CountedLimitFigure(limit=values.max_agents, used=await usage_of("max_agents", principals)),
+        max_lifetime_seconds=values.max_lifetime_seconds,
+        idle_shutdown_seconds=values.idle_shutdown_seconds,
+        network_reach=values.network_reach,
+    )
+
+
+@operation(
+    summary="Read a person's limits",
+    tags=["limits"],
+    errors=[ForbiddenError, NotFoundError, NotSupportedError, UnavailableError],
+    response_model=PersonLimits,
+)
+async def get_person_limits(person: str) -> dict[str, Any]:
+    """A person's override, the values in effect and the row's key (admin only).
+
+    ``person`` is a member id or any principal id of a person; an id that names no person
+    — a service principal's and the deployment's own among them — is a 404.
+    """
+    require_admin(await resolve_caller())
+    resolved = await person_named(person)
+    return _person_limits(resolved, await override_of(resolved))
+
+
+@operation(
+    summary="Set a person's limits",
+    tags=["limits"],
+    errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, UnavailableError],
+    request_model=PersonLimitsOverride,
+    response_model=PersonLimits,
+)
+async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.
+
+    Each limit is a positive integer of at most 9223372036854775807 and the network reach
+    ``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.
+    Two writes of one person land one after the other, each checked against the override the
+    other left.
+    """
+    require_admin(await resolve_caller())
+    checked = _checked_patch(patch)
+    resolved = await person_named(person)
+    assert resolved.key is not None  # noqa: S101 — person_named answers a person with a key
+    async with person_limits_store().held(resolved.key) as held:
+        written = held.override.model_copy(update=checked)
+        values = values_in_effect(written)
+        if values.idle_shutdown_seconds > values.max_lifetime_seconds:
+            raise BadRequestError("idle_shutdown_seconds cannot exceed max_lifetime_seconds")
+        await held.put(written)
+    return _person_limits(resolved, written)
+
+
+__all__ = ["get_my_limits", "get_person_limits", "set_person_limits"]

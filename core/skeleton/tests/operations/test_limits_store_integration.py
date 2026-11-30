@@ -1,0 +1,139 @@
+"""The per-person overrides on a real Postgres: one row per person, written under its lock, removed with its person.
+
+OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres; the baseline migration is applied first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections.abc import AsyncIterator
+
+import psycopg
+import pytest
+from tai42_kit.db import apply_migrations
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.settings import reset_all_settings
+
+from tai42_skeleton.access_control.store import PostgresAccessControlStore
+from tai42_skeleton.db import skeleton_entry
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride, PostgresPersonLimits
+
+pytestmark = pytest.mark.integration
+
+_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+# Long enough that a lock wait is told apart from scheduling noise.
+HOLD_SECONDS = 0.5
+
+
+@pytest.fixture
+async def person() -> AsyncIterator[str]:
+    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
+        pytest.skip(f"real-Postgres person limits are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*")
+    reset_all_settings()
+    await apply_migrations([skeleton_entry()])
+    yield f"person-{uuid.uuid4().hex[:12]}"
+    await release_loop_bound_resources()
+
+
+async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -> None:
+    store = PostgresPersonLimits()
+    assert await store.get(person) == PersonLimitsOverride()
+
+    written = PersonLimitsOverride(max_open_sessions=2, network_reach="tools-only")
+    async with store.held(person) as held:
+        assert held.override == PersonLimitsOverride()
+        await held.put(written)
+    assert await store.get(person) == written
+
+    async with store.held(person) as held:
+        assert held.override == written
+        await held.put(held.override.model_copy(update={"network_reach": None, "idle_shutdown_seconds": 60}))
+    assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, idle_shutdown_seconds=60)
+
+    await store.remove(person)
+    assert await store.get(person) == PersonLimitsOverride()
+    await store.remove(person)
+
+
+async def test_an_override_with_no_field_set_leaves_no_row(person: str) -> None:
+    store = PostgresPersonLimits()
+    async with store.held(person) as held:
+        await held.put(PersonLimitsOverride(max_agents=3))
+    async with store.held(person) as held:
+        await held.put(PersonLimitsOverride())
+    async with store.held(person) as held:
+        assert held.override == PersonLimitsOverride()
+
+
+async def test_a_block_that_raises_lands_nothing(person: str) -> None:
+    store = PostgresPersonLimits()
+
+    async def refused_write() -> None:
+        async with store.held(person) as held:
+            await held.put(PersonLimitsOverride(max_agents=3))
+            raise RuntimeError("refused")
+
+    with pytest.raises(RuntimeError):
+        await refused_write()
+    assert await store.get(person) == PersonLimitsOverride()
+
+
+async def test_a_second_write_of_one_person_waits_for_the_first(person: str) -> None:
+    store = PostgresPersonLimits()
+    first_holds = asyncio.Event()
+    order: list[str] = []
+
+    async def first() -> None:
+        async with store.held(person) as held:
+            first_holds.set()
+            await asyncio.sleep(HOLD_SECONDS)
+            await held.put(PersonLimitsOverride(max_agents=3))
+            order.append("first")
+
+    async def second() -> None:
+        await first_holds.wait()
+        async with store.held(person) as held:
+            order.append("second")
+            assert held.override == PersonLimitsOverride(max_agents=3)
+
+    await asyncio.gather(first(), second())
+    assert order == ["first", "second"]
+
+
+async def test_the_table_refuses_a_value_no_setting_admits(person: str) -> None:
+    store = PostgresPersonLimits()
+    with pytest.raises(psycopg.errors.CheckViolation):
+        async with store.held(person) as held:
+            await held.put(PersonLimitsOverride.model_construct(max_agents=0))
+
+
+async def test_a_limit_past_the_32_bit_range_is_stored(person: str) -> None:
+    store = PostgresPersonLimits()
+    written = PersonLimitsOverride(max_lifetime_seconds=3_000_000_000, max_agents=2_147_483_648)
+    async with store.held(person) as held:
+        await held.put(written)
+    assert await store.get(person) == written
+    await store.remove(person)
+
+
+async def test_a_removal_on_a_transaction_s_connection_lands_with_that_transaction(person: str) -> None:
+    store = PostgresPersonLimits()
+    written = PersonLimitsOverride(max_agents=3)
+    async with store.held(person) as held:
+        await held.put(written)
+
+    async def rolled_back_removal() -> None:
+        async with PostgresAccessControlStore().principal_guard_txn() as guard:
+            await store.remove(person, conn=guard.connection)
+            raise RuntimeError("refused")
+
+    with pytest.raises(RuntimeError):
+        await rolled_back_removal()
+    assert await store.get(person) == written
+
+    async with PostgresAccessControlStore().principal_guard_txn() as guard:
+        await store.remove(person, conn=guard.connection)
+    assert await store.get(person) == PersonLimitsOverride()

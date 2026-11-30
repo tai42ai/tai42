@@ -44,6 +44,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +57,10 @@ def _active_login_attaching_provider() -> LoginAttachingProvider | None:
     not implement :class:`LoginAttachingProvider`, so a keys-only or OIDC-only deployment
     yields ``None`` and the owner's login is reported as not attached.
     """
-    from tai42_skeleton.app.instance import app
-
-    recorded = app.recorded_auth_providers()
-    for _name, provider in sorted(recorded.items()):
-        if isinstance(provider, LoginAttachingProvider):
-            return provider
-    return None
+    return next(
+        (provider for _name, provider in active_accounts_providers() if isinstance(provider, LoginAttachingProvider)),
+        None,
+    )
 
 
 async def _compensate(owner_user_id: str, key_user_id: str, *, key_minted: bool) -> None:

@@ -1,0 +1,45 @@
+"""The deployment defaults of the five per-person settings: the four limits and the network reach."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import SettingsConfigDict
+from tai42_kit.settings import TaiBaseSettings, settings_cache
+
+#: What a person's sessions reach: the network, or the platform's tools alone.
+NetworkReach = Literal["open", "tools-only"]
+
+
+class PersonSettingsDefaults(TaiBaseSettings):
+    """The value of each per-person setting for every person with no override of it.
+
+    Hot: every seam reads the settings at its use, so a reload takes effect at the next one.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="TAI_")
+
+    sessions_max_open_per_person: int = Field(
+        default=5, gt=0, description="The most sessions a person may hold that are not closed."
+    )
+    agents_max_per_person: int = Field(default=20, gt=0, description="The most agent templates a person may own.")
+    sessions_max_lifetime_seconds: int = Field(
+        default=604800, gt=0, description="The longest a session may run in total, in seconds."
+    )
+    sessions_idle_shutdown_seconds: int = Field(
+        default=1800, gt=0, description="How long a session may sit idle before it sleeps, in seconds."
+    )
+    sessions_network_reach: NetworkReach = Field(
+        default="open",
+        description="What a person's sessions reach: `open` the network, `tools-only` the platform's tools alone.",
+    )
+
+
+@settings_cache
+def person_settings_defaults() -> PersonSettingsDefaults:
+    """The cached per-person settings defaults, rebuilt after every settings reset."""
+    return PersonSettingsDefaults()
+
+
+__all__ = ["NetworkReach", "PersonSettingsDefaults", "person_settings_defaults"]

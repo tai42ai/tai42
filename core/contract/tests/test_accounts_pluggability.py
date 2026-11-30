@@ -24,6 +24,7 @@ from tai42_contract.accounts.models import (
     LoginCredential,
     LoginMethod,
     MemberAction,
+    MemberEntry,
     MemberListing,
     PasswordCredential,
     SessionRevocation,
@@ -61,6 +62,9 @@ class _FakeAccounts(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     def member_actions(self) -> list[MemberAction]:
         return []
 
@@ -90,6 +94,9 @@ class _MissingLoginMethods(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     async def revoke_session(self, token: str) -> SessionRevocation | None:
         return None
 
@@ -107,6 +114,9 @@ class _MissingRevokeSession(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
 
 class _MissingValidateToken(AccountsProvider):
     def display_name(self) -> str:
@@ -118,6 +128,9 @@ class _MissingValidateToken(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     async def revoke_session(self, token: str) -> SessionRevocation | None:
         return None
 
@@ -125,6 +138,9 @@ class _MissingValidateToken(AccountsProvider):
 class _MissingListMembers(AccountsProvider):
     def display_name(self) -> str:
         return "Alpha"
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
 
     async def validate_token(self, token: str) -> AuthIdentity | None:
         return None
@@ -155,6 +171,9 @@ class _MissingMemberActions(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     async def revoke_session(self, token: str) -> SessionRevocation | None:
         return None
 
@@ -175,6 +194,9 @@ class _MissingInvokeMemberAction(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     async def revoke_session(self, token: str) -> SessionRevocation | None:
         return None
 
@@ -182,7 +204,10 @@ class _MissingInvokeMemberAction(AccountsProvider):
         return []
 
 
-class _MissingDisplayName(AccountsProvider):
+class _MissingMemberOf(AccountsProvider):
+    def display_name(self) -> str:
+        return "Alpha"
+
     async def validate_token(self, token: str) -> AuthIdentity | None:
         return None
 
@@ -202,6 +227,29 @@ class _MissingDisplayName(AccountsProvider):
         return None
 
 
+class _MissingDisplayName(AccountsProvider):
+    async def validate_token(self, token: str) -> AuthIdentity | None:
+        return None
+
+    def login_methods(self) -> list[LoginMethod]:
+        return []
+
+    async def list_members(self) -> MemberListing:
+        return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
+    def member_actions(self) -> list[MemberAction]:
+        return []
+
+    async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
+        raise ValueError(action_id)
+
+    async def revoke_session(self, token: str) -> SessionRevocation | None:
+        return None
+
+
 @pytest.mark.parametrize(
     "cls",
     [
@@ -209,6 +257,7 @@ class _MissingDisplayName(AccountsProvider):
         _MissingRevokeSession,
         _MissingValidateToken,
         _MissingListMembers,
+        _MissingMemberOf,
         _MissingMemberActions,
         _MissingInvokeMemberAction,
         _MissingDisplayName,
@@ -230,6 +279,7 @@ def test_full_subclass_instantiates_and_inherits_concrete_members():
         assert await provider.revoke_session("foreign") is None
         assert await provider.validate_token("tai-sess-ok") == AuthIdentity(user_id="u1", claims={})
         assert await provider.validate_token("nope") is None
+        assert await provider.member_of("u1") is None
         # Inherited concrete members from IdentityProvider are locked in place.
         assert await provider.healthcheck() is None
         assert provider.readiness_targets() == ()
@@ -381,6 +431,9 @@ class _StandInAdmin:
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         return dict.fromkeys(user_ids)
 
+    async def remove_person_limits(self, person: str) -> None:
+        return None
+
 
 class _StandInSettings:
     def __init__(self) -> None:
@@ -406,7 +459,30 @@ def test_admin_services_protocol_requires_principal_roles():
         async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
             return None
 
+        async def remove_person_limits(self, person: str) -> None:
+            return None
+
     assert not isinstance(_NoRoles(), AccountsAdminServices)
+
+
+def test_admin_services_protocol_requires_remove_person_limits():
+    class _NoPersonLimits:
+        async def create_principal(self, user_id: str, **_kwargs: object) -> None:
+            return None
+
+        async def apply_role(self, user_id: str, role: str) -> None:
+            return None
+
+        async def remove_policy(self, user_id: str) -> None:
+            return None
+
+        async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+            return None
+
+        async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
+            return dict.fromkeys(user_ids)
+
+    assert not isinstance(_NoPersonLimits(), AccountsAdminServices)
 
 
 def test_last_admin_error_is_its_own_conflict_family():

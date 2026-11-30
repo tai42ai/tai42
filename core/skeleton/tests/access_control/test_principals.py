@@ -22,6 +22,7 @@ from starlette.requests import Request
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_kit.access_control import registry
+from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
@@ -38,6 +39,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
 from .test_policy_store import _MemStore
@@ -396,6 +398,78 @@ async def test_delete_oidc_human_is_allowed(
     assert result == {"user_id": "oidc:idp:sub", "deleted": True}
     assert pg.principal("oidc:idp:sub") is None
     assert pg.policy("oidc:idp:sub") is None
+
+
+async def test_delete_principal_removes_its_person_limits_row(
+    pg: FakeAccessControlPg,
+    provider: _SpyProvider,
+    redis_mgmt: FakeRedis,
+    admin_caller,
+    person_limits: MemoryPersonLimits,
+) -> None:
+    # A human principal no provider claims is its own person: its override goes with it.
+    pg.add_principal("hand", kind="human", display_name="H")
+    pg.add_policy("hand", scopes=["*"])
+    pg.add_principal("co", kind="service", display_name="Co")
+    pg.add_policy("co", scopes=["*"])
+    person_limits.rows["hand"] = PersonLimitsOverride(max_open_sessions=2)
+    await principals_ops.delete_principal(user_id="hand")
+    assert person_limits.removed == ["hand"]
+    assert "hand" not in person_limits.rows
+
+
+class _FailingRemoval(MemoryPersonLimits):
+    """The overrides, their removal failing while ``fault`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fault: Exception | None = None
+
+    async def remove(self, person: str, *, conn: object | None = None) -> None:
+        if self.fault is not None:
+            raise self.fault
+        await super().remove(person, conn=conn)
+
+
+async def test_a_failed_override_removal_keeps_the_principal_and_a_retry_removes_both(
+    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    person_limits = _FailingRemoval()
+    install_person_limits(monkeypatch, person_limits)
+    pg.add_principal("hand", kind="human", display_name="H")
+    pg.add_policy("hand", scopes=["*"])
+    pg.add_principal("co", kind="service", display_name="Co")
+    pg.add_policy("co", scopes=["*"])
+    person_limits.rows["hand"] = PersonLimitsOverride(max_open_sessions=2)
+    person_limits.fault = ConnectionError("connection lost")
+    with pytest.raises(ConnectionError):
+        await principals_ops.delete_principal(user_id="hand")
+    assert pg.principal("hand") is not None
+    assert pg.policy("hand") is not None
+    assert person_limits.rows["hand"] == PersonLimitsOverride(max_open_sessions=2)
+
+    person_limits.fault = None
+    assert await principals_ops.delete_principal(user_id="hand") == {"user_id": "hand", "deleted": True}
+    assert pg.principal("hand") is None
+    assert "hand" not in person_limits.rows
+
+
+async def test_a_refused_delete_keeps_the_person_limits_row(
+    pg: FakeAccessControlPg,
+    provider: _SpyProvider,
+    redis_mgmt: FakeRedis,
+    admin_caller,
+    login_provider: set[str],
+    person_limits: MemoryPersonLimits,
+) -> None:
+    pg.add_principal("h", kind="human", display_name="H")
+    pg.add_policy("h", scopes=["*"])
+    login_provider.add("h")
+    person_limits.rows["h"] = PersonLimitsOverride(max_agents=3)
+    with pytest.raises(ConflictError):
+        await principals_ops.delete_principal(user_id="h")
+    assert person_limits.removed == []
+    assert person_limits.rows["h"] == PersonLimitsOverride(max_agents=3)
 
 
 async def test_delete_service_principal_revokes_owned_keys(

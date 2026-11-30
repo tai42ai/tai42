@@ -15,6 +15,7 @@ from tai42_contract.accounts.models import (
     LoginCredential,
     LoginMethod,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -86,6 +87,14 @@ class AccountsAdminServices(Protocol):
         """
         ...
 
+    async def remove_person_limits(self, person: str) -> None:
+        """Delete the per-person settings override kept for ``person``, the member id the provider gives.
+
+        Called wherever the provider removes a person, so no override outlives its person. A person
+        with no override: nothing to delete, nothing done.
+        """
+        ...
+
 
 @runtime_checkable
 class AccountsProviderSettings(Protocol):
@@ -154,6 +163,17 @@ class AccountsProvider(IdentityProvider):
         provider partitions its accounts between the two lists is its own concern. Reads
         the provider's own store, so this is I/O (async). Backend errors raise (the
         aggregate fails loudly rather than dropping a provider's accounts silently).
+        """
+        ...
+
+    @abstractmethod
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        """The person this provider owns who holds the principal ``principal_id``, or ``None``.
+
+        The answer is a member row for that person: its ``id`` is the person's key, the ``id``
+        :meth:`list_members` gives the person, and its ``principal_ids`` every principal the
+        person holds. ``None`` when the provider owns no person holding the principal. Reads the
+        provider's own store (async); a backend error raises, never a silent ``None``.
         """
         ...
 

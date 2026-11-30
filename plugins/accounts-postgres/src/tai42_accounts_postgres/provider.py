@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, ReadinessTarget
@@ -167,17 +167,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         open_invites = await service.invites_store().list_open()
         invited_ids = {row["user_id"] for row in open_invites}
         roles = await self.settings.admin.principal_roles([row["user_id"] for row in open_invites])
-        members = [
-            MemberEntry(
-                id=row["user_id"],
-                email=row["email"],
-                created_at=row["created_at"],
-                principal_ids=[row["user_id"]],
-                actions=list(member_actions.MEMBER_ROW_ACTIONS),
-            )
-            for row in rows
-            if row["user_id"] not in invited_ids
-        ]
+        members = [_member_entry(row, invited=False) for row in rows if row["user_id"] not in invited_ids]
         invites = [
             InviteEntry(
                 id=row["user_id"],
@@ -190,6 +180,19 @@ class PostgresAccountsProvider(LoginAttachingProvider):
             for row in open_invites
         ]
         return MemberListing(members=members, invites=invites)
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        """The user holding ``principal_id`` (this provider's one principal per user, its ``user_id``), or ``None``.
+
+        The user's own row, read once, as a :class:`MemberEntry`: a member exactly as
+        :meth:`list_members` lists it; a user awaiting an open invitation, whom
+        :meth:`list_members` gives only as an :class:`InviteEntry`, as a member row carrying
+        that invitation's actions. A store error propagates (fail loud).
+        """
+        row = await service.users_store().get_member(principal_id)
+        if row is None:
+            return None
+        return _member_entry(row, invited=row["invited"])
 
     def member_actions(self) -> list[MemberAction]:
         """Declare this provider's member-admin actions (static metadata)."""
@@ -273,6 +276,18 @@ class PostgresAccountsProvider(LoginAttachingProvider):
             ReadinessTarget("accounts", PostgresClient, component_store_settings(COMPONENT)),
             ReadinessTarget("accounts", RedisClient, accounts_settings().redis),
         )
+
+
+def _member_entry(row: Mapping[str, Any], *, invited: bool) -> MemberEntry:
+    """The member row of user ``row``, its actions an invite's while ``invited`` (an open invitation)."""
+    actions = member_actions.INVITE_ROW_ACTIONS if invited else member_actions.MEMBER_ROW_ACTIONS
+    return MemberEntry(
+        id=row["user_id"],
+        email=row["email"],
+        created_at=row["created_at"],
+        principal_ids=[row["user_id"]],
+        actions=list(actions),
+    )
 
 
 def _principal_role(roles: Mapping[str, str | None], user_id: str) -> str | None:

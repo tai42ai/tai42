@@ -11,6 +11,7 @@ from tai42_contract.accounts.models import (
     FormMethod,
     LoginMethod,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -66,6 +67,9 @@ class _FakeAccounts(AccountsProvider):
 
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
 
     def display_name(self) -> str:
         return "Alpha"

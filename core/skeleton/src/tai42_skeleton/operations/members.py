@@ -31,8 +31,8 @@ from tai42_contract.accounts import (
 from tai42_skeleton.access_control import management, roles
 from tai42_skeleton.operations import ForbiddenError, OperationFailedError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.member_actions import (
-    _active_accounts_provider_items,
     _encode_action_key,
     _encode_handle,
 )
@@ -92,8 +92,7 @@ async def list_members() -> MemberDirectory:
     require_admin(caller)
     disabled_by_principal = {row["user_id"]: row["disabled"] for row in await management.list_principals()}
     listings = [
-        (name, provider.display_name(), await provider.list_members())
-        for name, provider in _active_accounts_provider_items()
+        (name, provider.display_name(), await provider.list_members()) for name, provider in active_accounts_providers()
     ]
     role_by_principal = await roles.principal_roles(
         [

@@ -59,6 +59,9 @@ class _NeutralAccounts(AccountsProvider):
             raise RuntimeError("provider store down")
         return self._listing
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return next((m for m in self._listing.members if principal_id in m.principal_ids), None)
+
     def display_name(self) -> str:
         return self._display_name
 

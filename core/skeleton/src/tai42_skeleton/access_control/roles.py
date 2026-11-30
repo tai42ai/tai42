@@ -66,6 +66,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, management, policy_
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
+from tai42_skeleton.operations.limits.store import person_limits_store
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import assert_shared_with_everyone
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -540,15 +541,16 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     await refresh_enforcement(user_id, committed)
 
 
-async def delete_principal(user_id: str) -> None:
+async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     """Delete a principal's policy row and principal row under the advisory-locked guard, then revoke owned keys.
 
     Deleting the last enabled admin principal raises
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written. The guard
-    deletes both rows in one transaction; owned keys are revoked AFTER it commits (see
-    :func:`revoke_owned_keys_and_bump`). The principal is expected to EXIST: a missing
-    policy row or principal row is an invariant breach and raises ``KeyError`` (loud)
-    rather than proceeding silently.
+    deletes both rows in one transaction, with ``person``'s per-person settings override where
+    ``person`` is given, so the rows and the override go together or not at all; owned keys are
+    revoked AFTER it commits (see :func:`revoke_owned_keys_and_bump`). The principal is expected
+    to EXIST: a missing policy row or principal row is an invariant breach and raises
+    ``KeyError`` (loud) rather than proceeding silently.
     """
     async with access_control_store().principal_guard_txn() as guard:
         await guard.refuse_if_last_admin(user_id)
@@ -557,6 +559,8 @@ async def delete_principal(user_id: str) -> None:
             raise KeyError(f"cannot remove policy for unknown principal: {user_id!r}")
         if not principal_existed:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
+        if person is not None:
+            await person_limits_store().remove(person, conn=guard.connection)
     await revoke_owned_keys_and_bump(user_id)
 
 
@@ -597,3 +601,7 @@ class SkeletonAccountsAdminServices:
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         """The role each principal holds; see :func:`principal_roles`."""
         return await principal_roles(user_ids)
+
+    async def remove_person_limits(self, person: str) -> None:
+        """Delete ``person``'s per-person settings override; a person with none: nothing done."""
+        await person_limits_store().remove(person)

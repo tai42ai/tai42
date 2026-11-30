@@ -315,6 +315,48 @@ async def test_remove_member_orders_policy_first(wire):
     assert wire.invites.rows == {}
 
 
+async def test_remove_member_removes_the_person_s_limits_after_the_principal(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    removals = [call for call in wire.admin.calls if call[0] in ("remove_policy", "remove_person_limits")]
+    assert removals == [("remove_policy", "usr-2"), ("remove_person_limits", "usr-2")]
+
+
+async def test_cancel_invite_removes_the_person_s_limits(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer")
+    wire.invites.rows["ih"] = {"user_id": "usr-2", "expires_at": future(), "consumed_at": None}
+    await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-2", payload=NoInput())
+    assert ("remove_person_limits", "usr-2") in wire.admin.calls
+
+
+async def test_a_refused_removal_keeps_the_person_s_limits(wire):
+    _add_user(wire, "usr-1", role="admin", password_hash="h")
+    with pytest.raises(MemberActionConflictError):
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=NoInput())
+    assert ("remove_person_limits", "usr-1") not in wire.admin.calls
+
+
+async def test_member_of_answers_the_user_s_own_row(wire):
+    _add_user(wire, "usr-active", email="a@x.test", password_hash="hash")
+    _add_user(wire, "usr-pending", email="p@x.test")
+    wire.invites.rows["th-1"] = {"user_id": "usr-pending", "expires_at": future(3600), "consumed_at": None}
+    provider = _provider(wire)
+
+    member = await provider.member_of("usr-active")
+    assert member is not None
+    assert (member.id, member.email, member.principal_ids) == ("usr-active", "a@x.test", ["usr-active"])
+    assert member.actions == list(MEMBER_ROW_ACTIONS)
+
+    pending = await provider.member_of("usr-pending")
+    assert pending is not None
+    assert (pending.id, pending.principal_ids) == ("usr-pending", ["usr-pending"])
+    assert pending.actions == list(INVITE_ROW_ACTIONS)
+
+    assert await provider.member_of("svc-not-ours") is None
+
+
 async def test_remove_member_admin_allowed_when_another_admin_remains(wire):
     _add_user(wire, "usr-1", role="admin", password_hash="h")
     _add_user(wire, "usr-2", role="admin")  # the surviving admin

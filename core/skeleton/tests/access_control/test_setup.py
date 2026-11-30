@@ -21,6 +21,7 @@ from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
     MemberAction,
+    MemberEntry,
     MemberListing,
     PasswordCredential,
     SessionRevocation,
@@ -91,6 +92,9 @@ class _FakeLoginAttaching(LoginAttachingProvider):
     async def list_members(self) -> MemberListing:  # pragma: no cover - unused here
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:  # pragma: no cover - unused here
+        return None
+
     def display_name(self) -> str:
         return "Alpha"
 
@@ -129,6 +133,9 @@ class _RaisingLoginAttaching(LoginAttachingProvider):
 
     async def list_members(self) -> MemberListing:  # pragma: no cover - unused here
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:  # pragma: no cover - unused here
+        return None
 
     def display_name(self) -> str:
         return "Alpha"

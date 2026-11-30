@@ -5,8 +5,8 @@
 -- token store, OAuth client store and market catalog, the generic
 -- versioned-document store and its role_audit append-only triggers, the
 -- access-control policy/route tables, the
--- marketplace install-attribution record, the tool-metadata overlay, and the
--- platform-side runs index. One transaction (the runner wraps each file); every
+-- marketplace install-attribution record, the per-person settings overrides, the
+-- tool-metadata overlay, and the platform-side runs index. One transaction (the runner wraps each file); every
 -- object guards with IF NOT EXISTS / ON CONFLICT so a replay is inert.
 -- ============================================================
 
@@ -412,6 +412,22 @@ CREATE TABLE IF NOT EXISTS stored_file_ownership (
     resource_id TEXT  NOT NULL,
     ownership   JSONB NOT NULL,
     PRIMARY KEY (resource_id)
+);
+
+-- ============================================================
+-- Person limits — one per-person settings override per person
+-- ============================================================
+-- `person` is the person's key: the member id an accounts provider gives, or the
+-- principal id of a human principal no provider claims. A column holding NULL
+-- falls to the deployment default; a row with every column NULL overrides nothing.
+CREATE TABLE IF NOT EXISTS person_limits (
+    person                TEXT    NOT NULL,
+    max_open_sessions     BIGINT  CHECK (max_open_sessions > 0),
+    max_agents            BIGINT  CHECK (max_agents > 0),
+    max_lifetime_seconds  BIGINT  CHECK (max_lifetime_seconds > 0),
+    idle_shutdown_seconds BIGINT  CHECK (idle_shutdown_seconds > 0),
+    network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
+    PRIMARY KEY (person)
 );
 
 -- ============================================================

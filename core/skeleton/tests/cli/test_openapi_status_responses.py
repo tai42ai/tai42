@@ -113,6 +113,11 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/interactions/media/{media_id}"),
     ("HEAD", "/api/interactions/media/{media_id}"),
     ("GET", "/api/schedules"),
+    # The limits doors refuse a principal two accounts providers claim with a 503; none is
+    # reload-gated, so each carries that 503 alone.
+    ("GET", "/api/me/limits"),
+    ("GET", "/api/limits/{person}"),
+    ("PUT", "/api/limits/{person}"),
     # The advertised-tools read answers a 503 while the server's start is in progress
     # (``mcp-server-starting``) or while this worker has not loaded it (``mcp-server-not-loaded``);
     # it is not reload-gated, so it carries that 503 alone.
@@ -414,6 +419,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/setup"),
     ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),
+    ("PUT", "/api/limits/{person}"),
     ("POST", "/api/login/claim"),
     ("POST", "/api/manifest/replace"),
     ("POST", "/api/marketplace/install"),

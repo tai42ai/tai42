@@ -341,6 +341,8 @@ def _now() -> datetime:
 class FakeUsersStore:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        # The invitations ``get_member`` reads its ``invited`` flag from, wired by ``invites_store``.
+        self.invites: FakeInvitesStore | None = None
 
     async def create_login(self, user_id: str, email: str, password_hash: str | None = None) -> None:
         from tai42_accounts_postgres.stores import EmailTakenError, LoginExistsError
@@ -366,6 +368,16 @@ class FakeUsersStore:
     async def get_by_user_id(self, user_id: str) -> dict[str, Any] | None:
         row = self.rows.get(user_id)
         return dict(row) if row is not None else None
+
+    async def get_member(self, user_id: str) -> dict[str, Any] | None:
+        row = self.rows.get(user_id)
+        if row is None:
+            return None
+        assert self.invites is not None
+        invited = any(
+            invite["user_id"] == user_id and invite["consumed_at"] is None for invite in self.invites.rows.values()
+        )
+        return {"user_id": user_id, "email": row["email"], "created_at": row["created_at"], "invited": invited}
 
     async def list(self) -> list[dict[str, Any]]:
         return [
@@ -433,6 +445,7 @@ class FakeInvitesStore:
     def __init__(self, users: FakeUsersStore) -> None:
         self._users = users
         self.rows: dict[str, dict[str, Any]] = {}
+        users.invites = self
 
     async def create(self, token_hash: str, user_id: str, expires_at: Any) -> None:
         for th in list(self.rows):
@@ -477,9 +490,9 @@ class FakeAdminServices:
 
     Records every call. ``roles`` holds each principal's role (``create_principal`` and
     ``apply_role`` write it, ``remove_policy`` drops it) and ``disabled`` the disabled
-    principals; ``principal_roles`` answers from ``roles``. The last-admin rule is the
-    platform's: a demotion, a disable or a removal of the last enabled ``admin`` raises
-    ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
+    principals; ``principal_roles`` answers from ``roles``; ``remove_person_limits`` is only
+    recorded. The last-admin rule is the platform's: a demotion, a disable or a removal of the
+    last enabled ``admin`` raises ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
     name outside it raises ``KeyError`` before writing. ``None`` accepts every name.
     ``fail_apply_role`` fails role application with a store fault.
     """
@@ -542,6 +555,9 @@ class FakeAdminServices:
     async def principal_roles(self, user_ids: Sequence[str]) -> dict[str, str | None]:
         self.calls.append(("principal_roles", tuple(user_ids)))
         return {uid: self.roles[uid] for uid in user_ids if uid in self.roles}
+
+    async def remove_person_limits(self, person: str) -> None:
+        self.calls.append(("remove_person_limits", person))
 
 
 @dataclass
