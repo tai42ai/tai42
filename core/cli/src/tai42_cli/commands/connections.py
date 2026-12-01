@@ -178,6 +178,10 @@ def sub_services(
 def share(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
     """Share your connection with the whole deployment (administrators).
 
+    For a connector of one connection, where the deployment shares another, yours replaces it: that
+    one's grant is revoked and it goes back to its owner, revoked. Sharing the shared one again
+    changes nothing.
+
     Example: ``tai connections share <id>``
     """
     ctx_obj = app_context(ctx)

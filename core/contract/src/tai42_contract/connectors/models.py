@@ -126,8 +126,9 @@ class ConnectionRecord(OwnedRecord):
     config_values: dict[str, SecretStr] = Field(default_factory=dict)
 
     state: ConnectionState = "connected"
-    # The error text of an ``error`` state; ``None`` in every other state.
-    state_error: str | None = None
+    # The state's text: an ``error`` state's error, required; a ``revoked`` state's reason, where one is
+    # given; ``None`` in every other state.
+    state_text: str | None = None
     vendor_revocation: VendorRevocation | None = None
 
     # OAuth only. ``None``: the grant was obtained under a declared sign-in (no ``resource``).
@@ -162,13 +163,20 @@ class ConnectionRecord(OwnedRecord):
         return value.astimezone(UTC)
 
     @model_validator(mode="after")
-    def _check_record_invariants(self) -> ConnectionRecord:
+    def _check_state(self) -> ConnectionRecord:
         if not self.enabled:
             raise ValueError("a connection is never disabled: its end is its state")
-        if (self.state == "error") != (self.state_error is not None):
-            raise ValueError("state_error is present exactly where state is error")
+        if self.state == "error" and self.state_text is None:
+            raise ValueError("state_text is present where state is error")
+        if self.state in ("connected", "expired") and self.state_text is not None:
+            raise ValueError("state_text is absent where state is connected or expired")
+        return self
+
+    @model_validator(mode="after")
+    def _check_credential(self) -> ConnectionRecord:
         if self.kind == "oauth":
-            if not self.access_token:
+            # A revoked connection's grant is gone: it may hold no token.
+            if not self.access_token and self.state != "revoked":
                 raise ValueError("oauth connection requires an access token")
             if not self.account_identity:
                 raise ValueError("oauth connection requires account_identity")
@@ -192,6 +200,11 @@ class ConnectionRecord(OwnedRecord):
     def shared(self) -> bool:
         """Whether this is the deployment's shared connection of its connector."""
         return self.visibility == "shared"
+
+    @property
+    def holds_grant(self) -> bool:
+        """Whether this is an ``oauth`` connection still holding its grant's tokens (a revoked one may not)."""
+        return self.kind == "oauth" and self.access_token is not None
 
     def to_storage_json(self) -> str:
         """Serialize with token plaintext exposed (for the encrypt step).
@@ -323,8 +336,11 @@ class ConnectionView(BaseModel):
     visibility: Literal["private", "shared"]
     account_identity: str | None = None
     state: ConnectionState
-    state_error: str | None = None
+    state_text: str | None = None
     vendor_revocation: VendorRevocation | None = None
+    # Whether the record holds the slot its ``visibility`` names, as the store's slot index holds it:
+    # ``false`` on a record written beside the one its owner holds; null on a ``many`` connector's.
+    holds_slot: bool | None
     enabled_sub_services: list[str]
     granted_scopes: list[str]
     # Scopes a server said the token lacks; the next reconnect asks for them.

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectionRecord
-from tai42_contract.connectors.store import UsableConnection
+from tai42_contract.connectors.store import LiveConnection
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
@@ -32,6 +32,8 @@ class _Store:
         # The plaintext slot columns ``(connector_id, owner, visibility)`` a restore wrote, where they
         # differ from the sealed record's.
         self.columns: dict[str, tuple[str, str, str]] = {}
+        # Records the connector's slot does not arbitrate: a replaced record written beside its owner's private one.
+        self.unslotted: set[str] = set()
         self.usable_reads = 0
         self.record_reads = 0
 
@@ -42,10 +44,16 @@ class _Store:
     def add(self, record: ConnectionRecord) -> None:
         self.records[record.connection_id] = record
 
-    async def usable_connections(self, connector_id: str, principal: str) -> list[UsableConnection]:
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
         self.usable_reads += 1
         rows = [
-            UsableConnection(connection_id=cid, owner=owner, visibility=visibility, blob=_sealed(r))  # type: ignore[arg-type]
+            LiveConnection(
+                connection_id=cid,
+                owner=owner,
+                visibility=visibility,  # type: ignore[arg-type]
+                single=cid not in self.unslotted,
+                blob=_sealed(r),
+            )
             for cid, r in sorted(self.records.items())
             for column_connector, owner, visibility in [self.columns.get(cid, (r.connector_id, r.owner, r.visibility))]
             if column_connector == connector_id
@@ -195,9 +203,42 @@ async def test_own_revoked_connection_is_refused_in_the_persons_words(store: _St
         await resolver_mod.resolve_connection("widgets", ALICE)
 
 
+def _replaced(cid: str, owner: str) -> ConnectionRecord:
+    return _record(cid, owner).rewritten(
+        {"state": "revoked", "state_text": "replaced by Bob's shared connection on 2026-12-01", "config_values": {}}
+    )
+
+
+async def test_a_replaced_record_beside_its_owners_private_one_decides_nothing(store: _Store) -> None:
+    _install("one")
+    store.add(_replaced(CID, ALICE))
+    store.unslotted.add(CID)
+    store.add(_record(CID2, ALICE, key="own"))
+    resolved = await resolver_mod.resolve_connection("widgets", ALICE)
+    assert resolved.id == CID2
+
+
+async def test_a_replaced_record_its_owner_holds_alone_is_refused_naming_it(store: _Store) -> None:
+    _install("one")
+    store.add(_record(CID2, BOB, shared=True))
+    store.add(_replaced(CID, ALICE))
+    with pytest.raises(ConnectionRefusedByResolverError, match="your connection for widgets is revoked: reconnect it"):
+        await resolver_mod.resolve_connection("widgets", ALICE)
+
+
+async def test_a_setting_naming_a_replaced_record_is_refused_as_not_shared(store: _Store, identity: None) -> None:
+    _install("one")
+    store.add(_replaced(CID, BOB))
+    with pytest.raises(
+        ConnectionRefusedByResolverError,
+        match=f"setting WIDGETS_CONNECTION names connection {CID}, which is not shared",
+    ):
+        await resolver_mod.resolve_shared_connection("WIDGETS_CONNECTION", CID)
+
+
 async def test_shared_errored_connection_is_refused_for_an_administrator(store: _Store) -> None:
     _install("one")
-    store.add(_record(CID, BOB, shared=True).rewritten({"state": "error", "state_error": "boom"}))
+    store.add(_record(CID, BOB, shared=True).rewritten({"state": "error", "state_text": "boom"}))
     with pytest.raises(
         ConnectionRefusedByResolverError,
         match="the deployment's shared connection for widgets is error: an administrator must reconnect it",

@@ -1,12 +1,13 @@
 """Redis-cached, Postgres-durable concrete :class:`ConnectorTokenStore`.
 
 Postgres (table ``connector_connections``, defined in the skeleton init SQL) is
-the durable source of truth; Redis is a hot cache in front of the record read by
-id. ``get`` reads Redis first and falls back to Postgres on a miss (repopulating
-the cache); ``put`` commits to Postgres and then refreshes Redis. The choice of a
-principal's connection of a connector (``usable_connections``) is one Postgres
-read over the connector index that returns the candidates with their ciphertext,
-so it never reads the cache.
+the durable source of truth; Redis is a hot cache in front of ``get``, the one
+read it fronts: ``get`` reads Redis first and falls back to Postgres on a miss
+(repopulating the cache); ``put`` commits to Postgres and then refreshes Redis.
+The reads that serve a connection with its slot — ``usable_connections``,
+``live_connections`` and ``live_connection`` — are each one Postgres read that
+returns the rows with their ciphertext, so they never read the cache, which
+holds no slot.
 
 Single-namespace: each deployment owns its store, so ``connection_id`` (a uuid4)
 is globally unique on its own and keys every record — Redis key ``rec:{cid}``,
@@ -36,15 +37,15 @@ record could be served stale until its ``session_expires_at`` TTL elapses). A
 
 The connection's slot (``connector_id``, ``owner``, ``visibility``, ``single``) is
 persisted as plaintext columns to back the connector index the choice reads and the
-two partial unique indexes that arbitrate a ``one`` connector: one ``private`` connection per ``(connector_id, owner)``
-and one ``shared`` connection per ``connector_id``. Every insert path — a create-only
+two partial unique indexes that arbitrate a ``one`` connector's ``single`` records: one ``private`` connection per
+``(connector_id, owner)`` and one ``shared`` connection per ``connector_id``. Every insert path — a create-only
 insert or a plain upsert — writes them, and a compare-and-set writes the slot it is
 given; a write that collides on an index raises :class:`ConnectionSlotTakenError` (the
 durable authority for the connector's cardinality).
 
 ``session_expires_at`` (supplied by the caller, who can read the decrypted
 record) is persisted as a column and is the durable dead-session bound: ``get``
-and ``list`` read only rows whose ``session_expires_at`` is null or still in the
+and the live reads read only rows whose ``session_expires_at`` is null or still in the
 future, so a connection idle past its session/refresh-token death stops serving
 even from Postgres. The same column drives the Redis ``EXPIREAT`` so the cache
 evicts around the same time; a cache-miss repopulates with the remaining lifetime
@@ -71,7 +72,8 @@ from tai42_contract.connectors.store import (
     ConnectionSlot,
     ConnectionSlotTakenError,
     ConnectorTokenStore,
-    UsableConnection,
+    LiveConnection,
+    SlotHolder,
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
@@ -170,6 +172,8 @@ class RestoreRowResult:
 
 
 _ROW_COLUMNS = "connection_id, connector_id, owner, visibility, single, encrypted_blob, session_expires_at"
+_LIVE_COLUMNS = "connection_id, owner, visibility, single, encrypted_blob"
+_LIVE_SESSION = "(session_expires_at IS NULL OR session_expires_at > now())"
 
 
 def _stored_from_row(row: tuple) -> StoredConnection:
@@ -179,6 +183,13 @@ def _stored_from_row(row: tuple) -> StoredConnection:
         slot=ConnectionSlot(connector_id=connector_id, owner=owner, visibility=visibility, single=single),
         encrypted_blob=bytes(blob),
         session_expires_at=session_expires_at,
+    )
+
+
+def _live_from_row(row: tuple) -> LiveConnection:
+    connection_id, owner, visibility, single, blob = row
+    return LiveConnection(
+        connection_id=str(connection_id), owner=owner, visibility=visibility, single=single, blob=bytes(blob)
     )
 
 
@@ -301,7 +312,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
     async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes | None:
         """Return the connection's token blob, hot from Redis then durable from Postgres, or ``None``.
 
-        ``include_expired`` widens the durable fallback to a lapsed-session record for the removal doors.
+        ``include_expired`` widens the durable fallback to a lapsed-session record for the doors that reach one.
         """
         # 1) Redis hot path. A cached entry is only ever an unexpired record (its
         # key carries the session EXPIREAT, so an expired record has already been
@@ -327,10 +338,10 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             return bytes(blob)
 
         # 2) Postgres source of truth; repopulate cache (version-fenced) on hit.
-        # The default read hides an expired record (serving reads / list must
-        # never surface a lapsed session); the removal doors (include_expired) drop
-        # that filter so the disconnect and the slot claim's purge can still load and remove it.
-        expiry_filter = "" if include_expired else "AND (session_expires_at IS NULL OR session_expires_at > now())"
+        # The default read hides an expired record (serving reads / the live reads must
+        # never surface a lapsed session); the doors that reach one (include_expired) drop that filter so
+        # the disconnect, a slot claim's purge and the share's replacement can still load it.
+        expiry_filter = "" if include_expired else f"AND {_LIVE_SESSION}"
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
@@ -576,26 +587,36 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             )
             await self._invalidate_after_failed_write(connection_id)
 
-    async def list(self) -> list[str]:
-        """Every non-expired connection id, read Postgres-authoritatively and sorted."""
-        # Postgres-authoritative: the primary key covers the listing read as an
-        # index-only scan, it's a low-frequency path (catalog / connections
-        # list), and it sidesteps the cold-vs-empty ambiguity a Redis index set
-        # would introduce.
+    async def live_connections(self) -> list[LiveConnection]:
+        """Every live row with its slot and ciphertext, sorted; one Postgres read that never touches the cache."""
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT connection_id FROM connector_connections "
-                "WHERE session_expires_at IS NULL OR session_expires_at > now() "
-                "ORDER BY connection_id"
+                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
+                f"WHERE {_LIVE_SESSION} ORDER BY connection_id"
             )
             rows = await cur.fetchall()
-        return [str(r[0]) for r in rows]
+        return [_live_from_row(row) for row in rows]
 
-    async def usable_connections(self, connector_id: str, principal: str) -> list[UsableConnection]:
+    async def live_connection(self, connection_id: str) -> LiveConnection | None:
+        """The live row ``connection_id`` with its slot and ciphertext; one Postgres read, never the cache."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
+                f"WHERE connection_id = %s AND {_LIVE_SESSION}",
+                (self._as_uuid(connection_id),),
+            )
+            row = await cur.fetchone()
+        return None if row is None else _live_from_row(row)
+
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
         """The principal's own private and every shared live row of ``connector_id``, with ciphertext.
 
         One read of Postgres over the connector index; never touches the cache.
@@ -606,20 +627,16 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT connection_id, owner, visibility, encrypted_blob FROM connector_connections "
-                "WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) "
-                "AND (session_expires_at IS NULL OR session_expires_at > now()) "
+                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
+                f"WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) AND {_LIVE_SESSION} "
                 "ORDER BY connection_id",
                 (connector_id, principal),
             )
             rows = await cur.fetchall()
-        return [
-            UsableConnection(connection_id=str(connection_id), owner=owner, visibility=visibility, blob=bytes(blob))
-            for connection_id, owner, visibility, blob in rows
-        ]
+        return [_live_from_row(row) for row in rows]
 
-    async def lapsed_slot_holders(self, slot: ConnectionSlot) -> list[str]:
-        """Every record holding ``slot`` whose session has lapsed, read over the slot's partial unique index."""
+    async def slot_holder(self, slot: ConnectionSlot) -> SlotHolder | None:
+        """The record holding ``slot``, lapsed or live, read over the slot's partial unique index."""
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
@@ -627,19 +644,18 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         ):
             if slot.visibility == "private":
                 await cur.execute(
-                    "SELECT connection_id FROM connector_connections "
-                    "WHERE connector_id = %s AND single AND visibility = 'private' AND owner = %s "
-                    "AND session_expires_at <= now()",
+                    "SELECT connection_id, session_expires_at <= now() FROM connector_connections "
+                    "WHERE connector_id = %s AND single AND visibility = 'private' AND owner = %s",
                     (slot.connector_id, slot.owner),
                 )
             else:
                 await cur.execute(
-                    "SELECT connection_id FROM connector_connections "
-                    "WHERE connector_id = %s AND single AND visibility = 'shared' AND session_expires_at <= now()",
+                    "SELECT connection_id, session_expires_at <= now() FROM connector_connections "
+                    "WHERE connector_id = %s AND single AND visibility = 'shared'",
                     (slot.connector_id,),
                 )
-            rows = await cur.fetchall()
-        return [str(row[0]) for row in rows]
+            row = await cur.fetchone()
+        return None if row is None else SlotHolder(connection_id=str(row[0]), lapsed=bool(row[1]))
 
     async def list_all_including_expired(self) -> list[StoredConnection]:
         """Every durable row, lapsed sessions included, ordered by ``connection_id``; never touches the cache."""

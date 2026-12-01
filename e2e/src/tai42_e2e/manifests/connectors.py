@@ -31,6 +31,7 @@ from tai42_e2e.manifests.tool_entries import (
     _probe_tools_entry,
 )
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_fixtures.oauth_mcp_server import DEFAULT_SCOPE, WITHHELD_SCOPE
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -346,6 +347,7 @@ DISCOVERED_REPROBE_INTERVAL_SECONDS = 30
 # The fixture items the discovered-servers profile installs with its stack, over the profile's own
 # OAuth MCP fixture (``res.oauth_mcp_base_url``).
 PAIR_CONNECTOR = "e2e_pair"
+CONSENT_CONNECTOR = "e2e_consent"
 DECLARED_CONNECTOR = "e2e_declared"
 KEYED_CONNECTOR = "e2e_keyed"
 
@@ -356,6 +358,8 @@ def discovered_fixture_connectors(oauth_mcp_base_url: str) -> list[InstalledConn
     * ``e2e_pair`` — an ``mcp-server`` item whose connector has one ``oauth`` way with its sign-in
       discovered and two sub-services (``first`` / ``second``) on the fixture's one MCP server,
       which demands a bearer: for the sub-services act.
+    * ``e2e_consent`` — the same with sub-services ``first`` and ``extra``, ``extra`` asking for the
+      scope the fixture never grants (:data:`WITHHELD_SCOPE`): its turn-on needs the vendor's consent.
     * ``e2e_declared`` — an ``mcp-server`` item whose connector's ``oauth`` way declares its sign-in
       (the fixture's endpoints and issuer) and serves no sub-service: the vendor app of a declared sign-in.
     * ``e2e_keyed`` — an ``mcp-server`` item whose connector has one ``form`` way and no ``oauth`` way.
@@ -388,6 +392,23 @@ def discovered_fixture_connectors(oauth_mcp_base_url: str) -> list[InstalledConn
                 sub_services={
                     sub_id: SubServiceDescriptor(id=sub_id, display_name=sub_id.title(), mcp_server=server)
                     for sub_id in ("first", "second")
+                },
+            ),
+        ),
+        _installed(
+            CONSENT_CONNECTOR,
+            "E2E Consent",
+            ConnectorDescriptor(
+                id=CONSENT_CONNECTOR,
+                category="dev-tools",
+                ways=[discovered],
+                sub_services={
+                    "first": SubServiceDescriptor(
+                        id="first", display_name="First", scopes=[DEFAULT_SCOPE], mcp_server=server
+                    ),
+                    "extra": SubServiceDescriptor(
+                        id="extra", display_name="Extra", scopes=[WITHHELD_SCOPE], mcp_server=server
+                    ),
                 },
             ),
         ),

@@ -72,7 +72,8 @@ from tai42_contract.connectors.store import (
     ConnectionSlot,
     ConnectionSlotTakenError,
     ConnectorTokenStore,
-    UsableConnection,
+    LiveConnection,
+    SlotHolder,
 )
 
 __all__ = [
@@ -110,6 +111,7 @@ __all__ = [
     "DiscoveredServerView",
     "FlowOperation",
     "InstalledConnector",
+    "LiveConnection",
     "McpServerDescriptor",
     "NoCallConnectionError",
     "OAuthEndpoints",
@@ -119,12 +121,12 @@ __all__ = [
     "PatchSubServicesResponse",
     "ReconnectRequest",
     "ResolvedConnection",
+    "SlotHolder",
     "StartConnectRequest",
     "StartConnectResponse",
     "StartConnectResult",
     "SubServiceDescriptor",
     "SubServiceView",
-    "UsableConnection",
     "VendorAppDiscoveryView",
     "VendorAppRequest",
     "VendorAppView",

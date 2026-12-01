@@ -56,9 +56,10 @@ from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
+    ServedRecord,
     load_all_records,
     load_record,
-    load_record_or_none,
+    load_served_record_or_none,
 )
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
 from tai42_skeleton.connectors.token_injection import managed_auth_of
@@ -137,8 +138,14 @@ def connector_view(entry: InstalledConnector) -> ConnectorView:
     )
 
 
-def connection_view(record: ConnectionRecord, *, unreachable_sub_services: list[str] | None = None) -> ConnectionView:
-    """The secret-free view of ``record``; ``unreachable_sub_services`` is the single GET's live probe."""
+def connection_view(
+    record: ConnectionRecord, *, single: bool, unreachable_sub_services: list[str] | None = None
+) -> ConnectionView:
+    """The secret-free view of ``record``; ``unreachable_sub_services`` is the single GET's live probe.
+
+    ``single`` is the record's row's slot flag as the store holds it, which ``holds_slot`` serves
+    (:func:`_holds_slot`).
+    """
     return ConnectionView(
         connection_id=record.connection_id,
         connector_id=record.connector_id,
@@ -148,8 +155,9 @@ def connection_view(record: ConnectionRecord, *, unreachable_sub_services: list[
         visibility=record.visibility,
         account_identity=record.account_identity,
         state=record.state,
-        state_error=record.state_error,
+        state_text=record.state_text,
         vendor_revocation=record.vendor_revocation,
+        holds_slot=_holds_slot(record.connector_id, single),
         enabled_sub_services=record.enabled_sub_services,
         granted_scopes=record.granted_scopes,
         scopes_wanted=record.scopes_wanted,
@@ -158,14 +166,33 @@ def connection_view(record: ConnectionRecord, *, unreachable_sub_services: list[
     )
 
 
-async def _record_or_404(connection_id: str) -> ConnectionRecord:
-    """The record ``connection_id`` names; a miss — or no store configured — is a 404."""
+def _holds_slot(connector_id: str, single: bool) -> bool | None:
+    """Whether a record of ``connector_id`` whose row's slot flag is ``single`` holds its slot; ``None`` for no slot.
+
+    A ``one`` connector's record holds its slot where its row is ``single``; a ``many`` connector's
+    has none. A connector no installed item ships has no cardinality to read: its record holds a
+    slot where its row is ``single``, and reads as having none otherwise.
+    """
+    try:
+        cardinality = get_connector(connector_id).cardinality
+    except KeyError:
+        return True if single else None
+    return single if cardinality == "one" else None
+
+
+async def _served_or_404(connection_id: str) -> ServedRecord:
+    """The live record ``connection_id`` names, beside its row's slot; a miss — or no store configured — is a 404."""
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotFoundError("connection not found")
-    record = await load_record_or_none(connection_id)
-    if record is None:
+    served = await load_served_record_or_none(connection_id)
+    if served is None:
         raise NotFoundError("connection not found")
-    return record
+    return served
+
+
+async def _record_or_404(connection_id: str) -> ConnectionRecord:
+    """The live record ``connection_id`` names; a miss — or no store configured — is a 404."""
+    return (await _served_or_404(connection_id)).record
 
 
 async def _purgeable_record_or_404(connection_id: str) -> ConnectionRecord:
@@ -222,7 +249,8 @@ async def _probe_sub_service(record: ConnectionRecord, entry: InstalledConnector
 def _outcome(result: StartConnectResult | ConnectionRecord) -> dict[str, Any]:
     if isinstance(result, StartConnectResult):
         return StartConnectResponse(flow_id=result.flow_id, authorize_url=result.authorize_url).model_dump(mode="json")
-    return connection_view(result).model_dump(mode="json")
+    # A record an act answers was written claiming its slot: the act's write committed it.
+    return connection_view(result, single=connection_service.slot_of(result).single).model_dump(mode="json")
 
 
 # -- The directory and the connections (reads) -------------------------------
@@ -296,13 +324,15 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
     # OFF gate: with no store configured there are no connections — the honest empty collection.
     if not component_store_configured(SKELETON_COMPONENT):
         return ConnectionsListResponse(items=[], total=0, unhealthy=0).model_dump(mode="json")
-    keyed = [(record.connection_id, record) for record in await load_all_records()]
-    reached = [record for _cid, record in await records_permitting(keyed, OwnershipAct.READ, feature=FEATURE)]
-    unhealthy = sum(1 for record in reached if record.state != "connected")
-    matched = [record for record in reached if state_filter is None or record.state == state_filter]
+    keyed = [(served, served.record) for served in await load_all_records()]
+    reached = [served for served, _record in await records_permitting(keyed, OwnershipAct.READ, feature=FEATURE)]
+    unhealthy = sum(1 for served in reached if served.record.state != "connected")
+    matched = [served for served in reached if state_filter is None or served.record.state == state_filter]
     page = matched if limit is None else matched[:limit]
     return ConnectionsListResponse(
-        items=[connection_view(record) for record in page], total=len(matched), unhealthy=unhealthy
+        items=[connection_view(served.record, single=served.single) for served in page],
+        total=len(matched),
+        unhealthy=unhealthy,
     ).model_dump(mode="json")
 
 
@@ -314,10 +344,12 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
 )
 async def get_connection(connection_id: str) -> dict[str, Any]:
     """One connection's secret-free view, with live sub-service reachability; an unknown id is a 404."""
-    record = await _record_or_404(connection_id)
-    await check_act(record, OwnershipAct.READ, name=connection_id, feature=FEATURE)
-    unreachable = await _probe_unreachable(record)
-    return connection_view(record, unreachable_sub_services=unreachable).model_dump(mode="json")
+    served = await _served_or_404(connection_id)
+    await check_act(served.record, OwnershipAct.READ, name=connection_id, feature=FEATURE)
+    unreachable = await _probe_unreachable(served.record)
+    return connection_view(served.record, single=served.single, unreachable_sub_services=unreachable).model_dump(
+        mode="json"
+    )
 
 
 # -- Connect / reconnect / sub-services / share / disconnect (acts) ----------
@@ -378,7 +410,7 @@ async def start_connect(
     summary="Reconnect a connection",
     tags=["connections"],
     destructive=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=ReconnectRequest,
     response_model=StartConnectOutcome,
 )
@@ -404,7 +436,7 @@ async def reconnect(
     summary="Change a connection's enabled sub-services",
     tags=["connections"],
     destructive=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=PatchSubServicesRequest,
     response_model=PatchSubServicesResponse,
 )
@@ -462,14 +494,17 @@ async def _share(connection_id: str, share_with: ShareWith | None) -> dict[str, 
 @operation(
     summary="Share a connection with the deployment",
     tags=["connections"],
-    errors=[BadRequestError, ConflictError, NotFoundError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, NotFoundError, *OWNER_ACT_ERRORS],
     request_model=ShareRequest,
     response_model=SharedRecordView,
 )
 async def share_connection(connection_id: str, share_with: ShareWith) -> dict[str, Any]:
     """Mark the connection the deployment's shared one of its connector; the administrator owner's act.
 
-    A connection is shared with ``*`` alone: any other ``with`` is a 400.
+    A connection is shared with ``*`` alone: any other ``with`` is a 400. For a ``one`` connector, a
+    share where the deployment shares another replaces that one — its grant revoked at the vendor,
+    the record written its owner's private one in state ``revoked`` with the reason; the shared one
+    shared again is answered unchanged.
     """
     return await _share(connection_id, share_with)
 
@@ -477,11 +512,15 @@ async def share_connection(connection_id: str, share_with: ShareWith) -> dict[st
 @operation(
     summary="Unshare a connection",
     tags=["connections"],
-    errors=[NotFoundError, *OWNER_ACT_ERRORS],
+    errors=[ConflictError, NotFoundError, *OWNER_ACT_ERRORS],
     response_model=SharedRecordView,
 )
 async def unshare_connection(connection_id: str) -> dict[str, Any]:
-    """Make the deployment's shared connection private to its owner again; the owner's act."""
+    """Make the deployment's shared connection private to its owner again; the owner's act.
+
+    An owner whose live private connection of a ``one`` connector holds the slot is refused with its
+    ``409``; a lapsed one holding it is purged by the write.
+    """
     return await _share(connection_id, None)
 
 

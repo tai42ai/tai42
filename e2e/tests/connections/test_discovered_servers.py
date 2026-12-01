@@ -281,7 +281,7 @@ async def test_without_a_refresh_token_an_expired_grant_asks_for_a_reconnect(
     server.expire_access_tokens()
     assert _connector_error(await _call(stack, tool))["code"] == "reconnect_required"
     errored = await admin_a.get(f"/api/connections/{connection_id}")
-    assert (errored["state"], errored["state_error"]) == ("error", "the grant has no refresh token"), errored
+    assert (errored["state"], errored["state_text"]) == ("error", "the grant has no refresh token"), errored
     await reconnect_oauth(admin_a, admin_a, connection_id)
     assert _ok(await _call(stack, tool)) == _PONG
 

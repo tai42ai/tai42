@@ -4397,6 +4397,17 @@
             "title": "Granted Scopes",
             "type": "array"
           },
+          "holds_slot": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holds Slot"
+          },
           "kind": {
             "enum": [
               "oauth",
@@ -4426,7 +4437,7 @@
             "title": "State",
             "type": "string"
           },
-          "state_error": {
+          "state_text": {
             "anyOf": [
               {
                 "type": "string"
@@ -4436,7 +4447,7 @@
               }
             ],
             "default": null,
-            "title": "State Error"
+            "title": "State Text"
           },
           "unreachable_sub_services": {
             "items": {
@@ -4483,6 +4494,7 @@
           "owner",
           "visibility",
           "state",
+          "holds_slot",
           "enabled_sub_services",
           "granted_scopes",
           "created_at"
@@ -30798,7 +30810,7 @@
     },
     "/api/connections/{connection_id}/share": {
       "post": {
-        "description": "Mark the connection the deployment's shared one of its connector; the administrator owner's act.\n\nA connection is shared with ``*`` alone: any other ``with`` is a 400.",
+        "description": "Mark the connection the deployment's shared one of its connector; the administrator owner's act.\n\nA connection is shared with ``*`` alone: any other ``with`` is a 400. For a ``one`` connector, a\nshare where the deployment shares another replaces that one — its grant revoked at the vendor,\nthe record written its owner's private one in state ``revoked`` with the reason; the shared one\nshared again is answered unchanged.",
         "operationId": "post_api_connections_connection_id_share",
         "parameters": [
           {
@@ -31019,7 +31031,7 @@
     },
     "/api/connections/{connection_id}/unshare": {
       "post": {
-        "description": "Make the deployment's shared connection private to its owner again; the owner's act.",
+        "description": "Make the deployment's shared connection private to its owner again; the owner's act.\n\nAn owner whose live private connection of a ``one`` connector holds the slot is refused with its\n``409``; a lapsed one holding it is purged by the write.",
         "operationId": "post_api_connections_connection_id_unshare",
         "parameters": [
           {

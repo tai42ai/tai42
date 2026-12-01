@@ -16,7 +16,7 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 from .flow import _start_flow
 from .listing import list_the_acts_entries
 from .persist import _persist
-from .start import installed_connector
+from .start import _refuse_a_regrant_beside_the_private_one, installed_connector
 from .validation import _validate_return_url, _validate_sub_services, resolve_way
 
 
@@ -53,7 +53,8 @@ async def patch_sub_services(
     (:func:`list_the_acts_entries`); otherwise a ``TOGGLE_SUBSERVICE_ON`` flow is started and the
     authorize URL returned for a consent popup that
     :func:`~tai42_skeleton.connectors.service.connection_service.complete.complete_connect`
-    finalises. An unchanged set is refused.
+    finalises; a consent on a record whose slot another live record of its owner holds is refused
+    before anything is written. An inline write claims no slot. An unchanged set is refused.
     """
     landing = _validate_return_url(return_url)
 
@@ -76,9 +77,11 @@ async def patch_sub_services(
         # A consent-requiring toggle forks an OAuth flow whose signed state carries this origin, so
         # fail closed on an off-list Origin here — before the inline persist below — so a spoofed
         # Origin never commits a partial sub-service change. An inline-only toggle has no redirect
-        # flow and is not gated.
+        # flow and is not gated. The consent's completion claims the connector's slot, so a record
+        # whose slot another live record of its owner holds is refused here, before any consent.
         if needs_consent_subs:
             redirect.validate_origin_allowed(origin)
+            await _refuse_a_regrant_beside_the_private_one(record)
 
         new_enabled = sorted((current - to_remove) | set(can_inline_subs))
         written = new_enabled != sorted(current)

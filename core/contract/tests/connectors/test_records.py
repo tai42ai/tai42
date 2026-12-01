@@ -136,14 +136,26 @@ def test_a_form_connection_holds_values_and_no_token_grant_or_scopes():
         _form_record(scopes_wanted=["x"])
 
 
-def test_the_state_carries_its_error_text_exactly_in_error():
+def test_the_state_carries_its_text_in_error_and_may_carry_it_in_revoked():
     assert _oauth_record().state == "connected"
-    errored = _oauth_record(state="error", state_error="the vendor app is gone")
-    assert errored.state_error == "the vendor app is gone"
-    with pytest.raises(ValidationError, match="state_error"):
+    errored = _oauth_record(state="error", state_text="the vendor app is gone")
+    assert errored.state_text == "the vendor app is gone"
+    reason = "replaced by Bob's shared connection on 2026-12-01"
+    assert _oauth_record(state="revoked", state_text=reason).state_text == reason
+    assert _oauth_record(state="revoked").state_text is None
+    with pytest.raises(ValidationError, match="state_text"):
         _oauth_record(state="error")
-    with pytest.raises(ValidationError, match="state_error"):
-        _oauth_record(state="revoked", state_error="x")
+    with pytest.raises(ValidationError, match="state_text"):
+        _oauth_record(state="connected", state_text="x")
+    with pytest.raises(ValidationError, match="state_text"):
+        _oauth_record(state="expired", state_text="x")
+
+
+def test_a_revoked_oauth_connection_may_hold_no_token():
+    revoked = _oauth_record(state="revoked", access_token=None, refresh_token=None, access_token_expires_at=None)
+    assert revoked.access_token is None
+    with pytest.raises(ValidationError, match="requires an access token"):
+        _oauth_record(state="expired", access_token=None)
 
 
 def test_the_vendor_revocation_is_one_of_three_answers_or_none():

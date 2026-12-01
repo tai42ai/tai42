@@ -21,7 +21,7 @@ from ..conftest import (
     make_oauth_descriptor,
     make_oauth_record,
 )
-from .conftest import ORIGIN, install_in_place, two_way_descriptor
+from .conftest import ORIGIN, install_in_place, recording_order, two_way_descriptor
 
 
 def _connect(connector_id: str = "acme", *, way: str | None = None, fields: dict[str, str] | None = None, **kw):
@@ -198,19 +198,13 @@ async def test_start_reconnect_validates_the_way_fields_whole(harness):
 
 async def test_start_reconnect_remakes_an_oauth_connection_under_a_form_way(harness, monkeypatch):
     """The grant the record leaves is revoked at the vendor first; id, owner and visibility are kept."""
-    _, records, _, _, _, _ = harness
+    _, records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     records[CID] = make_oauth_record(visibility="shared")
-    revoked: list[str] = []
-
-    async def fake_revoke(record):
-        revoked.append(record.connection_id)
-        return oauth_client.RevokeOutcome(outcome="success")
-
-    monkeypatch.setattr("tai42_skeleton.connectors.service.connection_service.start.revoke_grant", fake_revoke)
+    order = recording_order(monkeypatch, store)
     remade = await _reconnect(way="token", fields={"token": "t"})
     assert isinstance(remade, ConnectionRecord)
-    assert revoked == [CID]
+    assert order == [("revoke", "refresh-tok"), ("put", CID)]
     assert (remade.connection_id, remade.owner, remade.visibility) == (CID, OWNER, "shared")
     assert (remade.way, remade.kind, remade.access_token, remade.refresh_token) == ("token", "form", None, None)
     assert remade.vendor_revocation == "revoked"

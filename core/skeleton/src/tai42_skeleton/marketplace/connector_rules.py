@@ -63,7 +63,7 @@ async def refuse_connectors_in_use(spec: PluginSpec) -> None:
     connector_ids = shipped_connector_ids(spec)
     if not connector_ids:
         return
-    counts = _in_use_counts(connector_ids, await load_all_records())
+    counts = _in_use_counts(connector_ids, [served.record for served in await load_all_records()])
     if counts:
         raise ConnectorInUseError(
             "; ".join(

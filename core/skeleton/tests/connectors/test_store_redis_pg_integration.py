@@ -23,7 +23,7 @@ from typing import LiteralString, cast
 
 import pytest
 from tai42_contract.connectors.errors import ConnectorError
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, UsableConnection
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
@@ -110,12 +110,31 @@ async def test_usable_connections_reads_the_own_private_and_the_shared_rows_once
     await s.put(shared, b"shared", create_only=True, slot=token_store.slot("user:bob", "shared"))
     await s.put(other, b"other", create_only=True, slot=token_store.slot("user:carol"))
     assert await s.usable_connections(token_store.token, "user:alice") == [
-        UsableConnection(connection_id=own, owner="user:alice", visibility="private", blob=b"own"),
-        UsableConnection(connection_id=shared, owner="user:bob", visibility="shared", blob=b"shared"),
+        LiveConnection(connection_id=own, owner="user:alice", visibility="private", single=True, blob=b"own"),
+        LiveConnection(connection_id=shared, owner="user:bob", visibility="shared", single=True, blob=b"shared"),
     ]
     assert await s.usable_connections(token_store.token, "user:dave") == [
-        UsableConnection(connection_id=shared, owner="user:bob", visibility="shared", blob=b"shared"),
+        LiveConnection(connection_id=shared, owner="user:bob", visibility="shared", single=True, blob=b"shared"),
     ]
+
+
+async def test_the_live_reads_carry_each_rows_slot_and_hide_a_lapsed_one(token_store: _Fixture) -> None:
+    s = token_store.store
+    held, beside, lapsed = sorted([token_store.cid(), token_store.cid(), token_store.cid()])
+    await s.put(held, b"held", create_only=True, slot=token_store.slot())
+    await s.put(beside, b"beside", create_only=True, slot=token_store.slot(single=False))
+    past = datetime.now(UTC) - timedelta(hours=1)
+    await s.put(lapsed, b"lapsed", create_only=True, slot=token_store.slot("user:bob"), session_expires_at=past)
+    rows = {row.connection_id: row for row in await s.live_connections()}
+    assert rows[held] == LiveConnection(
+        connection_id=held, owner="user:alice", visibility="private", single=True, blob=b"held"
+    )
+    assert rows[beside] == LiveConnection(
+        connection_id=beside, owner="user:alice", visibility="private", single=False, blob=b"beside"
+    )
+    assert lapsed not in rows
+    assert await s.live_connection(beside) == rows[beside]
+    assert await s.live_connection(lapsed) is None
 
 
 async def test_create_only_conflict_on_connection_id_is_loud(token_store: _Fixture) -> None:
@@ -153,29 +172,34 @@ async def test_expired_session_hidden_by_now_filter(token_store: _Fixture) -> No
     # The default read applies ``session_expires_at IS NULL OR session_expires_at > now()`` in
     # SQL, so a lapsed session is hidden from serving reads and the listing …
     assert await s.get(cid) is None
-    assert cid not in await s.list()
-    # … while the removal doors' read (include_expired) drops the filter so the record can still be
-    # loaded and removed.
+    assert cid not in [row.connection_id for row in await s.live_connections()]
+    # … while the read of the doors that reach a lapsed record (include_expired) drops the filter so
+    # the record can still be loaded.
     assert await s.get(cid, include_expired=True) == b"dead"
 
 
-async def test_lapsed_slot_holders_name_the_lapsed_holder_and_not_a_live_one(token_store: _Fixture) -> None:
+async def test_slot_holder_names_the_holder_lapsed_or_live(token_store: _Fixture) -> None:
     s = token_store.store
-    lapsed, live, shared_lapsed, many = (token_store.cid() for _ in range(4))
+    lapsed, live, unbound, shared_lapsed, many, beside = (token_store.cid() for _ in range(6))
     past = datetime.now(UTC) - timedelta(hours=1)
     future = datetime.now(UTC) + timedelta(hours=1)
     await s.put(lapsed, b"dead", create_only=True, slot=token_store.slot(), session_expires_at=past)
     await s.put(live, b"live", create_only=True, slot=token_store.slot("user:bob"), session_expires_at=future)
+    await s.put(beside, b"beside", create_only=True, slot=token_store.slot("user:bob", single=False))
+    await s.put(unbound, b"unbound", create_only=True, slot=token_store.slot("user:fay"))
     await s.put(
         many, b"dead", create_only=True, slot=token_store.slot("user:dan", single=False), session_expires_at=past
     )
     shared_slot = token_store.slot("user:carol", "shared")
     await s.put(shared_lapsed, b"dead", create_only=True, slot=shared_slot, session_expires_at=past)
-    # A lapsed row is served by no read, so it holds no slot: the read names it for removal.
-    assert await s.lapsed_slot_holders(token_store.slot()) == [lapsed]
-    assert await s.lapsed_slot_holders(token_store.slot("user:bob")) == []
-    assert await s.lapsed_slot_holders(token_store.slot("user:dan")) == []
-    assert await s.lapsed_slot_holders(token_store.slot("user:erin", "shared")) == [shared_lapsed]
+    # A lapsed row is served by no read but holds its slot until its removal; a row with no slot holds none.
+    assert await s.slot_holder(token_store.slot()) == SlotHolder(connection_id=lapsed, lapsed=True)
+    assert await s.slot_holder(token_store.slot("user:bob")) == SlotHolder(connection_id=live, lapsed=False)
+    assert await s.slot_holder(token_store.slot("user:fay")) == SlotHolder(connection_id=unbound, lapsed=False)
+    assert await s.slot_holder(token_store.slot("user:dan")) is None
+    assert await s.slot_holder(token_store.slot("user:erin", "shared")) == SlotHolder(
+        connection_id=shared_lapsed, lapsed=True
+    )
     # The read removes nothing: the lapsed row still holds its index until its removal.
     assert await s.get(lapsed, include_expired=True) == b"dead"
 
@@ -207,7 +231,7 @@ async def test_delete_removes_durable_row_and_serves_none(token_store: _Fixture)
     # The durable delete is authoritative; a following get finds no blob (cache tombstone →
     # miss → empty Postgres) and the row is gone from the listing.
     assert await s.get(cid) is None
-    assert cid not in await s.list()
+    assert cid not in [row.connection_id for row in await s.live_connections()]
 
 
 async def _read_version(cid: str) -> int:

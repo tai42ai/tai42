@@ -34,9 +34,9 @@ from tai42_skeleton.connectors.store.persistence import load_record_with_blob as
 from tai42_skeleton.operations._broadcast import broadcast as broadcast
 
 from .complete import complete_connect
-from .disconnect import disconnect, revoke_grant, vendor_revocation_of
+from .disconnect import disconnect
 from .patch import patch_sub_services
-from .persist import ConcurrentConnectionUpdateError
+from .persist import ConcurrentConnectionUpdateError, slot_of
 from .share import write_sharing
 from .start import installed_connector, start_connect, start_reconnect
 
@@ -48,10 +48,9 @@ __all__ = [
     "disconnect",
     "installed_connector",
     "patch_sub_services",
-    "revoke_grant",
+    "slot_of",
     "start_connect",
     "start_reconnect",
-    "vendor_revocation_of",
     "write_sharing",
 ]
 

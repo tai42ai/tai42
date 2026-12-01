@@ -11,7 +11,7 @@ from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store.persistence import session_expires_at_for
 
-from .disconnect import purge_lapsed_slot_holders
+from .disconnect import purge_lapsed_slot_holder
 
 
 class ConcurrentConnectionUpdateError(ConnectorError):
@@ -39,11 +39,9 @@ def slot_of(record: ConnectionRecord) -> ConnectionSlot:
     )
 
 
-def held_slot_conflict(slot: ConnectionSlot) -> ConnectionConflictError:
-    """The ``409`` a held slot answers: the principal's second private, or the deployment's second shared."""
-    if slot.visibility == "shared":
-        return ConnectionConflictError(f"the deployment already shares a connection for {slot.connector_id}")
-    return ConnectionConflictError(f"you already have a connection for {slot.connector_id}; reconnect or disconnect it")
+def private_slot_conflict(connector_id: str) -> ConnectionConflictError:
+    """The ``409`` a principal's held private slot of a ``one`` connector answers."""
+    return ConnectionConflictError(f"you already have a connection for {connector_id}; reconnect or disconnect it")
 
 
 async def _persist(
@@ -59,15 +57,16 @@ async def _persist(
     the stored blob still equals it (atomic compare-and-set). A CAS miss means a concurrent writer
     rotated the record — possibly including a rotated refresh token — so overwriting would corrupt
     it; raise :class:`ConcurrentConnectionUpdateError` instead. An insert writes the record's slot;
-    a compare-and-set writes ``slot`` where given (a share or an unshare). A write that claims a
-    ``single`` slot first removes the slot's lapsed holders of its record's owner other than its own
-    record (:func:`purge_lapsed_slot_holders`), the same removal the disconnect runs. A held slot
-    raises the connector's ``409``.
+    a compare-and-set writes ``slot`` where given and keeps the stored one otherwise. A write of a
+    ``single`` private slot claims it: its owner's lapsed holder is removed first
+    (:func:`purge_lapsed_slot_holder`), the same removal the disconnect runs. A held private slot
+    raises its ``409``; a held shared slot raises :class:`ConnectionSlotTakenError` to the share,
+    which replaces its holder.
     """
     blob = crypto.encrypt(record.to_storage_json().encode("utf-8"), aad=record.connection_id)
     write_slot = slot if expected_blob is not None else slot_of(record)
-    if write_slot is not None and write_slot.single:
-        await purge_lapsed_slot_holders(write_slot, claimant=record.connection_id)
+    if write_slot is not None and write_slot.single and write_slot.visibility == "private":
+        await purge_lapsed_slot_holder(write_slot, claimant=record.connection_id)
     try:
         committed = await _svc.token_store().put(
             record.connection_id,
@@ -78,6 +77,8 @@ async def _persist(
             slot=write_slot,
         )
     except ConnectionSlotTakenError as exc:
-        raise held_slot_conflict(exc.slot) from exc
+        if exc.slot.visibility == "shared":
+            raise
+        raise private_slot_conflict(exc.slot.connector_id) from exc
     if expected_blob is not None and not committed:
         raise ConcurrentConnectionUpdateError(record.connection_id)

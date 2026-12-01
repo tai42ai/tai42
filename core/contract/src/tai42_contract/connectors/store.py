@@ -28,9 +28,11 @@ from tai42_contract.errors import ErrorKind
 class ConnectionSlot:
     """The plaintext identity a store keeps beside the ciphertext, to arbitrate a connector's cardinality.
 
-    ``single`` marks a connector of cardinality ``one``: the store holds at most one ``private``
-    connection per ``(connector_id, owner)`` and at most one ``shared`` one per ``connector_id``
-    of it. A ``many`` connector's connections are never arbitrated.
+    ``single`` marks a record its connector's slot arbitrates: the store holds at most one such
+    ``private`` connection per ``(connector_id, owner)`` and at most one such ``shared`` one per
+    ``connector_id``. Every connection of a ``one`` connector is ``single`` but a replaced record
+    written beside its owner's private one, which holds no slot until a write of it claims the slot;
+    a ``many`` connector's connections are never arbitrated.
     """
 
     connector_id: str
@@ -40,13 +42,26 @@ class ConnectionSlot:
 
 
 @dataclass(frozen=True)
-class UsableConnection:
-    """A live connection a principal may use, with its plaintext slot and its ciphertext as stored."""
+class LiveConnection:
+    """A connection whose session has not lapsed, with its plaintext slot and its ciphertext as stored.
+
+    ``single`` is the slot's arbitrated flag as the row holds it: whether the record holds the slot
+    its ``visibility`` names.
+    """
 
     connection_id: str
     owner: str
     visibility: Literal["private", "shared"]
+    single: bool
     blob: bytes
+
+
+@dataclass(frozen=True)
+class SlotHolder:
+    """The record holding a ``single`` slot, and whether its session has lapsed."""
+
+    connection_id: str
+    lapsed: bool
 
 
 class ConnectionSlotTakenError(ConnectorError):
@@ -77,8 +92,9 @@ class ConnectorTokenStore(ABC):
         missing (returns ``None``): token-serving reads and list projections must
         never surface an expired session. ``include_expired=True`` lifts that
         filter and returns the still-stored blob of an expired record — used ONLY
-        by the removal doors (the disconnect; the slot claim's purge of a lapsed
-        holder), so an expired connection remains removable (revoke upstream +
+        by the doors that reach a lapsed record (the disconnect; a slot claim's purge
+        of a lapsed holder; the share's replacement of the deployment's shared
+        connection), so an expired connection remains removable (revoke upstream +
         delete blob) instead of stranding its ciphertext forever.
 
         Implementations MUST raise on every failure that is NOT a clean
@@ -138,11 +154,21 @@ class ConnectorTokenStore(ABC):
         """Hard-delete the stored blob. Idempotent."""
 
     @abstractmethod
-    async def list(self) -> list[str]:
-        """Return all ``connection_id`` values currently stored."""
+    async def live_connections(self) -> list[LiveConnection]:
+        """Every connection whose session has not lapsed, with its slot and ciphertext, in ``connection_id`` order.
+
+        One durable read; a lapsed session is filtered out as ``get`` filters it.
+        """
 
     @abstractmethod
-    async def usable_connections(self, connector_id: str, principal: str) -> list[UsableConnection]:
+    async def live_connection(self, connection_id: str) -> LiveConnection | None:
+        """The connection ``connection_id`` with its slot and ciphertext, or ``None`` while it is missing or lapsed.
+
+        One durable read; a malformed ``connection_id`` raises as ``get`` does.
+        """
+
+    @abstractmethod
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
         """The live connections of ``connector_id`` that ``principal`` may use, in ``connection_id`` order.
 
         The principal's own ``private`` connections and every ``shared`` one, each with its
@@ -151,11 +177,11 @@ class ConnectorTokenStore(ABC):
         """
 
     @abstractmethod
-    async def lapsed_slot_holders(self, slot: ConnectionSlot) -> list[str]:
-        """The ``connection_id`` of every record holding ``slot`` whose session has lapsed.
+    async def slot_holder(self, slot: ConnectionSlot) -> SlotHolder | None:
+        """The record holding the ``single`` ``slot``, whatever its session, or ``None`` while it is free.
 
-        A ``single`` slot's holders are the records the slot's index arbitrates — the owner's
-        ``private`` one, or the deployment's ``shared`` one — with a ``session_expires_at`` that
-        has passed. A lapsed record is served by no read, so the slot it holds is free to that
-        record's owner alone; its removal is the caller's, before the owner's write that claims the slot.
+        The slot's holder is the record its index arbitrates — the owner's ``private`` one, or the
+        deployment's ``shared`` one — lapsed or live. A lapsed record is served by no read: the
+        private slot it holds is claimed by a write of another record of its owner's as their
+        private one, which purges it, and the shared slot by a share, which replaces it.
         """

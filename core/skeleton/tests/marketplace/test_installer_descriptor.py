@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from tai42_contract.plugins import PluginSpec
 
+from tai42_skeleton.connectors.store.persistence import ServedRecord
 from tai42_skeleton.marketplace import connector_rules
 from tai42_skeleton.marketplace.errors import ConnectorInUseError, InstallStateError, RegistryResponseError
 from tai42_skeleton.marketplace.installer import Installer
@@ -106,8 +107,8 @@ def connections(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The connection records the uninstall's in-use check reads; empty unless a test adds one."""
     records: list[Any] = []
 
-    async def _load_all_records() -> list[Any]:
-        return records
+    async def _load_all_records() -> list[ServedRecord]:
+        return [ServedRecord(record=record, single=True) for record in records]
 
     monkeypatch.setattr(connector_rules, "load_all_records", _load_all_records)
     return records

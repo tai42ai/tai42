@@ -77,7 +77,7 @@ async def test_an_errored_connection_keeps_its_vendor_revocation_and_refuses_its
     assert f"your connection for {TWO_WAY_CONNECTOR} is error: reconnect it" in refusal, refusal
     view = await api_a.get(f"/api/connections/{connection_id}")
     assert (view["state"], view["vendor_revocation"]) == ("error", "revoked"), view
-    assert view["state_error"], view
+    assert view["state_text"], view
 
     await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
     await disconnect_all(api_a, TWO_WAY_CONNECTOR)

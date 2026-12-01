@@ -224,7 +224,7 @@ async def test_invalid_grant_writes_error_with_its_reason(wiring, monkeypatch):
         await serve_record(CID)
     stored = _committed_record(store)
     assert stored.state == "error"
-    assert stored.state_error == "refresh failed with invalid_grant"
+    assert stored.state_text == "refresh failed with invalid_grant"
 
 
 async def test_transient_budget_exhausted_marks_refresh_failing(wiring, monkeypatch):
@@ -633,7 +633,7 @@ async def test_force_refresh_without_a_refresh_token_writes_error(wiring, monkey
     assert len(store.committed) == 1
     stored = _committed_record(store)
     assert stored.state == "error"
-    assert stored.state_error == "the grant has no refresh token"
+    assert stored.state_text == "the grant has no refresh token"
 
 
 # -- note_scopes_wanted --------------------------------------------------------

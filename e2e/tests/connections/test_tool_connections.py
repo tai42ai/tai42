@@ -3,7 +3,7 @@
 * The fake connector tool item (``e2e_tool``, a ``one`` connector of one secret field): its call is
   handed the caller's own connection, else the deployment's shared one, recorded on the run's row
   as ``{connection_id, shared}``, and refused with none; the
-  caller's second private connection and the deployment's second shared one are refused.
+  caller's second private connection is refused.
 * The fake tool item using the fake channel item's ``many`` connector (``e2e_chan``) by
   ``uses_connector``: one connection acts with no argument; with two, a call naming one in
   ``connection`` acts as it and a call naming none is refused naming both; the shared one counts.
@@ -93,13 +93,9 @@ async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(conne
         api, "POST", "/api/connections/start", {"connector_id": TOOL_CONNECTOR, "fields": {"token": "x"}}
     ) == (409, f"you already have a connection for {TOOL_CONNECTOR}; reconnect or disconnect it")
 
-    # Shared, the first leaves the caller's private slot free; the deployment holds one shared connection.
+    # Shared, the first leaves the caller's private slot free.
     await api.post(f"/api/connections/{first['connection_id']}/share", json={"with": "*"})
     second = await start_connect(api, TOOL_CONNECTOR, fields={"token": "SENTINEL-second"})
-    assert await _status(api, "POST", f"/api/connections/{second['connection_id']}/share", {"with": "*"}) == (
-        409,
-        f"the deployment already shares a connection for {TOOL_CONNECTOR}",
-    )
 
     # The caller's own connection first; the shared one only with none.
     assert (await _in_hand(stack, _IN_HAND))["id"] == second["connection_id"]

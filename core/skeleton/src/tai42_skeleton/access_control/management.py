@@ -318,6 +318,20 @@ async def get_principal(user_id: str) -> dict[str, Any] | None:
     return await access_control_store().get_principal(user_id)
 
 
+async def principal_display_name(user_id: str) -> str:
+    """The display name of principal ``user_id`` as its row holds it now.
+
+    With access control off no principal row is kept, and a principal's id is its name. A principal
+    with no row raises :class:`LookupError`.
+    """
+    if not access_control_settings().enable:
+        return user_id
+    row = await access_control_store().get_principal(user_id)
+    if row is None:
+        raise LookupError(f"principal {user_id!r} has no principal row")
+    return row["display_name"]
+
+
 async def any_principal_exists() -> bool:
     """Whether ANY principal exists — the ``needs_setup`` / setup-door 409 predicate."""
     return await access_control_store().any_principal_exists()

@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Literal
 
 import pytest
 from tai42_contract.connectors.models import ConnectionRecord
@@ -20,13 +19,20 @@ from tai42_skeleton.connectors.service.connection_service import (
     disconnect,
     patch_sub_services,
     start_connect,
+    start_reconnect,
     write_sharing,
 )
 
 from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_record
-from .conftest import ORIGIN, install_in_place, two_way_descriptor
-
-_DISCONNECT_LOGGER = "tai42_skeleton.connectors.service.connection_service.disconnect"
+from .conftest import (
+    ORIGIN,
+    PURGE_LOGGER,
+    assert_one_purge_warning,
+    hold_the_private_slot,
+    install_in_place,
+    recording_order,
+    two_way_descriptor,
+)
 
 
 async def test_disconnect_no_auth_skips_revoke(harness):
@@ -48,6 +54,17 @@ async def test_disconnect_oauth_revokes(harness, monkeypatch):
     result = await disconnect(connection_id=CID)
     assert result.upstream_revoke_outcome == "success"
     assert CID in store.deleted
+
+
+async def test_disconnect_of_a_revoked_oauth_record_holding_no_grant_sends_no_revoke(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    records[CID] = make_oauth_record(connection_id=CID).rewritten(
+        {"state": "revoked", "access_token": None, "refresh_token": None, "access_token_expires_at": None}
+    )
+    order = recording_order(monkeypatch, store)
+    result = await disconnect(connection_id=CID)
+    assert result.upstream_revoke_outcome == "skipped"
+    assert order == [("delete", CID)]
 
 
 async def test_disconnect_with_failed_revoke_still_purges_locally(harness, monkeypatch):
@@ -148,117 +165,59 @@ async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkey
     assert CID not in records
 
 
-# -- the slot claim's purge of a lapsed holder: the disconnect's removal, before the claiming write ----------
+# -- the claim's purge of its owner's lapsed private holder: the disconnect's removal, before the write ------
 
 
-def _claim_the_shared_slot(records, owner_record):
-    """Share ``owner_record`` (a live private connection): the write claims its connector's shared slot."""
-    records[owner_record.connection_id] = owner_record
-    return write_sharing(owner_record.rewritten({"visibility": "shared", "shared_with": "*"}))
-
-
-def _hold_the_shared_slot(store, records, holder, *, lapsed: bool) -> None:
-    records[holder.connection_id] = holder
-    store.slots[(holder.connector_id, None, "shared")] = holder.connection_id
-    if lapsed:
-        store.expired.add(holder.connection_id)
-
-
-def _recording_order(monkeypatch, store, outcome: Literal["success", "failed"] = "success") -> list[tuple[str, str]]:
-    """Record the revokes, deletes and puts in the order they happen."""
-    order: list[tuple[str, str]] = []
-
-    async def fake_revoke(*, descriptor, resolved, client, token):
-        order.append(("revoke", token))
-        return oauth_client.RevokeOutcome(outcome=outcome, http_status=200 if outcome == "success" else 500)
-
-    real_delete, real_put = store.delete, store.put
-
-    async def delete(connection_id):
-        order.append(("delete", connection_id))
-        await real_delete(connection_id)
-
-    async def put(connection_id, blob, **kwargs):
-        order.append(("put", connection_id))
-        return await real_put(connection_id, blob, **kwargs)
-
-    monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
-    monkeypatch.setattr(store, "delete", delete)
-    monkeypatch.setattr(store, "put", put)
-    return order
-
-
-async def test_a_share_claiming_a_slot_its_owners_lapsed_record_holds_revokes_its_grant_then_purges_it(
-    harness, monkeypatch
-):
-    _, records, store, _, _, _ = harness
-    _hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, visibility="shared"), lapsed=True)
-    order = _recording_order(monkeypatch, store)
-    await _claim_the_shared_slot(records, make_oauth_record(connection_id=CID))
-    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", CID)]
-    assert records[CID].visibility == "shared"
-    assert store.slots[("acme", None, "shared")] == CID
+async def _connect(connector_id: str = "acme") -> ConnectionRecord:
+    """The owner's connect of ``connector_id`` under a ``form`` way: the insert that claims its private slot."""
+    if connector_id == "acme":
+        install_in_place(two_way_descriptor())
+        made = await start_connect(
+            owner=OWNER, connector_id="acme", way="token", fields={"token": "t"}, return_url="/c", origin=ORIGIN
+        )
+    else:
+        made = await start_connect(
+            owner=OWNER, connector_id=connector_id, way=None, fields={"api_key": "k"}, return_url="/c", origin=ORIGIN
+        )
+    assert isinstance(made, ConnectionRecord)
+    return made
 
 
 async def test_a_connect_claiming_a_slot_its_owners_lapsed_record_holds_revokes_its_grant_then_purges_it(
     harness, monkeypatch
 ):
     _, records, store, _, _, _ = harness
-    install_in_place(two_way_descriptor())
-    records[CID2] = make_oauth_record(connection_id=CID2)
-    store.slots[("acme", OWNER, "private")] = CID2
-    store.expired.add(CID2)
-    order = _recording_order(monkeypatch, store)
-    record = await start_connect(
-        owner=OWNER, connector_id="acme", way="token", fields={"token": "t"}, return_url="/connections", origin=ORIGIN
-    )
-    assert isinstance(record, ConnectionRecord)
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect()
     assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", record.connection_id)]
     assert store.slots[("acme", OWNER, "private")] == record.connection_id
-
-
-async def test_a_share_claiming_the_shared_slot_another_owners_lapsed_record_holds_purges_nothing(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
-    _hold_the_shared_slot(
-        store, records, make_oauth_record(connection_id=CID2, owner="user:bob", visibility="shared"), lapsed=True
-    )
-    order = _recording_order(monkeypatch, store)
-    with pytest.raises(ConnectionConflictError, match="the deployment already shares a connection for acme"):
-        await _claim_the_shared_slot(records, make_oauth_record(connection_id=CID))
-    assert order == [("put", CID)]
-    assert records[CID2].owner == "user:bob"
-    assert CID2 not in store.deleted
-    assert store.slots[("acme", None, "shared")] == CID2
 
 
 async def test_a_refused_revoke_on_the_purge_is_one_warning_naming_the_connection_and_its_connector(
     harness, monkeypatch, caplog
 ):
     _, records, store, _, _, _ = harness
-    _hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, visibility="shared"), lapsed=True)
-    order = _recording_order(monkeypatch, store, outcome="failed")
-    with caplog.at_level(logging.WARNING, logger=_DISCONNECT_LOGGER):
-        await _claim_the_shared_slot(records, make_oauth_record(connection_id=CID))
-    lines = [r for r in caplog.records if r.name == _DISCONNECT_LOGGER]
-    assert [r.levelno for r in lines] == [logging.WARNING]
-    assert CID2 in lines[0].getMessage()
-    assert "acme" in lines[0].getMessage()
-    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", CID)]
-    assert store.slots[("acme", None, "shared")] == CID
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store, outcome="failed")
+    with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
+        record = await _connect()
+    assert_one_purge_warning(caplog, CID2, "acme", "failed")
+    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", record.connection_id)]
 
 
 async def test_a_lapsed_form_holder_is_purged_with_no_revoke(harness, monkeypatch):
     _, records, store, _, _, _ = harness
-    _hold_the_shared_slot(store, records, make_form_record(connection_id=CID2, visibility="shared"), lapsed=True)
-    order = _recording_order(monkeypatch, store)
-    await _claim_the_shared_slot(records, make_form_record(connection_id=CID))
-    assert order == [("delete", CID2), ("put", CID)]
-    assert store.slots[("widgets", None, "shared")] == CID
+    hold_the_private_slot(store, records, make_form_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect("widgets")
+    assert order == [("delete", CID2), ("put", record.connection_id)]
+    assert store.slots[("widgets", OWNER, "private")] == record.connection_id
 
 
 async def test_a_lapsed_holder_written_back_live_under_its_lock_keeps_its_slot(harness, monkeypatch):
     cs_mod, records, store, _, _, _ = harness
-    _hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, visibility="shared"), lapsed=True)
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
 
     @asynccontextmanager
     async def a_refresh_lands_first(cid):
@@ -267,41 +226,70 @@ async def test_a_lapsed_holder_written_back_live_under_its_lock_keeps_its_slot(h
         yield
 
     monkeypatch.setattr(cs_mod, "connection_lock", a_refresh_lands_first)
-    order = _recording_order(monkeypatch, store)
-    with pytest.raises(ConnectionConflictError):
-        await _claim_the_shared_slot(records, make_oauth_record(connection_id=CID))
-    assert order == [("put", CID)]
+    order = recording_order(monkeypatch, store)
+    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+        await _connect()
+    assert [step for step, _ in order] == ["put"]
     assert CID2 in records
-    assert store.slots[("acme", None, "shared")] == CID2
+    assert store.slots[("acme", OWNER, "private")] == CID2
 
 
-async def test_a_live_holder_is_never_purged(harness, monkeypatch):
+async def test_another_owners_lapsed_private_holder_is_never_reached(harness, monkeypatch):
     _, records, store, _, _, _ = harness
-    _hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, visibility="shared"), lapsed=False)
-    order = _recording_order(monkeypatch, store)
-    with pytest.raises(ConnectionConflictError):
-        await _claim_the_shared_slot(records, make_oauth_record(connection_id=CID))
-    assert order == [("put", CID)]
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2, owner="user:bob"), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect()
+    assert order == [("put", record.connection_id)]
     assert CID2 in records
 
 
-async def test_a_write_that_keeps_its_own_slot_never_purges_its_own_record(harness, monkeypatch):
-    cs_mod, records, store, _, _, _ = harness
-    held = make_oauth_record(connection_id=CID, visibility="shared")
-    _hold_the_shared_slot(store, records, held, lapsed=False)
-    serving_load = cs_mod.load_record_with_blob
+@pytest.mark.parametrize("outcome", ["success", "failed"], ids=["revoked", "refused"])
+async def test_an_unshare_claiming_a_slot_its_owners_lapsed_record_holds_revokes_its_grant_then_purges_it(
+    harness, monkeypatch, caplog, outcome
+):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    shared = make_oauth_record(connection_id=CID, visibility="shared")
+    records[CID] = shared
+    store.slots[("acme", None, "shared")] = CID
+    order = recording_order(monkeypatch, store, outcome=outcome)
+    with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
+        await write_sharing(shared.rewritten({"visibility": "private", "shared_with": None}))
+    assert_one_purge_warning(caplog, CID2, "acme", outcome)
+    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", CID)]
+    assert CID2 not in records
+    assert (records[CID].visibility, records[CID].shared_with) == ("private", None)
+    assert store.slots[("acme", OWNER, "private")] == CID
 
-    async def load_then_lapse(cid, *, include_expired=False):
-        # The session lapses between the serving load and the purge's read of the slot's lapsed holders.
-        loaded = await serving_load(cid, include_expired=include_expired)
-        store.expired.add(cid)
-        return loaded
 
-    monkeypatch.setattr(cs_mod, "load_record_with_blob", load_then_lapse)
-    order = _recording_order(monkeypatch, store)
-    # A connection is shared with the whole deployment, so a re-share writes the slot it already holds.
-    await write_sharing(held.rewritten({"visibility": "shared", "shared_with": "*"}))
+async def test_an_unshare_beside_a_live_private_holder_meets_the_409_and_purges_nothing(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2))
+    shared = make_oauth_record(connection_id=CID, visibility="shared")
+    records[CID] = shared
+    store.slots[("acme", None, "shared")] = CID
+    order = recording_order(monkeypatch, store)
+    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+        await write_sharing(shared.rewritten({"visibility": "private", "shared_with": None}))
     assert order == [("put", CID)]
-    assert records[CID].shared_with == "*"
-    assert store.slots[("acme", None, "shared")] == CID
-    assert CID not in store.deleted
+    assert CID2 in records
+    assert records[CID] == shared
+
+
+async def test_a_write_whose_own_record_lapsed_meanwhile_purges_nothing_and_takes_its_slot(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    install_in_place(two_way_descriptor())
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
+    order = recording_order(monkeypatch, store)
+
+    async def revoke_while_the_session_lapses(*, descriptor, resolved, client, token):
+        # The record's own session lapses between its load and its write.
+        store.expired.add(CID)
+        order.append(("revoke", token))
+        return oauth_client.RevokeOutcome(outcome="success", http_status=200)
+
+    monkeypatch.setattr(oauth_client, "revoke", revoke_while_the_session_lapses)
+    await start_reconnect(connection_id=CID, way="token", fields={"token": "t"}, return_url=None, origin=ORIGIN)
+    assert order == [("revoke", "refresh-tok"), ("put", CID)]
+    assert records[CID].way == "token"
+    assert store.slots[("acme", OWNER, "private")] == CID

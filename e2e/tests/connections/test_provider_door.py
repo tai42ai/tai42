@@ -202,7 +202,7 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
     assert is_error, text
     assert "reconnect_required" in text, text
     errored = await api.get(f"/api/connections/{connection_id}")
-    assert (errored["state"], errored["state_error"]) == ("error", "the grant has no refresh token"), errored
+    assert (errored["state"], errored["state_text"]) == ("error", "the grant has no refresh token"), errored
 
     revocations = len(server.counters().revocations)
     await api.post("/api/marketplace/uninstall", json={"ref": name})

@@ -201,8 +201,8 @@ def _rotating(fake: FakeOAuthServer, path: str = "/a/token", *, delay: float = 0
 def _assert_errored(record: ConnectionRecord, cause: str) -> None:
     """The record is ``error``, its error text the refusal's cause."""
     assert record.state == "error"
-    assert record.state_error is not None
-    assert cause in record.state_error
+    assert record.state_text is not None
+    assert cause in record.state_text
 
 
 def _token_requests(fake: FakeOAuthServer) -> list:

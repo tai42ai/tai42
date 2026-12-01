@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor
-from tai42_contract.connectors.service import CompleteConnectResult
+from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError
 
 from tai42_skeleton.connectors.oauth import authorization, state
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -26,7 +26,7 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store import client_store
 
 from .listing import list_the_acts_entries
-from .persist import _persist
+from .persist import _persist, slot_of
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +113,11 @@ async def complete_connect(
         return await _complete_reconnect_or_toggle(
             flow_state=flow_state,
             item=entry.item,
+            descriptor=descriptor,
+            resolved=resolved,
+            client=client,
             token_resp=token_resp,
             grant=grant,
-            guarded=resolved.guarded,
         )
 
     account_identity = _extract_account_identity(token_resp.raw) or "unknown"
@@ -195,13 +197,13 @@ async def _revoke_fresh_grant(
     client: authorization.ResolvedClient,
     token_resp: oauth_client.TokenResponse,
 ) -> None:
-    """Best-effort upstream revoke of a brand-new, unshared grant whose fresh Connect failed after the code exchange.
+    """Best-effort upstream revoke of a brand-new grant no record holds, its write failed after the code exchange.
 
     Revokes at the login's own authorization server with the login's own client (there is no stored
-    record to read): the refresh token when the answer carried one, else the access token. Only
-    ever called on the fresh-CONNECT path: that grant is unshared (a reconnect/toggle may inherit an
-    existing record's token, so revoking it could kill a live connection — those paths deliberately
-    do NOT revoke). Logged, never raises, never masks the caller's original error.
+    record to read): the refresh token when the answer carried one, else the access token. Called
+    where the answer's tokens are the grant's alone: a fresh Connect's failed write, and a reconnect's
+    or toggle's write refused for its slot — a record holding no slot is a replaced one, whose tokens
+    are gone, so it has none to inherit. Logged, never raises, never masks the caller's original error.
     """
     token = token_resp.refresh_token or token_resp.access_token
     try:
@@ -223,16 +225,19 @@ async def _complete_reconnect_or_toggle(
     *,
     flow_state: state.OAuthFlowState,
     item: str,
+    descriptor: ConnectorDescriptor,
+    resolved: authorization.ResolvedAuthorization,
+    client: authorization.ResolvedClient,
     token_resp: oauth_client.TokenResponse,
     grant: ConnectionGrant,
-    guarded: bool,
 ) -> CompleteConnectResult:
     """Replace the grant, tokens, scopes and enabled sub-services on an existing record, under the connection lock.
 
     A ``form`` record the reconnect re-makes under the ``oauth`` way takes the way, the kind and the
     grant, its values gone. On an ``oauth`` record the old refresh token is kept, when the answer
     carries none, only if the new grant has the record's issuer and client. The record is
-    ``connected`` again and ``scopes_wanted`` cleared.
+    ``connected`` again and ``scopes_wanted`` cleared. A write refused for the connector's slot
+    revokes the answer's fresh grant (:func:`_revoke_fresh_grant`).
 
     Once the record is persisted, the entries of the sub-services it enables are listed with it
     (:func:`list_the_acts_entries`).
@@ -253,7 +258,7 @@ async def _complete_reconnect_or_toggle(
         expires_at = token_resp.expires_at
         if expires_at is None and refresh_token is not None:
             # An inherited refresh token makes an answer without ``expires_in`` assume the default life.
-            expires_at = oauth_client.expiry_without_expires_in(has_refresh_token=True, guarded=guarded)
+            expires_at = oauth_client.expiry_without_expires_in(has_refresh_token=True, guarded=resolved.guarded)
         new_enabled = sorted(set(flow_state.enabled_sub_services))
         updated = record.rewritten(
             {
@@ -270,14 +275,20 @@ async def _complete_reconnect_or_toggle(
                 # this flow requested (mirrors the CONNECT path), never as revoking every scope.
                 "granted_scopes": list(token_resp.granted_scopes or flow_state.requested_scopes),
                 "state": "connected",
-                "state_error": None,
+                "state_text": None,
                 "enabled_sub_services": new_enabled,
             }
         )
         # Compare-and-set against the ciphertext this operation loaded: the lock is best-effort, so
         # a peer (e.g. a token refresh that rotated the refresh token) may have written meanwhile —
-        # losing the CAS raises rather than clobbering the peer's record.
-        await _persist(updated, expected_blob=started_blob)
+        # losing the CAS raises rather than clobbering the peer's record. The write claims the
+        # connector's slot: a replaced record beside its owner's live private one meets the private
+        # 409, and a lapsed one holding the slot is purged by the claim.
+        try:
+            await _persist(updated, expected_blob=started_blob, slot=slot_of(updated))
+        except ConnectionConflictError:
+            await _revoke_fresh_grant(descriptor, resolved, client, token_resp)
+            raise
 
         # Recovery: an explicit reconnect restores fresh tokens, so drop any refresh-cooldown
         # breaker a prior failing run armed — otherwise a fresh token already inside the safety

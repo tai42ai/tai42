@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.errors import ConnectorError, MalformedConnectionIdError
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, UsableConnection
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -137,34 +137,42 @@ class FakeCursor:
                 self._result_one = full(cid) if cid in self._pg.rows else None
             else:
                 self._result_all = [full(c) for c in sorted(self._pg.rows)]
-        elif norm.startswith("SELECT connection_id, owner, visibility, encrypted_blob FROM"):
-            # The choice read: the connector's live rows the principal may use (own private, any shared).
-            connector_id, principal = params
-            self._result_all = [
-                (uuid.UUID(c), r["owner"], r["visibility"], r["blob"])
+        elif norm.startswith("SELECT connection_id, owner, visibility, single, encrypted_blob FROM"):
+            # The live-row reads, each filtering a lapsed session: one row by id; the connector's rows
+            # the principal may use (own private, any shared); or every row.
+            live = [
+                (uuid.UUID(c), r["owner"], r["visibility"], r["single"], r["blob"])
                 for c, r in sorted(self._pg.rows.items())
-                if r["connector_id"] == connector_id
-                and (r["visibility"] == "shared" or r["owner"] == principal)
-                and not _expired(r["exp"])
+                if not _expired(r["exp"])
             ]
+            if "WHERE connection_id = %s" in norm:
+                wanted = params[0]
+                self._result_one = next((row for row in live if row[0] == wanted), None)
+            elif "WHERE connector_id = %s" in norm:
+                connector_id, principal = params
+                self._result_all = [
+                    row
+                    for row in live
+                    if self._pg.rows[str(row[0])]["connector_id"] == connector_id
+                    and (row[2] == "shared" or row[1] == principal)
+                ]
+            else:
+                self._result_all = live
         elif norm.startswith("SELECT connection_id FROM connector_connections WHERE connection_id = ANY"):
             wanted = {str(u) for u in params[0]}
             self._result_all = [(uuid.UUID(c),) for c in self._pg.rows if c in wanted]
-        elif norm.startswith("SELECT connection_id") and "session_expires_at <= now()" in norm:
-            # The lapsed holders of a single slot.
+        elif norm.startswith("SELECT connection_id, session_expires_at <= now()"):
+            # The holder of a single slot, lapsed or live (``NULL <= now()`` is null: no bound is live).
             connector_id, *owner = params
-            self._result_all = [
-                (uuid.UUID(c),)
+            held = [
+                (uuid.UUID(c), None if r["exp"] is None else _expired(r["exp"]))
                 for c, r in self._pg.rows.items()
                 if r["connector_id"] == connector_id
                 and r["single"]
-                and _expired(r["exp"])
                 and r["visibility"] == ("private" if owner else "shared")
                 and (not owner or r["owner"] == owner[0])
             ]
-        elif norm.startswith("SELECT connection_id"):
-            # list() applies the same session-expiry filter as get().
-            self._result_all = [(uuid.UUID(c),) for c in sorted(self._pg.rows) if not _expired(self._pg.rows[c]["exp"])]
+            self._result_one = held[0] if held else None
         elif norm.startswith("INSERT") and "DO NOTHING" in norm:
             # create_only: params = (cid, connector_id, owner, visibility, single, blob, exp)
             cid, blob, exp = str(params[0]), params[5], params[6]
@@ -433,27 +441,34 @@ async def test_put_create_only_held_slot_raises_slot_taken(store_fakes):
         await store.put(CID2, b"second", create_only=True, slot=SLOT)
 
 
-async def test_lapsed_slot_holders_names_the_lapsed_private_holder_and_not_a_live_one(store_fakes):
-    """A connection whose session lapsed is served by no read, so it holds no slot: the read names it
-    for removal; a live holder is never named."""
+async def test_slot_holder_names_the_private_holder_lapsed_or_live(store_fakes):
+    """A connection whose session lapsed is served by no read but still holds its slot: the read names
+    it, marked lapsed; a live holder is named live; a free slot names none."""
     _redis, pg, _ = store_fakes
     store = RedisPgConnectorTokenStore()
     lapsed = datetime.now(UTC) - timedelta(hours=1)
     live = datetime.now(UTC) + timedelta(hours=1)
     await store.put(CID, b"lapsed", create_only=True, slot=SLOT, session_expires_at=lapsed)
     await store.put(CID2, b"other", create_only=True, slot=_slot("user:bob"), session_expires_at=live)
-    assert await store.lapsed_slot_holders(SLOT) == [CID]
-    assert await store.lapsed_slot_holders(_slot("user:bob")) == []
+    assert await store.slot_holder(SLOT) == SlotHolder(connection_id=CID, lapsed=True)
+    assert await store.slot_holder(_slot("user:bob")) == SlotHolder(connection_id=CID2, lapsed=False)
+    assert await store.slot_holder(_slot("user:carol")) is None
     assert CID in pg.rows
 
 
-async def test_lapsed_slot_holders_names_the_lapsed_shared_holder(store_fakes):
-    _redis, _pg, _ = store_fakes
+async def test_slot_holder_names_the_shared_holder_whoever_owns_it(store_fakes):
     store = RedisPgConnectorTokenStore()
-    lapsed = datetime.now(UTC) - timedelta(hours=1)
-    await store.put(CID, b"lapsed", create_only=True, slot=_slot("user:bob", "shared"), session_expires_at=lapsed)
-    assert await store.lapsed_slot_holders(_slot("user:carol", "shared")) == [CID]
-    assert await store.lapsed_slot_holders(_slot("user:bob")) == []
+    await store.put(CID, b"shared", create_only=True, slot=_slot("user:bob", "shared"))
+    assert await store.slot_holder(_slot("user:carol", "shared")) == SlotHolder(connection_id=CID, lapsed=False)
+    assert await store.slot_holder(_slot("user:bob")) is None
+
+
+async def test_a_record_written_with_no_slot_is_no_slots_holder(store_fakes):
+    store = RedisPgConnectorTokenStore()
+    beside = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private", single=False)
+    await store.put(CID, b"beside", create_only=True, slot=beside)
+    await store.put(CID2, b"own", create_only=True, slot=SLOT)
+    assert await store.slot_holder(SLOT) == SlotHolder(connection_id=CID2, lapsed=False)
 
 
 async def test_a_live_connection_keeps_its_slot(store_fakes):
@@ -799,26 +814,48 @@ async def test_get_include_expired_serves_and_repopulates_a_live_row(store_fakes
     assert redis.store[f"connectors:rec:{CID}"][_VER_FIELD] == b"4"
 
 
-async def test_list_excludes_session_expired_rows(store_fakes):
-    """list() applies the same dead-session bound as get(): a session-expired row
-    is dropped from the listing while live and no-expiry rows remain."""
-    _redis, pg, _ = store_fakes
+async def test_live_connections_reads_every_live_row_with_its_slot_once(store_fakes):
+    """The list read: every row whose session has not lapsed, its slot's ``single`` beside its
+    ciphertext, in ``connection_id`` order, in one Postgres read that never touches the cache."""
+    redis, pg, _ = store_fakes
+    beside = ConnectionSlot(connector_id="acme", owner="user:live", visibility="private", single=False)
+    pg.rows[CID2] = _row(b"live", None, ver=1, slot=beside)
+    pg.rows[CID] = _row(b"held", datetime(2999, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:held"))
+    pg.rows["33333333-3333-4333-8333-333333333333"] = _row(
+        b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead")
+    )
+    executed_before = len(pg.executed)
+    assert await RedisPgConnectorTokenStore().live_connections() == [
+        LiveConnection(connection_id=CID, owner="user:held", visibility="private", single=True, blob=b"held"),
+        LiveConnection(connection_id=CID2, owner="user:live", visibility="private", single=False, blob=b"live"),
+    ]
+    assert len(pg.executed) == executed_before + 1
+    assert redis.store == {}
+
+
+async def test_live_connections_empty(store_fakes):
+    assert await RedisPgConnectorTokenStore().live_connections() == []
+
+
+async def test_live_connection_reads_the_row_with_its_slot_once(store_fakes):
+    """The record read: the one row with its slot's ``single``, a lapsed or missing one ``None``."""
+    redis, pg, _ = store_fakes
+    pg.rows[CID] = _row(b"held", None, ver=1, slot=_slot("user:held"))
+    pg.rows[CID2] = _row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead"))
     store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = _row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead"))
-    pg.rows[CID2] = _row(b"live", None, ver=1, slot=_slot("user:live"))
-    assert await store.list() == [CID2]
+    executed_before = len(pg.executed)
+    assert await store.live_connection(CID) == LiveConnection(
+        connection_id=CID, owner="user:held", visibility="private", single=True, blob=b"held"
+    )
+    assert len(pg.executed) == executed_before + 1
+    assert await store.live_connection(CID2) is None
+    assert await store.live_connection("33333333-3333-4333-8333-333333333333") is None
+    assert redis.store == {}
 
 
-async def test_list_returns_sorted_ids(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID2, b"b", create_only=True, slot=_slot("user:second"))
-    await store.put(CID, b"a", create_only=True, slot=_slot("user:first"))
-    assert await store.list() == sorted([CID, CID2])
-
-
-async def test_list_empty(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    assert await store.list() == []
+async def test_live_connection_refuses_a_malformed_id(store_fakes):
+    with pytest.raises(MalformedConnectionIdError):
+        await RedisPgConnectorTokenStore().live_connection("not-a-uuid")
 
 
 def test_token_store_builds_concrete_store():
@@ -1005,8 +1042,8 @@ async def test_usable_connections_reads_the_principals_own_and_the_shared_live_r
     pg.rows["55555555-5555-4555-8555-555555555555"] = _row(b"e", None, slot=_slot("user:bob"))
     executed_before = len(pg.executed)
     assert await RedisPgConnectorTokenStore().usable_connections("acme", "user:alice") == [
-        UsableConnection(connection_id=CID, owner="user:alice", visibility="private", blob=b"a"),
-        UsableConnection(connection_id=CID2, owner="user:bob", visibility="shared", blob=b"b"),
+        LiveConnection(connection_id=CID, owner="user:alice", visibility="private", single=True, blob=b"a"),
+        LiveConnection(connection_id=CID2, owner="user:bob", visibility="shared", single=True, blob=b"b"),
     ]
     assert len(pg.executed) == executed_before + 1
     assert redis.store == {}

@@ -5,9 +5,11 @@ descriptor builders the operation tests reuse."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -20,13 +22,15 @@ from tai42_contract.connectors.providers import (
     SubServiceDescriptor,
 )
 from tai42_contract.connectors.service import FlowOperation
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, SlotHolder
 
 import tai42_skeleton.connectors.service.connection_service as cs
+from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.oauth.client import TokenResponse
+from tai42_skeleton.connectors.oauth.client import RevokeOutcome, TokenResponse
 from tai42_skeleton.connectors.oauth.state import OAuthFlowState
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.store.persistence import ServedRecord
 
 from ..conftest import (
     ACME_ISSUER,
@@ -84,16 +88,17 @@ class _FakeStore:
         if expected_blob is not None and self.blobs.get(connection_id, _blob_for(connection_id)) != expected_blob:
             return False
         if slot is not None:
+            # A refused write changes nothing: the held slot is checked before the record's own slot moves.
+            if slot.single and self.slots.get(_slot_key(slot), connection_id) != connection_id:
+                raise ConnectionSlotTakenError(slot)
             for key, holder in list(self.slots.items()):
                 if holder == connection_id:
                     del self.slots[key]
             if slot.single:
-                key = _slot_key(slot)
-                holder = self.slots.get(key)
-                if holder is not None and holder != connection_id:
-                    raise ConnectionSlotTakenError(slot)
-                self.slots[key] = connection_id
+                self.slots[_slot_key(slot)] = connection_id
         self.puts.append((connection_id, create_only))
+        # A write resets the record's session, as the real store's ``session_expires_at`` does.
+        self.expired.discard(connection_id)
         self.blobs[connection_id] = blob
         self.records[connection_id] = ConnectionRecord.model_validate_json(crypto.decrypt(blob, aad=connection_id))
         return True
@@ -108,12 +113,9 @@ class _FakeStore:
             if holder == connection_id:
                 del self.slots[key]
 
-    async def list(self):
-        return list(self.records)
-
-    async def lapsed_slot_holders(self, slot):
+    async def slot_holder(self, slot):
         holder = self.slots.get(_slot_key(slot))
-        return [holder] if holder is not None and holder in self.expired else []
+        return None if holder is None else SlotHolder(connection_id=holder, lapsed=holder in self.expired)
 
 
 class ListingAdmin:
@@ -132,7 +134,7 @@ class ListingAdmin:
 
 @pytest.fixture
 def harness(monkeypatch, vendor_app):
-    records: dict[str, object] = {}
+    records: dict[str, ConnectionRecord] = {}
     connectors: dict[str, ConnectorDescriptor] = {
         "acme": make_oauth_descriptor(),
         "widgets": make_form_stdio_descriptor(),
@@ -158,7 +160,12 @@ def harness(monkeypatch, vendor_app):
         return await fake_load(cid, include_expired=include_expired), store.blobs.get(cid, _blob_for(cid))
 
     async def fake_load_all():
-        return [record for cid, record in records.items() if cid not in store.expired]
+        held = set(store.slots.values())
+        return [
+            ServedRecord(record=record, single=cid in held)
+            for cid, record in records.items()
+            if cid not in store.expired
+        ]
 
     monkeypatch.setattr(cs, "load_record", fake_load)
     monkeypatch.setattr(cs, "load_record_with_blob", fake_load_with_blob)
@@ -213,6 +220,59 @@ def harness(monkeypatch, vendor_app):
 
     yield cs, records, store, flows, events, connectors
     registry.reset_registry()
+
+
+def hold_the_shared_slot(store, records, holder: ConnectionRecord, *, lapsed: bool = False) -> None:
+    """Store ``holder`` as the deployment's shared connection of its connector, its session lapsed where asked."""
+    records[holder.connection_id] = holder
+    store.slots[(holder.connector_id, None, "shared")] = holder.connection_id
+    if lapsed:
+        store.expired.add(holder.connection_id)
+
+
+def hold_the_private_slot(store, records, holder: ConnectionRecord, *, lapsed: bool = False) -> None:
+    """Store ``holder`` as its owner's private connection of its connector, its session lapsed where asked."""
+    records[holder.connection_id] = holder
+    store.slots[(holder.connector_id, holder.owner, "private")] = holder.connection_id
+    if lapsed:
+        store.expired.add(holder.connection_id)
+
+
+def recording_order(monkeypatch, store, outcome: Literal["success", "failed"] = "success") -> list[tuple[str, str]]:
+    """Record the vendor revokes, the deletes and the puts in the order they happen."""
+    order: list[tuple[str, str]] = []
+
+    async def fake_revoke(*, descriptor, resolved, client, token):
+        order.append(("revoke", token))
+        return RevokeOutcome(outcome=outcome, http_status=200 if outcome == "success" else 500)
+
+    real_delete, real_put = store.delete, store.put
+
+    async def delete(connection_id):
+        order.append(("delete", connection_id))
+        await real_delete(connection_id)
+
+    async def put(connection_id, blob, **kwargs):
+        order.append(("put", connection_id))
+        return await real_put(connection_id, blob, **kwargs)
+
+    monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
+    monkeypatch.setattr(store, "delete", delete)
+    monkeypatch.setattr(store, "put", put)
+    return order
+
+
+PURGE_LOGGER = "tai42_skeleton.connectors.service.connection_service.disconnect"
+
+
+def assert_one_purge_warning(caplog, connection_id: str, connector_id: str, outcome: str) -> None:
+    """The purge logged one WARNING, naming the lapsed connection, its connector and its revoke's outcome."""
+    lines = [r for r in caplog.records if r.name == PURGE_LOGGER]
+    assert [r.levelno for r in lines] == [logging.WARNING]
+    message = lines[0].getMessage()
+    assert connection_id in message
+    assert connector_id in message
+    assert f"its grant at the vendor: {outcome};" in message
 
 
 def two_way_descriptor() -> ConnectorDescriptor:

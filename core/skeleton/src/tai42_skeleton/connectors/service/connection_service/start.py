@@ -20,10 +20,10 @@ from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.providers.registry import not_installed_message
 from tai42_skeleton.connectors.service import connection_service as _svc
 
-from .disconnect import revoke_grant, vendor_revocation_of
+from .disconnect import revoke_held_grant_returning_vendor_revocation
 from .flow import _start_flow
 from .listing import list_the_acts_entries
-from .persist import _persist, held_slot_conflict, slot_of
+from .persist import _persist, private_slot_conflict, slot_of
 from .validation import _validate_return_url, _validate_sub_services, resolve_way, validate_fields
 
 
@@ -38,14 +38,33 @@ def installed_connector(connector_id: str) -> InstalledConnector:
 async def _refuse_a_second_private(entry: InstalledConnector, owner: str) -> None:
     """Refuse a ``one`` connector's second private connection of ``owner`` before any flow starts.
 
-    The store's slot index is the durable arbiter at the write; this answers the person before a
-    sign-in they could not complete.
+    Refused while a private connection of theirs that a read serves stands, whichever record holds
+    the slot; a lapsed one alone refuses nothing (the connect's write purges it). The store's slot
+    index is the durable arbiter at the write; this answers the person before a sign-in they could
+    not complete.
     """
     if entry.cardinality != "one":
         return
-    for record in await _svc.load_all_records():
+    for served in await _svc.load_all_records():
+        record = served.record
         if record.connector_id == entry.connector.id and record.owner == owner and not record.shared:
-            raise held_slot_conflict(slot_of(record))
+            raise private_slot_conflict(entry.connector.id)
+
+
+async def _refuse_a_regrant_beside_the_private_one(record: ConnectionRecord) -> None:
+    """Refuse a new grant — a reconnect, a consent toggle — on a record whose slot its owner's other live record holds.
+
+    A replaced record written beside its owner's private one holds no slot; the write that completes
+    its reconnect or consent toggle claims it, and meets the private ``409`` while a live record
+    holds it. A lapsed holder is free: that write purges it. This answers before any flow starts;
+    the store's slot index is the durable arbiter at the write.
+    """
+    slot = slot_of(record)
+    if not slot.single:
+        return
+    holder = await _svc.token_store().slot_holder(slot)
+    if holder is not None and holder.connection_id != record.connection_id and not holder.lapsed:
+        raise private_slot_conflict(record.connector_id)
 
 
 async def start_connect(
@@ -118,7 +137,7 @@ async def start_reconnect(
     finishes on the same record. A grant the record holds under the ``oauth`` way it leaves is
     revoked at the vendor before the record is rewritten, its answer the record's
     ``vendor_revocation``; the re-make goes on whatever the answer. The record's id, owner and
-    visibility are kept.
+    visibility are kept, and its write claims its connector's slot.
     """
     record = await _svc.load_record(connection_id)
     entry = installed_connector(record.connector_id)
@@ -127,6 +146,7 @@ async def start_reconnect(
     validate_fields(chosen, fields)
     landing = _validate_return_url(return_url)
     _validate_sub_services(descriptor, record.enabled_sub_services)
+    await _refuse_a_regrant_beside_the_private_one(record)
 
     if chosen.credential.kind == "form":
         remade = await _remake_under_form(connection_id, chosen, fields)
@@ -150,9 +170,7 @@ async def _remake_under_form(connection_id: str, way: ConnectorWay, fields: dict
     """Replace the record's values with ``way``'s, under the connection lock; a left grant is revoked first."""
     async with _svc.connection_lock(connection_id):
         record, started_blob = await _svc.load_record_with_blob(connection_id)
-        vendor_revocation = record.vendor_revocation
-        if record.kind == "oauth":
-            vendor_revocation = vendor_revocation_of(await revoke_grant(record))
+        vendor_revocation = await revoke_held_grant_returning_vendor_revocation(record)
         remade = record.rewritten(
             {
                 "way": way.id,
@@ -166,10 +184,10 @@ async def _remake_under_form(connection_id: str, way: ConnectorWay, fields: dict
                 "grant": None,
                 "scopes_wanted": [],
                 "state": "connected",
-                "state_error": None,
+                "state_text": None,
                 "vendor_revocation": vendor_revocation,
             }
         )
-        await _persist(remade, expected_blob=started_blob)
+        await _persist(remade, expected_blob=started_blob, slot=slot_of(remade))
         await _svc.clear_refresh_cooldown(connection_id)
     return remade

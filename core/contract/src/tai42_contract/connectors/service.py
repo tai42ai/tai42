@@ -17,7 +17,7 @@ from tai42_contract.errors import ErrorKind
 
 
 class ConnectionConflictError(ValueError):
-    """A connection the connector's cardinality does not allow: a second private, or a second shared, one (409)."""
+    """A second private connection of a principal for a connector already holding one (409)."""
 
     # A state-dependent collision — CONFLICT, overriding the BAD_INPUT its ValueError parentage gives.
     __tai_error_kind__ = ErrorKind.CONFLICT

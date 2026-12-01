@@ -108,7 +108,7 @@ async def test_a_used_record_about_to_lapse_is_still_listed_after_one_more_use(r
     auth = await refresh_mod.serve_record(cid)
     assert auth is not None
     await asyncio.sleep(2.5)
-    assert cid in await store.list()
+    assert cid in [row.connection_id for row in await store.live_connections()]
     # The stored ciphertext is byte-identical: only the session expiry moved.
     assert await store.get(cid) == blob
 

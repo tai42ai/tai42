@@ -19,7 +19,7 @@ Failure modes map to typed exceptions, each naming the state the connection is l
 
 - :class:`ConnectorErroredError` — ``error``: the vendor refused the grant or the client itself
   (``invalid_grant``, a dynamic client's ``invalid_client``), the grant has no refresh token, or no
-  client the vendor still serves can refresh it; the cause is the record's ``state_error``.
+  client the vendor still serves can refresh it; the cause is the record's ``state_text``.
 - :class:`ConnectorRefreshFailingError` — ``expired``: the bounded retry budget on transient
   errors was exhausted; the next use tries again after the cooldown.
 - :class:`ConnectorReconnectRequiredError` — ``revoked``: a record in ``revoked``.
@@ -338,7 +338,7 @@ def refusal_of_state(record: ConnectionRecord) -> ConnectorStateRefusedError:
         )
     if record.state == "error":
         return ConnectorErroredError(
-            f"connection {connection_id} is in error: {record.state_error}", connection_id=connection_id
+            f"connection {connection_id} is in error: {record.state_text}", connection_id=connection_id
         )
     return ConnectorRefreshFailingError(
         f"connection {connection_id} is expired and its refresh is failing", connection_id=connection_id
@@ -390,7 +390,7 @@ def _descriptor_for(record: ConnectionRecord) -> ConnectorDescriptor:
 
 async def _errored(record: ConnectionRecord, started_blob: bytes, reason: str) -> ConnectionRecord:
     """Persist ``error`` with ``reason`` as its text (compare-and-set) and raise; a lost race serves the peer."""
-    errored = record.rewritten({"state": "error", "state_error": reason})
+    errored = record.rewritten({"state": "error", "state_text": reason})
     if not await _persist(errored, expected_blob=started_blob):
         return await _serve_rotated_peer(record.connection_id)
     raise refusal_of_state(errored)

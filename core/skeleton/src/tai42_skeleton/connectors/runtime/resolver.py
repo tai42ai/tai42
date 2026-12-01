@@ -21,7 +21,7 @@ from collections.abc import Callable
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectionCredential, ConnectionRecord, ResolvedConnection
-from tai42_contract.connectors.store import UsableConnection
+from tai42_contract.connectors.store import LiveConnection
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.authz.execution_identity import get_execution_identity
@@ -56,7 +56,7 @@ def _usable_by(record: ConnectionRecord, principal: str) -> bool:
     return record.shared or record.owner == principal
 
 
-def _opened(row: UsableConnection, connector_id: str, principal: str) -> ConnectionRecord:
+def _opened(row: LiveConnection, connector_id: str, principal: str) -> ConnectionRecord:
     """The sealed record of a row the slot columns chose, held to the connector asked and its own owner and visibility.
 
     The columns are plain text a restore writes beside the sealed record; a row whose columns
@@ -152,7 +152,8 @@ async def _choose_connection(
 
     One store read per use: a ``one`` connector (``connection`` not read) reads the connector's
     connections the principal may use, and the principal's own private one decides where one
-    exists, whatever its state; only a principal with none takes the deployment's shared one. A
+    exists, whatever its state (the one holding the connector's slot, where a replaced record stands
+    beside it); only a principal with none takes the deployment's shared one. A
     ``many`` connector: ``connection`` names one of the principal's own or the shared ones, read
     by its id (``connection <id> is not yours`` otherwise); absent, the usable ones are read and
     exactly one is chosen, several refused naming them. With no principal bound the call is refused.
@@ -170,7 +171,9 @@ async def _choose_connection(
     usable = await token_store().usable_connections(connector_id, principal)
     if entry.cardinality == "one":
         own = [row for row in usable if row.visibility == "private"]
-        chosen = own[0] if own else (usable[0] if usable else None)
+        # A replaced record beside the principal's private one holds no slot and decides nothing.
+        holding = [row for row in own if row.single]
+        chosen = next(iter(holding or own or usable), None)
         if chosen is None:
             raise _none_held(connector_id, principal)
         return _opened(chosen, connector_id, principal), chosen.blob

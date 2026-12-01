@@ -2,8 +2,10 @@
 
 ``e2e_resolve_connection`` drives the real resolver (freshness gate, refresh under the connection
 lock, compare-and-set write-back) for the acting principal, so two concurrent calls across replicas
-read one upstream refresh. ``e2e_age_connection_token`` and ``e2e_connection_grant`` move and read a
-stored record's facts, never a token. Registers at import via ``@tai42_app.tools.tool``."""
+read one upstream refresh; ``e2e_resolve_shared_connection`` drives the resolver of the connection a
+setting names. ``e2e_age_connection_token`` and ``e2e_connection_grant`` move and read a stored record's
+facts, never a token; ``e2e_lapse_connection`` moves its session bound into the past. Registers at import
+via ``@tai42_app.tools.tool``."""
 
 from __future__ import annotations
 
@@ -20,6 +22,33 @@ async def e2e_resolve_connection(connector_id: str = "e2e_idp") -> dict:
 
     resolved = await resolve_connection(connector_id, acting_principal())
     return {"resolved": resolved.id, "pid": os.getpid()}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_resolve_shared_connection(setting: str, connection_id: str) -> dict:
+    """Resolve the connection ``connection_id`` the setting ``setting`` names, in this process."""
+    from tai42_skeleton.connectors.runtime.resolver import resolve_shared_connection
+
+    resolved = await resolve_shared_connection(setting, connection_id)
+    return {"resolved": resolved.id}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_lapse_connection(connection_id: str) -> dict:
+    """Move the session bound of ``connection_id`` into the past, as an idle session lapses: no read serves it.
+
+    The record's ciphertext and slot are kept, written with the store's compare-and-set on the blob
+    it read; a lost race raises."""
+    from datetime import UTC, datetime, timedelta
+
+    from tai42_skeleton.connectors.store import token_store
+    from tai42_skeleton.connectors.store.persistence import load_record_with_blob
+
+    _record, blob = await load_record_with_blob(connection_id)
+    lapsed_at = datetime.now(UTC) - timedelta(seconds=1)
+    if not await token_store().put(connection_id, blob, expected_blob=blob, session_expires_at=lapsed_at):
+        raise RuntimeError(f"connection {connection_id} was written while its session was lapsed; nothing written")
+    return {"lapsed": True}
 
 
 @tai42_app.tools.tool(tags={"e2e"})

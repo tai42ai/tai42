@@ -10,7 +10,7 @@ from tai42_contract.connectors.service import ConnectionConflictError
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, ServedRecord
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import connections as conn_ops
 
@@ -54,7 +54,10 @@ async def test_the_directory_reports_each_connector_s_ways_and_cardinality() -> 
 
 
 async def test_the_listing_answers_each_reached_record_with_its_way(monkeypatch: pytest.MonkeyPatch) -> None:
-    records = [make_oauth_record(), make_form_record(connection_id=CID2, visibility="shared")]
+    records = [
+        ServedRecord(record=make_oauth_record(), single=True),
+        ServedRecord(record=make_form_record(connection_id=CID2, visibility="shared"), single=False),
+    ]
 
     async def _all():
         return records
@@ -72,6 +75,59 @@ async def test_the_listing_answers_each_reached_record_with_its_way(monkeypatch:
     assert "access_token" not in str(listing)
 
 
+CID3 = "33333333-3333-4333-8333-333333333333"
+CID4 = "44444444-4444-4444-8444-444444444444"
+# The slot each record's row holds, as the store reads it beside the ciphertext: the private one its
+# owner holds, the deployment's shared one, a replaced record written beside the one its owner holds,
+# and a ``many`` connector's record, which the store never arbitrates.
+_SERVED = [
+    ServedRecord(record=make_oauth_record(connection_id=CID), single=True),
+    ServedRecord(record=make_oauth_record(connection_id=CID2, owner="user:bob", visibility="shared"), single=True),
+    ServedRecord(record=make_oauth_record(connection_id=CID3, state="revoked"), single=False),
+    ServedRecord(record=make_form_record(connection_id=CID4), single=False),
+]
+_HOLDS_SLOT = {CID: True, CID2: True, CID3: False, CID4: None}
+
+
+async def test_the_listing_serves_holds_slot_from_each_rows_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _all():
+        return _SERVED
+
+    async def _permitting(keyed, act, *, feature):
+        return keyed
+
+    monkeypatch.setattr(conn_ops, "load_all_records", _all)
+    monkeypatch.setattr(conn_ops, "records_permitting", _permitting)
+    listing = await conn_ops.list_connections()
+    assert {item["connection_id"]: item["holds_slot"] for item in listing["items"]} == _HOLDS_SLOT
+
+
+@pytest.mark.parametrize("served", _SERVED, ids=["held", "shared", "replaced", "many"])
+async def test_the_record_read_serves_holds_slot_from_its_rows_slot(
+    monkeypatch: pytest.MonkeyPatch, served: ServedRecord
+) -> None:
+    async def _one(cid):
+        return served if cid == served.record.connection_id else None
+
+    async def _reachable(record):
+        return []
+
+    async def _permitted(record, act, *, name, feature):
+        return None
+
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _one)
+    monkeypatch.setattr(conn_ops, "_probe_unreachable", _reachable)
+    monkeypatch.setattr(conn_ops, "check_act", _permitted)
+    view = await conn_ops.get_connection(served.record.connection_id)
+    assert view["holds_slot"] is _HOLDS_SLOT[served.record.connection_id]
+
+
+async def test_a_record_of_a_connector_no_item_ships_holds_its_slot_only_where_its_row_says() -> None:
+    gone = make_oauth_record(connector_id="departed")
+    assert conn_ops.connection_view(gone, single=True).holds_slot is True
+    assert conn_ops.connection_view(gone, single=False).holds_slot is None
+
+
 @pytest.mark.parametrize("state", ["healthy", "nope"])
 async def test_the_listing_refuses_a_state_that_is_not_one(state) -> None:
     with pytest.raises(BadRequestError):
@@ -85,7 +141,7 @@ async def test_a_missing_connection_is_a_404_on_every_read_and_act(monkeypatch: 
     async def _not_found(cid, *, include_expired=False):
         raise ConnectionNotFoundError(cid)
 
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _none)
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _none)
     # A disconnect loads its record with a lapsed session's included (it stays purgeable).
     monkeypatch.setattr(conn_ops, "load_record", _not_found)
     for call in (

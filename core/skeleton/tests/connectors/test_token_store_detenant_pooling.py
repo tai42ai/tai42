@@ -159,8 +159,6 @@ def fakes(monkeypatch):
 
 def test_token_store_get_keyed_on_connection_id():
     assert issubclass(RedisPgConnectorTokenStore, ConnectorTokenStore)
-    # The store exposes a plain ``list``.
-    assert hasattr(RedisPgConnectorTokenStore, "list")
     # ``get`` keys on connection_id alone (self + one positional); its only other
     # parameter is the keyword-only ``include_expired`` cleanup flag — never a
     # tenant discriminator.
@@ -229,7 +227,7 @@ async def test_store_uses_kit_pooled_clients(fakes):
 
     await store.put(_CID, b"cipher", create_only=True, slot=_SLOT)
     await store.get(_CID)
-    await store.list()
+    await store.live_connections()
 
     # Every backend touch went through a kit pooled client class.
     assert PostgresClient in client_classes

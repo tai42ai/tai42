@@ -35,7 +35,7 @@ from tai42_contract.connectors.providers import (
     SubServiceDescriptor,
     WayCredential,
 )
-from tai42_contract.connectors.store import UsableConnection
+from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
@@ -92,7 +92,7 @@ class SealedStore:
         self.writes += 1
         return True
 
-    async def usable_connections(self, connector_id: str, principal: str) -> list[UsableConnection]:
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
         self.usable_reads += 1
         if self.unreachable:
             raise ConnectionError("store unreachable")
@@ -102,8 +102,12 @@ class SealedStore:
         if not (record.shared or record.owner == principal):
             return []
         return [
-            UsableConnection(
-                connection_id=CONNECTION_ID, owner=record.owner, visibility=record.visibility, blob=self.blob
+            LiveConnection(
+                connection_id=CONNECTION_ID,
+                owner=record.owner,
+                visibility=record.visibility,
+                single=True,
+                blob=self.blob,
             )
         ]
 

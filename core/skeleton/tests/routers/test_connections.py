@@ -27,9 +27,17 @@ from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCancelledError
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory
+from tai42_skeleton.connectors.store.persistence import ServedRecord
 
 from .._fakes.ownership_check import set_ownership_gate
-from ..connectors.conftest import CID2, installed, make_form_record, make_oauth_descriptor, make_oauth_record
+from ..connectors.conftest import (
+    CID2,
+    installed,
+    make_form_record,
+    make_form_stdio_descriptor,
+    make_oauth_descriptor,
+    make_oauth_record,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +108,7 @@ async def test_connections_list_excludes_secrets(wiring, monkeypatch):
     assert data["total"] == 1
     assert data["unhealthy"] == 0
     item = data["items"][0]
-    assert (item["connection_id"], item["way"]) == ("c1", "signin")
+    assert (item["connection_id"], item["way"], item["holds_slot"]) == ("c1", "signin", True)
     assert "access_token" not in item
     assert "config_values" not in item
 
@@ -120,7 +128,7 @@ async def test_connections_list_rejects_an_invalid_state_400(wiring, monkeypatch
 
 
 async def test_get_connection_404(wiring, monkeypatch):
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({}))
     resp = await router.connection(_req(connection_id="missing"))
     assert resp.status_code == 404
 
@@ -147,7 +155,7 @@ async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wirin
         seen[kw.get("connection_id", "start")] = kw["return_url"]
         return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
 
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({"c1": _record()}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
     monkeypatch.setattr(router.connection_service, "start_connect", _capture)
     monkeypatch.setattr(router.connection_service, "start_reconnect", _capture)
     await router.start_connect(_req({"connector_id": "acme"}))
@@ -174,11 +182,13 @@ async def test_start_connect_form_way_answers_the_connection(wiring, monkeypatch
         assert kw["fields"] == {"api_key": "k"}
         return make_form_record(connection_id=CID2)
 
+    registry.register_connector(installed(make_form_stdio_descriptor()))
     monkeypatch.setattr(router.connection_service, "start_connect", _start)
     resp = await router.start_connect(_req({"connector_id": "widgets", "fields": {"api_key": "k"}}))
     assert resp.status_code == 200, _data(resp)
     body = _data(resp)["data"]
-    assert (body["connection_id"], body["way"], body["kind"]) == (CID2, "key", "form")
+    # The connect's write claimed the record's slot.
+    assert (body["connection_id"], body["way"], body["kind"], body["holds_slot"]) == (CID2, "key", "form", True)
     assert "k" not in json.dumps(body.get("config_values", {}))
 
 
@@ -226,7 +236,7 @@ async def test_start_connect_oauth_error_maps_to_400(wiring, monkeypatch):
 
 
 async def test_reconnect_oauth_error_maps_to_400(wiring, monkeypatch):
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({"c1": _record()}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
 
     async def _reconnect(**kw):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
@@ -238,7 +248,7 @@ async def test_reconnect_oauth_error_maps_to_400(wiring, monkeypatch):
 
 
 async def test_patch_oauth_error_maps_to_400(wiring, monkeypatch):
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({"c1": _record()}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
 
     async def _patch(**kw):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
@@ -259,7 +269,7 @@ async def test_start_connect_malformed_body_400(wiring):
 
 
 async def test_patch_malformed_body_400(wiring, monkeypatch):
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({"c1": _record()}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
     resp = await router.patch_sub_services(_req({"enabled_sub_services": []}, connection_id="c1"))
     assert resp.status_code == 400
     assert "error" in _data(resp)
@@ -330,10 +340,10 @@ async def test_disconnect_404(wiring, monkeypatch):
 
 async def test_disconnect_does_not_serving_filter_expired(wiring, monkeypatch):
     # The route must NOT gate on a serving-filtered pre-check: a lapsed connection reads as
-    # absent through load_record_or_none, yet disconnect — which loads with include_expired —
+    # absent through load_served_record_or_none, yet disconnect — which loads with include_expired —
     # still purges it. Modelled by a serving load that finds nothing while the include_expired
     # load finds the record.
-    monkeypatch.setattr(conn_ops, "load_record_or_none", _acall({}))
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({}))
 
     async def _load(cid, *, include_expired=False):
         assert include_expired
@@ -525,10 +535,10 @@ async def test_oauth_complete_success(wiring, monkeypatch):
 
 
 def _listing(monkeypatch, records):
-    """Make the listing read ``records``, every one of them reached by the caller."""
+    """Make the listing read ``records``, each holding its slot, every one of them reached by the caller."""
 
     async def _all():
-        return list(records)
+        return [ServedRecord(record=record, single=True) for record in records]
 
     async def _permitting(keyed, act, *, feature):
         return keyed
@@ -544,8 +554,11 @@ def _alist(items):
     return _f
 
 
-def _acall(mapping):
+def _served(records):
+    """The record read over ``records``, each holding its slot."""
+
     async def _f(cid):
-        return mapping.get(cid)
+        record = records.get(cid)
+        return None if record is None else ServedRecord(record=record, single=True)
 
     return _f

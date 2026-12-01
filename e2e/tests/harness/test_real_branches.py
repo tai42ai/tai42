@@ -18,6 +18,7 @@ from tai42_e2e.manifests import (
     _STRIPE_TEST_SECRET_KEY,
     ATLASSIAN_CLIENT_ID,
     CHANNEL_CONNECTOR,
+    CONSENT_CONNECTOR,
     DECLARED_CONNECTOR,
     DISCOVERED_REPROBE_INTERVAL_SECONDS,
     DOCUMENT_ORIGIN,
@@ -413,6 +414,7 @@ def test_the_discovered_servers_profile_mounts_the_provider_door_over_the_fixtur
     # ``many`` connector: their connectors and managed entries.
     assert [entry["connector"]["id"] for entry in cfg.manifest["connectors"]] == [
         PAIR_CONNECTOR,
+        CONSENT_CONNECTOR,
         DECLARED_CONNECTOR,
         KEYED_CONNECTOR,
         CHANNEL_CONNECTOR,
@@ -420,6 +422,8 @@ def test_the_discovered_servers_profile_mounts_the_provider_door_over_the_fixtur
     assert {entry["title"]: entry["config"]["url"] for entry in cfg.manifest["mcp"]} == {
         f"{PAIR_CONNECTOR}_first": "http://127.0.0.1:9/mcp",
         f"{PAIR_CONNECTOR}_second": "http://127.0.0.1:9/mcp",
+        f"{CONSENT_CONNECTOR}_first": "http://127.0.0.1:9/mcp",
+        f"{CONSENT_CONNECTOR}_extra": "http://127.0.0.1:9/mcp",
     }
     assert "tai42_skeleton.routers.marketplace" in cfg.manifest["routers_modules"]
     assert cfg.env["ACCESS_CONTROL_ENABLE"] == "true"
