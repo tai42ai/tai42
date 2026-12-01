@@ -108,6 +108,8 @@ class _FakeCursor:
                 trace_id,
                 interaction_id,
                 started_at,
+                session_id,
+                turn,
             ) = params
             if any(r["run_id"] == run_id for r in pg.rows):
                 raise UniqueViolation("duplicate run_id")
@@ -121,8 +123,8 @@ class _FakeCursor:
                     "preset_name": preset_name,
                     "preset_version": preset_version,
                     "trace_id": trace_id,
-                    "session_id": None,
-                    "turn": None,
+                    "session_id": session_id,
+                    "turn": turn,
                     "interaction_id": interaction_id,
                     "outcome": "running",
                     "started_at": _dt(started_at),

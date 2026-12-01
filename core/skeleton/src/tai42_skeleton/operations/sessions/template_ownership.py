@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
-from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplateOwnership
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate, AgentTemplateOwnership
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.db import component_store_configured
 from tai42_kit.ownership import whole_store_registration
@@ -28,6 +28,7 @@ from tai42_skeleton.operations.ownership_acts import (
 )
 from tai42_skeleton.operations.sessions.template_store import agent_template_store
 from tai42_skeleton.ownership import check_act, owned_write, records_in_reach
+from tai42_skeleton.storage.ownership import reached_file
 
 #: The feature a sharee's role must read to reach a template shared with it.
 AGENT_TEMPLATE_FEATURE = "agents"
@@ -46,6 +47,13 @@ async def reached_template(name: str, act: OwnershipAct) -> AgentTemplateOwnersh
     ownership = await stored_template_ownership(name)
     await check_act(ownership, act, name=name, feature=AGENT_TEMPLATE_FEATURE)
     return ownership
+
+
+async def reached_build_sources(template: AgentTemplate) -> None:
+    """Assert the acting principal may use ``template`` and each skill source its version names (the one check)."""
+    await reached_template(template.name, OwnershipAct.USE)
+    for skill in template.skills:
+        await reached_file(skill.source, OwnershipAct.USE)
 
 
 def template_owner_write(ownership: AgentTemplateOwnership) -> AbstractAsyncContextManager[str]:
@@ -122,6 +130,7 @@ __all__ = [
     "AGENT_TEMPLATE_FEATURE",
     "agent_template_registration",
     "count_owned_templates",
+    "reached_build_sources",
     "reached_template",
     "share_agent",
     "stored_template_ownership",

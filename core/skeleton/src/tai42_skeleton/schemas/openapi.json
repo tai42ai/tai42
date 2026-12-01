@@ -6829,6 +6829,31 @@
         "title": "FieldWording",
         "type": "object"
       },
+      "FileBody": {
+        "description": "A files put's body: the file's raw bytes, or a tar stream rooted at the directory's content.",
+        "format": "binary",
+        "title": "FileBody",
+        "type": "string"
+      },
+      "FilePut": {
+        "description": "A files put served: the workspace path it wrote and the bytes it carried.",
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "title": "FilePut",
+        "type": "object"
+      },
       "FleetReloadResponse": {
         "description": "A fleet soft restart's per-worker reload report, the recycle roll it ran, and its verdict.\n\nAn applied worker's ``payload`` is ``{status: \"ok\", env_keys, awaiting_respawn}``; a worker\nwhose reload was refused at its epoch build (the build discarded before its swap) replies\n``failed`` with ``{status: \"discarded\", awaiting_respawn}``, serving its previous epoch with\nthat drift standing; any other failed reload, a failed discard among them, carries no payload.\n``recycle`` is the roll that restarted the workers the reload addressed whose reload built and\nwhose ``awaiting_respawn`` named a recycle-class key, or whose state was unknown: a worker other\nthan the answering one is asked once ready and restarted when its reply neither confirms it\nclean nor states a refused build; the answering worker is never asked, and when its own state is\nunknown its restart is its ``self-deferred`` line, present when the roll converged. A worker\nwhose reload was refused at its epoch build is never restarted: the stored config did not build\non it and a restart may fail the same way, so the roll leaves it running and lists it.\n``recycle`` is ``null`` when the roll had no worker to visit: every addressed worker confirmed\nno recycle-class key, or the only ones naming one were refused at their epoch build.\n``awaiting_respawn`` the workers still awaiting a respawn after the roll (name + keys), those\nleft running after a refused epoch build among them. ``roll_deferred`` is ``true`` when the roll\nwas handed to the worker ``roll_deferred_to`` names, which carries it out after the reply\n(``recycle`` is ``null`` and ``awaiting_respawn`` empty); ``roll_deferred_to`` is ``null``\notherwise.",
         "properties": {
@@ -7141,6 +7166,33 @@
           "name"
         ],
         "title": "FolderRename",
+        "type": "object"
+      },
+      "ForkedFrom": {
+        "additionalProperties": false,
+        "description": "The session a fork read and the turn its point is before; ``turn`` ``None`` for the conversation as it stood.",
+        "properties": {
+          "session": {
+            "title": "Session",
+            "type": "string"
+          },
+          "turn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn"
+          }
+        },
+        "required": [
+          "session",
+          "turn"
+        ],
+        "title": "ForkedFrom",
         "type": "object"
       },
       "FormData": {
@@ -8510,6 +8562,32 @@
           "key_expr"
         ],
         "title": "HookSubject",
+        "type": "object"
+      },
+      "InputAccepted": {
+        "description": "An input written: its id, and the turn it started where the route's worker started it at once.",
+        "properties": {
+          "input_id": {
+            "title": "Input Id",
+            "type": "string"
+          },
+          "turn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn"
+          }
+        },
+        "required": [
+          "input_id",
+          "turn"
+        ],
+        "title": "InputAccepted",
         "type": "object"
       },
       "InstallPreview": {
@@ -10539,6 +10617,30 @@
         "title": "McpToolFilterUpdate",
         "type": "object"
       },
+      "MediaAccepted": {
+        "description": "A media ingested pending: its id, its kind and its sniffed type.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_id": {
+            "title": "Media Id",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_id",
+          "kind",
+          "mime"
+        ],
+        "title": "MediaAccepted",
+        "type": "object"
+      },
       "MediaItem": {
         "additionalProperties": false,
         "description": "One media item shown WITH a message — a display element, and inbound a participant's sent media.\n\n``kind`` selects how it renders: an ``image`` inline, a ``document``/``video``/``audio`` as\nthe matching file bubble, a ``link`` as a labelled anchor. ``url`` is the source. A file\nkind (``image``/``document``/``video``/``audio``) must be an absolute ``https`` URL, a\nsame-origin ``{MEDIA_ROUTE_PREFIX}{id}`` reference to media the skeleton serves by id, or an\nabsolute ``http(s)`` served reference of that same ``{MEDIA_ROUTE_PREFIX}{id}`` path a\nchannel send mints from ``TAI_PUBLIC_BASE_URL`` (remote file media is https-only: the inbox CSP\n``img-src`` admits ``https:``/``data:`` and same-origin but not ``http:``, so an ``http:``\nremote source would be an unrenderable record); ``image`` ADDITIONALLY admits an inline\n``data:image/*`` URI — that inline form is image-only, a ``data:`` URI on any other file\nkind is refused. A ``link`` must be an absolute ``http(s)`` URL (anchors are not governed by\n``img-src``; the human clicks through). A remote url names a host directly — an ASCII DNS\nname, dotted-quad IPv4, or bracketed IPv6 (IDN callers supply punycode); an embedded\n``user@`` credential form is rejected as it spoofs the authority — and is always a single\nline — raw whitespace and control/format characters are rejected. ``caption`` is the\naccessibility text — the image's alt text, a file's label, or the link's display label.\n``filename`` is the document's suggested display name; it is meaningful ONLY for a\n``document`` item and is refused on every other kind.",
@@ -10593,6 +10695,12 @@
         ],
         "title": "MediaKind",
         "type": "string"
+      },
+      "MediaUpload": {
+        "description": "The media door's body: a multipart form with one file part.",
+        "properties": {},
+        "title": "MediaUpload",
+        "type": "object"
       },
       "MemberActionCatalog": {
         "additionalProperties": false,
@@ -17889,6 +17997,995 @@
         "title": "ServedStateView",
         "type": "object"
       },
+      "SessionClose": {
+        "additionalProperties": false,
+        "description": "The close's body: ``force`` stops the running turn and ends the open work.",
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "SessionClose",
+        "type": "object"
+      },
+      "SessionDetail": {
+        "description": "One session's detail: the view and its usage.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "agent_version": {
+            "minimum": 1,
+            "title": "Agent Version",
+            "type": "integer"
+          },
+          "built_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Built Version"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "compute": {
+            "enum": [
+              "creating",
+              "running",
+              "asleep",
+              "none"
+            ],
+            "title": "Compute",
+            "type": "string"
+          },
+          "compute_cause": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sleep",
+                  "recovered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compute Cause"
+          },
+          "compute_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compute Detail"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "expiry_cause": {
+            "enum": [
+              "lifetime",
+              "kind_state",
+              "account_ended"
+            ],
+            "title": "Expiry Cause",
+            "type": "string"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForkedFrom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "idle_shutdown_seconds": {
+            "exclusiveMinimum": 0,
+            "title": "Idle Shutdown Seconds",
+            "type": "integer"
+          },
+          "keep_running": {
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_state_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind State Until"
+          },
+          "last_files_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Files At"
+          },
+          "last_turn_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Turn At"
+          },
+          "last_work_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Work At"
+          },
+          "lease_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Until"
+          },
+          "network": {
+            "enum": [
+              "none",
+              "internal",
+              "egress"
+            ],
+            "title": "Network",
+            "type": "string"
+          },
+          "open_work": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Open Work",
+            "type": "object"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "title": "Opened At",
+            "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "removal_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removal At"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "sandbox_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Session Id"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "state": {
+            "enum": [
+              "opening",
+              "idle",
+              "running",
+              "waiting",
+              "failed",
+              "expired",
+              "closing",
+              "closed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SessionUsage"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "id",
+          "key",
+          "origin",
+          "forked_from",
+          "agent",
+          "agent_version",
+          "built_version",
+          "kind",
+          "state",
+          "keep_running",
+          "network",
+          "sandbox_session_id",
+          "opened_at",
+          "last_turn_at",
+          "last_work_at",
+          "last_files_at",
+          "closed_at",
+          "expires_at",
+          "expiry_cause",
+          "kind_state_until",
+          "removal_at",
+          "idle_shutdown_seconds",
+          "open_work",
+          "holder",
+          "lease_until",
+          "compute",
+          "usage"
+        ],
+        "title": "SessionDetail",
+        "type": "object"
+      },
+      "SessionFork": {
+        "additionalProperties": false,
+        "description": "The fork's body: the turn its point is before, or none for the conversation as it stands.",
+        "properties": {
+          "turn": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn"
+          }
+        },
+        "title": "SessionFork",
+        "type": "object"
+      },
+      "SessionInput": {
+        "additionalProperties": false,
+        "description": "One input: its text and its attachments; the input seam refuses one that carries neither.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "title": "SessionInput",
+        "type": "object"
+      },
+      "SessionListing": {
+        "description": "The reader's sessions, newest first, and their ``total`` count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "SessionListing",
+        "type": "object"
+      },
+      "SessionOpen": {
+        "additionalProperties": false,
+        "description": "The open's body: the template, its version (the newest without one), and whether the engine stays up.",
+        "properties": {
+          "agent": {
+            "minLength": 1,
+            "title": "Agent",
+            "type": "string"
+          },
+          "agent_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Version"
+          },
+          "keep_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Running"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "title": "SessionOpen",
+        "type": "object"
+      },
+      "SessionOrigin": {
+        "additionalProperties": false,
+        "description": "The route and the address whose first message opened a route-opened session.",
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "address"
+        ],
+        "title": "SessionOrigin",
+        "type": "object"
+      },
+      "SessionRewind": {
+        "additionalProperties": false,
+        "description": "The rewind's body: the turn the session resumes from before.",
+        "properties": {
+          "turn": {
+            "minimum": 1,
+            "title": "Turn",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn"
+        ],
+        "title": "SessionRewind",
+        "type": "object"
+      },
+      "SessionUsage": {
+        "description": "A session's usage summed from its turn rows: the reader's own rows for a restricted key.",
+        "properties": {
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turns",
+          "input_tokens",
+          "output_tokens",
+          "cost_usd"
+        ],
+        "title": "SessionUsage",
+        "type": "object"
+      },
+      "SessionVersionMove": {
+        "additionalProperties": false,
+        "description": "The version move's body: the version to move to, the newest without one.",
+        "properties": {
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          }
+        },
+        "title": "SessionVersionMove",
+        "type": "object"
+      },
+      "SessionView": {
+        "description": "One session as a reader receives it: the record, its state as read, and its compute.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "agent_version": {
+            "minimum": 1,
+            "title": "Agent Version",
+            "type": "integer"
+          },
+          "built_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Built Version"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "compute": {
+            "enum": [
+              "creating",
+              "running",
+              "asleep",
+              "none"
+            ],
+            "title": "Compute",
+            "type": "string"
+          },
+          "compute_cause": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sleep",
+                  "recovered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compute Cause"
+          },
+          "compute_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compute Detail"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "expiry_cause": {
+            "enum": [
+              "lifetime",
+              "kind_state",
+              "account_ended"
+            ],
+            "title": "Expiry Cause",
+            "type": "string"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForkedFrom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "idle_shutdown_seconds": {
+            "exclusiveMinimum": 0,
+            "title": "Idle Shutdown Seconds",
+            "type": "integer"
+          },
+          "keep_running": {
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_state_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind State Until"
+          },
+          "last_files_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Files At"
+          },
+          "last_turn_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Turn At"
+          },
+          "last_work_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Work At"
+          },
+          "lease_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Until"
+          },
+          "network": {
+            "enum": [
+              "none",
+              "internal",
+              "egress"
+            ],
+            "title": "Network",
+            "type": "string"
+          },
+          "open_work": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Open Work",
+            "type": "object"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "title": "Opened At",
+            "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "removal_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removal At"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
+          },
+          "sandbox_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Session Id"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shared With"
+          },
+          "state": {
+            "enum": [
+              "opening",
+              "idle",
+              "running",
+              "waiting",
+              "failed",
+              "expired",
+              "closing",
+              "closed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "visibility": {
+            "default": "private",
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "id",
+          "key",
+          "origin",
+          "forked_from",
+          "agent",
+          "agent_version",
+          "built_version",
+          "kind",
+          "state",
+          "keep_running",
+          "network",
+          "sandbox_session_id",
+          "opened_at",
+          "last_turn_at",
+          "last_work_at",
+          "last_files_at",
+          "closed_at",
+          "expires_at",
+          "expiry_cause",
+          "kind_state_until",
+          "removal_at",
+          "idle_shutdown_seconds",
+          "open_work",
+          "holder",
+          "lease_until",
+          "compute"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
       "SetMcpSecretEnv": {
         "description": "The combined env+manifest secret op body (``POST /api/mcp-config/secret-env``).\n\n``value`` is the raw secret pasted by the operator. The env KEY it is stored under is\nEITHER an explicit ``key`` OR generated from ``key_hint`` — exactly one is given\n(``{value, key | key_hint, manifest_pointer}``). The server writes ``value`` to the env\nstore under that key (marked secret) and writes an ``!ENV ${KEY}`` MARKER at\n``manifest_pointer`` — so the secret lives only in the env store and the manifest carries\na placeholder. An explicit ``key`` that collides with an existing stored key holding a\nDIFFERENT value is refused with a loud 400 naming the key (never a silent overwrite\nof a live secret). ``manifest_pointer`` is a slash-delimited, no-leading-slash path (e.g.\n``mcp/0/config/headers/Authorization``) whose HEAD segment MUST be ``mcp`` (the same\nmcp-only authority ``set_mcp_config`` holds). The generated key is NOT returned.",
         "properties": {
@@ -20564,6 +21661,20 @@
           }
         },
         "title": "StatusWording",
+        "type": "object"
+      },
+      "StopAccepted": {
+        "description": "A stop written: the turn running or waiting when it was, the one it can end.",
+        "properties": {
+          "turn": {
+            "title": "Turn",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn"
+        ],
+        "title": "StopAccepted",
         "type": "object"
       },
       "StorageInfo": {
@@ -24821,7 +25932,7 @@
     },
     "/api/agents/{name}": {
       "delete": {
-        "description": "Delete the agent template ``name``; its version history is kept.",
+        "description": "Delete the agent template ``name``; its version history is kept. A template with open sessions stays.",
         "operationId": "delete_api_agents_name",
         "parameters": [
           {
@@ -39553,6 +40664,101 @@
         ]
       }
     },
+    "/api/media": {
+      "post": {
+        "description": "Ingest the one uploaded file as a pending media the caller owns and answer ``{media_id, kind, mime}``.",
+        "operationId": "post_api_media",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/MediaAccepted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported media type."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Upload a media for a session input",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/api/notifications": {
       "get": {
         "description": "List the internal notifications the caller may read, newest-first, each ``id`` once.\n\nA restricted key reads its own feed — the records its own acts wrote and those about a run it\nran; every other caller reads its principal's feed — the records it wrote, those addressed to\nit and those about a thing it owns — and an administrator the deployment-wide feed beside it.",
@@ -43313,6 +44519,1123 @@
         "summary": "Unshare a schedule",
         "tags": [
           "schedules"
+        ]
+      }
+    },
+    "/api/sessions": {
+      "get": {
+        "description": "The caller's sessions, newest first; a restricted key's are the ones it opened.",
+        "operationId": "get_api_sessions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "opening",
+                "idle",
+                "running",
+                "waiting",
+                "failed",
+                "expired",
+                "closing",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionListing"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List your sessions",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "post": {
+        "description": "Open a session of the agent ``agent``: the record in ``opening``, its open run by its holder.",
+        "operationId": "post_api_sessions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionOpen"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Open a session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}": {
+      "get": {
+        "description": "The session's record, its compute and its usage.",
+        "operationId": "get_api_sessions_session_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionDetail"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/agent-version": {
+      "post": {
+        "description": "Move the session to ``version`` of its template (the newest without one); the move waits for the turn's end.",
+        "operationId": "post_api_sessions_session_id_agent_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionVersionMove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Move a session to an agent version",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/close": {
+      "post": {
+        "description": "Close the session; refused while a turn runs or waits or work is open, unless ``force``.",
+        "operationId": "post_api_sessions_session_id_close",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionClose"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Close a session",
+        "tags": [
+          "sessions"
+        ],
+        "x-destructive": true
+      }
+    },
+    "/api/sessions/{session_id}/events": {
+      "get": {
+        "description": "Replay the session's log from the start or after ``Last-Event-ID``, then stream it live.",
+        "operationId": "get_api_sessions_session_id_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Session attach: SSE StreamingResponse (text/event-stream)",
+            "x-no-body": "Session attach: SSE StreamingResponse (text/event-stream)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Attach to a session's events",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/files/{path}": {
+      "get": {
+        "description": "The workspace ``path``: one file's bytes, a directory as tar (``Accept: application/x-tar``), or its listing.",
+        "operationId": "get_api_sessions_session_id_files_path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-tai42-converter": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {}
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/x-tar": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Session files get: raw bytes, a tar stream, or with Accept application/json the listing",
+            "x-no-body": "Session files get: raw bytes, a tar stream, or with Accept application/json the listing"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a file, a directory or a listing from a session's workspace",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "put": {
+        "description": "Write the body at ``path`` in the session's workspace; a tar body is unpacked there.",
+        "operationId": "put_api_sessions_session_id_files_path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-tai42-converter": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/FilePut"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body too large."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Put a file into a session's workspace",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/fork": {
+      "post": {
+        "description": "Open a new session from before ``turn`` of this one (its conversation as it stands without one).",
+        "operationId": "post_api_sessions_session_id_fork",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionFork"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Fork a session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/input": {
+      "post": {
+        "description": "Write an input on the session: it starts a turn, or queues behind the holder's work.",
+        "operationId": "post_api_sessions_session_id_input",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/InputAccepted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Send an input to a session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/rewind": {
+      "post": {
+        "description": "Resume the session from before ``turn``; the rewind waits for the turn's end.",
+        "operationId": "post_api_sessions_session_id_rewind",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionRewind"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Rewind a session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/stop": {
+      "post": {
+        "description": "Stop the turn running or waiting now; the stop names it and can end no other.",
+        "operationId": "post_api_sessions_session_id_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/StopAccepted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Stop a session's turn",
+        "tags": [
+          "sessions"
         ]
       }
     },

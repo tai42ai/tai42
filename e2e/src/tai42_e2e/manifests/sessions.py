@@ -1,0 +1,174 @@
+"""The sessions' stacks: the sessions family mounted beside the fake kinds, over the fake sandbox provider.
+
+The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
+retried close are reached within a case; the take-over stack lets a holder's lease lapse within one;
+the retention stack removes an ended session within seconds of its end.
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
+from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
+
+if TYPE_CHECKING:
+    from tai42_e2e.topology import StackConfig, StackResources
+    from tai42_e2e.variants import Variants
+
+#: The process-based fake provider every session of the e2e sets runs on: no real provider opens one.
+SANDBOX_FAKE_MODULE = "tai42_e2e_fixtures.sandbox_provider"
+
+#: The managed MCP server the sessions stack mounts as an outside entry, launched with the SUT's interpreter.
+MANAGED_MCP_SERVER_MODULE = "tai42_e2e_fixtures.managed_mcp_server"
+
+#: The fixture route that writes a session's input under a door the registry does not hold.
+UNDECLARED_DOOR_INPUT_MODULE = "tai42_e2e_fixtures.undeclared_door_input"
+
+#: The title of the outside MCP server the sessions stack mounts: its tools are named ``<title>_<tool>``.
+SESSIONS_MOUNTED_MCP_TITLE = "mounted"
+
+#: The deployment ceiling the session sets run under: a template that asks for no tier opens on it.
+SESSIONS_NETWORK_CEILING = "egress"
+
+#: The bound of a ``background.finished`` result on the sessions stacks: a work's result past it goes to a file.
+SESSIONS_EVENT_RESULT_MAX_BYTES = 4096
+
+#: The largest file transfer into a session on the sessions stacks, so a put past it is refused within a case.
+SESSIONS_PUT_FILE_MAX_BYTES = 1024 * 1024
+
+#: The media door's bound of a document on the sessions stacks, so an upload past it is refused within a case.
+SESSIONS_MEDIA_DOCUMENT_MAX_BYTES = 64 * 1024
+
+#: The clock stack's limits and walk: a session sleeps after ``SESSIONS_CLOCK_IDLE_SECONDS`` idle and
+#: expires ``SESSIONS_CLOCK_LIFETIME_SECONDS`` after its open.
+SESSIONS_CLOCK_IDLE_SECONDS = 3
+SESSIONS_CLOCK_LIFETIME_SECONDS = 25
+
+#: How long the retention stack keeps an ended session before its removal.
+SESSIONS_SHORT_RETENTION_SECONDS = 5
+
+#: How often the retention stack's media reaper reclaims the media made due.
+SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS = 1
+
+#: The lease a holder keeps and the walk's interval on the clock and take-over stacks.
+SESSIONS_SHORT_LEASE_SECONDS = 3
+SESSIONS_FAST_WALK_SECONDS = 1
+
+
+def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The template family's stack with the sessions family mounted over the fake sandbox provider.
+
+    It loads the declaring kinds, and the transient kind where the deployment's setting turns it on. Beside the
+    sessions and media routers it mounts the fixture route entering the input seam under an
+    undeclared door, and the managed MCP server over stdio as the outside entry ``SESSIONS_MOUNTED_MCP_TITLE``.
+    Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
+    bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
+    document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``. The connections and marketplace
+    routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in through the
+    stack's stub sign-in service where it has one."""
+    base = build_agent_templates_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "routers_modules": [
+            *base.manifest["routers_modules"],
+            "tai42_skeleton.routers.sessions",
+            "tai42_skeleton.routers.media",
+            "tai42_skeleton.routers.connections",
+            "tai42_skeleton.routers.marketplace",
+            UNDECLARED_DOOR_INPUT_MODULE,
+        ],
+        "agents": [
+            *base.manifest["agents"],
+            agent_kind_row(DECLARING_KINDS_MODULE),
+            agent_kind_row(TRANSIENT_KIND_MODULE),
+        ],
+        "sandbox_module": SANDBOX_FAKE_MODULE,
+        "mcp": [
+            *base.manifest.get("mcp", []),
+            {
+                "title": SESSIONS_MOUNTED_MCP_TITLE,
+                "config": {"type": "stdio", "command": sys.executable, "args": ["-m", MANAGED_MCP_SERVER_MODULE]},
+            },
+        ],
+    }
+    env = {
+        **base.env,
+        "TAI_MCP_SANDBOX_EGRESS": SESSIONS_NETWORK_CEILING,
+        "TAI_SESSIONS_EVENT_RESULT_MAX_BYTES": str(SESSIONS_EVENT_RESULT_MAX_BYTES),
+        "TAI_SANDBOX_PUT_FILE_MAX_BYTES": str(SESSIONS_PUT_FILE_MAX_BYTES),
+        "MEDIA_INGEST_MAX_DOCUMENT_BYTES": str(SESSIONS_MEDIA_DOCUMENT_MAX_BYTES),
+    }
+    if res.connectors_kek is not None:
+        env["CONNECTORS_KEK"] = res.connectors_kek
+    if res.connectors_state_hmac_key is not None:
+        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    # The OAuth connect flow validates the deployment origin against this allowlist fail-closed; the
+    # ports are known only at boot, so the stack fills it with its replicas' origins.
+    return replace(
+        base,
+        name="sessions",
+        manifest=manifest,
+        env=env,
+        origin_allowlist_env_keys=[*base.origin_allowlist_env_keys, "CONNECTORS_REDIRECT_URI_ALLOWLIST"],
+    )
+
+
+def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack whose holders' leases lapse and whose walk takes them over within seconds."""
+    base = build_sessions_stack(res, variants)
+    env = {
+        **base.env,
+        "TAI_SESSIONS_LEASE_SECONDS": str(SESSIONS_SHORT_LEASE_SECONDS),
+        "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
+    }
+    return replace(base, name="sessions-takeover", env=env)
+
+
+def build_sessions_clock_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The take-over stack whose sessions sleep and expire within seconds."""
+    base = build_sessions_takeover_stack(res, variants)
+    env = {
+        **base.env,
+        "TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS": str(SESSIONS_CLOCK_IDLE_SECONDS),
+        "TAI_SESSIONS_MAX_LIFETIME_SECONDS": str(SESSIONS_CLOCK_LIFETIME_SECONDS),
+    }
+    return replace(base, name="sessions-clock", env=env)
+
+
+def build_sessions_retention_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The clock stack whose ended sessions are removed ``SESSIONS_SHORT_RETENTION_SECONDS`` after their end.
+
+    Its media reaper passes every ``SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS``, so a removed session's media is read
+    gone on the served-media route within seconds."""
+    base = build_sessions_clock_stack(res, variants)
+    env = {
+        **base.env,
+        "TAI_SESSIONS_RETENTION_SECONDS": str(SESSIONS_SHORT_RETENTION_SECONDS),
+        "MEDIA_INGEST_REAPER_INTERVAL_SECONDS": str(SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS),
+    }
+    return replace(base, name="sessions-retention", env=env)
+
+
+__all__ = [
+    "MANAGED_MCP_SERVER_MODULE",
+    "SANDBOX_FAKE_MODULE",
+    "SESSIONS_CLOCK_IDLE_SECONDS",
+    "SESSIONS_CLOCK_LIFETIME_SECONDS",
+    "SESSIONS_EVENT_RESULT_MAX_BYTES",
+    "SESSIONS_FAST_WALK_SECONDS",
+    "SESSIONS_MEDIA_DOCUMENT_MAX_BYTES",
+    "SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS",
+    "SESSIONS_MOUNTED_MCP_TITLE",
+    "SESSIONS_NETWORK_CEILING",
+    "SESSIONS_PUT_FILE_MAX_BYTES",
+    "SESSIONS_SHORT_LEASE_SECONDS",
+    "SESSIONS_SHORT_RETENTION_SECONDS",
+    "UNDECLARED_DOOR_INPUT_MODULE",
+    "build_sessions_clock_stack",
+    "build_sessions_retention_stack",
+    "build_sessions_stack",
+    "build_sessions_takeover_stack",
+]

@@ -37,6 +37,16 @@ provides:
                 label: "Key"
                 target: header
                 secret: true
+        - id: signin
+          label: "Sign in"
+          credential:
+            kind: oauth
+            oauth:
+              endpoints:
+                authorize: "http://127.0.0.1:0/authorize"
+                token: "http://127.0.0.1:0/token"
+                revoke: "http://127.0.0.1:0/revoke"
+              issuer: "http://127.0.0.1:0"
   - kind: agent-kind
     name: e2e-doubled-kind
     module: tai42_e2e_kinds.doubled_kind
@@ -45,3 +55,35 @@ provides:
     name: e2e-unshipped-kind
     module: tai42_e2e_kinds.unshipped_kind
     description: "A kind naming as its sign-in a connector its item does not ship."
+  - kind: agent-kind
+    name: e2e-hostless-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose engine hosts' declaration raises."
+  - kind: agent-kind
+    name: e2e-late-hosts-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose engine hosts' declaration raises at every second read."
+  - kind: agent-kind
+    name: e2e-short-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose state of a session ends before the session's lifetime."
+  - kind: agent-kind
+    name: e2e-long-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose state of a session outlives the session's lifetime."
+  - kind: agent-kind
+    name: e2e-zero-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine declaring a state lifetime of zero."
+  - kind: agent-kind
+    name: e2e-removing-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose removal of a session raises at its first call."
+  - kind: agent-kind
+    name: e2e-once-removing-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose removal of a session raises at every call after its first."
+  - kind: agent-kind
+    name: e2e-transient-kind
+    module: tai42_e2e_kinds.transient_kind
+    description: "A scripted engine the deployment loads only while its setting is on."

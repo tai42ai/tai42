@@ -1,4 +1,4 @@
-"""A kind naming its sign-in fall-back among its credential settings: its registration fails this import."""
+"""A kind naming one setting twice — its sign-in fall-back among its credential settings: its registration fails."""
 
 from __future__ import annotations
 

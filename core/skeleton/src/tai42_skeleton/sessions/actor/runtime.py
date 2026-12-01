@@ -1,0 +1,260 @@
+"""The ``SessionRuntime`` a holder hands its kind: the unbound runtime, and the two bound to a work and to a turn.
+
+The unbound runtime's acts outside a turn are ``open_turn`` and ``fail``; a ``bridge`` call or an
+``ask`` there names no open work and is refused. A bound runtime's acts are attributed to its turn,
+and an act through one whose work or turn has ended is refused.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, Protocol
+
+from fastmcp.exceptions import ToolError
+from pydantic import SecretStr
+from tai42_contract.agent_kinds import (
+    BridgeCallResult,
+    BridgeTool,
+    BridgeToolDefinition,
+    EngineOrigin,
+    KindEvent,
+    ToolBridge,
+    TurnRuntime,
+    WorkRuntime,
+)
+from tai42_contract.connectors.models import ResolvedConnection
+from tai42_contract.interactions.models.formats import AnswerFormat
+from tai42_contract.sandbox import SandboxSession
+from tai42_contract.sessions import AgentTemplate, SessionRecord
+
+from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.settings import sessions_settings
+
+
+class HolderActs(Protocol):
+    """What the runtime asks of the holder that made it."""
+
+    def bridge_for(self, *, work_id: str | None, turn: int | None) -> ToolBridge:
+        """The bridge of the running turn, of an open work, or of an engine turn."""
+        ...
+
+    async def emit_for_work(self, work_id: str, event: KindEvent) -> None:
+        """Write one event of an open work."""
+        ...
+
+    async def emit_for_turn(self, turn: int, event: KindEvent) -> None:
+        """Write one event of an engine-originated turn."""
+        ...
+
+    async def end_engine_turn(self, turn: int) -> None:
+        """End an engine-originated turn's events."""
+        ...
+
+    async def open_engine_turn(self, origin: EngineOrigin, frame_id: str) -> int:
+        """Open, or take up, an engine-originated turn; its number."""
+        ...
+
+    async def fail_from_kind(self, code: str, message: str) -> None:
+        """The kind's failure outside a turn: the session ``failed`` in the holder's one write."""
+        ...
+
+    def work_is_open(self, work_id: str) -> bool:
+        """Whether ``work_id`` is open on the record."""
+        ...
+
+    def turn_is_running(self, turn: int) -> bool:
+        """Whether the engine-originated turn ``turn`` still runs or waits."""
+        ...
+
+
+class AsksNotServedError(ToolError):
+    """An ask raised before the session's ask path serves it."""
+
+
+class _RefusingBridge:
+    """The bridge of an act that names nothing it may act as: every member refuses with ``message``."""
+
+    def __init__(self, message: str) -> None:
+        """Bind the runtime to its held session and its holder."""
+        self._message = message
+
+    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
+        raise ToolError(self._message)
+
+    async def list(self) -> Sequence[BridgeTool]:
+        raise ToolError(self._message)
+
+    async def describe(self, name: str) -> BridgeToolDefinition:
+        raise ToolError(self._message)
+
+    async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
+        raise ToolError(self._message)
+
+
+async def _refuse_ask(what: str) -> str:
+    raise AsksNotServedError(f"{what}: the session's asks are not served by this platform")
+
+
+class HolderRuntime:
+    """The unbound runtime: present on every call of every holder."""
+
+    def __init__(self, held: HeldSession, acts: HolderActs) -> None:
+        """Bind the runtime to its held session and its holder."""
+        self._held = held
+        self._acts = acts
+        self._event_result_max_bytes = sessions_settings().event_result_max_bytes
+
+    @property
+    def session(self) -> SessionRecord:
+        """The session's record."""
+        return self._held.record
+
+    @property
+    def template(self) -> AgentTemplate:
+        """The template version the session is pinned to."""
+        return self._held.template
+
+    @property
+    def event_result_max_bytes(self) -> int:
+        """The bound of a ``background.finished`` event's ``result``."""
+        return self._event_result_max_bytes
+
+    @property
+    def sandbox(self) -> SandboxSession:
+        """The session's sandbox handle."""
+        if self._held.sandbox is None:
+            raise RuntimeError(f"session {self._held.session_id} has no compute up")
+        return self._held.sandbox
+
+    @property
+    def bridge(self) -> ToolBridge:
+        """The tool bridge of the running turn; outside a turn every call is refused."""
+        turn = self._held.turn
+        if turn is None:
+            return _RefusingBridge("bridge outside a turn names no open work")
+        return self._acts.bridge_for(work_id=None, turn=turn.number)
+
+    @property
+    def credentials(self) -> Mapping[str, SecretStr | ResolvedConnection]:
+        """The kind's credentials resolved for this turn."""
+        return dict(self._held.credentials)
+
+    async def ask(
+        self,
+        question: str,
+        answer_format: AnswerFormat,
+        *,
+        options: list[str] | None = None,
+        schema: dict[str, Any] | None = None,
+        expiry_at: datetime | None = None,
+        on_expiry: Any,
+        frame_id: str,
+    ) -> str:
+        """Raise an ask; the session's ask path serves none in this build."""
+        if self._held.turn is None:
+            raise ToolError("ask outside a turn names no open work")
+        return await _refuse_ask("ask")
+
+    def work(self, work_id: str) -> WorkRuntime:
+        """This runtime bound to the open work ``work_id``."""
+        if not self._acts.work_is_open(work_id):
+            raise ToolError(f"work {work_id} is not open")
+        return _WorkRuntime(work_id, self._acts)
+
+    async def open_turn(self, origin: EngineOrigin, frame_id: str) -> TurnRuntime:
+        """Open a turn for an engine-originated event."""
+        turn = await self._acts.open_engine_turn(origin, frame_id)
+        return _TurnRuntime(turn, self._acts)
+
+    async def fail(self, code: str, message: str) -> None:
+        """The kind's failure outside a turn, written by the holder."""
+        await self._acts.fail_from_kind(code, message)
+
+
+class _WorkRuntime:
+    """The runtime bound to one open work."""
+
+    def __init__(self, work_id: str, acts: HolderActs) -> None:
+        """Bind the runtime to its held session and its holder."""
+        self._work_id = work_id
+        self._acts = acts
+
+    def _refuse_closed(self) -> None:
+        if not self._acts.work_is_open(self._work_id):
+            raise ToolError(f"work {self._work_id} is not open")
+
+    @property
+    def bridge(self) -> ToolBridge:
+        """The tool bridge of the running turn; outside a turn every call is refused."""
+        if not self._acts.work_is_open(self._work_id):
+            return _RefusingBridge(f"work {self._work_id} is not open")
+        return self._acts.bridge_for(work_id=self._work_id, turn=None)
+
+    async def emit(self, event: KindEvent) -> None:
+        """Write one event of the bound work or turn."""
+        await self._acts.emit_for_work(self._work_id, event)
+
+    async def ask(
+        self,
+        question: str,
+        answer_format: AnswerFormat,
+        *,
+        options: list[str] | None = None,
+        schema: dict[str, Any] | None = None,
+        expiry_at: datetime | None = None,
+        on_expiry: Any,
+        frame_id: str,
+    ) -> str:
+        """Raise an ask; the session's ask path serves none in this build."""
+        self._refuse_closed()
+        return await _refuse_ask("ask")
+
+
+class _TurnRuntime:
+    """The runtime bound to an engine-originated turn while it runs or waits."""
+
+    def __init__(self, turn: int, acts: HolderActs) -> None:
+        """Bind the runtime to its held session and its holder."""
+        self._turn = turn
+        self._acts = acts
+
+    @property
+    def turn(self) -> int:
+        """The bound turn's number."""
+        return self._turn
+
+    @property
+    def bridge(self) -> ToolBridge:
+        """The tool bridge of the running turn; outside a turn every call is refused."""
+        if not self._acts.turn_is_running(self._turn):
+            return _RefusingBridge(f"turn {self._turn} ended")
+        return self._acts.bridge_for(work_id=None, turn=self._turn)
+
+    async def emit(self, event: KindEvent) -> None:
+        """Write one event of the bound work or turn."""
+        await self._acts.emit_for_turn(self._turn, event)
+
+    async def end(self) -> None:
+        """End the bound turn's events."""
+        if self._acts.turn_is_running(self._turn):
+            await self._acts.end_engine_turn(self._turn)
+
+    async def ask(
+        self,
+        question: str,
+        answer_format: AnswerFormat,
+        *,
+        options: list[str] | None = None,
+        schema: dict[str, Any] | None = None,
+        expiry_at: datetime | None = None,
+        on_expiry: Any,
+        frame_id: str,
+    ) -> str:
+        """Raise an ask; the session's ask path serves none in this build."""
+        if not self._acts.turn_is_running(self._turn):
+            raise ToolError(f"turn {self._turn} ended")
+        return await _refuse_ask("ask")
+
+
+__all__ = ["AsksNotServedError", "HolderActs", "HolderRuntime"]

@@ -1,0 +1,72 @@
+"""The template family's session cases: a delete refused while sessions are open, the deployment default ``tools`` a
+template without its own takes on the next turn, the default agent file's two lines in the built workspace, and a kind
+no plugin registers refused.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from fnmatch import fnmatchcase
+
+import pytest
+
+from tai42_e2e.session_driving import close, final_text, opened, person, state, template
+from tai42_e2e.stack import TaiStack
+
+pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
+
+
+async def test_a_template_with_an_open_session_is_not_deleted(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    agent = await template(api, uniq)
+    session_id = await opened(api, agent)
+    refused = await api.request_raw("DELETE", f"/api/agents/{agent}")
+    assert (refused.status_code, refused.json()["error"]) == (409, f"agent {agent} has 1 open sessions")
+    await close(api, session_id)
+    await state(api, session_id, "closed")
+    await api.request("DELETE", f"/api/agents/{agent}")
+
+
+async def test_a_template_without_tools_reaches_the_deployment_default_on_its_turn(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    defaults = await api.get("/api/agent-defaults")
+    session_id = await opened(api, await template(api, uniq, kind_settings={"list_reach": True}))
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": "list"})
+    await state(api, session_id, "idle")
+    listed = [name for name in (await final_text(api, session_id, 1)).split(",") if name]
+    assert all(any(fnmatchcase(name, pattern) for pattern in defaults["tools"]) for name in listed)
+    await close(api, session_id)
+
+
+async def test_the_default_agent_file_s_two_lines_are_in_the_built_workspace(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    instructions = (await api.get("/api/agent-defaults"))["instructions"]
+    session_id = await opened(api, await template(api, uniq, instructions=instructions))
+    built = await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
+    first, second = built.text.splitlines()[:2]
+    assert first.startswith("Never write a secret into the workspace")
+    assert second.startswith("When you need to know how this platform works")
+    await close(api, session_id)
+
+
+async def test_a_kind_no_plugin_registers_is_refused_at_create_and_at_a_new_version(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    created = await api.request_raw(
+        "POST",
+        "/api/agents",
+        json={"name": uniq("absent").replace("_", "-"), "kind": "absent-kind", "instructions": "x"},
+    )
+    assert (created.status_code, created.json()["error"]) == (400, "kind absent-kind is not registered")
+    agent = await template(api, uniq)
+    versioned = await api.request_raw(
+        "POST", f"/api/agents/{agent}/versions", json={"kind": "absent-kind", "instructions": "v2"}
+    )
+    assert (versioned.status_code, versioned.json()["error"]) == (400, "kind absent-kind is not registered")

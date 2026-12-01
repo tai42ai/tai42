@@ -4,7 +4,7 @@ Mirrors the versioned-document store's transport idiom: Postgres is reached thro
 the app-pooled ``PostgresClient`` bound to the skeleton component, so it shares one
 pool per DSN with the other durable stores and is closed centrally at shutdown. It is
 a flat, append-then-terminally-update log — no versioning, no cache — since a run row
-is written once at dispatch start and updated once at completion.
+is written once at dispatch start (a session turn's in its session's write) and updated once at completion.
 
 The list query carries the reader's scope and uses the STATIC optional-filter idiom
 ``(%s IS NULL OR col = %s)`` for every filter, so the SQL text is invariant regardless of
@@ -99,33 +99,84 @@ class PostgresRunIndexStore:
         trace_id: str | None,
         interaction_id: str | None,
         started_at: str,
+        session_id: str | None = None,
+        turn: int | None = None,
     ) -> None:
-        """Persist a run's START row: ``outcome='running'``, ``ended_at`` NULL.
+        """Persist a run's START row (``insert_start_in``) on a pooled connection of its own."""
+        async with self._cursor() as cur:
+            await self.insert_start_in(
+                cur,
+                run_id,
+                kind=kind,
+                door=door,
+                principal=principal,
+                key=key,
+                preset_name=preset_name,
+                preset_version=preset_version,
+                trace_id=trace_id,
+                interaction_id=interaction_id,
+                started_at=started_at,
+                session_id=session_id,
+                turn=turn,
+            )
+
+    async def insert_start_in(
+        self,
+        conn: Any,
+        run_id: str,
+        *,
+        kind: RunKind,
+        door: str,
+        principal: str | None,
+        key: str | None,
+        preset_name: str | None,
+        preset_version: int | None,
+        trace_id: str | None,
+        interaction_id: str | None,
+        started_at: str,
+        session_id: str | None = None,
+        turn: int | None = None,
+    ) -> None:
+        """Persist a run's START row in ``conn``'s transaction: ``outcome='running'``, ``ended_at`` NULL.
 
         ``interaction_id`` is the ambient resume origin when this dispatch is a
-        continuation fire (``None`` otherwise). The ``run_id`` primary key makes a
+        continuation fire (``None`` otherwise); ``session_id`` and ``turn`` name a session turn's row.
+        The ``run_id`` primary key makes a
         re-insert of the same run a loud duplicate — a caller bug, since each dispatch
         mints a fresh id.
         """
+        await conn.execute(
+            "INSERT INTO run_index "
+            "(run_id, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, "
+            "outcome, started_at, session_id, turn) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, %s)",
+            (
+                run_id,
+                kind,
+                door,
+                principal,
+                key,
+                preset_name,
+                preset_version,
+                trace_id,
+                interaction_id,
+                started_at,
+                session_id,
+                turn,
+            ),
+        )
+
+    async def session_usage(self, session_id: str, *, key: str | None) -> tuple[int, int, int, float]:
+        """A session's turns and their summed tokens and cost; with ``key`` the turn rows that key acted as alone."""
         async with self._cursor() as cur:
             await cur.execute(
-                "INSERT INTO run_index "
-                "(run_id, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, "
-                "outcome, started_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s)",
-                (
-                    run_id,
-                    kind,
-                    door,
-                    principal,
-                    key,
-                    preset_name,
-                    preset_version,
-                    trace_id,
-                    interaction_id,
-                    started_at,
-                ),
+                "SELECT count(*), COALESCE(sum(input_tokens), 0), COALESCE(sum(output_tokens), 0), "
+                "COALESCE(sum(cost_usd), 0) FROM run_index WHERE session_id = %s AND kind = 'turn' "
+                "AND (%s::text IS NULL OR key = %s)",
+                (session_id, key, key),
             )
+            turns, input_tokens, output_tokens, cost = await cur.fetchone()
+        return int(turns), int(input_tokens), int(output_tokens), float(cost)
 
     async def update_outcome(
         self,
@@ -154,7 +205,8 @@ class PostgresRunIndexStore:
         its column at its START default (``[]``)
         via ``COALESCE``, so the terminal write only ever sets it, never nulls the NOT NULL column.
         ``usage`` is the run's reported usage, written to ``cost_usd``, ``input_tokens`` and
-        ``output_tokens``; a figure it lacks, or no ``usage``, is written NULL.
+        ``output_tokens``; a figure it lacks, or no ``usage``, is written NULL. A run the index does not
+        hold is refused: its outcome would be lost.
         """
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
@@ -182,6 +234,18 @@ class PostgresRunIndexStore:
                     run_id,
                 ),
             )
+            _refuse_missing_run(cur, run_id)
+
+    async def append_call(self, run_id: str, entry: dict[str, Any]) -> None:
+        """Append one nested call entry to run ``run_id``'s ``calls``, before or after its terminal write.
+
+        A run the index does not hold is refused: the entry would be lost.
+        """
+        async with self._cursor() as cur:
+            await cur.execute(
+                "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json([entry]), run_id)
+            )
+            _refuse_missing_run(cur, run_id)
 
     async def list(
         self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, offset: int = 0
@@ -229,6 +293,12 @@ class PostgresRunIndexStore:
         async with self._cursor() as cur:
             await cur.execute("DELETE FROM run_index WHERE started_at < %s", (cutoff,))
             return cur.rowcount
+
+
+def _refuse_missing_run(cur: Any, run_id: str) -> None:
+    """Refuse a write that found no row of run ``run_id``: what it carried would be lost."""
+    if cur.rowcount == 0:
+        raise LookupError(f"run {run_id} is not in the runs index")
 
 
 def _row(row: Any) -> RunRow:

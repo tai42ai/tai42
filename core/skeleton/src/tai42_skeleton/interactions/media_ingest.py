@@ -1,6 +1,7 @@
 """The served-media ingestion chokepoint — ``ingest_media`` and the two-phase ``bind_media``.
 
-ONE seam every byte-ingest door flows through (the channel adapters, the web upload door). It
+ONE seam every byte-ingest door flows through (the channel adapters, the web upload door, the
+authenticated media door's ``ingest_principal_media``, whose pending media an input binds). It
 caps the read, sniffs the real type and requires its top-level type to agree with the declared one,
 enforces the per-kind allowlist against the authoritative sniffed type, sanitises the display
 filename, writes the metadata record FIRST and then the blob (record-first,
@@ -17,6 +18,7 @@ import secrets
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
+from dataclasses import dataclass
 
 import filetype
 from tai42_contract.conversations import InboundMediaKind
@@ -42,7 +44,7 @@ from tai42_kit.net.media_faults import media_rejection_reason
 
 from tai42_skeleton.channels.inbound_events import emit_inbound_media_ingested, emit_inbound_media_rejected
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.conversations.media_meta import inbound_media_blob_path
+from tai42_skeleton.conversations.media_meta import InboundMediaMeta, inbound_media_blob_path
 from tai42_skeleton.settings.media_ingest import MediaIngestSettings, media_ingest_settings
 
 # The signature window ``filetype`` reads (``filetype/utils.py:10`` ``_NUM_SIGNATURE_BYTES``); the
@@ -78,6 +80,24 @@ _ACTIVE_CONTENT_MIMES: frozenset[str] = frozenset(
         "application/xml",
     }
 )
+
+
+class MediaOverCapError(MediaTooLargeError):
+    """The media exceeds the byte ``cap`` that applied to it."""
+
+    def __init__(self, message: str, *, cap: int) -> None:
+        """Carry the refusal's text and the cap it crossed."""
+        super().__init__(message)
+        self.cap = cap
+
+
+class MediaTypeRefusedError(MediaTypeNotAllowedError):
+    """The media's type ``mime`` — sniffed, or declared where nothing sniffed — is refused."""
+
+    def __init__(self, message: str, *, mime: str) -> None:
+        """Carry the refusal's text and the type it refused."""
+        super().__init__(message)
+        self.mime = mime
 
 
 def _brand_mime(brand: bytes) -> str | None:
@@ -196,22 +216,28 @@ def _classify(buffer: bytes, declared_mime: str | None, settings: MediaIngestSet
 
     if sniffed_mime is not None:
         if declared is not None and declared.split("/", 1)[0] != sniffed_mime.split("/", 1)[0]:
-            raise MediaTypeNotAllowedError(
-                f"declared media type {declared!r} disagrees with the sniffed type {sniffed_mime!r}"
+            raise MediaTypeRefusedError(
+                f"declared media type {declared!r} disagrees with the sniffed type {sniffed_mime!r}", mime=sniffed_mime
             )
         kind = _kind_from_mime(sniffed_mime)
         effective_mime = sniffed_mime
     else:
         # No positive sniff: only a text-like document declared on the None-sniff allowlist is admitted.
         if declared is None or declared not in settings.document_none_sniff_mime_allowlist:
-            raise MediaTypeNotAllowedError(f"media of declared type {declared!r} did not sniff to an allowed type")
+            raise MediaTypeRefusedError(
+                f"media of declared type {declared!r} did not sniff to an allowed type", mime=declared or "unknown"
+            )
         kind = MediaKind.DOCUMENT
         effective_mime = declared
 
     if effective_mime in _ACTIVE_CONTENT_MIMES:
-        raise MediaTypeNotAllowedError(f"active content type {effective_mime!r} is never served inline")
+        raise MediaTypeRefusedError(
+            f"active content type {effective_mime!r} is never served inline", mime=effective_mime
+        )
     if effective_mime not in settings.allowlist_for(kind):
-        raise MediaTypeNotAllowedError(f"media type {effective_mime!r} is not on the {kind.value} allowlist")
+        raise MediaTypeRefusedError(
+            f"media type {effective_mime!r} is not on the {kind.value} allowlist", mime=effective_mime
+        )
     return kind, effective_mime
 
 
@@ -245,20 +271,97 @@ async def _read_capped(
             buffer.extend(chunk)
             digest.update(chunk)
             if len(buffer) > cap:
-                raise MediaTooLargeError(f"media exceeds the {cap}-byte cap")
+                raise MediaOverCapError(f"media exceeds the {cap}-byte cap", cap=cap)
             if classified is None and len(buffer) >= _SNIFF_WINDOW:
                 classified = _classify(bytes(buffer), declared_mime, settings)
                 cap = cap_settings.cap_for(classified[0])
                 if len(buffer) > cap:
-                    raise MediaTooLargeError(f"media exceeds the {cap}-byte cap for {classified[0].value}")
+                    raise MediaOverCapError(f"media exceeds the {cap}-byte cap for {classified[0].value}", cap=cap)
     if classified is None:
         classified = _classify(bytes(buffer), declared_mime, settings)
         if len(buffer) > cap_settings.cap_for(classified[0]):
-            raise MediaTooLargeError(
-                f"media exceeds the {cap_settings.cap_for(classified[0])}-byte cap for {classified[0].value}"
-            )
+            kind_cap = cap_settings.cap_for(classified[0])
+            raise MediaOverCapError(f"media exceeds the {kind_cap}-byte cap for {classified[0].value}", cap=kind_cap)
     kind, effective_mime = classified
     return buffer, kind, effective_mime, digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class _MediaOwner:
+    """Who owns an ingested media: a channel's visitor (with the message it rides on), or a principal."""
+
+    channel_id: str
+    participant_identity: str
+    message_id: str | None
+    principal: str | None = None
+
+
+async def _ingest(
+    *,
+    source: AsyncIterator[bytes],
+    kind_hint: InboundMediaKind | str | None,
+    declared_mime: str | None,
+    filename: str | None,
+    declared_size: int | None,
+    owner: _MediaOwner,
+) -> IngestedMedia:
+    """Cap, sniff, allowlist, then persist record-first and mint the served reference for ``owner``."""
+    settings = media_ingest_settings()
+    cap_settings = media_ingest_cap_settings()
+    cap = cap_settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else cap_settings.max_cap
+    if declared_size is not None and declared_size > cap:
+        raise MediaOverCapError(f"declared media size {declared_size} exceeds the {cap}-byte cap", cap=cap)
+
+    buffer, media_kind, effective_mime, sha256_hex = await _read_capped(
+        source, kind_hint, declared_mime, settings, cap_settings
+    )
+    sanitized = _sanitize_filename(filename, kind=media_kind, mime=effective_mime)
+
+    from tai42_skeleton.app import instance
+
+    provider = instance.app.storage.provider
+    if provider is None:
+        raise MediaStoreUnavailableError("no blob provider is registered — inbound media cannot be stored")
+
+    media_id = secrets.token_urlsafe(32)
+    storage_path = inbound_media_blob_path(media_id)
+    manager = get_conversations_manager()
+    meta_store = manager.media_meta
+    pending = owner.message_id is None
+    now = time.time()
+    expiry_at = now + (settings.pending_ttl_seconds if pending else manager.settings.answer_retention_ttl_seconds)
+
+    await meta_store.put(
+        media_id,
+        mime=effective_mime,
+        size=len(buffer),
+        sha256=sha256_hex,
+        filename=sanitized,
+        kind=media_kind,
+        storage_path=storage_path,
+        pending=pending,
+        owner_channel_id=owner.channel_id,
+        owner_participant_identity=owner.participant_identity,
+        message_id=owner.message_id,
+        expiry_at=expiry_at,
+        owner_principal=owner.principal,
+    )
+    try:
+        await provider.upload_bytes(storage_path, bytes(buffer), content_type=effective_mime)
+    except Exception as exc:
+        # The metadata record is LEFT for the reaper to reclaim at its expiry — the seam does no
+        # best-effort cleanup (that would make it a second deleter; the reaper is the sole one).
+        raise MediaStoreUnavailableError(f"blob store write failed: {type(exc).__name__}") from exc
+
+    item = MediaItem(
+        kind=media_kind,
+        url=f"{MEDIA_ROUTE_PREFIX}{media_id}",
+        caption=None,
+        filename=sanitized if media_kind is MediaKind.DOCUMENT else None,
+    )
+    return IngestedMedia(
+        item=item, media_id=media_id, size=len(buffer), sha256=sha256_hex, mime=effective_mime, pending=pending
+    )
 
 
 async def ingest_media(
@@ -270,76 +373,21 @@ async def ingest_media(
     declared_size: int | None,
     origin: MediaOrigin,
 ) -> IngestedMedia:
-    """The ONE ingestion chokepoint — cap, sniff, allowlist, record-first persist, served reference.
+    """The ingestion chokepoint for a channel's media — cap, sniff, allowlist, record-first persist, served reference.
 
     The seam trusts its OWN computed content digest (returned as :attr:`IngestedMedia.sha256`).
     """
-    settings = media_ingest_settings()
-    cap_settings = media_ingest_cap_settings()
+    owner = _MediaOwner(
+        channel_id=origin.channel_id, participant_identity=origin.participant_identity, message_id=origin.message_id
+    )
     try:
-        cap = cap_settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else cap_settings.max_cap
-        if declared_size is not None and declared_size > cap:
-            raise MediaTooLargeError(f"declared media size {declared_size} exceeds the {cap}-byte cap")
-
-        buffer, media_kind, effective_mime, sha256_hex = await _read_capped(
-            source, kind_hint, declared_mime, settings, cap_settings
-        )
-        sanitized = _sanitize_filename(filename, kind=media_kind, mime=effective_mime)
-
-        from tai42_skeleton.app import instance
-
-        provider = instance.app.storage.provider
-        if provider is None:
-            raise MediaStoreUnavailableError("no blob provider is registered — inbound media cannot be stored")
-
-        media_id = secrets.token_urlsafe(32)
-        storage_path = inbound_media_blob_path(media_id)
-        manager = get_conversations_manager()
-        meta_store = manager.media_meta
-        pending = origin.message_id is None
-        now = time.time()
-        expiry_at = now + (settings.pending_ttl_seconds if pending else manager.settings.answer_retention_ttl_seconds)
-
-        await meta_store.put(
-            media_id,
-            mime=effective_mime,
-            size=len(buffer),
-            sha256=sha256_hex,
-            filename=sanitized,
-            kind=media_kind,
-            storage_path=storage_path,
-            pending=pending,
-            owner_channel_id=origin.channel_id,
-            owner_participant_identity=origin.participant_identity,
-            message_id=origin.message_id,
-            expiry_at=expiry_at,
-        )
-        try:
-            await provider.upload_bytes(storage_path, bytes(buffer), content_type=effective_mime)
-        except Exception as exc:
-            # The metadata record is LEFT for the reaper to reclaim at its expiry — the seam does no
-            # best-effort cleanup (that would make it a second deleter; the reaper is the sole one).
-            raise MediaStoreUnavailableError(f"blob store write failed: {type(exc).__name__}") from exc
-
-        item = MediaItem(
-            kind=media_kind,
-            url=f"{MEDIA_ROUTE_PREFIX}{media_id}",
-            caption=None,
-            filename=sanitized if media_kind is MediaKind.DOCUMENT else None,
-        )
-        await emit_inbound_media_ingested(
-            channel_id=origin.channel_id,
-            participant_identity=origin.participant_identity,
-            message_id=origin.message_id,
-            media_id=media_id,
-            kind=media_kind.value,
-            size=len(buffer),
-            sha256=sha256_hex,
-            mime=effective_mime,
-            pending=pending,
-        )
-        return IngestedMedia(
-            item=item, media_id=media_id, size=len(buffer), sha256=sha256_hex, mime=effective_mime, pending=pending
+        ingested = await _ingest(
+            source=source,
+            kind_hint=kind_hint,
+            declared_mime=declared_mime,
+            filename=filename,
+            declared_size=declared_size,
+            owner=owner,
         )
     except MediaError as exc:
         await emit_inbound_media_rejected(
@@ -350,6 +398,62 @@ async def ingest_media(
             reason=media_rejection_reason(exc),
         )
         raise
+    await emit_inbound_media_ingested(
+        channel_id=origin.channel_id,
+        participant_identity=origin.participant_identity,
+        message_id=origin.message_id,
+        media_id=ingested.media_id,
+        kind=ingested.item.kind.value,
+        size=ingested.size,
+        sha256=ingested.sha256,
+        mime=ingested.mime,
+        pending=ingested.pending,
+    )
+    return ingested
+
+
+async def ingest_principal_media(
+    *,
+    source: AsyncIterator[bytes],
+    declared_mime: str | None,
+    filename: str | None,
+    declared_size: int | None,
+    principal: str,
+) -> IngestedMedia:
+    """Ingest an authenticated caller's upload through the same chokepoint as a PENDING media ``principal`` owns.
+
+    An input of the principal binds it (:func:`bind_media_to_input`); unbound, it lives the pending life.
+    """
+    return await _ingest(
+        source=source,
+        kind_hint=None,
+        declared_mime=declared_mime,
+        filename=filename,
+        declared_size=declared_size,
+        owner=_MediaOwner(channel_id="", participant_identity="", message_id=None, principal=principal),
+    )
+
+
+async def bind_media_to_input(media_id: str, *, principal: str, input_id: str) -> InboundMediaMeta:
+    """Bind ``principal``'s pending media to the input ``input_id``; its life is then the input's record's.
+
+    Idempotent on a re-bind to the same input. Raises :class:`MediaNotFoundError` — one uniform
+    error — for a media unknown, expired, another's, or bound to another record.
+    """
+    meta_store = get_conversations_manager().media_meta
+    code = await meta_store.bind_to_input(media_id, input_id=input_id, principal=principal, now=time.time())
+    meta = await meta_store.get(media_id) if code >= 0 else None
+    if meta is None:
+        raise MediaNotFoundError(f"no pending media {media_id!r} of this principal to bind")
+    return meta
+
+
+async def release_media_of_input(media_id: str, *, input_id: str) -> None:
+    """Make the media ``input_id`` owns due for the retention reaper, its one deleter; another record's is left."""
+    meta_store = get_conversations_manager().media_meta
+    meta = await meta_store.get(media_id)
+    if meta is not None and meta.owner_principal is not None and meta.message_id == input_id:
+        await meta_store.make_due(media_id, now=time.time())
 
 
 async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:

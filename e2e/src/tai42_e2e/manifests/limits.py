@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from tai42_e2e.manifests.agent_templates import with_fake_kinds
 from tai42_e2e.manifests.auth import build_accounts_stack
 from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
+from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE, SESSIONS_NETWORK_CEILING
 
 if TYPE_CHECKING:
     from tai42_e2e.topology import StackConfig, StackResources
@@ -30,7 +31,8 @@ def build_limits_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     The neutral providers own the members ``LIMITS_NEUTRAL_MEMBERS`` and ``LIMITS_RIVAL_MEMBERS``
     name, whose principals a spec creates through the principals door; neither logs anyone in. The
-    agents family and the fake kinds are installed, so a template's create meets its seam's count.
+    agents family and the fake kinds are installed, so a template's create meets its seam's count, and
+    the sessions family over the fake sandbox provider, so a session's open meets the open seam.
     Seeded with a root key (``seed_auth=True``)."""
     base = build_accounts_stack(res, variants)
     manifest = with_fake_kinds(
@@ -40,9 +42,13 @@ def build_limits_stack(res: StackResources, variants: Variants) -> StackConfig:
                 *base.manifest["routers_modules"],
                 "tai42_skeleton.routers.limits",
                 "tai42_skeleton.routers.agents",
+                "tai42_skeleton.routers.sessions",
             ],
-        }
+            "sandbox_module": SANDBOX_FAKE_MODULE,
+        },
+        res.idp_base_url,
     )
+    env = {**base.env, "TAI_MCP_SANDBOX_EGRESS": SESSIONS_NETWORK_CEILING}
     return with_neutral_accounts(
-        replace(base, name="limits", manifest=manifest), LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
+        replace(base, name="limits", manifest=manifest, env=env), LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
     )

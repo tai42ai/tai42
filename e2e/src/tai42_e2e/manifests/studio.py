@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from tai42_e2e.manifests.auth import _SETUP_TOKEN
 from tai42_e2e.manifests.channels import _web_channel_env
 from tai42_e2e.manifests.connectors import (
-    _FIXTURE_IDP_BASE_FALLBACK,
+    FIXTURE_IDP_BASE_PLACEHOLDER,
     MANAGED_SERVER_RELOAD_PROBE_ENV,
     fixture_connector_manifest,
 )
@@ -52,7 +52,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     ``ACCESS_CONTROL_PATH_PATTERNS`` or an always-public prefix."""
     if res.studio_dist_path is None:
         raise RuntimeError("build_studio_stack requires resources.studio_dist_path (the built Studio dist)")
-    fixtures = fixture_connector_manifest(res.idp_base_url or _FIXTURE_IDP_BASE_FALLBACK)
+    fixtures = fixture_connector_manifest(res.idp_base_url or FIXTURE_IDP_BASE_PLACEHOLDER)
     manifest = {
         "default_routers": "all",
         "lifecycle_modules": [

@@ -811,3 +811,65 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
 
     assert provider.blobs == {}
     assert await meta.get(result.media_id) is None
+
+
+# -- a principal's pending media and an input's bind ---------------------------
+
+
+async def _principal_png(principal: str = "alice") -> str:
+    ingested = await media_ingest.ingest_principal_media(
+        source=_gen(_PNG), declared_mime="image/png", filename="shot.png", declared_size=len(_PNG), principal=principal
+    )
+    assert ingested.pending is True
+    return ingested.media_id
+
+
+async def test_a_principal_s_media_is_pending_and_owned_by_the_principal(provider, meta, events):
+    media_id = await _principal_png()
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert stored.pending is True
+    assert stored.owner_principal == "alice"
+    assert events == {"ingested": [], "rejected": []}
+
+
+async def test_an_input_binds_its_principal_s_media_with_no_horizon(provider, meta):
+    media_id = await _principal_png()
+    bound = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
+    assert bound.pending is False
+    assert bound.message_id == "in-1"
+    assert await meta.score(media_id) is None
+    again = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
+    assert again.message_id == "in-1"
+    with pytest.raises(MediaNotFoundError):
+        await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-2")
+
+
+async def test_another_principal_s_media_is_not_bound(provider, meta):
+    media_id = await _principal_png()
+    with pytest.raises(MediaNotFoundError):
+        await media_ingest.bind_media_to_input(media_id, principal="bob", input_id="in-1")
+
+
+async def test_an_input_s_release_makes_its_media_due_for_the_reaper(provider, meta):
+    media_id = await _principal_png()
+    await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
+    await media_ingest.release_media_of_input(media_id, input_id="in-other")
+    assert await meta.score(media_id) is None
+    await media_ingest.release_media_of_input(media_id, input_id="in-1")
+    score = await meta.score(media_id)
+    assert score is not None
+    assert score <= time.time()
+
+
+async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):
+    with pytest.raises(media_ingest.MediaOverCapError) as over:
+        await media_ingest.ingest_principal_media(
+            source=_gen(_PNG), declared_mime="image/png", filename=None, declared_size=10**12, principal="alice"
+        )
+    assert over.value.cap == media_ingest_cap_settings().max_cap
+    with pytest.raises(media_ingest.MediaTypeRefusedError) as refused:
+        await media_ingest.ingest_principal_media(
+            source=_gen(_HTML), declared_mime="text/html", filename=None, declared_size=None, principal="alice"
+        )
+    assert refused.value.mime == "text/html"

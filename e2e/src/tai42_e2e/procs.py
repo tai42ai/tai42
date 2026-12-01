@@ -124,6 +124,18 @@ class ProcessHandle:
         if log_file is not None and not log_file.closed:
             log_file.close()
 
+    def freeze(self) -> None:
+        """SIGSTOP the group: the process stays alive and runs nothing, as a worker stalled past its lease."""
+        if self._proc is None or self._proc.poll() is not None:
+            raise RuntimeError(f"process {self.name!r} is not running; there is nothing to freeze")
+        self._signal_group(signal.SIGSTOP)
+
+    def thaw(self) -> None:
+        """SIGCONT the group a :meth:`freeze` stopped."""
+        if self._proc is None:
+            raise RuntimeError(f"process {self.name!r} not started")
+        self._signal_group(signal.SIGCONT)
+
     def _signal_group(self, sig: int) -> None:
         # Signal by the pgid captured at start (== the master pid), so the whole
         # group is reachable even after the master itself has been reaped. A gone

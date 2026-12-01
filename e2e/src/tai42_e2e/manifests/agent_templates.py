@@ -12,10 +12,12 @@ from importlib.resources import files
 from typing import TYPE_CHECKING
 
 from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.providers import ConnectorWay, OAuthEndpoints
 from tai42_contract.plugins import connector_cardinality
 from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
 from tai42_e2e.manifests.auth import build_owned_keys_stack
+from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER
 from tai42_e2e.manifests.core import build_minimal_stack
 from tai42_e2e_kinds.names import (
     DOUBLED_KIND_MODULE,
@@ -41,23 +43,51 @@ def agent_kind_row(module: str) -> dict[str, str]:
     return {"title": module, "module": module}
 
 
-def signin_kind_connector() -> InstalledConnector:
-    """The installed-connector entry of the fake kind with a connector, read off its plugin spec."""
+def signin_kind_connector(idp_base: str) -> InstalledConnector:
+    """The installed-connector entry of the fake kind with a connector, read off its plugin spec.
+
+    Its ``oauth`` way's sign-in, declared at ``FIXTURE_IDP_BASE_PLACEHOLDER``, is rendered against the stub
+    sign-in service at ``idp_base``; everything else is the spec's."""
     spec = parse_plugin_spec(files("tai42_e2e_kinds").joinpath(PLUGIN_SPEC_FILENAME).read_text(encoding="utf-8"))
     (item,) = [item for item in spec.provides if item.name == SIGNIN_KIND]
     if item.connector is None:
         raise AssertionError(f"the fake kind {SIGNIN_KIND} ships no connector")
+    ways = [_rendered_way(way, idp_base) for way in item.connector.ways]
     return InstalledConnector(
         item=item.name,
         cardinality=connector_cardinality(item.kind),
         display_name=item.name,
         description=item.description,
-        connector=item.connector,
+        connector=item.connector.model_copy(update={"ways": ways}),
     )
 
 
-def with_fake_kinds(manifest: dict) -> dict:
-    """``manifest`` with the fake kind and the fake kind with a connector installed beside its own rows."""
+def _rendered_way(way: ConnectorWay, idp_base: str) -> ConnectorWay:
+    """``way`` with its declared sign-in's endpoints and issuer moved from the placeholder base to ``idp_base``."""
+    oauth = way.credential.oauth
+    if oauth is None or oauth.endpoints is None or oauth.issuer is None:
+        return way
+
+    def rendered(url: str) -> str:
+        if not url.startswith(FIXTURE_IDP_BASE_PLACEHOLDER):
+            raise AssertionError(f"way {way.id}'s sign-in {url} is not declared at {FIXTURE_IDP_BASE_PLACEHOLDER}")
+        return idp_base + url.removeprefix(FIXTURE_IDP_BASE_PLACEHOLDER)
+
+    endpoints = OAuthEndpoints(
+        authorize=rendered(oauth.endpoints.authorize),
+        token=rendered(oauth.endpoints.token),
+        revoke=rendered(oauth.endpoints.revoke) if oauth.endpoints.revoke is not None else None,
+    )
+    signin = oauth.model_copy(update={"endpoints": endpoints, "issuer": rendered(oauth.issuer)})
+    return way.model_copy(update={"credential": way.credential.model_copy(update={"oauth": signin})})
+
+
+def with_fake_kinds(manifest: dict, idp_base: str | None) -> dict:
+    """``manifest`` with the fake kind and the fake kind with a connector installed beside its own rows.
+
+    The connector's sign-in is rendered against the stack's stub at ``idp_base``, the placeholder where the stack
+    allocates none."""
+    connector = signin_kind_connector(idp_base or FIXTURE_IDP_BASE_PLACEHOLDER)
     return {
         **manifest,
         "agents": [
@@ -67,7 +97,7 @@ def with_fake_kinds(manifest: dict) -> dict:
         ],
         "connectors": [
             *manifest.get("connectors", []),
-            signin_kind_connector().model_dump(mode="json", exclude_none=True),
+            connector.model_dump(mode="json", exclude_none=True),
         ],
     }
 
@@ -80,7 +110,8 @@ def build_agent_templates_stack(res: StackResources, variants: Variants) -> Stac
     ``TEMPLATES_DEFAULT_TOOLS``. Seeded with a root key (``seed_auth=True``)."""
     base = build_owned_keys_stack(res, variants)
     manifest = with_fake_kinds(
-        {**base.manifest, "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.agents"]}
+        {**base.manifest, "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.agents"]},
+        res.idp_base_url,
     )
     env = {
         **base.env,
@@ -94,7 +125,8 @@ def build_fake_kinds_stack(res: StackResources, variants: Variants) -> StackConf
     """The minimal stack with the agents family mounted and the two fake kinds installed: their listing's home."""
     base = build_minimal_stack(res, variants)
     manifest = with_fake_kinds(
-        {**base.manifest, "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.agents"]}
+        {**base.manifest, "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.agents"]},
+        res.idp_base_url,
     )
     return replace(base, name="fake-kinds", manifest=manifest)
 

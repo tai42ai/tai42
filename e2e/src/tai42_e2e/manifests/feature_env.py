@@ -13,6 +13,7 @@ from tai42_e2e.settings import (
     real_llm_provider,
 )
 from tai42_e2e.topology import StackResources
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -202,7 +203,7 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     env["TAI_URL_GUARD_ALLOW_CIDRS"] = json.dumps(["127.0.0.0/8", "::1/128"])
     # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
     # shares, as its workers share the stack's sandbox ledger.
-    env["SANDBOX_FAKE_ROOT"] = os.path.join(res.storage_root, "sandbox-fake")
+    env[ROOT_SETTING] = os.path.join(res.storage_root, "sandbox-fake")
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access
     # control) binds to the ``default`` named database, which points at this stack's
     # isolated PG clone. Declaring the default database configures them all — a store

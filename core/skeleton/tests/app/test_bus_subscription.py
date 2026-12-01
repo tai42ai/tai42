@@ -727,7 +727,8 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             logging.WARNING,
             "shutdown stop cut short by CancelledError during re-probe task cancel, which did not finish;"
             " never ran: MCP starts cancel, interactions reaper cancel, sandbox reaper cancel,"
-            " media reaper cancel, monitoring health watch cancel, hook runs stop, credential refreshes close,"
+            " sessions reaper cancel, session holders stop, media reaper cancel, monitoring health watch cancel,"
+            " hook runs stop, credential refreshes close,"
             " shutdown handlers, census leave, resource teardown, serving generation drop, boot scaffold rebuild",
         )
     ]

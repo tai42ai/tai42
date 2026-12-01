@@ -36,9 +36,10 @@ from tai42_e2e_fixtures.oauth_mcp_server import DEFAULT_SCOPE, WITHHELD_SCOPE
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
-# The stub IdP base used when a stack allocates no IdP — a syntactically valid but inert
+# The stub IdP base used when a stack allocates no IdP, and the base a shipped fixture spec
+# declares its sign-in at, rendered against the stack's stub — a syntactically valid but inert
 # origin (no IdP answers it), matching the value the connect flow never reaches.
-_FIXTURE_IDP_BASE_FALLBACK = "http://127.0.0.1:0"
+FIXTURE_IDP_BASE_PLACEHOLDER = "http://127.0.0.1:0"
 
 
 # The launch spec every fixture sub-service shares: spawn the managed MCP server module
@@ -292,7 +293,7 @@ def build_connections_stack(res: StackResources, variants: Variants) -> StackCon
     rows are written into the manifest as their installs write them (:func:`fixture_connector_manifest`).
     The marketplace router serves the vendor-app routes a scenario sets each OAuth connector's client
     through."""
-    fixtures = fixture_connector_manifest(res.idp_base_url or _FIXTURE_IDP_BASE_FALLBACK)
+    fixtures = fixture_connector_manifest(res.idp_base_url or FIXTURE_IDP_BASE_PLACEHOLDER)
     manifest = {
         "default_routers": "none",
         "connectors": fixtures["connectors"],

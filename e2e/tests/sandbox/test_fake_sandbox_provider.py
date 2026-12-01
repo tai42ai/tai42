@@ -9,6 +9,7 @@ are named from, the processes a destroy ends, and the readings and refusals of a
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import os
 import subprocess
@@ -20,7 +21,9 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    SandboxDiskLostError,
     SandboxError,
+    SandboxRefusedError,
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
@@ -33,6 +36,14 @@ from tai42_kit.sandbox import (
     write_compute_record,
 )
 from tai42_kit.sandbox.conformance_harness import conformance_spec, held_runtime, moved_clock, overridden_settings
+
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_fixtures.sandbox_switches import (
+    HELD_TRANSFER_FILE,
+    HELD_TRANSFER_SECONDS,
+    act_held,
+    release_held,
+)
 
 from .conftest import fixture_module
 
@@ -280,6 +291,160 @@ async def test_a_prepare_materialises_its_directory_seeds_the_home_and_the_reten
     assert not os.path.exists(prepared)
 
 
+async def test_an_image_switch_refuses_or_fails_the_prepare_by_its_name(fake_sandbox: Any) -> None:
+    refused = PreparedEnvironment(image="fake-switch/prepare-refused:one", home_path=_HOME)
+    with pytest.raises(SandboxRefusedError, match=r"^the fake provider refuses to prepare fake-switch/"):
+        await fake_sandbox.prepare_environment(refused)
+    failed = PreparedEnvironment(image="fake-switch/prepare-failed:one", home_path=_HOME)
+    with pytest.raises(SandboxError, match=r"^the fake provider failed to prepare fake-switch/") as raised:
+        await fake_sandbox.prepare_environment(failed)
+    assert not isinstance(raised.value, SandboxRefusedError)
+
+
+async def test_an_image_switch_lets_its_counted_creates_through_then_ends_the_next(fake_sandbox: Any) -> None:
+    environment = PreparedEnvironment(image="fake-switch/create-refused-after-1:one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-create", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    session = await fake_sandbox.create_session(spec)
+    await session.destroy()
+    with pytest.raises(SandboxRefusedError, match=r"^the fake provider refuses to create fake-switch/"):
+        await fake_sandbox.create_session(spec)
+
+
+async def test_an_image_switch_holds_the_create_after_its_counted_ones_until_the_test_releases_it(
+    fake_sandbox: Any,
+) -> None:
+    environment = PreparedEnvironment(image="fake-switch/create-held-after-1:held-one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-held", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    first = await fake_sandbox.create_session(spec)
+    await first.destroy(remove_workspace=False)
+    assert not act_held(fake_sandbox.root, "held-one")
+    second = asyncio.ensure_future(fake_sandbox.create_session(spec))
+    while not act_held(fake_sandbox.root, "held-one"):
+        assert not second.done(), "the held create ended before the test released it"
+        await asyncio.sleep(0.05)  # noqa: TID251 — the test reads the provider's mark of its held create
+    assert not second.done()
+    release_held(fake_sandbox.root, "held-one")
+    session = await asyncio.wait_for(second, timeout=10)
+    assert not act_held(fake_sandbox.root, "held-one")
+    await session.destroy()
+
+
+async def test_an_image_switch_finds_the_workspace_of_its_counted_creates_lost_at_the_next(fake_sandbox: Any) -> None:
+    environment = PreparedEnvironment(image="fake-switch/create-lost-after-1:one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-lost", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    session = await fake_sandbox.create_session(spec)
+    await session.destroy(remove_workspace=False)
+    with pytest.raises(SandboxDiskLostError, match=r"^workspace lost: no marker$") as raised:
+        await fake_sandbox.create_session(spec)
+    assert (raised.value.disk, raised.value.marker_id) == ("workspace", None)
+    await fake_sandbox.remove_workspace("switch-lost")
+
+
+async def test_an_image_switch_fails_the_sleep_of_a_session_over_its_environment(fake_sandbox: Any) -> None:
+    environment = PreparedEnvironment(image="fake-switch/sleep-failed:one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-sleep", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    session = await fake_sandbox.create_session(spec)
+    try:
+        with pytest.raises(SandboxError, match="the fake provider failed to sleep fake-switch/sleep-failed:one"):
+            await fake_sandbox.sleep_session(session.id)
+        assert (await session.info()).state == "running"
+    finally:
+        await session.destroy()
+
+
+async def test_an_image_switch_fails_its_counted_sleeps_then_lets_the_next_through(fake_sandbox: Any) -> None:
+    environment = PreparedEnvironment(image="fake-switch/sleep-failed-for-2:one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(
+        _config(fake_sandbox), workspace_key="switch-sleep-for", durability="persistent"
+    ).model_copy(update={"image": None, "prepared_environment": ref, "home_path": _HOME})
+    session = await fake_sandbox.create_session(spec)
+    try:
+        for _ in range(2):
+            with pytest.raises(SandboxError, match="the fake provider failed to sleep fake-switch/sleep-failed-for-2"):
+                await fake_sandbox.sleep_session(session.id)
+            assert (await session.info()).state == "running"
+        await fake_sandbox.sleep_session(session.id)
+        assert (await fake_sandbox.session_ledger.read_row(session.id)).state == "asleep"
+    finally:
+        await fake_sandbox.destroy_session(session.id)
+
+
+async def test_an_image_switch_holds_a_read_of_its_one_file_open_and_serves_it(fake_sandbox: Any) -> None:
+    environment = PreparedEnvironment(image="fake-switch/get-held:one", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-get", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    session = await fake_sandbox.create_session(spec)
+    try:
+        await session.put_file(HELD_TRANSFER_FILE, b"held")
+        await session.put_file("other.txt", b"other")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        assert await session.get_file("other.txt") == b"other"
+        assert loop.time() - started < HELD_TRANSFER_SECONDS
+        assert await session.get_file(HELD_TRANSFER_FILE) == b"held"
+        assert loop.time() - started >= HELD_TRANSFER_SECONDS
+    finally:
+        await session.destroy()
+
+
+async def _released_read_session(fake_sandbox: Any, tag: str) -> Any:
+    environment = PreparedEnvironment(image=f"fake-switch/get-held-to-release:{tag}", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = conformance_spec(_config(fake_sandbox), workspace_key=f"switch-{tag}", durability="persistent").model_copy(
+        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
+    )
+    session = await fake_sandbox.create_session(spec)
+    await session.put_file(HELD_TRANSFER_FILE, b"held")
+    return session
+
+
+async def _held_read(fake_sandbox: Any, session: Any, tag: str) -> asyncio.Future[bytes]:
+    reading = asyncio.ensure_future(session.get_file(HELD_TRANSFER_FILE))
+    while not act_held(fake_sandbox.root, tag):
+        assert not reading.done(), "the held read ended before the test released it"
+        await asyncio.sleep(0.05)  # noqa: TID251 — the test reads the provider's mark of its held read
+    return reading
+
+
+async def test_an_image_switch_holds_a_read_of_its_one_file_until_the_test_releases_it(fake_sandbox: Any) -> None:
+    session = await _released_read_session(fake_sandbox, "released-read")
+    try:
+        reading = await _held_read(fake_sandbox, session, "released-read")
+        assert not reading.done()
+        release_held(fake_sandbox.root, "released-read")
+        assert await asyncio.wait_for(reading, timeout=10) == b"held"
+        assert await session.get_file(HELD_TRANSFER_FILE) == b"held"
+    finally:
+        await session.destroy()
+
+
+async def test_a_held_read_whose_compute_ended_meanwhile_fails(fake_sandbox: Any) -> None:
+    session = await _released_read_session(fake_sandbox, "ended-read")
+    try:
+        reading = await _held_read(fake_sandbox, session, "ended-read")
+        await fake_sandbox.sleep_session(session.id)
+        release_held(fake_sandbox.root, "ended-read")
+        with pytest.raises(SandboxError, match="ended under the transfer"):
+            await asyncio.wait_for(reading, timeout=10)
+    finally:
+        await fake_sandbox.destroy_session(session.id)
+
+
 # ---- what a host process reports and refuses ------------------------------------
 
 
@@ -293,14 +458,22 @@ async def test_cpu_and_memory_report_null_with_the_reason(fake_sandbox: Any) -> 
         await session.destroy()
 
 
-@pytest.mark.parametrize("network", ["none", "internal"])
-async def test_a_tier_a_host_process_cannot_confine_is_refused_naming_it(fake_sandbox: Any, network: str) -> None:
+async def test_the_internal_tier_a_host_process_cannot_confine_is_refused_naming_it(fake_sandbox: Any) -> None:
     assert fake_sandbox.network_tiers == []
-    spec = conformance_spec(_config(fake_sandbox), workspace_key=f"tier-{network}").model_copy(
-        update={"network": network}
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="tier-internal").model_copy(
+        update={"network": "internal"}
     )
-    with pytest.raises(SandboxSpecRejectedError, match=f"network {network!r}"):
+    with pytest.raises(SandboxSpecRejectedError, match="network 'internal'"):
         await fake_sandbox.create_session(spec)
+
+
+async def test_a_none_spec_is_taken(fake_sandbox: Any) -> None:
+    spec = conformance_spec(_config(fake_sandbox), workspace_key="tier-none").model_copy(update={"network": "none"})
+    session = await fake_sandbox.create_session(spec)
+    try:
+        assert (await session.info()).state == "running"
+    finally:
+        await session.destroy()
 
 
 async def test_an_egress_spec_is_refused_while_the_allow_list_is_set(fake_sandbox: Any) -> None:
@@ -324,6 +497,6 @@ async def test_a_session_with_no_ttl_is_never_reaped(fake_sandbox: Any) -> None:
 
 
 async def test_the_fake_with_no_root_configured_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SANDBOX_FAKE_ROOT", raising=False)
+    monkeypatch.delenv(ROOT_SETTING, raising=False)
     with pytest.raises(SandboxError, match=r"^SANDBOX_FAKE_ROOT is unset"):
         fixture_module().FakeSandbox()

@@ -227,15 +227,21 @@ class ApiClient:
         *,
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        files: Mapping[str, tuple[str, bytes]] | None = None,
     ) -> httpx.Response:
         """Perform the auth'd request and return the RAW response, no envelope unwrapped.
 
         Still raises the typed error on a failure status. The download routes (a
         bare backup document, a CSV/JSON export) answer outside the ``{"data": ...}``
         envelope, so their callers read the body directly while keeping this
-        module's auth, base URL, and typed errors.
+        module's auth, base URL, and typed errors. ``content`` sends raw bytes as the body, ``files`` a
+        multipart form of ``{field: (filename, bytes)}``.
         """
-        response = self._client.request(method, path, json=json, params=params)
+        response = self._client.request(
+            method, path, json=json, params=params, content=content, headers=headers, files=files
+        )
         if response.status_code >= 400:
             raise _error_from_response(response)
         return response
@@ -285,6 +291,7 @@ class ApiClient:
         *,
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Iterator[tuple[str | None, str]]:
         """Yield each SSE frame as ``(event, data)`` from a streaming run, incrementally.
 
@@ -293,14 +300,14 @@ class ApiClient:
         is the frame's out-of-band ``event:`` type when the server sends one (the
         interactions stream) and ``None`` otherwise (the runs stream, whose type
         rides inside the JSON ``data``). A failure status raises the typed error
-        before any frame is yielded.
+        before any frame is yielded. ``headers`` are sent beside the stream's ``accept``.
         """
         with self._client.stream(
             method,
             path,
             json=json,
             params=params,
-            headers={"accept": "text/event-stream"},
+            headers={**(headers or {}), "accept": "text/event-stream"},
         ) as response:
             if response.status_code >= 400:
                 response.read()

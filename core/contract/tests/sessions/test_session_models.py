@@ -15,6 +15,7 @@ from tai42_contract.sessions import (
     AgentTemplate,
     AgentTemplateBody,
     AgentTemplateOwnership,
+    SessionInput,
     SessionRecord,
     SessionState,
 )
@@ -145,3 +146,14 @@ def test_two_skills_never_share_a_name() -> None:
 def test_a_template_version_carries_its_name_and_number() -> None:
     template = AgentTemplate(name="assistant", version=3, kind="neutral", instructions="")
     assert (template.name, template.version) == ("assistant", 3)
+
+
+def test_a_session_input_carries_text_and_media_ids() -> None:
+    body = SessionInput.model_validate({"text": "hi", "attachments": ["m-1"]})
+    assert (body.text, body.attachments, body.is_empty) == ("hi", ["m-1"], False)
+    assert SessionInput().is_empty
+    assert not SessionInput(attachments=["m-1"]).is_empty
+    with pytest.raises(ValidationError):
+        SessionInput.model_validate({"text": "hi", "bytes": "x"})
+    with pytest.raises(ValidationError):
+        SessionInput.model_validate({"attachments": [""]})

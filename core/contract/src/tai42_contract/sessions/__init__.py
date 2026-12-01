@@ -1,7 +1,8 @@
-"""The session's contract: the record its readers receive, and the agent template a session is built from."""
+"""The session's contract: the record its readers receive, the one input shape, and the template it is built from."""
 
 from __future__ import annotations
 
+from tai42_contract.sessions.inputs import MediaRef, SessionInput
 from tai42_contract.sessions.record import (
     SESSION_KIND,
     ExpiryCause,
@@ -31,6 +32,8 @@ __all__ = [
     "AgentTemplateOwnership",
     "ExpiryCause",
     "ForkedFrom",
+    "MediaRef",
+    "SessionInput",
     "SessionOrigin",
     "SessionRecord",
     "SessionState",

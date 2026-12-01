@@ -57,6 +57,7 @@ from tai42_skeleton.operations.sessions.template_store import agent_template_sto
 from tai42_skeleton.operations.sessions.template_validation import refuse_template, validation_errors_text
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
+from tai42_skeleton.sessions.store import count_open_sessions_of_agent
 
 _TEMPLATE_WRITE_ERRORS = (BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError, *OWNER_ACT_ERRORS)
 
@@ -236,14 +237,17 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
 @operation(
     summary="Delete an agent",
     tags=["agents"],
-    errors=list(_TEMPLATE_WRITE_ERRORS),
+    errors=[*_TEMPLATE_WRITE_ERRORS, ConflictError],
     response_model=AgentTemplateDeleted,
     destructive=True,
 )
 async def delete_agent(name: str) -> dict[str, Any]:
-    """Delete the agent template ``name``; its version history is kept."""
+    """Delete the agent template ``name``; its version history is kept. A template with open sessions stays."""
     require_versioned_store()
     ownership = await reached_template(name, OwnershipAct.DELETE)
+    open_sessions = await count_open_sessions_of_agent(name)
+    if open_sessions:
+        raise ConflictError(f"agent {name} has {open_sessions} open sessions")
     async with template_owner_write(ownership):
         try:
             await agent_template_store().soft_delete(name)

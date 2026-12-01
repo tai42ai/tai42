@@ -189,7 +189,30 @@ def test_rename_moves_the_template_and_refuses_a_taken_name() -> None:
     _in_app(body)
 
 
-def test_delete_removes_the_template_from_every_read() -> None:
+@pytest.fixture
+def open_sessions(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The sessions not closed of each template, as the sessions store would count them."""
+    counts: dict[str, int] = {}
+
+    async def count(agent: str) -> int:
+        return counts.get(agent, 0)
+
+    monkeypatch.setattr(template_writes, "count_open_sessions_of_agent", count)
+    return counts
+
+
+def test_a_template_with_open_sessions_is_versioned_but_not_deleted(open_sessions: dict[str, int]) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        open_sessions["assistant"] = 2
+        with pytest.raises(ConflictError, match=r"^agent assistant has 2 open sessions$"):
+            await _as("alice", lambda: template_writes.delete_agent("assistant"))
+        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["name"] == "assistant"
+
+    _in_app(body)
+
+
+def test_delete_removes_the_template_from_every_read(open_sessions: dict[str, int]) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
         assert await _as("alice", lambda: template_writes.delete_agent("assistant")) == {"name": "assistant"}

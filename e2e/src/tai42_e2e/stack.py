@@ -374,6 +374,15 @@ class TaiStack:
             raise RuntimeError(f"kill({name!r}) is unsupported on a supervised stack; the supervisor would respawn it")
         self.procs[name].kill_now()
 
+    def freeze(self, name: str) -> None:
+        """Stop one process where it stands without ending it (a worker stalled past its lease); :meth:`thaw`
+        lets it go on."""
+        self.procs[name].freeze()
+
+    def thaw(self, name: str) -> None:
+        """Let a process :meth:`freeze` stopped go on from where it stood."""
+        self.procs[name].thaw()
+
     def attach_relay(self, relay: TcpRelay) -> None:
         """Register a per-stack TCP relay for teardown reap + leak-check. The
         infra-outage tests front the stack's Redis/PG with a relay so a test can

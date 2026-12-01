@@ -10,6 +10,7 @@ from typing import Any
 
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
+from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
@@ -26,6 +27,7 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.storage.ownership import choose_stored_file_store
@@ -180,6 +182,8 @@ class LifespanMixin(LifecycleState):
             # slot — the reaper is a no-op door otherwise, so it is never spawned
             # without a provider to reap through.
             self._spawn_sandbox_reaper()
+            # Start the sessions' walk where a provider and the skeleton store back sessions.
+            self._spawn_sessions_reaper()
             # Start the inbound-media retention reaper so an abandoned pending upload and
             # an expired bound blob are reclaimed on a fixed cadence. Spawned
             # unconditionally (a no-op each pass absent a store/provider), so both the
@@ -228,6 +232,8 @@ class LifespanMixin(LifecycleState):
                 ("MCP starts cancel", mcp_start.aclose),
                 ("interactions reaper cancel", self._cancel_interactions_reaper),
                 ("sandbox reaper cancel", self._cancel_sandbox_reaper),
+                ("sessions reaper cancel", self._cancel_sessions_reaper),
+                ("session holders stop", self._stop_session_holders),
                 ("media reaper cancel", self._cancel_media_reaper),
                 ("monitoring health watch cancel", self._cancel_monitoring_health_watch),
                 # Stop the hook-run sweep and give the running hook-run attempts their grace
@@ -402,6 +408,27 @@ class LifespanMixin(LifecycleState):
         """
         task, self._sandbox_reaper_task = self._sandbox_reaper_task, None
         await self._cancel_perpetual_task(task)
+
+    def _spawn_sessions_reaper(self) -> None:
+        """Start the sessions' walk, but ONLY where a sandbox provider and the skeleton store back sessions."""
+        if self._sandbox_holder.sandbox is None or not component_store_configured(SKELETON_COMPONENT):
+            return
+        from tai42_skeleton.sessions.reaper import run_sessions_reap_loop
+
+        self._sessions_reaper_task = asyncio.create_task(run_sessions_reap_loop(), name="tai-sessions-reaper")
+        self._sessions_reaper_task.add_done_callback(self._on_perpetual_task_done)
+
+    async def _cancel_sessions_reaper(self) -> None:
+        """Cancel the sessions' walk and await its termination at shutdown."""
+        task, self._sessions_reaper_task = self._sessions_reaper_task, None
+        await self._cancel_perpetual_task(task)
+
+    @staticmethod
+    async def _stop_session_holders() -> None:
+        """Stop this worker's session holders; each lease lapses and the next taker reattaches."""
+        from tai42_skeleton.sessions.actor.workers import stop_holders
+
+        await stop_holders()
 
     def _spawn_media_reaper(self) -> None:
         """Start the inbound-media retention reaper loop on the serving loop.

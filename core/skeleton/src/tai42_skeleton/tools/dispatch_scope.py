@@ -13,8 +13,8 @@ contents.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -70,9 +70,10 @@ class DispatchScope:
     dispatch, or the store OFF.
     """
 
-    def __init__(self) -> None:
-        """Start with no open run and no observed dispatch result."""
+    def __init__(self, attempt_sink: list[dict[str, Any]] | None = None) -> None:
+        """Start with no open run and no observed dispatch result; ``attempt_sink`` takes a nested call's attempts."""
         self._run: RunRecord | None = None
+        self._attempt_sink = attempt_sink
         # The dispatch's terminal result and whether it was a clean (non-park) success —
         # read by the binding apply-after so state updates run ONLY on a real output. A
         # raised dispatch never reaches ``observe`` (its exception unwinds the scope), so an
@@ -92,9 +93,11 @@ class DispatchScope:
             self._run.observe(result)
 
     def note_attempt(self, outcome: dict[str, Any]) -> None:
-        """Record one attempt's outcome on the run's row; a no-op where no row was opened."""
+        """Record one attempt's outcome on the run's row, or on the nested call's entry that collects them."""
         if self._run is not None:
             self._run.note_attempt(outcome)
+        elif self._attempt_sink is not None:
+            self._attempt_sink.append(outcome)
 
     def note_connection(self, connection: ResolvedConnection) -> None:
         """Record a connection the dispatch used on the run's row; a no-op where no row was opened."""
@@ -117,6 +120,31 @@ class DispatchScope:
 # door target). Independent of the preset attribution guard, which the runs-index/trace root
 # uses and which arms only for registered presets.
 _binding_scope_armed: ContextVar[bool] = ContextVar("tai42_binding_scope_armed", default=False)
+
+# Armed by a caller that records one nested call of its run on an entry of its own: the next
+# dispatch takes the list for its attempts and disarms it for the dispatches inside it.
+_call_attempts: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_call_attempts", default=None)
+
+
+@contextmanager
+def nested_in_open_run() -> Iterator[None]:
+    """Run the body's dispatches as nested in a run its caller opened and records: none is outermost."""
+    token = _binding_scope_armed.set(True)
+    try:
+        yield
+    finally:
+        _binding_scope_armed.reset(token)
+
+
+@contextmanager
+def collecting_call_attempts() -> Iterator[list[dict[str, Any]]]:
+    """Collect the attempts of the body's one nested dispatch, never of the dispatches inside it."""
+    attempts: list[dict[str, Any]] = []
+    token = _call_attempts.set(attempts)
+    try:
+        yield attempts
+    finally:
+        _call_attempts.reset(token)
 
 
 @asynccontextmanager
@@ -203,7 +231,8 @@ async def dispatch_scope(
     """
     outermost = not _binding_scope_armed.get()
     admitted = await admit_outermost_dispatch(key, run_kind) if outermost else None
-    scope = DispatchScope()
+    scope = DispatchScope(attempt_sink=None if outermost else _call_attempts.get())
+    attempts_token = _call_attempts.set(None)
     prior = current_tool_invocation()
     door_binding = prior.state_binding if prior is not None else None
     invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
@@ -244,6 +273,7 @@ async def dispatch_scope(
                             yield scope
     finally:
         _binding_scope_armed.reset(binding_token)
+        _call_attempts.reset(attempts_token)
         reset_current_tool_invocation(invocation_token)
 
 

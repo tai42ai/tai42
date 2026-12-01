@@ -9,6 +9,7 @@ for those."""
 
 from __future__ import annotations
 
+import asyncio
 import json as _json
 import socket as _socket
 import time as _time
@@ -94,6 +95,57 @@ class ApiClient:
     def with_token(self, auth_token: str) -> ApiClient:
         """A sibling client for the same base URL authenticating as another key."""
         return ApiClient(self._base_url, auth_token=auth_token, timeout=self._timeout)
+
+    async def sse_until_idle(self, path: str, *, headers: dict[str, str] | None = None) -> str:
+        """The body of an SSE stream read up to its first ``: keepalive`` comment — its replay, the stream gone idle.
+
+        A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        merged = {**self._headers, **(headers or {})}
+        lines: list[str] = []
+        async with (
+            httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client,
+            client.stream("GET", path, headers=merged) as response,
+        ):
+            if response.status_code != 200:
+                await response.aread()
+                raise ApiError(f"GET {path} -> {response.status_code}; body: {response.text}")
+            async for line in response.aiter_lines():
+                if line.startswith(": keepalive"):
+                    break
+                lines.append(line)
+        return "\n".join(lines)
+
+    async def sse_until_event(
+        self,
+        path: str,
+        event: str,
+        *,
+        headers: dict[str, str] | None = None,
+        reading: asyncio.Event | None = None,
+    ) -> str:
+        """The body of an SSE stream read up to the first frame whose ``event`` is ``event``, that frame included.
+
+        ``reading`` is set once the first frame arrived. A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        merged = {**self._headers, **(headers or {})}
+        lines: list[str] = []
+        async with (
+            httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client,
+            client.stream("GET", path, headers=merged) as response,
+        ):
+            if response.status_code != 200:
+                await response.aread()
+                raise ApiError(f"GET {path} -> {response.status_code}; body: {response.text}")
+            async for line in response.aiter_lines():
+                lines.append(line)
+                if not line.startswith("data: "):
+                    continue
+                if reading is not None:
+                    reading.set()
+                if _json.loads(line[len("data: ") :]).get("event") == event:
+                    break
+        return "\n".join(lines)
 
     async def request_raw(
         self,

@@ -275,6 +275,30 @@ async def test_the_usage_figures_round_trip(store: tuple[PostgresRunIndexStore, 
     assert (row.input_tokens, row.output_tokens, row.cost_usd) == (40, 9, 0.5)
 
 
+async def test_a_call_entry_is_appended_before_and_after_the_terminal_write(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    await s.append_call(run, {"call_id": "c-1", "ok": True})
+    await s.update_outcome(run, "success", _iso(1))
+    await s.append_call(run, {"call_id": "c-2", "ok": False})
+    row = await s.get(run)
+    assert row is not None
+    assert row.calls == [{"call_id": "c-1", "ok": True}, {"call_id": "c-2", "ok": False}]
+    with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
+        await s.append_call(f"{token}-unknown", {"call_id": "c-3"})
+
+
+async def test_a_terminal_write_of_a_run_the_index_does_not_hold_is_refused(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
+        await s.update_outcome(f"{token}-unknown", "aborted", _iso(1))
+
+
 async def test_a_run_s_row_is_read_by_its_id(store: tuple[PostgresRunIndexStore, str]) -> None:
     s, token = store
     await _start(s, token, f"{token}-a", principal="alice", key="k-alice")

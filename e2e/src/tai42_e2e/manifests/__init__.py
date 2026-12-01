@@ -185,6 +185,13 @@ from tai42_e2e.manifests.sandbox import (
 )
 from tai42_e2e.manifests.scheduling import build_schedule_stack
 from tai42_e2e.manifests.seams import build_seams_seed_off_stack, build_seams_seed_stack, build_seams_stack
+from tai42_e2e.manifests.sessions import (
+    SESSIONS_NETWORK_CEILING,
+    build_sessions_clock_stack,
+    build_sessions_retention_stack,
+    build_sessions_stack,
+    build_sessions_takeover_stack,
+)
 from tai42_e2e.manifests.stripe import (
     _STRIPE_TEST_SECRET_KEY,
     STRIPE_CONNECTOR,
@@ -250,6 +257,7 @@ __all__ = [
     "PUBLIC_BASE_URL",
     "REPLICAS_MCP_TITLE",
     "RESILIENCE_MCP_TITLE",
+    "SESSIONS_NETWORK_CEILING",
     "SHIPPED_CONNECTOR_ISSUERS",
     "SLACK_ALLOWED_RECIPIENTS",
     "SLACK_BOT_USER_ID",
@@ -361,6 +369,10 @@ __all__ = [
     "build_seams_seed_off_stack",
     "build_seams_seed_stack",
     "build_seams_stack",
+    "build_sessions_clock_stack",
+    "build_sessions_retention_stack",
+    "build_sessions_stack",
+    "build_sessions_takeover_stack",
     "build_setup_stack",
     "build_shipped_connectors_stack",
     "build_sse_auth_stack",

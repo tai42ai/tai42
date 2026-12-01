@@ -42,7 +42,7 @@ def inbound_media_blob_path(media_id: str) -> str:
 # Atomic write of the metadata hash AND its expiry-index member. The expiry score is validated
 # numeric at the TOP, before any write, so a malformed score aborts the whole script leaving
 # NEITHER the hash nor the member. ARGV = mime, size, sha256, filename, kind, storage_path,
-# pending, owner_channel_id, owner_participant_identity, message_id, expiry_at, media_id.
+# pending, owner_channel_id, owner_participant_identity, message_id, expiry_at, media_id, owner_principal.
 _MEDIA_PUT_LUA = """
 -- conversations:media-meta:put
 local score = tonumber(ARGV[11])
@@ -50,8 +50,29 @@ if score == nil then return redis.error_reply('media-meta put: expiry score is n
 redis.call('HSET', KEYS[1],
   'mime', ARGV[1], 'size', ARGV[2], 'sha256', ARGV[3], 'filename', ARGV[4], 'kind', ARGV[5],
   'storage_path', ARGV[6], 'pending', ARGV[7], 'owner_channel_id', ARGV[8],
-  'owner_participant_identity', ARGV[9], 'message_id', ARGV[10])
+  'owner_participant_identity', ARGV[9], 'message_id', ARGV[10], 'owner_principal', ARGV[13])
 redis.call('ZADD', KEYS[2], score, ARGV[12])
+return 1
+"""
+
+# Atomic bind of a principal's pending media to the input that holds it, its horizon removed: the
+# input's record owns its life, and the session's removal makes it due. Codes: -1 unknown / expired /
+# not the principal's / bound to another record (one uniform code); 0 already bound to this input;
+# 1 a pending record just bound. ARGV = input_id, principal, now, media_id.
+_MEDIA_BIND_INPUT_LUA = """
+-- conversations:media-meta:bind-input
+local now = tonumber(ARGV[3])
+if now == nil then return redis.error_reply('media-meta bind-input: now is not a number') end
+if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+if redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[2] then return -1 end
+if redis.call('HGET', KEYS[1], 'pending') == '0' then
+  if redis.call('HGET', KEYS[1], 'message_id') == ARGV[1] then return 0 end
+  return -1
+end
+local exp = redis.call('ZSCORE', KEYS[2], ARGV[4])
+if (not exp) or tonumber(exp) < now then return -1 end
+redis.call('HSET', KEYS[1], 'pending', '0', 'message_id', ARGV[1])
+redis.call('ZREM', KEYS[2], ARGV[4])
 return 1
 """
 
@@ -90,7 +111,9 @@ class InboundMediaMeta(BaseModel):
     """One ingested media's stored metadata plus its two-phase state — a skeleton-internal shape.
 
     ``bind_media`` and the retention reaper read this ONE shape. ``pending`` is ``True`` until a
-    message binds it; ``message_id`` is empty while pending. NOT a contract model.
+    message binds it; ``message_id`` is empty while pending. The owner is a channel's visitor
+    (``owner_channel_id``, ``owner_participant_identity``), or a principal (``owner_principal``, the
+    two channel fields empty) whose pending media an input binds. NOT a contract model.
     """
 
     media_id: str
@@ -103,6 +126,7 @@ class InboundMediaMeta(BaseModel):
     pending: bool
     owner_channel_id: str
     owner_participant_identity: str
+    owner_principal: str | None = None
     message_id: str | None = None
 
 
@@ -144,6 +168,7 @@ class InboundMediaMetaStore:
         owner_participant_identity: str,
         message_id: str | None,
         expiry_at: float,
+        owner_principal: str | None = None,
     ) -> None:
         """Write the metadata hash AND the expiry-index member in ONE atomic script."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
@@ -165,7 +190,30 @@ class InboundMediaMetaStore:
                 message_id or "",
                 str(expiry_at),
                 media_id,
+                owner_principal or "",
             )
+
+    async def bind_to_input(self, media_id: str, *, input_id: str, principal: str, now: float) -> int:
+        """Bind ``principal``'s pending media to the input ``input_id``, its horizon removed; the script's code."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            return int(
+                await eval_script(
+                    r,
+                    _MEDIA_BIND_INPUT_LUA,
+                    2,
+                    self.meta_key(media_id),
+                    self.expiry_key,
+                    input_id,
+                    principal,
+                    str(now),
+                    media_id,
+                )
+            )
+
+    async def make_due(self, media_id: str, *, now: float) -> None:
+        """Score ``media_id`` due at ``now``, so the retention reaper — its one deleter — removes it next."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            await awaited(r.zadd(self.expiry_key, {media_id: now}))
 
     async def bind(
         self,
@@ -212,6 +260,7 @@ class InboundMediaMetaStore:
             pending=hashed["pending"] == "1",
             owner_channel_id=hashed["owner_channel_id"],
             owner_participant_identity=hashed["owner_participant_identity"],
+            owner_principal=hashed["owner_principal"] or None,
             message_id=hashed["message_id"] or None,
         )
 

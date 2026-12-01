@@ -291,6 +291,102 @@ CREATE TRIGGER trg_versioned_documents_role_audit_guard_update
     FOR EACH ROW EXECUTE FUNCTION versioned_documents_role_audit_guard_update();
 
 -- ============================================================
+-- Sessions — one personal live run of an agent
+-- ============================================================
+-- `sessions` is the record; `session_inputs`, `session_events` and
+-- `session_commands` hang off it and go with it (`ON DELETE CASCADE`): the
+-- retention's removal is the delete of the record. Every write the session's
+-- holder makes is fenced by its lease (`holder`, `lease_until`), renewed by the
+-- write's first statement. `event_seq` is the last `seq` the session's log
+-- assigned: an event's insert takes the next under the record's row lock, so
+-- the log is totally ordered per session. `tool_reach` is the session's last
+-- computed tool reach, NULL before the open computes it.
+CREATE TABLE IF NOT EXISTS sessions (
+    id                    TEXT         NOT NULL,
+    owner                 TEXT         NOT NULL,
+    key                   TEXT,
+    origin                JSONB,
+    forked_from           JSONB,
+    agent                 TEXT         NOT NULL,
+    agent_version         INTEGER      NOT NULL CHECK (agent_version > 0),
+    built_version         INTEGER,
+    kind                  TEXT         NOT NULL,
+    state                 TEXT         NOT NULL,
+    keep_running          BOOLEAN      NOT NULL,
+    network               TEXT         NOT NULL CHECK (network IN ('none', 'internal', 'egress')),
+    sandbox_session_id    TEXT,
+    opened_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_turn_at          TIMESTAMPTZ,
+    last_work_at          TIMESTAMPTZ,
+    last_files_at         TIMESTAMPTZ,
+    closed_at             TIMESTAMPTZ,
+    expires_at            TIMESTAMPTZ  NOT NULL,
+    expiry_cause          TEXT         NOT NULL CHECK (expiry_cause IN ('lifetime', 'kind_state', 'account_ended')),
+    kind_state_until      TIMESTAMPTZ,
+    removal_at            TIMESTAMPTZ,
+    idle_shutdown_seconds BIGINT       NOT NULL CHECK (idle_shutdown_seconds > 0),
+    open_work             JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    holder                TEXT,
+    lease_until           TIMESTAMPTZ,
+    event_seq             BIGINT       NOT NULL DEFAULT 0,
+    tool_reach            JSONB,
+    PRIMARY KEY (id),
+    CONSTRAINT sessions_state_check CHECK (
+        state IN ('opening', 'idle', 'running', 'waiting', 'failed', 'expired', 'closing', 'closed')
+    )
+);
+CREATE INDEX IF NOT EXISTS sessions_owner_idx ON sessions (owner);
+CREATE INDEX IF NOT EXISTS sessions_agent_idx ON sessions (agent) WHERE state <> 'closed';
+
+-- One row per input, written by the input seam at enqueue; `turn` is the number
+-- of the turn it started, NULL until that turn starts.
+CREATE TABLE IF NOT EXISTS session_inputs (
+    input_id     TEXT         NOT NULL,
+    session_id   TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    received_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    text         TEXT,
+    attachments  JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    door         TEXT         NOT NULL,
+    key          TEXT,
+    reply_to     JSONB,
+    turn         INTEGER,
+    PRIMARY KEY (input_id)
+);
+CREATE INDEX IF NOT EXISTS session_inputs_session_idx ON session_inputs (session_id);
+
+-- The log of record: every event but `message.delta`, `seq` per session.
+CREATE TABLE IF NOT EXISTS session_events (
+    session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    seq         BIGINT       NOT NULL,
+    turn        INTEGER      NOT NULL,
+    at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    event       TEXT         NOT NULL,
+    data        JSONB        NOT NULL,
+    frame_id    TEXT,
+    PRIMARY KEY (session_id, seq)
+);
+
+-- The commands of record, in the order they were written (`id`); a command is
+-- never removed but with its session.
+CREATE TABLE IF NOT EXISTS session_commands (
+    id          BIGSERIAL    NOT NULL,
+    session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    kind        TEXT         NOT NULL,
+    payload     JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    written_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    taken_at    TIMESTAMPTZ,
+    taken_by    TEXT,
+    done_at     TIMESTAMPTZ,
+    PRIMARY KEY (id),
+    CONSTRAINT session_commands_kind_check CHECK (
+        kind IN ('open', 'input', 'answer', 'stop', 'close', 'agent_version', 'fork', 'rewind', 'engine_turn',
+                 'wake', 'sleep', 'expire', 'remove')
+    )
+);
+CREATE INDEX IF NOT EXISTS session_commands_pending_idx
+    ON session_commands (session_id, id) WHERE done_at IS NULL;
+
+-- ============================================================
 -- Access-control policy store — the enforced authz rules
 -- ============================================================
 -- The authorization POLICY RULES the auth gate enforces: per-user policy bodies

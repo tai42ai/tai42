@@ -1,0 +1,141 @@
+"""A neutral kind whose engine is a script the actor's tests set: what each call does, and what it was asked."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from itertools import count
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+from tai42_contract.agent_kinds import (
+    Acknowledged,
+    AskOutcome,
+    BackgroundStartedEvent,
+    BridgeCallResult,
+    EngineState,
+    FinalMessage,
+    KindCapabilities,
+    KindEvent,
+    MessageDeltaEvent,
+    MessageFinalEvent,
+    MessageText,
+    ResolvedInput,
+    RewindResult,
+    SessionRuntime,
+    ShutdownResult,
+    TurnUsage,
+    UsageEvent,
+    WorkStarted,
+)
+from tai42_contract.sandbox.base import SessionSandbox
+from tai42_contract.sandbox.models import PreparedEnvironment
+from tai42_contract.sessions import AgentTemplate, SessionRecord
+
+
+class ScriptSettings(BaseModel):
+    """No settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ScriptedKind:
+    """A kind whose every call is recorded; a turn echoes its input, held open while ``hold_turn`` is set.
+
+    A turn makes the ``bridge_calls`` set before it, each ``(call_id, tool, arguments)``, before its hold.
+    """
+
+    capabilities = KindCapabilities()
+    kind_settings_schema = ScriptSettings
+    skills_path = ".skills"
+    signin_connector: str | None = None
+    signin_fallback_setting: str | None = None
+    connections_setting: str | None = None
+    state_lifetime_seconds: Callable[[], int] | None = None
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.credential_settings: list[str] = []
+        self.calls: list[str] = []
+        self.hold_turn = asyncio.Event()
+        self.hold_turn.set()
+        self.start_raises: str | None = None
+        self.build_raises: str | None = None
+        self.fork_raises: str | None = None
+        self.shutdown_failure: str | None = None
+        self.start_work: str | None = None
+        self.removed: list[str] = []
+        self.runtime: SessionRuntime | None = None
+        self.listed: list[list[str]] = []
+        self.credentials_seen: list[list[str]] = []
+        self.bridge_calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.bridge_results: list[BridgeCallResult] = []
+        self._frames = count(1)
+        self.remove: Callable[[SessionRecord], Awaitable[None]] | None = self._remove
+
+    async def _remove(self, record: SessionRecord) -> None:
+        self.removed.append(record.id)
+
+    def engine_hosts(self) -> list[str]:
+        return []
+
+    def _frame(self) -> str:
+        return f"f{next(self._frames)}"
+
+    def environment(self, template: AgentTemplate) -> PreparedEnvironment:
+        return PreparedEnvironment(image="scripted:1", home_path="/home/scripted")
+
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
+        self.calls.append(f"build {template.version} after {previous.version if previous else None}")
+        if self.build_raises is not None:
+            raise RuntimeError(self.build_raises)
+        await rt.sandbox.put_file("AGENTS.md", template.instructions.encode())
+
+    async def start(self, rt: SessionRuntime) -> None:
+        self.calls.append("start")
+        self.runtime = rt
+        if self.start_raises is not None:
+            raise RuntimeError(self.start_raises)
+
+    async def place_credentials(self, rt: SessionRuntime) -> None:
+        self.calls.append("place")
+        self.credentials_seen.append(sorted(rt.credentials))
+
+    async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        self.calls.append(f"attach {acknowledged.frame_id}")
+        return "gone"
+
+    async def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        self.calls.append(f"turn {turn_input.text}")
+        self.listed.append([tool.name for tool in await rt.bridge.list()])
+        yield MessageDeltaEvent(frame_id=self._frame(), data=MessageText(text="echo"))
+        for call_id, tool, arguments in self.bridge_calls:
+            self.bridge_results.append(await rt.bridge.call(call_id, tool, arguments))
+        await self.hold_turn.wait()
+        if self.start_work is not None:
+            yield BackgroundStartedEvent(frame_id=self._frame(), data=WorkStarted(work_id=self.start_work, label="w"))
+        yield MessageFinalEvent(frame_id=self._frame(), data=FinalMessage(text=f"echo: {turn_input.text}"))
+        yield UsageEvent(frame_id=self._frame(), data=TurnUsage(input_tokens=3, output_tokens=5, cost_usd=0.25))
+
+    async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
+        self.calls.append(f"answer {ask_id}")
+
+    async def interrupt(self, rt: SessionRuntime) -> None:
+        self.calls.append("interrupt")
+        self.hold_turn.set()
+
+    async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
+        self.calls.append(f"fork {turn} from {source.policy.egress}")
+        if self.fork_raises is not None:
+            raise RuntimeError(self.fork_raises)
+
+    async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
+        self.calls.append(f"rewind {turn}")
+        return RewindResult(files_restored=True)
+
+    async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
+        self.calls.append("shutdown")
+        return ShutdownResult(failure=self.shutdown_failure)
+
+
+__all__ = ["ScriptSettings", "ScriptedKind"]

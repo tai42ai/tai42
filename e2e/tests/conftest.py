@@ -77,6 +77,10 @@ from tai42_e2e.manifests import (
     build_sandbox_stack,
     build_schedule_stack,
     build_seams_stack,
+    build_sessions_clock_stack,
+    build_sessions_retention_stack,
+    build_sessions_stack,
+    build_sessions_takeover_stack,
     build_setup_stack,
     build_shipped_connectors_stack,
     build_sse_auth_stack,
@@ -377,6 +381,45 @@ def owned_keys_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     (``seed_auth=True``); the accounts provider adds the human-session mint path the
     suite provisions owners through, alongside the identity provider that answers keys."""
     yield from _boot(infra, tmp_path_factory.mktemp("owned-keys"), build_owned_keys_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+    """The template family's stack with the sessions and media doors over the fake sandbox provider and the
+    fake kinds: the home of every set that drives a session. The kind's connections are signed in through the
+    stub sign-in service, over random connector keys. Seeded with a root key (``seed_auth=True``)."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("sessions"),
+        build_sessions_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def sessions_takeover_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack whose holders' leases lapse and are taken over by the walk within seconds."""
+    yield from _boot(infra, tmp_path_factory.mktemp("sessions-takeover"), build_sessions_takeover_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def sessions_clock_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack whose sessions sleep and expire within seconds, its walk every second."""
+    yield from _boot(infra, tmp_path_factory.mktemp("sessions-clock"), build_sessions_clock_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def sessions_retention_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The clock stack whose ended sessions are removed within seconds of their end."""
+    yield from _boot(
+        infra, tmp_path_factory.mktemp("sessions-retention"), build_sessions_retention_stack, seed_auth=True
+    )
 
 
 @pytest.fixture(scope="module")

@@ -50,6 +50,7 @@ CORE_DOORS = frozenset(
         "api:runs",
         "api:sandbox",
         "api:schedules",
+        "api:sessions",
         "api:setup",
         "api:states",
         "api:storage",
@@ -62,6 +63,7 @@ CORE_DOORS = frozenset(
         "api:trigger-links",
         "client-identity",
         "continuation",
+        "engine",
         "health",
         "hook",
         "mcp",
@@ -76,7 +78,7 @@ CORE_DOORS = frozenset(
 )
 
 # The doors whose run starts with an operation no door of this platform serves yet.
-UNSERVED_DOORS = frozenset({"api:model-call", "api:sessions", "engine"})
+UNSERVED_DOORS = frozenset({"api:model-call"})
 
 # The core doors that run a tool: the model call starts on each beside the tool run.
 CORE_TOOL_DOORS = frozenset(

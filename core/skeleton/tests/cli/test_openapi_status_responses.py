@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator, ValidationError
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata
 
-from .conftest import _operation
+from .conftest import _openapi_path, _operation
 
 # -- Coverage gate -----------------------------------------------------------
 
@@ -113,6 +113,13 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/interactions/media/{media_id}"),
     ("HEAD", "/api/interactions/media/{media_id}"),
     ("GET", "/api/schedules"),
+    # The open refuses a kind whose state lifetime or engine hosts declaration is not valid with a
+    # 503; it is not reload-gated, so it carries that 503 alone.
+    ("GET", "/api/sessions/{session_id}/files/{path:path}"),
+    ("POST", "/api/media"),
+    ("POST", "/api/sessions"),
+    ("POST", "/api/sessions/{session_id}/fork"),
+    ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
     # The limits doors refuse a principal two accounts providers claim with a 503; none is
     # reload-gated, so each carries that 503 alone.
     ("GET", "/api/me/limits"),
@@ -251,7 +258,7 @@ def test_each_503_publishes_the_shape_of_each_of_its_sources(
 ) -> None:
     # One source publishes its body's ``$ref``; several publish one slot admitting each body. The
     # ``Retry-After`` header rides exactly the slots the reload gate is a source of.
-    response = spec["paths"][path][method.lower()]["responses"]["503"]
+    response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
     refs = [{"$ref": f"#/components/schemas/{shape}"} for shape in shapes]
     expected_schema = refs[0] if len(refs) == 1 else {"anyOf": refs}
     assert response["content"]["application/json"]["schema"] == expected_schema
@@ -358,6 +365,14 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
 # the gated set: ``reads_body`` is declared per route, so pinning the full set trips
 # on any change to the body-reading surface).
 _EXPECTED_READS_BODY: set[tuple[str, str]] = {
+    ("POST", "/api/sessions"),
+    ("POST", "/api/sessions/{session_id}/input"),
+    ("POST", "/api/sessions/{session_id}/close"),
+    ("POST", "/api/sessions/{session_id}/agent-version"),
+    ("POST", "/api/sessions/{session_id}/rewind"),
+    ("POST", "/api/sessions/{session_id}/fork"),
+    ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
+    ("POST", "/api/media"),
     ("POST", "/api/agents-config/entries"),
     ("POST", "/api/agents"),
     ("POST", "/api/agents/validate"),

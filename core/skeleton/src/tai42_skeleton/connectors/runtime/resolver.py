@@ -222,9 +222,28 @@ async def resolve_named_connection(connection_id: str, principal: str) -> Resolv
     return await _hand_out(loaded, _named_refusal)
 
 
+async def resolve_signin_connection(connector_id: str, principal: str) -> ResolvedConnection | None:
+    """``principal``'s sign-in connection of ``connector_id``, else the deployment's shared one; ``None`` for neither.
+
+    The chain is one of existence: a connection that exists in a refusing state is refused naming it,
+    never passed over, so a caller's fall-back is reached only where ``None`` is answered.
+    """
+    _installed(connector_id)
+    if not await token_store().usable_connections(connector_id, principal):
+        return None
+    return await resolve_connection(connector_id, principal)
+
+
+def signin_refusal(connector_id: str, principal: str) -> ConnectionRefusedByResolverError:
+    """The refusal of a sign-in whose order ran out: no connection held, none shared, no fall-back set."""
+    return _none_held(connector_id, principal)
+
+
 __all__ = [
     "resolve_connection",
     "resolve_named_connection",
     "resolve_shared_connection",
+    "resolve_signin_connection",
     "resolved_of",
+    "signin_refusal",
 ]
