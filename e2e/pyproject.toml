@@ -152,6 +152,7 @@ include = ["tai42_e2e*"]
 [tool.setuptools.package-data]
 tai42_e2e = ["py.typed"]
 tai42_e2e_fixtures = ["py.typed"]
+tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
 
 [tool.pytest.ini_options]
 # importlib import mode + package-less test dirs (no tests/__init__.py): each test

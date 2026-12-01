@@ -237,6 +237,26 @@ class _FakeCursor:
                 if ver is not None:
                     versioned_rows.append((doc["name"], doc["active_version"], ver["body"]))
             self._all = versioned_rows
+        elif norm.startswith("SELECT d.name, v.version, v.body FROM versioned_documents d JOIN LATERAL"):
+            (kind,) = params
+            newest_rows: list[tuple[str, int, Any]] = []
+            for doc in sorted(pg.documents, key=lambda d: d["name"]):
+                if doc["kind"] != kind or not doc["is_active"]:
+                    continue
+                own = [v for v in pg.versions if v["document_id"] == doc["id"]]
+                if own:
+                    newest = max(own, key=lambda v: v["version"])
+                    newest_rows.append((doc["name"], newest["version"], newest["body"]))
+            self._all = newest_rows
+        elif norm.startswith("SELECT COUNT(*) FROM versioned_documents WHERE kind = %s AND is_active AND ownership"):
+            kind, owners = params
+            self._one = (
+                sum(
+                    1
+                    for d in pg.documents
+                    if d["kind"] == kind and d["is_active"] and (d["ownership"] or {}).get("owner") in owners
+                ),
+            )
         elif norm.startswith("SELECT d.name, v.version, v.body FROM versioned_documents d"):
             (kind,) = params
             version_rows: list[tuple[str, int, Any]] = []

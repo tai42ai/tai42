@@ -26,8 +26,74 @@
         "title": "AdvisorySnapshot",
         "type": "object"
       },
+      "AgentKindEntry": {
+        "description": "One installed kind: its item's one line, capabilities, settings schema, skills directory and sign-in.",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/KindCapabilities"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "kind_settings_schema": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "signin_connector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signin Connector"
+          },
+          "skills_path": {
+            "title": "Skills Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "capabilities",
+          "kind_settings_schema",
+          "skills_path",
+          "signin_connector"
+        ],
+        "title": "AgentKindEntry",
+        "type": "object"
+      },
+      "AgentKindListing": {
+        "description": "Every installed kind and their ``total`` count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentKindEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "AgentKindListing",
+        "type": "object"
+      },
       "AgentListing": {
-        "description": "The agent-catalog body (``list_agents`` and the spec-runnable filter share it).\n\nEvery listed agent plus their ``total`` count.",
+        "description": "The authorable agents plus their ``total`` count.",
         "properties": {
           "items": {
             "items": {
@@ -52,6 +118,578 @@
         "additionalProperties": true,
         "description": "The input object for an agent run.\n\nFields are agent-specific — validated at runtime against the target agent's\ndynamic ``ToolInput`` model — so the request body is a free-form JSON object\nhere.",
         "title": "AgentRunInput",
+        "type": "object"
+      },
+      "AgentTemplateBody": {
+        "additionalProperties": false,
+        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach.",
+        "properties": {
+          "environment": {
+            "$ref": "#/components/schemas/TemplateEnvironment"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "keep_running": {
+            "default": false,
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_settings": {
+            "additionalProperties": true,
+            "title": "Kind Settings",
+            "type": "object"
+          },
+          "network": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "internal",
+                  "egress"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Network"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateSkill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools"
+          }
+        },
+        "required": [
+          "kind",
+          "instructions"
+        ],
+        "title": "AgentTemplateBody",
+        "type": "object"
+      },
+      "AgentTemplateCreate": {
+        "additionalProperties": false,
+        "description": "A template's version 1: its name and its fields.",
+        "properties": {
+          "environment": {
+            "$ref": "#/components/schemas/TemplateEnvironment"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "keep_running": {
+            "default": false,
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_settings": {
+            "additionalProperties": true,
+            "title": "Kind Settings",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "network": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "internal",
+                  "egress"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Network"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateSkill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools"
+          }
+        },
+        "required": [
+          "kind",
+          "instructions",
+          "name"
+        ],
+        "title": "AgentTemplateCreate",
+        "type": "object"
+      },
+      "AgentTemplateDefaults": {
+        "description": "What a template takes where it names none of its own: the default tools and the default agent file's text.",
+        "properties": {
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              }
+            ],
+            "title": "Tools"
+          }
+        },
+        "required": [
+          "tools",
+          "instructions"
+        ],
+        "title": "AgentTemplateDefaults",
+        "type": "object"
+      },
+      "AgentTemplateDeleted": {
+        "description": "The name of the template deleted.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AgentTemplateDeleted",
+        "type": "object"
+      },
+      "AgentTemplateEntry": {
+        "description": "One template of the one list: its name, its kind and its newest version, with its ownership fields.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared With"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "version",
+          "owner",
+          "visibility",
+          "shared_with",
+          "enabled"
+        ],
+        "title": "AgentTemplateEntry",
+        "type": "object"
+      },
+      "AgentTemplateListing": {
+        "description": "The templates in the caller's reach and their ``total`` count.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTemplateEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "AgentTemplateListing",
+        "type": "object"
+      },
+      "AgentTemplateRename": {
+        "additionalProperties": false,
+        "description": "A template's new name.",
+        "properties": {
+          "new_name": {
+            "title": "New Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_name"
+        ],
+        "title": "AgentTemplateRename",
+        "type": "object"
+      },
+      "AgentTemplateRollback": {
+        "additionalProperties": false,
+        "description": "The version a rollback makes active.",
+        "properties": {
+          "version": {
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "AgentTemplateRollback",
+        "type": "object"
+      },
+      "AgentTemplateTags": {
+        "additionalProperties": false,
+        "description": "A version's new tags.",
+        "properties": {
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "title": "AgentTemplateTags",
+        "type": "object"
+      },
+      "AgentTemplateValidation": {
+        "description": "A draft every refusal of the create passed.",
+        "properties": {
+          "valid": {
+            "const": true,
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid"
+        ],
+        "title": "AgentTemplateValidation",
+        "type": "object"
+      },
+      "AgentTemplateVersionList": {
+        "description": "Every version of a template, the active one marked.",
+        "items": {
+          "$ref": "#/components/schemas/AgentTemplateVersionView"
+        },
+        "title": "AgentTemplateVersionList",
+        "type": "array"
+      },
+      "AgentTemplateVersionTags": {
+        "description": "A version's tags after a relabel.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "tags"
+        ],
+        "title": "AgentTemplateVersionTags",
+        "type": "object"
+      },
+      "AgentTemplateVersionView": {
+        "description": "One version of a template: its number, its body, its tags and whether it is the active one.",
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/AgentTemplateBody"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "body",
+          "tags",
+          "created_at",
+          "is_current"
+        ],
+        "title": "AgentTemplateVersionView",
+        "type": "object"
+      },
+      "AgentTemplateView": {
+        "additionalProperties": false,
+        "description": "One template's active version: its name, its version number, its fields and its ownership fields.\n\nRead from the stored body, so a field the template left out reads as unset.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/TemplateEnvironment"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "keep_running": {
+            "default": false,
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_settings": {
+            "additionalProperties": true,
+            "title": "Kind Settings",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "network": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "internal",
+                  "egress"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Network"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "shared_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared With"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateSkill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools"
+          },
+          "transferred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred At"
+          },
+          "transferred_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transferred By"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "instructions",
+          "name",
+          "version",
+          "owner",
+          "visibility",
+          "shared_with",
+          "enabled"
+        ],
+        "title": "AgentTemplateView",
         "type": "object"
       },
       "AgentView": {
@@ -8617,6 +9255,29 @@
         "title": "KeyScopesModify",
         "type": "object"
       },
+      "KindCapabilities": {
+        "additionalProperties": false,
+        "description": "What a kind's engine can do: read images, answer a structured value, run a template's own image.",
+        "properties": {
+          "custom_image": {
+            "default": false,
+            "title": "Custom Image",
+            "type": "boolean"
+          },
+          "images": {
+            "default": false,
+            "title": "Images",
+            "type": "boolean"
+          },
+          "structured_output": {
+            "default": false,
+            "title": "Structured Output",
+            "type": "boolean"
+          }
+        },
+        "title": "KindCapabilities",
+        "type": "object"
+      },
       "KindStatus": {
         "description": "One pluggable kind's live status.\n\n``plugin`` is the serving module/provider name when a real implementation is registered, else ``None``;\n``detail`` is a short human string (provider names, channel names, or the absence reason).",
         "properties": {
@@ -12065,6 +12726,35 @@
           "active_version"
         ],
         "title": "PolicyRollbackResult",
+        "type": "object"
+      },
+      "PreparedEnvironmentPackages": {
+        "additionalProperties": false,
+        "description": "The packages a prepared environment installs on its base image, per package manager.",
+        "properties": {
+          "apt": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Apt",
+            "type": "array"
+          },
+          "npm": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Npm",
+            "type": "array"
+          },
+          "pip": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pip",
+            "type": "array"
+          }
+        },
+        "title": "PreparedEnvironmentPackages",
         "type": "object"
       },
       "PreservedManifestView": {
@@ -20853,6 +21543,37 @@
         ],
         "title": "TemplateEntry"
       },
+      "TemplateEnvironment": {
+        "additionalProperties": false,
+        "description": "What a template adds to its kind's engine environment: packages, or an image replacing the kind's base.",
+        "properties": {
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image"
+          },
+          "packages": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreparedEnvironmentPackages"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "TemplateEnvironment",
+        "type": "object"
+      },
       "TemplateFetch": {
         "description": "Read a stored object as a template entry by id.",
         "properties": {
@@ -20956,6 +21677,27 @@
           "text"
         ],
         "title": "TemplateRender",
+        "type": "object"
+      },
+      "TemplateSkill": {
+        "additionalProperties": false,
+        "description": "A skill a session's build writes under its kind's ``skills_path``: its name there and its stored file.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "title": "TemplateSkill",
         "type": "object"
       },
       "TemplateTextEntry": {
@@ -23399,10 +24141,10 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/agents": {
+    "/api/agent-defaults": {
       "get": {
-        "description": "List every registered agent with its schema and spec-runnable marker, plus a total.",
-        "operationId": "get_api_agents",
+        "description": "The deployment's default tools a template without ``tools`` takes, and the default agent file's text.",
+        "operationId": "get_api_agent_defaults",
         "responses": {
           "200": {
             "content": {
@@ -23410,7 +24152,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/AgentListing"
+                      "$ref": "#/components/schemas/AgentTemplateDefaults"
                     }
                   },
                   "required": [
@@ -23438,7 +24180,220 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "List every registered agent",
+        "summary": "Get the defaults an agent takes",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agent-kinds": {
+      "get": {
+        "description": "Every installed agent kind, each with its description, capabilities, settings schema, skills path and sign-in.",
+        "operationId": "get_api_agent_kinds",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentKindListing"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List the installed agent kinds",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents": {
+      "get": {
+        "description": "The agent templates in the caller's reach, each with its kind, newest version and ownership fields.",
+        "operationId": "get_api_agents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateListing"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List the agents",
+        "tags": [
+          "agents"
+        ]
+      },
+      "post": {
+        "description": "Create version 1 of the agent template ``name``, owned by the acting principal and private.",
+        "operationId": "post_api_agents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Create an agent",
         "tags": [
           "agents"
         ]
@@ -23777,6 +24732,530 @@
         ]
       }
     },
+    "/api/agents/validate": {
+      "post": {
+        "description": "Check a draft against every refusal a create or a new version makes; writes nothing.",
+        "operationId": "post_api_agents_validate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateValidation"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Validate an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}": {
+      "delete": {
+        "description": "Delete the agent template ``name``; its version history is kept.",
+        "operationId": "delete_api_agents_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateDeleted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete an agent",
+        "tags": [
+          "agents"
+        ],
+        "x-destructive": true
+      },
+      "get": {
+        "description": "The agent template ``name``'s active version, its fields and its ownership fields.",
+        "operationId": "get_api_agents_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/rename": {
+      "post": {
+        "description": "Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it.",
+        "operationId": "post_api_agents_name_rename",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Rename an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/rollback": {
+      "post": {
+        "description": "Make an existing version of the agent template ``name`` the active one; no copy is made.",
+        "operationId": "post_api_agents_name_rollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateRollback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Roll an agent back to a version",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/agents/{name}/runs": {
       "post": {
         "description": "Stream a run of the named agent as SSE; 404 for an unknown agent, retriable while a reload holds the gate.",
@@ -23868,6 +25347,640 @@
           }
         ],
         "summary": "Stream a run of an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/share": {
+      "post": {
+        "description": "Publish the agent template ``name`` — every version — to the principals named, or to ``*``, its owner's act.",
+        "operationId": "post_api_agents_name_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Share an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/unshare": {
+      "post": {
+        "description": "Return the agent template ``name`` to private, its owner's act.",
+        "operationId": "post_api_agents_name_unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SharedRecordView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unshare an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/versions": {
+      "get": {
+        "description": "Every version of the agent template ``name``, the active one marked.",
+        "operationId": "get_api_agents_name_versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateVersionList"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List an agent's versions",
+        "tags": [
+          "agents"
+        ]
+      },
+      "post": {
+        "description": "Add a version of the agent template ``name`` — the whole document — and make it the active one.",
+        "operationId": "post_api_agents_name_versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Add a version of an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/versions/{version}": {
+      "get": {
+        "description": "One version of the agent template ``name``.",
+        "operationId": "get_api_agents_name_versions_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateVersionView"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a version of an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/{name}/versions/{version}/tags": {
+      "put": {
+        "description": "Replace one version's tags; the version's body is never touched.",
+        "operationId": "put_api_agents_name_versions_version_tags",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTemplateTags"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AgentTemplateVersionTags"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Relabel a version of an agent",
         "tags": [
           "agents"
         ]

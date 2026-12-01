@@ -25,6 +25,7 @@ from tai42_skeleton.marketplace.errors import RegistryResponseError, RegistryUnr
 _VALID_KINDS = {
     "tool",
     "agent",
+    "agent-kind",
     "extension",
     "channel",
     "backend",

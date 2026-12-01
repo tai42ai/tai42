@@ -359,8 +359,15 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
 # on any change to the body-reading surface).
 _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/agents-config/entries"),
+    ("POST", "/api/agents"),
+    ("POST", "/api/agents/validate"),
     ("POST", "/api/agents/authored/{name}/runs"),
+    ("POST", "/api/agents/{name}/rename"),
+    ("POST", "/api/agents/{name}/rollback"),
     ("POST", "/api/agents/{name}/runs"),
+    ("POST", "/api/agents/{name}/share"),
+    ("POST", "/api/agents/{name}/versions"),
+    ("PUT", "/api/agents/{name}/versions/{version}/tags"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/auth/api-keys"),
     ("PUT", "/api/auth/api-keys/{user_id}"),

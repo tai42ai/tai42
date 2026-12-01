@@ -70,6 +70,7 @@ The verifier rides the attachment's author-bound `config`, so an agent can never
 tools:
   - title: stripe-checkout
     module: tai42_tools_stripe.tools.create_stripe_checkout
+    connector: stripe
     extensions:
       create_stripe_checkout:
         - - name: ask_external
@@ -81,8 +82,10 @@ tools:
                   secret_env: TAI_BRIDGE_CALLBACK_SECRET
   - title: stripe-confirm
     module: tai42_tools_stripe.tools.confirm_stripe_payment
+    connector: stripe
   - title: stripe-reconcile
     module: tai42_tools_stripe.tools.reconcile_stripe_payments
+    connector: stripe
 ```
 
 On the composed tool the builder's own parameters — `amount`, `currency`, `product_name`,

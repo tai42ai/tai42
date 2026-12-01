@@ -6,12 +6,13 @@ from __future__ import annotations
 import pytest
 
 
-def test_kind_enum_has_the_fifteen_kinds():
+def test_kind_enum_has_the_sixteen_kinds():
     from tai42_contract.plugins import PluginItemKind
 
     assert {k.value for k in PluginItemKind} == {
         "tool",
         "agent",
+        "agent-kind",
         "extension",
         "channel",
         "backend",
@@ -151,6 +152,7 @@ def test_every_kind_carries_one_mark():
     assert {kind for kind, mark in KIND_MARKS.items() if mark is KindMark.CAPABILITY} == {
         PluginItemKind.TOOL,
         PluginItemKind.AGENT,
+        PluginItemKind.AGENT_KIND,
         PluginItemKind.CHANNEL,
         PluginItemKind.MCP_SERVER,
     }
@@ -179,3 +181,13 @@ def test_a_channel_connector_is_many_and_every_other_kind_one():
     for kind in PluginItemKind:
         if kind is not PluginItemKind.CHANNEL:
             assert connector_cardinality(kind) == "one", kind
+
+
+def test_an_agent_kind_item_is_a_row_of_the_agents_section():
+    from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, KIND_MARKS, KindMark, ManifestBinding, PluginItemKind
+
+    assert PluginItemKind("agent-kind") is PluginItemKind.AGENT_KIND
+    assert KIND_MANIFEST_BINDINGS[PluginItemKind.AGENT_KIND] == ManifestBinding(
+        field="agents", mode="config_row", payload="module"
+    )
+    assert KIND_MARKS[PluginItemKind.AGENT_KIND] is KindMark.CAPABILITY

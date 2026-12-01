@@ -15,11 +15,9 @@ from tai42_contract.presets.errors import PresetNotFoundError, PresetVersionNotF
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.errors import DocumentVersionNotFoundError
-from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -39,7 +37,6 @@ from tai42_skeleton.operations.presets.authoring import (
     _write_validator_error,
 )
 from tai42_skeleton.operations.presets.bound_route_gate import RollbackWrite, SaveWrite, assert_bound_routes_still_bind
-from tai42_skeleton.operations.presets.create import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_NOUN
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
 from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.operations.presets.views import _save_version_response, _wire_snapshot
@@ -54,6 +51,7 @@ from tai42_skeleton.operations.response_models.presets import (
     PresetVersionSaveResult,
     PresetVersionTagsResult,
 )
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.store import stored_preset_body
 
 # This submodule's own package generation, captured at import time (a reload builds a
@@ -425,8 +423,7 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
     except ValueError as exc:
         raise BadRequestError("version must be an integer") from exc
 
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
+    require_versioned_store()
 
     ownership = await reached_preset(name, OwnershipAct.EDIT)
     try:

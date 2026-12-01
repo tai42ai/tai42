@@ -1,0 +1,80 @@
+"""The session record as its readers receive it, read-only."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import ClassVar, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.sandbox.models import SandboxNetwork
+
+#: The session as an owned kind, a personal thing.
+SESSION_KIND: Final = OwnedKind(
+    level=OwnershipLevel.PERSONAL, key="sessions", noun=KindNoun(one="session", many="sessions")
+)
+
+#: A session's own state; whether its compute is up is the sandbox ledger's.
+SessionState = Literal["opening", "idle", "running", "waiting", "failed", "expired", "closing", "closed"]
+
+#: Why a session's deadline is where it is.
+ExpiryCause = Literal["lifetime", "kind_state", "account_ended"]
+
+
+class SessionOrigin(BaseModel):
+    """The route and the address whose first message opened a route-opened session."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    route: str
+    address: str
+
+
+class ForkedFrom(BaseModel):
+    """The session a fork read and the turn its point is before; ``turn`` ``None`` for the conversation as it stood."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    session: str
+    turn: int | None
+
+
+class SessionRecord(OwnedRecord):
+    """One session's record; ``visibility`` is ``private`` and ``enabled`` ``true`` for its whole life.
+
+    ``open_work`` maps each open work id to the number of the turn that started it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    ownership_kind: ClassVar[OwnedKind] = SESSION_KIND
+
+    id: str
+    key: str | None
+    origin: SessionOrigin | None
+    forked_from: ForkedFrom | None
+    agent: str
+    agent_version: int = Field(ge=1)
+    built_version: int | None
+    kind: str
+    state: SessionState
+    keep_running: bool
+    network: SandboxNetwork
+    sandbox_session_id: str | None
+    opened_at: datetime
+    last_turn_at: datetime | None
+    last_work_at: datetime | None
+    last_files_at: datetime | None
+    closed_at: datetime | None
+    expires_at: datetime
+    expiry_cause: ExpiryCause
+    kind_state_until: datetime | None
+    removal_at: datetime | None
+    idle_shutdown_seconds: int = Field(gt=0)
+    open_work: dict[str, int]
+    holder: str | None
+    lease_until: datetime | None
+
+
+__all__ = ["SESSION_KIND", "ExpiryCause", "ForkedFrom", "SessionOrigin", "SessionRecord", "SessionState"]

@@ -27,15 +27,21 @@ def validate_manifest_file(path: str | Path) -> None:
     Loads the YAML (expanding ``!ENV`` tags exactly as the runtime read does), refuses
     any required ``!ENV`` marker left dangling against the current env (so an offline
     validation catches the cold-boot phantom ``"N/A"``, naming each var + json-pointer),
-    then runs ``Manifest.model_validate``, raising a usage error carrying the message on
-    any failure. No server, database, or Redis is touched.
+    then runs ``Manifest.model_validate``, then refuses a ``tools`` row of an item that
+    declares a connector and names none, the item read import-free from the installed
+    packages' specs; raises a usage error carrying the message on any failure. No server,
+    database, or Redis is touched.
     """
     from pyaml_env import parse_config
     from pydantic import ValidationError
     from tai42_kit.utils.data import load_manifest
 
     from tai42_skeleton.config.boundary import refuse_dangling_env_markers
+    from tai42_skeleton.db.discovery import manifest_plugin_specs
     from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.marketplace.environments.current_builds import process_search_path
+    from tai42_skeleton.marketplace.installed_packages import installed_packages
+    from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 
     try:
         with open(path) as fh:
@@ -52,9 +58,14 @@ def validate_manifest_file(path: str | Path) -> None:
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="FILE") from exc
     try:
-        Manifest.model_validate(raw)
+        manifest = Manifest.model_validate(raw)
     except ValidationError as exc:
         raise typer.BadParameter(f"invalid manifest: {exc}", param_hint="FILE") from exc
+    specs = manifest_plugin_specs(manifest, installed_packages(process_search_path()))
+    try:
+        refuse_tools_rows_missing_their_connector(manifest, [spec for spec, _package_root in specs.values()])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="FILE") from exc
 
 
 def _unresolved_required_settings() -> list[str]:

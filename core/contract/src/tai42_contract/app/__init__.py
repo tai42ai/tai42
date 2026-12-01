@@ -5,8 +5,8 @@ a single ``TaiApp`` protocol that exposes them as namespaces (``app.tools``,
 ``app.agents``, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
 ``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
-(``webhook_verifiers`` + ``channels`` + ``ownership``) and ``get``
-(``webhook_verifiers`` + ``channels``). The runtime forwarding handle is
+(``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds``) and ``get``
+(``webhook_verifiers`` + ``channels`` + ``agent_kinds``). The runtime forwarding handle is
 ``tai42_app`` (see :mod:`tai42_contract.app.handle`).
 """
 
@@ -20,6 +20,7 @@ from tai42_contract.tools import AppTools
 from .facets import (
     AppAccounts,
     AppAdmin,
+    AppAgentKinds,
     AppAgents,
     AppBackends,
     AppBackup,
@@ -69,6 +70,11 @@ class TaiApp(Protocol):
     @property
     def agents(self) -> AppAgents:
         """Agent registration and access."""
+        ...
+
+    @property
+    def agent_kinds(self) -> AppAgentKinds:
+        """Agent-kind registration and lookup."""
         ...
 
     @property
@@ -217,6 +223,7 @@ __all__ = [
     "DEFAULT_LOCAL_PORT",
     "AppAccounts",
     "AppAdmin",
+    "AppAgentKinds",
     "AppAgents",
     "AppBackends",
     "AppBackup",

@@ -1,0 +1,19 @@
+"""The template family's set's own stack: access control on, the agents family mounted, the fake kinds installed."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from tai42_e2e import Infra
+from tai42_e2e.booting import boot_stack
+from tai42_e2e.manifests import build_agent_templates_stack
+from tai42_e2e.stack import TaiStack
+
+
+@pytest.fixture(scope="module")
+def agent_templates_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    yield from boot_stack(
+        infra, tmp_path_factory.mktemp("agent-templates"), build_agent_templates_stack, seed_auth=True
+    )

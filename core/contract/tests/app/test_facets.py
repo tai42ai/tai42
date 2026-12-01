@@ -30,12 +30,13 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 188 (sub-protocol, member) pairs over 183
+# The frozen facade surface: the 191 (sub-protocol, member) pairs over 184
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
-# (webhook_verifiers + channels + ownership) and ``get`` (webhook_verifiers +
-# channels), so the distinct-name union is five fewer than the pair count.
+# (webhook_verifiers + channels + ownership + agent_kinds) and ``get``
+# (webhook_verifiers + channels + agent_kinds), so the distinct-name union is seven
+# fewer than the pair count.
 EXPECTED_FACADE = {
     # tools (29)
     "tool",
@@ -321,6 +322,7 @@ def test_facade_partition_against_frozen_surface():
     from tai42_contract.app import (
         AppAccounts,
         AppAdmin,
+        AppAgentKinds,
         AppAgents,
         AppBackends,
         AppBackup,
@@ -351,6 +353,7 @@ def test_facade_partition_against_frozen_surface():
     subs = [
         AppTools,
         AppAgents,
+        AppAgentKinds,
         AppBackends,
         AppSandboxes,
         AppStorage,
@@ -386,20 +389,21 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 188 (sub-protocol, member) pairs over 183 distinct names — ``store`` is exposed
+    # 191 (sub-protocol, member) pairs over 184 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
-    # by AppWebhookVerifiers, AppChannels and AppOwnership (two), and ``get`` by
-    # AppWebhookVerifiers and AppChannels (one).
+    # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
+    # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
     assert len(union) == 184, f"union={len(union)}"
-    assert total == 189 == len(union) + 5, f"partition broken: sum={total} union={len(union)}"
+    assert total == 191 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
-def test_taiapp_exposes_twenty_seven_namespaces():
+def test_taiapp_exposes_twenty_eight_namespaces():
     from tai42_contract.app import TaiApp
 
     assert protocol_members(TaiApp) == {
         "tools",
         "agents",
+        "agent_kinds",
         "backends",
         "sandboxes",
         "storage",

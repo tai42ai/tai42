@@ -78,6 +78,13 @@ class BootMixin(LifecycleState):
         # Mirrors the _agents reset.
         reset_registry()
 
+        # Clear the agent-kind registry's write-target generation: each agents-module import of
+        # this pass registers its item's kind again. Imported here: the sessions operation imports
+        # the app instance.
+        from tai42_skeleton.operations.sessions.kind_registry import reset_kind_registry
+
+        reset_kind_registry()
+
         # Clear the identity-provider registry's write-target generation before
         # _initialize_components() re-imports the manifest's identity-plugin modules,
         # which re-run their module-level register_identity_provider(...) calls.

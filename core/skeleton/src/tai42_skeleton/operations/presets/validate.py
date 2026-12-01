@@ -15,10 +15,8 @@ from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
-from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
@@ -31,7 +29,6 @@ from tai42_skeleton.operations.presets.authoring import (
     _output_schema_error,
     _write_validator_error,
 )
-from tai42_skeleton.operations.presets.create import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_NOUN
 from tai42_skeleton.operations.presets.models import PresetValidate
 from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.readers import (
@@ -51,6 +48,7 @@ from tai42_skeleton.operations.reference_graph import (
     schema_references,
 )
 from tai42_skeleton.operations.response_models.presets import PresetValidateVerdict
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.manager import is_valid_preset_name
 
 # This submodule's own package generation, captured at import time (a reload builds a
@@ -235,8 +233,7 @@ async def validate_preset(
     """
     # Mode resolution needs the store; refuse cleanly on a store-less deploy exactly
     # as the create route does before anything else.
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
+    require_versioned_store()
 
     store = instance.app.presets.store
     try:

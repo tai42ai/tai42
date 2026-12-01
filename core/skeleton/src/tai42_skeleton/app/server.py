@@ -23,6 +23,7 @@ from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.facets import (
     AccountsFacet,
     AdminFacet,
+    AgentKindsFacet,
     AgentsFacet,
     BackendsFacet,
     BackupFacet,
@@ -120,6 +121,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # The contract facet namespaces, partitioning the feature surface.
         self._tools_facet = ToolsFacet(self)
         self._agents_facet = AgentsFacet(self)
+        self._agent_kinds_facet = AgentKindsFacet(self)
         self._backends_facet = BackendsFacet(self)
         self._sandboxes_facet = SandboxesFacet(self)
         self._storage_facet = StorageFacet(self)
@@ -177,6 +179,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
     def agents(self) -> AgentsFacet:
         """The agent registration and run-binding facet (``app.agents``)."""
         return self._agents_facet
+
+    @property
+    def agent_kinds(self) -> AgentKindsFacet:
+        """The agent-kind registration and lookup facet (``app.agent_kinds``)."""
+        return self._agent_kinds_facet
 
     @property
     def backends(self) -> BackendsFacet:

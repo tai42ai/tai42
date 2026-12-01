@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from tai42_e2e.manifests.agent_templates import (
+    TEMPLATES_DEFAULT_TOOLS,
+    TEMPLATES_NETWORK_CEILING,
+    build_agent_templates_stack,
+    build_doubled_kind_stack,
+    build_fake_kinds_stack,
+    build_unshipped_kind_stack,
+    with_fake_kinds,
+)
 from tai42_e2e.manifests.agents import (
     build_agent_async_park_stack,
     build_agent_route_park_stack,
@@ -250,6 +259,8 @@ __all__ = [
     "TELEGRAM_ALLOWED_RECIPIENTS",
     "TELEGRAM_DEFAULT_RECIPIENT",
     "TELEGRAM_UNLISTED_RECIPIENT",
+    "TEMPLATES_DEFAULT_TOOLS",
+    "TEMPLATES_NETWORK_CEILING",
     "TOOL_CONNECTOR",
     "TOOL_CONNECTOR_MODULE",
     "TWILIO_ALLOWED_RECIPIENTS",
@@ -282,6 +293,7 @@ __all__ = [
     "build_accounts_stack",
     "build_agent_async_park_stack",
     "build_agent_route_park_stack",
+    "build_agent_templates_stack",
     "build_agents_redis_stack",
     "build_agents_stack",
     "build_api_router_stack",
@@ -302,9 +314,11 @@ __all__ = [
     "build_default_router_stack",
     "build_discovered_connectors_stack",
     "build_doors_stack",
+    "build_doubled_kind_stack",
     "build_embed_prefix_stack",
     "build_embed_stack",
     "build_extensions_stack",
+    "build_fake_kinds_stack",
     "build_hook_runs_replicas_stack",
     "build_hook_runs_stack",
     "build_limits_stack",
@@ -351,6 +365,7 @@ __all__ = [
     "build_stripe_stack",
     "build_studio_setup_stack",
     "build_studio_stack",
+    "build_unshipped_kind_stack",
     "build_web_media_expiry_stack",
     "build_web_media_no_store_stack",
     "build_web_media_stack",
@@ -366,4 +381,5 @@ __all__ = [
     "shipped_installed_connector",
     "shipped_vendor_app",
     "stripe_connection_fields",
+    "with_fake_kinds",
 ]

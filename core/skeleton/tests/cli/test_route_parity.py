@@ -55,6 +55,12 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("GET", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),  # read a connector's vendor app
     ("DELETE", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),  # remove a connector's vendor app
     ("GET", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery"),  # its sign-in discovery
+    # The agent-template doors ``tai agents`` carries no command for (its verbs: list, get, create, versions,
+    # rollback, rename, delete, share, unshare, defaults, kinds).
+    ("POST", "/api/agents/{name}/versions"),  # a template's new version
+    ("GET", "/api/agents/{name}/versions/{version}"),  # one version of a template
+    ("PUT", "/api/agents/{name}/versions/{version}/tags"),  # a version's tags
+    ("POST", "/api/agents/validate"),  # a draft checked against the template's refusals
 }
 
 

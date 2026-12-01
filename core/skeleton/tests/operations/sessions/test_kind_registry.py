@@ -1,0 +1,182 @@
+"""The installed agent kinds: a registration reads the declaration with its item; the listing reads them in process."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import CorePluginBootError
+from tai42_skeleton.operations.sessions import kind_registry
+from tai42_skeleton.operations.sessions.kinds import list_agent_kinds
+
+from ._kinds import SIGNIN_CONNECTOR, NeutralKind, kind_item
+
+
+def test_a_kind_registers_with_its_item_s_one_line() -> None:
+    kind_registry.register_agent_kind(NeutralKind(), kind_item())
+    installed = kind_registry.installed_kind("neutral")
+    assert installed is not None
+    assert installed.description == "The neutral kind."
+
+
+def test_a_kind_no_item_registers_is_not_installed() -> None:
+    assert kind_registry.installed_kind("neutral") is None
+
+
+def test_a_signin_connector_its_item_ships_registers() -> None:
+    kind = NeutralKind("signing", signin_connector="neutral_signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    kind_registry.register_agent_kind(kind, kind_item("signing", connector=SIGNIN_CONNECTOR))
+    assert kind_registry.installed_kind("signing") is not None
+
+
+def test_a_signin_connector_its_item_does_not_ship_fails_the_registration() -> None:
+    kind = NeutralKind("borrowing", signin_connector="neutral_signin")
+    with pytest.raises(
+        ValueError, match=r"^agent kind borrowing: signin_connector neutral_signin names no connector its item ships$"
+    ):
+        kind_registry.register_agent_kind(kind, kind_item("borrowing"))
+    assert kind_registry.installed_kind("borrowing") is None
+
+
+def test_a_fallback_among_the_credential_settings_fails_the_registration() -> None:
+    kind = NeutralKind("doubled", signin_fallback_setting="NEUTRAL_KEY")
+    with pytest.raises(
+        ValueError, match=r"^agent kind doubled: NEUTRAL_KEY is both a credential setting and its sign-in fall-back$"
+    ):
+        kind_registry.register_agent_kind(kind, kind_item("doubled"))
+
+
+def test_a_skills_path_outside_the_workspace_fails_the_registration() -> None:
+    with pytest.raises(
+        ValueError, match=r"^agent kind neutral: skills_path /etc is not a directory inside /workspace$"
+    ):
+        kind_registry.register_agent_kind(NeutralKind(skills_path="/etc"), kind_item())
+
+
+def test_a_second_registration_of_one_name_is_refused() -> None:
+    kind_registry.register_agent_kind(NeutralKind(), kind_item())
+    with pytest.raises(ValueError, match=r"^agent kind neutral is already registered$"):
+        kind_registry.register_agent_kind(NeutralKind(), kind_item())
+
+
+def test_a_staged_registration_serves_only_once_committed() -> None:
+    kind_registry.begin_staging()
+    kind_registry.register_agent_kind(NeutralKind(), kind_item())
+    assert kind_registry.installed_kind("neutral") is None
+    kind_registry.commit_staging()
+    assert kind_registry.installed_kind("neutral") is not None
+
+
+def test_an_aborted_build_leaves_the_served_kinds_untouched() -> None:
+    kind_registry.register_agent_kind(NeutralKind(), kind_item())
+    kind_registry.begin_staging()
+    kind_registry.register_agent_kind(NeutralKind("other"), kind_item("other"))
+    kind_registry.abort_staging()
+    assert [installed.kind.name for installed in kind_registry.installed_kinds()] == ["neutral"]
+
+
+def _packaged_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, item_name: str) -> None:
+    root = tmp_path / package
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "tai-plugin.yml").write_text(
+        textwrap.dedent(
+            f"""\
+            spec_version: 1
+            namespace: neutral
+            name: {package.replace("_", "-")}
+            package: {package.replace("_", "-")}
+            version: 0.0.0
+            description: "A packaged kind."
+            license: Apache-2.0
+            contract: ">=0.1,<1000"
+            categories: [dev]
+            provides:
+              - kind: agent-kind
+                name: {item_name}
+                module: {package}.kind
+                description: "Runs the packaged engine."
+            """
+        )
+    )
+    (root / "kind.py").write_text(
+        "from tests.operations.sessions._kinds import NeutralKind\n\nclass PackagedKind(NeutralKind):\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, package, raising=False)
+
+
+def test_a_kind_s_item_is_the_one_packaged_beside_its_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_pkg", "packaged")
+    from neutral_kind_pkg.kind import PackagedKind  # type: ignore[import-not-found]
+
+    item = kind_registry.kind_item(PackagedKind("packaged"))
+    assert (item.name, item.description) == ("packaged", "Runs the packaged engine.")
+
+
+def test_a_kind_its_package_names_no_item_of_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_other", "packaged")
+    from neutral_kind_other.kind import PackagedKind  # type: ignore[import-not-found]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^agent kind stray: the plugin packaged as neutral_kind_other provides no agent-kind item stray$",
+    ):
+        kind_registry.kind_item(PackagedKind("stray"))
+
+
+async def test_the_listing_reports_each_kind_s_declaration() -> None:
+    kind_registry.register_agent_kind(
+        NeutralKind("signing", signin_connector="neutral_signin"), kind_item("signing", connector=SIGNIN_CONNECTOR)
+    )
+    kind_registry.register_agent_kind(NeutralKind(skills_path="engine/skills"), kind_item())
+    listing = await list_agent_kinds()
+    assert listing["total"] == 2
+    neutral, signing = listing["items"]
+    assert neutral["name"] == "neutral"
+    assert neutral["description"] == "The neutral kind."
+    assert neutral["skills_path"] == "engine/skills"
+    assert neutral["signin_connector"] is None
+    assert neutral["capabilities"].images is True
+    assert neutral["kind_settings_schema"]["properties"]["depth"]["type"] == "integer"
+    assert signing["signin_connector"] == "neutral_signin"
+
+
+def test_the_facet_registers_a_kind_with_its_packaged_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_facet", "packaged")
+    from neutral_kind_facet.kind import PackagedKind  # type: ignore[import-not-found]
+
+    kind = PackagedKind("packaged")
+    instance.app.agent_kinds.register(kind)
+    assert instance.app.agent_kinds.get("packaged") is kind
+    assert instance.app.agent_kinds.get("absent") is None
+
+
+def test_a_refused_kind_aborts_the_boot_naming_its_module_and_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_refused", "refused")
+    (tmp_path / "neutral_kind_refused" / "kind.py").write_text(
+        "from tai42_contract.app import tai42_app\n"
+        "from tests.operations.sessions._kinds import NeutralKind\n\n"
+        "class RefusedKind(NeutralKind):\n    pass\n\n"
+        "tai42_app.agent_kinds.register(RefusedKind('refused', signin_connector='neutral_signin'))\n"
+    )
+    manifest = Manifest.model_validate({"agents": [{"title": "refused", "module": "neutral_kind_refused.kind"}]})
+
+    async def boot() -> None:
+        async with instance.app.app_context(manifest):
+            pass
+
+    with pytest.raises(CorePluginBootError) as refused:
+        asyncio.run(boot())
+    message = str(refused.value)
+    assert "'neutral_kind_refused.kind'" in message
+    assert "agent kind refused: signin_connector neutral_signin names no connector its item ships" in message
+    assert kind_registry.installed_kind("refused") is None

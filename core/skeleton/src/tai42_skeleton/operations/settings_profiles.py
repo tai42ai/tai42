@@ -47,7 +47,7 @@ from tai42_skeleton.config.boundary import EnvKeyClasses, counting_diff_keys
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
 from tai42_skeleton.config.recycle_policy import bus_reaching_keys
 from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -66,13 +66,9 @@ from tai42_skeleton.operations.response_models.config import (
     ProfileVersionView,
     ProfileWriteResult,
 )
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks, parse_secret_marks
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView, settings_profile_store
-
-# The 501 an OFF-store profile door carries: the versioned-document store is absent,
-# so a profile write/read is a capability the deployment lacks (not a transient 503).
-_PROFILE_STORE_NOUN = "versioned-document store"
-_PROFILE_STORE_CODE = "versioning-not-configured"
 
 
 class ProfileRollback(BaseModel):
@@ -84,16 +80,6 @@ class ProfileRollback(BaseModel):
 def _profile_store() -> SettingsProfileStoreView:
     """The active settings-profile store view over the generic versioned store."""
     return settings_profile_store()
-
-
-def _require_profile_store() -> None:
-    """Refuse a profile door cleanly (501) on a store-less deploy.
-
-    The same predicate the preset doors gate on — rather than open an absent Postgres and fail with an
-    opaque 500.
-    """
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_PROFILE_STORE_NOUN), extra={"code": _PROFILE_STORE_CODE})
 
 
 def _recycle_class_keys(keys: Iterable[str]) -> list[str]:
@@ -141,7 +127,7 @@ async def get_profile(name: str) -> dict[str, Any]:
     This authed ``secret``-fenced door round-trips values through the editor; masking is display-side only,
     never on the wire. 404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:
@@ -170,7 +156,7 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
             f"settings profile name {name!r} is reserved: "
             f"names starting with {RESERVED_PROFILE_PREFIX!r} are not allowed"
         )
-    _require_profile_store()
+    require_versioned_store()
     body = SettingsProfileBody(description=description, env=env, secret_keys=secret_keys)
     # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets,
     # or leaves a dangling !ENV marker BEFORE it is persisted — the same replace-semantics validation the apply pipeline
@@ -211,7 +197,7 @@ async def delete_profile(name: str) -> dict[str, Any]:
 
     404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         await _profile_store().soft_delete(name)
     except SettingsProfileNotFoundError as exc:
@@ -236,7 +222,7 @@ async def diff_profile(name: str) -> dict[str, Any]:
     upfront, named: the changed bus-reaching keys, and the keys the deployment sets that the profile
     sets to a value other than the stored one. 404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:
@@ -289,7 +275,7 @@ async def list_profile_versions(name: str) -> list[dict[str, Any]]:
 
     404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         versions = await _profile_store().list_versions(name)
     except SettingsProfileNotFoundError as exc:
@@ -311,7 +297,7 @@ async def get_profile_version(name: str, version: str) -> dict[str, Any]:
     The body is ``{description, env, secret_keys}``. A non-integer segment is a 400, an unknown version
     a 404.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         version_num = int(version)
     except ValueError as exc:
@@ -342,7 +328,7 @@ async def rollback_profile(name: str, version: int) -> dict[str, Any]:
     Returns ``{ok: true, version}``. 404 for an absent name or version. A store-only re-point — the live
     process is realigned by a later apply, not by this door.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         record = await _profile_store().rollback(name, version)
     except SettingsProfileVersionNotFoundError as exc:
@@ -444,7 +430,7 @@ async def apply_profile(name: str) -> Any:
     the generation it ran on: a later call on the same session fails (streamable HTTP answers it 404,
     and an SSE session's stream closes), so the client starts a new session to go on.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:

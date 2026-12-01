@@ -26,7 +26,7 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -61,6 +61,7 @@ from tai42_skeleton.operations.reference_graph import (
     schema_references,
 )
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.manager import is_valid_preset_name
 from tai42_skeleton.presets.store import stored_preset_ownership
 
@@ -72,13 +73,6 @@ logger = logging.getLogger(__name__)
 # are read through it at call time, so a test's ``monkeypatch.setattr`` on the package
 # attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
-
-# The machine-readable code every preset OFF refusal carries when the
-# versioned-document store is unconfigured; the message is rendered from the live
-# binding at raise time. A 501 (a capability the deployment lacks), never a
-# transient 503 — the store is absent, not momentarily down.
-_NOT_CONFIGURED_CODE = "versioning-not-configured"
-_NOT_CONFIGURED_NOUN = "versioned-document store"
 
 
 async def _check_create_name(name: str, mgr: Any) -> None:
@@ -384,8 +378,7 @@ async def _create_preset_core(
     # database unconfigured) refuse cleanly here — the same predicate the
     # list / delete / reconcile paths gate on — rather than let create open Postgres
     # and fail with an opaque 500.
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
+    require_versioned_store()
 
     # The record view's cross-references are read before the commit, so a stored row the walk
     # cannot read refuses the create instead of failing it after the row is written.

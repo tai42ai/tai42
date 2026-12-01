@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.agent_templates import with_fake_kinds
 from tai42_e2e.manifests.auth import build_accounts_stack
 from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
 
@@ -28,13 +29,20 @@ def build_limits_stack(res: StackResources, variants: Variants) -> StackConfig:
     Postgres one — the home of the per-person settings' resolution and administration.
 
     The neutral providers own the members ``LIMITS_NEUTRAL_MEMBERS`` and ``LIMITS_RIVAL_MEMBERS``
-    name, whose principals a spec creates through the principals door; neither logs anyone in.
+    name, whose principals a spec creates through the principals door; neither logs anyone in. The
+    agents family and the fake kinds are installed, so a template's create meets its seam's count.
     Seeded with a root key (``seed_auth=True``)."""
     base = build_accounts_stack(res, variants)
-    manifest = {
-        **base.manifest,
-        "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.limits"],
-    }
+    manifest = with_fake_kinds(
+        {
+            **base.manifest,
+            "routers_modules": [
+                *base.manifest["routers_modules"],
+                "tai42_skeleton.routers.limits",
+                "tai42_skeleton.routers.agents",
+            ],
+        }
+    )
     return with_neutral_accounts(
         replace(base, name="limits", manifest=manifest), LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
     )

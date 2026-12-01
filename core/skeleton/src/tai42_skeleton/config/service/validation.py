@@ -38,8 +38,11 @@ from tai42_skeleton.config.boundary import (
 )
 from tai42_skeleton.config.service.base import _ConfigServiceBase
 from tai42_skeleton.config.service.resolution import _environ
+from tai42_skeleton.db.discovery import manifest_plugin_specs
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import distribution_map_or_refusal
+from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
 from tai42_skeleton.storage.everyone_shared import assert_all_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
     from tai42_contract.tools import TemplateRef
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 
 def _stored_after(stored: Mapping[str, str], changes: Mapping[str, str]) -> dict[str, str]:
@@ -135,8 +139,10 @@ class _ManifestValidationInputs:
     and the stored env, which the write exclusion holds still), whether the bus is
     configured (the backend-needs-bus rule), the live serving generation (the combo check
     dry-runs against its extension registry; a reload or a settings-profile apply installs a new
-    one), the tool-surface generation (bumped on every tool bound or removed) and the tools the
-    live generation serves, by name (the bases the combo check binds over).
+    one), the tool-surface generation (bumped on every tool bound or removed), the tools the
+    live generation serves, by name (the bases the combo check binds over), and the installed
+    packages (the specs a ``tools`` row's item is read from), read now because a plugin install
+    writes its rows after its packages land.
     """
 
     env: dict[str, str]
@@ -144,6 +150,7 @@ class _ManifestValidationInputs:
     epoch: Epoch | None
     surface: int
     served: Mapping[str, Tool]
+    installed: InstalledPackages
 
     def unchanged(self) -> bool:
         """Whether the process env, the bus setting, the live serving generation and its tool surface are still these.
@@ -189,7 +196,14 @@ class _ValidationMixin(_ConfigServiceBase):
         epoch = current_epoch_or_none()
         surface = tool_surface_generation()
         served = await self._combo_check.served_bases()
-        return _ManifestValidationInputs(env=env, bus_enabled=bus_enabled, epoch=epoch, surface=surface, served=served)
+        return _ManifestValidationInputs(
+            env=env,
+            bus_enabled=bus_enabled,
+            epoch=epoch,
+            surface=surface,
+            served=served,
+            installed=distribution_map_or_refusal(),
+        )
 
     def _validate_manifest(
         self, document: Mapping[str, Any], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
@@ -210,7 +224,7 @@ class _ValidationMixin(_ConfigServiceBase):
         env = self._converged_env(self._read_stored_env(), ownership)
         refuse_dangling_env_markers(document, env)
         with _environ(env, stored_env_file=self._stored_env_file()):
-            manifest = self._validated_projection(document, inputs.served)
+            manifest = self._validated_projection(document, inputs)
         workers = serve_workers()
         _check_bus_invariants(
             backend_module=manifest.backend_module, workers=workers, bus_configured=bus_settings().enabled
@@ -294,7 +308,7 @@ class _ValidationMixin(_ConfigServiceBase):
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
             refuse_dangling_env_markers(preserved, effective)
-            manifest = self._validated_projection(preserved, inputs.served)
+            manifest = self._validated_projection(preserved, inputs)
             # Resolve the bus through its settings against the effective env (a fresh
             # read, NOT the cached singleton) so a bus configured only via
             # ``TAI_DEFAULT_REDIS_URL`` — not ``TAI_BUS_REDIS_URL`` — is still seen as
@@ -342,7 +356,7 @@ class _ValidationMixin(_ConfigServiceBase):
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             refuse_dangling_env_markers(document, effective)
-            manifest = self._validated_projection(document, inputs.served)
+            manifest = self._validated_projection(document, inputs)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
             )
@@ -415,26 +429,31 @@ class _ValidationMixin(_ConfigServiceBase):
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
             refuse_dangling_env_markers(preserved, effective)
-            manifest = self._validated_projection(preserved, inputs.served)
+            manifest = self._validated_projection(preserved, inputs)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
             )
             _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
 
-    def _validated_projection(self, document: Mapping[str, Any], served: Mapping[str, Tool]) -> Manifest:
+    def _validated_projection(self, document: Mapping[str, Any], inputs: _ManifestValidationInputs) -> Manifest:
         """Build and validate the RESOLVED in-memory projection of a PRESERVED document.
 
         The ``!ENV`` markers are materialized for validation only, then the projection is validated
-        against the ``Manifest`` schema and every extension combo of ``tools``, ``mcp`` and
+        against the ``Manifest`` schema, its ``tools`` rows against the specs of the packages
+        ``inputs`` holds installed, and every extension combo of ``tools``, ``mcp`` and
         ``api_tools`` is dry-run bound, in document order, with its settings resolved, over the
-        tool ``served`` holds under the combo's tool name (none when it holds no such tool).
-        Raises on an invalid document; a refused combo raises ``ValueError`` naming its path.
+        tool the served tools of ``inputs`` hold under the combo's tool name (none when they hold
+        no such tool). Raises on an invalid document; a ``tools`` row of an item that declares a
+        connector and names none raises ``ValueError`` naming each such row; a refused combo
+        raises ``ValueError`` naming its path.
         """
         manifest = Manifest.model_validate(self._resolve(document))
+        specs = [spec for spec, _package_root in manifest_plugin_specs(manifest, inputs.installed).values()]
+        refuse_tools_rows_missing_their_connector(manifest, specs)
         for path, tool, combo in _extension_combos(manifest):
             try:
-                self._combo_check.check_combo(tool, combo, base=served.get(tool))
+                self._combo_check.check_combo(tool, combo, base=inputs.served.get(tool))
             except ExtensionComboRefusedError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
         return manifest

@@ -25,7 +25,7 @@ per DSN with the other durable stores, closed centrally at shutdown.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, cast
@@ -264,6 +264,46 @@ class PostgresVersionedStore(VersionedStore):
             )
             rows = await cur.fetchall()
         return {name: (active_version, body) for name, active_version, body in rows}
+
+    async def list_newest_version_and_body(self, kind: str) -> dict[str, tuple[int, dict[str, Any]]]:
+        """Every active document's newest ``(version, body)`` of ``kind``, keyed by name, in one statement.
+
+        The newest version is the highest number, which a rollback leaves in place while the active
+        pointer moves back; each document's is read off the ``(document_id, version)`` index, one row,
+        whatever its version count. Concrete-only (not on the ``VersionedStore`` protocol).
+        """
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT d.name, v.version, v.body FROM versioned_documents d "
+                "JOIN LATERAL (SELECT version, body FROM versioned_document_versions "
+                "WHERE document_id = d.id ORDER BY version DESC LIMIT 1) v ON TRUE "
+                "WHERE d.kind = %s AND d.is_active ORDER BY d.name",
+                (kind,),
+            )
+            rows = await cur.fetchall()
+        return {name: (version, body) for name, version, body in rows}
+
+    async def count_owned(self, kind: str, owners: Sequence[str]) -> int:
+        """How many active documents of ``kind`` carry an ownership record whose ``owner`` is one of ``owners``.
+
+        Counted in the database, one row per document whatever its versions. Concrete-only (not on
+        the ``VersionedStore`` protocol).
+        """
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT COUNT(*) FROM versioned_documents "
+                "WHERE kind = %s AND is_active AND ownership ->> 'owner' = ANY(%s)",
+                (kind, list(owners)),
+            )
+            return _require_row(await cur.fetchone())[0]
 
     async def list_every_version_body(self, kind: str) -> dict[str, list[tuple[int, dict[str, Any]]]]:
         """Every version's ``(version, body)`` of every active document of ``kind``, keyed by name.

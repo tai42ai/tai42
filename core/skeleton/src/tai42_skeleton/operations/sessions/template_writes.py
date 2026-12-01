@@ -1,0 +1,283 @@
+"""The agent-template family's writes: create, a new version, rollback, rename, delete, tags, and validate.
+
+A create, a new version and a validate share the template's refusals; a create is also counted
+against its owner's templates limit, the count and the insert under the person's lock. Every
+write but the create is the owner's act, made under the owner's standing read.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Final
+
+from pydantic import ValidationError
+from tai42_contract.agent import PRESET_NAME_PATTERN
+from tai42_contract.ownership import OwnershipAct
+from tai42_contract.sandbox.models import SandboxNetwork
+from tai42_contract.sessions import (
+    AGENT_TEMPLATE_KIND,
+    AgentTemplateBody,
+    AgentTemplateOwnership,
+    TemplateEnvironment,
+    TemplateSkill,
+    TemplateTools,
+)
+from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
+
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    LimitReachedError,
+    NotFoundError,
+    NotSupportedError,
+    ValidationRejectedError,
+    operation,
+)
+from tai42_skeleton.operations.limits import effective_limits, person_count_lock
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, created_ownership
+from tai42_skeleton.operations.response_models.agent_templates import (
+    AgentTemplateDeleted,
+    AgentTemplateValidation,
+    AgentTemplateVersionTags,
+    AgentTemplateView,
+)
+from tai42_skeleton.operations.sessions.template_ownership import (
+    count_owned_templates,
+    reached_template,
+    template_owner_write,
+)
+from tai42_skeleton.operations.sessions.template_reads import template_view, version_number
+from tai42_skeleton.operations.sessions.template_requests import (
+    AgentTemplateCreate,
+    AgentTemplateRename,
+    AgentTemplateRollback,
+    AgentTemplateTags,
+)
+from tai42_skeleton.operations.sessions.template_store import agent_template_store
+from tai42_skeleton.operations.sessions.template_validation import refuse_template, validation_errors_text
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.ownership import owned_create
+
+_TEMPLATE_WRITE_ERRORS = (BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError, *OWNER_ACT_ERRORS)
+
+_TEMPLATE_NAME_RE: Final = re.compile(PRESET_NAME_PATTERN)
+
+
+def _refuse_name(name: str) -> None:
+    if _TEMPLATE_NAME_RE.fullmatch(name) is None:
+        raise BadRequestError(f"invalid agent name {name!r}: must match {PRESET_NAME_PATTERN}")
+
+
+def _body(
+    kind: str,
+    instructions: str,
+    environment: TemplateEnvironment | None,
+    skills: list[TemplateSkill] | None,
+    tools: TemplateTools | None,
+    network: SandboxNetwork | None,
+    keep_running: bool,
+    kind_settings: dict[str, Any] | None,
+) -> AgentTemplateBody:
+    """The template body a write's fields give; one the model refuses is a 422 naming the fields."""
+    try:
+        return AgentTemplateBody.model_validate(
+            {
+                "kind": kind,
+                "instructions": instructions,
+                "environment": environment if environment is not None else {},
+                "skills": skills if skills is not None else [],
+                "tools": tools,
+                "network": network,
+                "keep_running": keep_running,
+                "kind_settings": kind_settings if kind_settings is not None else {},
+            }
+        )
+    except ValidationError as exc:
+        raise ValidationRejectedError(f"invalid agent: {validation_errors_text(exc)}") from exc
+
+
+async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> None:
+    """Write ``owner``'s template ``name`` once the person's templates limit admits one more."""
+    limits = await effective_limits(owner)
+    async with person_count_lock(limits.person):
+        used = await count_owned_templates(limits.person.principal_ids)
+        limit = limits.values.max_agents
+        if used >= limit:
+            raise LimitReachedError(f"you have {used} agents; the limit is {limit}.")
+        try:
+            await agent_template_store().create(name, body, AgentTemplateOwnership(**created_ownership(owner)))
+        except DocumentExistsError as exc:
+            raise ConflictError(f"agent {name} already exists") from exc
+
+
+@operation(
+    summary="Create an agent",
+    tags=["agents"],
+    errors=[*_TEMPLATE_WRITE_ERRORS, ConflictError, LimitReachedError],
+    request_model=AgentTemplateCreate,
+    response_model=AgentTemplateView,
+)
+async def create_agent(
+    name: str,
+    kind: str,
+    instructions: str,
+    environment: TemplateEnvironment | None = None,
+    skills: list[TemplateSkill] | None = None,
+    tools: TemplateTools | None = None,
+    network: SandboxNetwork | None = None,
+    keep_running: bool = False,
+    kind_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
+    _refuse_name(name)
+    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
+    require_versioned_store()
+    await refuse_template(body)
+    async with owned_create(AGENT_TEMPLATE_KIND) as owner:
+        await _create_counted(name, body, owner)
+    return await template_view(name)
+
+
+@operation(
+    summary="Add a version of an agent",
+    tags=["agents"],
+    errors=list(_TEMPLATE_WRITE_ERRORS),
+    request_model=AgentTemplateBody,
+    response_model=AgentTemplateView,
+)
+async def save_agent_version(
+    name: str,
+    kind: str,
+    instructions: str,
+    environment: TemplateEnvironment | None = None,
+    skills: list[TemplateSkill] | None = None,
+    tools: TemplateTools | None = None,
+    network: SandboxNetwork | None = None,
+    keep_running: bool = False,
+    kind_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
+    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
+    require_versioned_store()
+    ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
+    await refuse_template(body)
+    async with template_owner_write(ownership):
+        try:
+            await agent_template_store().save_version(name, body)
+        except DocumentNotFoundError as exc:
+            raise NotFoundError(f"agent {name} does not exist") from exc
+    return await template_view(name)
+
+
+@operation(
+    summary="Validate an agent",
+    tags=["agents"],
+    errors=[BadRequestError, ValidationRejectedError],
+    request_model=AgentTemplateBody,
+    response_model=AgentTemplateValidation,
+)
+async def validate_agent(
+    kind: str,
+    instructions: str,
+    environment: TemplateEnvironment | None = None,
+    skills: list[TemplateSkill] | None = None,
+    tools: TemplateTools | None = None,
+    network: SandboxNetwork | None = None,
+    keep_running: bool = False,
+    kind_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Check a draft against every refusal a create or a new version makes; writes nothing."""
+    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
+    await refuse_template(body)
+    return {"valid": True}
+
+
+@operation(
+    summary="Roll an agent back to a version",
+    tags=["agents"],
+    errors=list(_TEMPLATE_WRITE_ERRORS),
+    request_model=AgentTemplateRollback,
+    response_model=AgentTemplateView,
+)
+async def rollback_agent(name: str, version: int) -> dict[str, Any]:
+    """Make an existing version of the agent template ``name`` the active one; no copy is made."""
+    require_versioned_store()
+    ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
+    async with template_owner_write(ownership):
+        try:
+            await agent_template_store().rollback(name, version)
+        except DocumentVersionNotFoundError as exc:
+            raise NotFoundError(f"agent {name} has no version {version}") from exc
+    return await template_view(name)
+
+
+@operation(
+    summary="Rename an agent",
+    tags=["agents"],
+    errors=[*_TEMPLATE_WRITE_ERRORS, ConflictError],
+    request_model=AgentTemplateRename,
+    response_model=AgentTemplateView,
+)
+async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
+    """Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it."""
+    _refuse_name(new_name)
+    require_versioned_store()
+    ownership = await reached_template(name, OwnershipAct.EDIT)
+    async with template_owner_write(ownership):
+        try:
+            await agent_template_store().rename(name, new_name)
+        except DocumentNotFoundError as exc:
+            raise NotFoundError(f"agent {name} does not exist") from exc
+        except DocumentExistsError as exc:
+            raise ConflictError(f"agent {new_name} already exists") from exc
+    return await template_view(new_name)
+
+
+@operation(
+    summary="Delete an agent",
+    tags=["agents"],
+    errors=list(_TEMPLATE_WRITE_ERRORS),
+    response_model=AgentTemplateDeleted,
+    destructive=True,
+)
+async def delete_agent(name: str) -> dict[str, Any]:
+    """Delete the agent template ``name``; its version history is kept."""
+    require_versioned_store()
+    ownership = await reached_template(name, OwnershipAct.DELETE)
+    async with template_owner_write(ownership):
+        try:
+            await agent_template_store().soft_delete(name)
+        except DocumentNotFoundError as exc:
+            raise NotFoundError(f"agent {name} does not exist") from exc
+    return {"name": name}
+
+
+@operation(
+    summary="Relabel a version of an agent",
+    tags=["agents"],
+    errors=list(_TEMPLATE_WRITE_ERRORS),
+    request_model=AgentTemplateTags,
+    response_model=AgentTemplateVersionTags,
+)
+async def set_agent_version_tags(name: str, version: str, tags: list[str]) -> dict[str, Any]:
+    """Replace one version's tags; the version's body is never touched."""
+    number = version_number(version)
+    require_versioned_store()
+    ownership = await reached_template(name, OwnershipAct.EDIT)
+    async with template_owner_write(ownership):
+        try:
+            await agent_template_store().set_version_tags(name, number, tags)
+        except DocumentVersionNotFoundError as exc:
+            raise NotFoundError(f"agent {name} has no version {number}") from exc
+    return {"name": name, "version": number, "tags": tags}
+
+
+__all__ = [
+    "create_agent",
+    "delete_agent",
+    "rename_agent",
+    "rollback_agent",
+    "save_agent_version",
+    "set_agent_version_tags",
+    "validate_agent",
+]

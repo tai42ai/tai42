@@ -33,7 +33,7 @@ from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, Recyc
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 
@@ -151,6 +151,7 @@ def view() -> SettingsProfileStoreView:
 @pytest.fixture(autouse=True)
 def _wire(monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView) -> None:
     monkeypatch.setattr(profile_ops, "component_store_configured", lambda _component: True)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "settings_profile_store", lambda: view)
     # ``put_profile`` and ``diff_profile`` judge ownership over this process's own deployment,
     # a one-worker fleet, so only an X-band, deployment-set or dangling payload is refused.
@@ -457,7 +458,7 @@ async def test_list_empty_when_store_unconfigured(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_reads_refuse_501_when_store_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(profile_ops, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: False)
     with pytest.raises(NotSupportedError):
         await profile_ops.get_profile("p")
     with pytest.raises(NotSupportedError):

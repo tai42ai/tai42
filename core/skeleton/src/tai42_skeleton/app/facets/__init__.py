@@ -19,6 +19,7 @@ from .lifecycle import AdminFacet, ConfigFacet, LifecycleFacet, SubAppFacet
 from .presets import BackupFacet, PresetsFacet, ToolMetaFacet, VersioningFacet
 from .registries import (
     AccountsFacet,
+    AgentKindsFacet,
     AgentsFacet,
     BackendsFacet,
     ConnectorsFacet,
@@ -34,6 +35,7 @@ from .tools import ToolsFacet
 __all__ = [
     "AccountsFacet",
     "AdminFacet",
+    "AgentKindsFacet",
     "AgentsFacet",
     "BackendsFacet",
     "BackupFacet",

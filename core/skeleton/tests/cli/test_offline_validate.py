@@ -11,11 +11,15 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Iterator
 
 import pytest
 import typer
 from click.testing import CliRunner
 from tai42_cli import app as app_module
+
+from ..db import _chain_plugin as probe
+from ..db import _hook_editable
 
 
 def _config_lint_in_a_clean_process(*args: str) -> tuple[int, str]:
@@ -246,3 +250,60 @@ def test_validate_manifest_file_accepts_an_installed_connector_with_a_discovered
     path = tmp_path / "manifest.yml"
     path.write_text(json.dumps({"connectors": [_DISCOVERED_CONNECTOR]}), encoding="utf-8")
     validate_manifest_file(str(path))
+
+
+@pytest.fixture(params=[False, True], ids=["ships", "uses"])
+def connector_probe(request: pytest.FixtureRequest, tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A neutral plugin whose tool ships or uses a connector, on an isolated ``sys.path``."""
+    with probe.installed_on_sys_path(
+        tmp_path / "site", monkeypatch, spec_text=probe.connector_spec_yaml(uses=request.param)
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("connector_probe")
+def test_validate_manifest_file_refuses_a_row_of_a_connector_item_without_its_connector(tmp_path) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [{"title": "Chainprobe", "module": probe.TOOLS_MODULE}]}), encoding="utf-8")
+    with pytest.raises(typer.BadParameter) as excinfo:
+        validate_manifest_file(str(path))
+
+    assert excinfo.value.message == probe.missing_connector_refusal("Chainprobe")
+    assert probe.TOP_LEVEL not in sys.modules
+
+
+@pytest.mark.usefixtures("connector_probe")
+def test_validate_manifest_file_accepts_the_row_the_installer_writes(tmp_path) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    row = {"title": probe.TOOLS_MODULE, "module": probe.TOOLS_MODULE, "connector": probe.CONNECTOR}
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [row]}), encoding="utf-8")
+    validate_manifest_file(str(path))
+
+
+@pytest.mark.parametrize("shape", _hook_editable.SHAPES)
+def test_validate_manifest_file_reads_an_editable_installs_spec_import_free(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    install = _hook_editable.lay_out(
+        tmp_path,
+        shape,
+        spec_text=probe.connector_spec_yaml(
+            uses=False, dist=_hook_editable.DIST, tools_module=_hook_editable.TOOLS_MODULE
+        ),
+    )
+    _hook_editable.activate(monkeypatch, install)
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [{"title": "H", "module": _hook_editable.TOOLS_MODULE}]}), encoding="utf-8")
+    try:
+        with pytest.raises(typer.BadParameter) as excinfo:
+            validate_manifest_file(str(path))
+    finally:
+        _hook_editable.forget_modules()
+
+    assert excinfo.value.message == probe.missing_connector_refusal("H", _hook_editable.TOOLS_MODULE)

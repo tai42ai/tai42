@@ -130,6 +130,17 @@ def distribution_map() -> InstalledPackages:
     return replace(installed_packages(), quarantined=layer_exclusions())
 
 
+def distribution_map_or_refusal() -> InstalledPackages:
+    """The :func:`distribution_map` snapshot, a current layer build's missing or unreadable record refused.
+
+    That record raises :class:`CorePluginBootError` carrying the verification's own finding.
+    """
+    try:
+        return distribution_map()
+    except CurrentRecordError as exc:
+        raise CorePluginBootError(exc.finding.boot_text()) from exc
+
+
 def layer_exclusions() -> dict[str, LeftOutModule]:
     """Each module item of a plugin the current plugin layer build left out, by import path, with its distribution.
 

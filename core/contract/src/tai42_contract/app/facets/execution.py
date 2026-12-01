@@ -1,4 +1,4 @@
-"""Compute/registration provider facets: agents, backends, sandboxes, storage, extensions."""
+"""Compute/registration provider facets: agents, agent kinds, backends, sandboxes, storage, extensions."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
 
 from tai42_contract.agent import Agent
+from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.backend import Backend
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.sandbox import Sandbox, SandboxPolicy
@@ -50,6 +51,23 @@ class AppAgents(Protocol):
         The result is a shallow copy, so a caller iterating it cannot mutate the live registry. The preset
         bind kernel reads the keys to detect an agent base (the run tool binds under the registration name).
         """
+        ...
+
+
+@runtime_checkable
+class AppAgentKinds(Protocol):
+    """The agent-kind namespace (``app.agent_kinds``)."""
+
+    def register(self, kind: AgentKind) -> None:
+        """Register ``kind``, an item's agent kind, from the import of the item's module.
+
+        A declaration its registration refuses raises ``ValueError`` naming every refusal, which
+        fails the import, so the plugin cannot load.
+        """
+        ...
+
+    def get(self, name: str) -> AgentKind | None:
+        """The installed kind ``name``, or ``None`` where no installed item registers it."""
         ...
 
 

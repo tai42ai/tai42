@@ -284,6 +284,29 @@ async def test_list_returns_active_only(pg, store):
     assert [r.name for r in await store.list("preset")] == ["live"]
 
 
+async def test_list_newest_version_and_body_reads_the_highest_version_past_a_rollback(pg, store):
+    await store.create("preset", "alpha", {"n": 1})
+    await store.save_version("preset", "alpha", {"n": 2})
+    await store.rollback("preset", "alpha", 1)
+    await store.create("preset", "beta", {"m": 1})
+    await store.create("other", "gamma", {"k": 1})
+    await store.create("preset", "ghost", {"g": 1})
+    await store.soft_delete("preset", "ghost")
+    assert await store.list_newest_version_and_body("preset") == {"alpha": (2, {"n": 2}), "beta": (1, {"m": 1})}
+
+
+async def test_count_owned_counts_the_active_documents_of_the_owners_named(pg, store):
+    await store.create("preset", "a", {}, ownership={"owner": "p-1"})
+    await store.save_version("preset", "a", {"n": 2})
+    await store.create("preset", "b", {}, ownership={"owner": "p-2"})
+    await store.create("preset", "c", {}, ownership={"owner": "p-1"})
+    await store.soft_delete("preset", "c")
+    await store.create("other", "d", {}, ownership={"owner": "p-1"})
+    await store.create("preset", "unowned", {})
+    assert await store.count_owned("preset", ["p-1"]) == 1
+    assert await store.count_owned("preset", ["p-1", "p-2"]) == 2
+
+
 async def test_list_active_version_and_body_batched_read(pg, store):
     # Active versions and bodies of one kind, name-keyed, from a SINGLE JOIN read in
     # place of a per-record get_active_body round-trip. Only active rows of the

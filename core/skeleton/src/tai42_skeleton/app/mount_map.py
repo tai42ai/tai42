@@ -177,7 +177,7 @@ async def build_mount_map(
     for module in manifest_modules:
         if module in resolved:
             continue
-        spec = _packaged_spec_for_module(module)
+        spec = packaged_spec_for_module(module)
         if spec is None:
             continue
         item = _route_item_for_module(spec, module)
@@ -210,7 +210,7 @@ def _route_item_for_module(spec: PluginSpec, module: str) -> PluginItem | None:
     return None
 
 
-def _packaged_spec_for_module(module: str) -> PluginSpec | None:
+def packaged_spec_for_module(module: str) -> PluginSpec | None:
     """The ``PluginSpec`` packaged beside the module's top-level import package.
 
     Named ``<top_level>/tai-plugin.yml``, or ``None`` when the package ships none (an operator-authored module).
@@ -233,7 +233,7 @@ def package_mounts(package: str, routes: Iterable[RouteMetadata]) -> dict[str, s
     Pass the committed generation (``RouteRegistry.live_routes``), never the dedup map, which keeps a remapped or
     dropped item's old rows.
     """
-    spec = _packaged_spec_for_module(package)
+    spec = packaged_spec_for_module(package)
     if spec is None:
         return {}
     bases: dict[str, set[str]] = {}

@@ -1,4 +1,4 @@
-"""The provider/registry facades: ``app.agents``, ``backends``, ``sandboxes``, ``storage``, and peers."""
+"""The provider/registry facades: ``app.agents``, ``agent_kinds``, ``backends``, ``sandboxes``, ``storage``, peers."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from tai42_contract.access_control.identity import IdentityProvider
     from tai42_contract.agent import Agent
+    from tai42_contract.agent_kinds import AgentKind
     from tai42_contract.backend import Backend
     from tai42_contract.connectors.installed import InstalledConnector
     from tai42_contract.connectors.models import ResolvedConnection
@@ -53,6 +54,23 @@ class AgentsFacet(_Facet):
     def all_agents(self) -> dict[str, Agent]:
         """Every registered agent, keyed by name."""
         return self._app._agent_binding.all_agents()
+
+
+class AgentKindsFacet(_Facet):
+    """``app.agent_kinds`` — agent-kind registration + lookup (``AppAgentKinds``)."""
+
+    def register(self, kind: AgentKind) -> None:
+        """Register ``kind`` with the item packaged beside its class; a refused declaration raises."""
+        from tai42_skeleton.operations.sessions.kind_registry import kind_item, register_agent_kind
+
+        register_agent_kind(kind, kind_item(kind))
+
+    def get(self, name: str) -> AgentKind | None:
+        """The installed kind ``name``, or ``None``."""
+        from tai42_skeleton.operations.sessions.kind_registry import installed_kind
+
+        installed = installed_kind(name)
+        return None if installed is None else installed.kind
 
 
 class BackendsFacet(_Facet):

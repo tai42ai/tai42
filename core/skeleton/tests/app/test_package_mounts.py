@@ -73,7 +73,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> RouteRegistry:
     monkeypatch.setattr("tai42_skeleton.app.http.route_registry", fresh)
     spec = _spec()
     monkeypatch.setattr(
-        "tai42_skeleton.app.mount_map._packaged_spec_for_module",
+        "tai42_skeleton.app.mount_map.packaged_spec_for_module",
         lambda module: spec if module.partition(".")[0] == _PACKAGE else None,
     )
     return fresh

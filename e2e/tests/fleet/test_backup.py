@@ -185,9 +185,10 @@ def backup_populated_stack(
 
 @pytest.mark.needs(
     "kind:identity",
+    "probe-tools",
     "setting:seeded-access-control",
     "setting:conversations:redis",
-    "setting:agent:tools_agent",
+    "setting:agent-kind:e2e-fake-kind",
 )
 async def test_skip_import_preserves_conversation_secret_and_token(
     backup_populated_stack: TaiStack, uniq: Callable[[str], str]
@@ -224,8 +225,8 @@ async def test_skip_import_preserves_conversation_secret_and_token(
         f"/api/conversations/{route_name}",
         json={
             "door": "api:conversations-messages",
-            "target_kind": "agent",
-            "target_name": "tools_agent",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "runs_as": exec_key,
             "callback_url": "https://127.0.0.1:9/callback",
         },

@@ -21,10 +21,7 @@ class AgentView(BaseModel):
 
 
 class AgentListing(BaseModel):
-    """The agent-catalog body (``list_agents`` and the spec-runnable filter share it).
-
-    Every listed agent plus their ``total`` count.
-    """
+    """The authorable agents plus their ``total`` count."""
 
     items: list[AgentView]
     total: int

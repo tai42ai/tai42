@@ -1,8 +1,8 @@
 """Op-level oracles for the agents operations.
 
-The list ops read the live agent binding through the ``_agents_registry`` seam and
-render each agent via the contract-only ``_agent_view``. ``list_spec_runnable_agents``
-filters on the agent's own ``spec_runnable`` marker, never on a hardcoded name.
+``list_spec_runnable_agents`` reads the live agent binding through the ``_agents_registry``
+seam, renders each agent via the contract-only ``_agent_view`` and filters on the agent's own
+``spec_runnable`` marker, never on a hardcoded name.
 """
 
 from __future__ import annotations
@@ -37,20 +37,13 @@ class _PlainAgent(_FakeAgent):
     spec_runnable = False
 
 
-async def test_list_agents_renders_every_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    agents = {"a": _RunnableAgent(), "b": _PlainAgent()}
-    monkeypatch.setattr(agent_ops, "_agents_registry", lambda: agents)
+async def test_the_spec_runnable_list_renders_each_agent_s_run_tool_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_ops, "_agents_registry", lambda: {"a": _RunnableAgent()})
 
-    result = await agent_ops.list_agents()
+    (view,) = (await agent_ops.list_spec_runnable_agents())["items"]
 
-    assert result["total"] == 2
-    names = {item["name"] for item in result["items"]}
-    assert names == {"a", "b"}
-    view = next(item for item in result["items"] if item["name"] == "a")
-    assert view["tool_name"] == "faker"
-    assert view["description"] == "A fake agent."
-    assert view["spec_runnable"] is True
-    assert view["input_schema"] == _Input.model_json_schema()
+    assert view["input_schema"] == _RunnableAgent.ToolInput.model_json_schema()
+    assert (view["tool_name"], view["description"]) == ("faker", "A fake agent.")
 
 
 async def test_list_spec_runnable_filters_on_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,6 +56,6 @@ async def test_list_spec_runnable_filters_on_marker(monkeypatch: pytest.MonkeyPa
     assert [item["name"] for item in result["items"]] == ["a"]
 
 
-async def test_list_agents_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_spec_runnable_list_is_empty_with_no_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_ops, "_agents_registry", dict)
-    assert await agent_ops.list_agents() == {"items": [], "total": 0}
+    assert await agent_ops.list_spec_runnable_agents() == {"items": [], "total": 0}

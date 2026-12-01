@@ -44,6 +44,7 @@ import yaml
 
 from tai42_e2e import StackConfig, Topology, wait_for, wait_for_async
 from tai42_e2e.manifests import build_bare_stack, build_connections_stack
+from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e import StackResources
@@ -116,12 +117,13 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
     It re-shapes the ``bare`` core surface (proven bootable) by MOUNTING the
     conversations / api-keys / agents routers plus the backup router, turning access
     control ON with the Postgres policy store + pluggable identity provider (seeded
-    pre-boot by ``boot_stack(seed_auth=True)``), and registering ``tools_agent`` ONLY so a
-    route's ``target_name`` resolves — no turn is ever run, so the scripted LLM stub is
-    never dialed. One worker, no backend runtime, no metrics sidecar keeps this opt-in
-    stack's boot cost down; convergence is not asserted on it."""
+    pre-boot by ``boot_stack(seed_auth=True)``), and installing the fake agent kind in the
+    ``agents`` section; the route targets one of the bare surface's tools — no turn is ever
+    run, so the scripted LLM stub is never dialed. One worker, no backend runtime, no metrics
+    sidecar keeps this opt-in stack's boot cost down; convergence is not asserted on it."""
     # Local import so the fleet helpers stay a thin re-shape layer over the shared builders.
     from tai42_e2e.manifests import _llm_env, _memory_agent_state_env
+    from tai42_e2e.manifests.agent_templates import agent_kind_row
 
     cfg = build_bare_stack(res, variants)
     manifest = copy.deepcopy(cfg.manifest)
@@ -133,9 +135,7 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
         "tai42_skeleton.routers.agents",
         "tai42_skeleton.routers.backup",
     ]
-    manifest["agents"] = [
-        {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]}
-    ]
+    manifest["agents"] = [agent_kind_row(FAKE_KIND_MODULE)]
     env = dict(cfg.env)
     env["ACCESS_CONTROL_ENABLE"] = "true"
     env.update(variants.identity.auth_provider_env())

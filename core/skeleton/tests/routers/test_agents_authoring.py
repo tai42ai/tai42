@@ -1,4 +1,4 @@
-"""Authored-agent skeleton surface — the ``spec_runnable`` report, the authoring
+"""Authored-agent skeleton surface — the spec-runnable picker, the authoring
 validation layered on ``POST /api/presets``, and the authored-agent streaming run.
 
 Every case drives the real engine + store inside a live ``app.app_context`` (the
@@ -222,23 +222,6 @@ async def _author(name: str, *, base_tool: str = "authorable_agent", **over: Any
 
 
 # -- spec_runnable report ----------------------------------------------------
-
-
-def test_list_reports_spec_runnable_marker(pg, emit):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            items = _data(await agents_router.list_agents(_json_request("GET", "/api/agents")))["items"]
-            by_name = {it["name"]: it for it in items}
-            assert by_name["authorable_agent"]["spec_runnable"] is True
-            assert by_name["role_agent"]["spec_runnable"] is False
-            # A declared ``preset_bakeable_fields`` does NOT flip the UI-composability
-            # marker — the locked agent still reports spec_runnable false.
-            assert by_name["locked_agent"]["spec_runnable"] is False
-            # tool_name can differ from the registration name — both are reported.
-            assert by_name["aliased_agent"]["spec_runnable"] is False
-            assert by_name["aliased_agent"]["tool_name"] == "aliased_tool_name"
-
-    asyncio.run(run())
 
 
 def test_spec_runnable_route_excludes_role_agents(pg, emit):

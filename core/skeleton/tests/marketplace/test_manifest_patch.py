@@ -52,6 +52,29 @@ def test_apply_agent_adds_a_config_row() -> None:
     assert manifest["agents"] == [{"title": "pkg.agents.helper", "module": "pkg.agents.helper"}]
 
 
+def test_apply_agent_kind_adds_a_row_of_the_agents_section_and_its_connector() -> None:
+    connector = {
+        "id": "kind_signin",
+        "ways": [
+            {
+                "id": "form",
+                "label": "Key",
+                "credential": {
+                    "kind": "form",
+                    "fields": [{"key": "token", "label": "Token", "target": "header", "secret": True}],
+                },
+            }
+        ],
+    }
+    spec = make_spec(provides=[{**_item("agent-kind", "engine", "pkg.kinds.engine"), "connector": connector}])
+    manifest: dict = {}
+    apply_provides(manifest, spec)
+    assert manifest["agents"] == [{"title": "pkg.kinds.engine", "module": "pkg.kinds.engine"}]
+    assert [(entry["item"], entry["connector"]["id"]) for entry in manifest["connectors"]] == [
+        ("engine", "kind_signin")
+    ]
+
+
 def test_apply_tools_sharing_a_module_coalesce_to_one_entry() -> None:
     spec = make_spec(
         provides=[

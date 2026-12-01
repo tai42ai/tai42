@@ -21,7 +21,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config import recycle_roll
-from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of, versioning_gate
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -572,7 +572,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
             return SettingsProfileBody(env={"BACKEND_MANIFEST_KEY": "NEW"}, secret_keys=[])
 
     monkeypatch.setattr(config_ops.ConfigService, "from_app", classmethod(lambda cls: _Svc()))
-    monkeypatch.setattr(profile_ops, "_require_profile_store", lambda: None)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "_profile_store", lambda: _Store())
 
     reply = await _project(profile_ops.apply_profile)(name="p")

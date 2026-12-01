@@ -49,13 +49,14 @@ from tai42_skeleton.agent import (
     ToolCallStep,
     ToolResultStep,
 )
+from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.operations import agents as agent_ops
+from tai42_skeleton.operations.sessions import template_reads
 from tai42_skeleton.routers import agents as router
 from tai42_skeleton.routers import interactions as interactions_router
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools.adapters.lc_tool_to_func import build_signature
 
 
 class _NonJsonPayload:
@@ -263,28 +264,19 @@ def one_agent(monkeypatch):
 # -- list route --------------------------------------------------------------
 
 
-async def test_list_shape_and_schema_equals_run_tool_schema(one_agent):
-    agent = one_agent(_FakeAgent())
+async def test_the_list_route_answers_the_one_list_in_the_data_envelope(monkeypatch):
+    monkeypatch.setattr(template_reads, "component_store_configured", lambda _component: False)
     resp = await router.list_agents(_make_get_request())
-    payload = json.loads(bytes(resp.body))
-    assert payload["data"]["total"] == 1
-    item = payload["data"]["items"][0]
-    assert item["name"] == "faker"
-    assert item["description"] == "A fake streaming agent."
-    assert item["tool_name"] == "faker"
-    # One schema source: the binding synthesizes the run tool from this exact
-    # ``ToolInput`` model via ``build_signature`` (the same call the binding
-    # makes), and the route publishes that same model's schema. Assert the
-    # route's schema against the model read from the agent, and that the binding's
-    # own signature derivation carries the identical field contract (names +
-    # required set) — so a route that diverged from the model the binding builds
-    # the tool from is caught.
-    input_model = agent.ToolInput
-    assert item["input_schema"] == input_model.model_json_schema()
-    sig = build_signature(input_model, return_annotation=Any)
-    assert set(sig.parameters) == set(item["input_schema"]["properties"])
-    required_params = {name for name, p in sig.parameters.items() if p.default is p.empty}
-    assert required_params == set(item["input_schema"].get("required", []))
+    assert resp.status_code == 200
+    assert json.loads(bytes(resp.body)) == {"data": {"items": [], "total": 0}}
+
+
+async def test_the_defaults_read_answers_at_its_sibling_path_on_the_agents_door() -> None:
+    get = build_openapi_spec()["paths"]["/api/agent-defaults"]["get"]
+    assert get["operationId"] == "get_api_agent_defaults"
+    resp = await router.get_agent_defaults(_make_get_request())
+    assert resp.status_code == 200
+    assert set(json.loads(bytes(resp.body))["data"]) == {"tools", "instructions"}
 
 
 # -- run route: event streaming ----------------------------------------------

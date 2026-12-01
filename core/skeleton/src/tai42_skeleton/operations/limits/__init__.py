@@ -10,6 +10,7 @@ owners (``usage``).
 
 from __future__ import annotations
 
+from tai42_skeleton.operations.limits.count_lock import person_count_lock
 from tai42_skeleton.operations.limits.defaults import NetworkReach, PersonSettingsDefaults, person_settings_defaults
 from tai42_skeleton.operations.limits.doors import get_my_limits, get_person_limits, set_person_limits
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, LimitValues, effective_limits
@@ -30,6 +31,7 @@ __all__ = [
     "effective_limits",
     "get_my_limits",
     "get_person_limits",
+    "person_count_lock",
     "person_limits_store",
     "person_settings_defaults",
     "register_usage_count",

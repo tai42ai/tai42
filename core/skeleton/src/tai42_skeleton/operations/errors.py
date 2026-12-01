@@ -99,6 +99,14 @@ class ConflictError(OperationError):
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.CONFLICT
 
 
+class LimitReachedError(OperationError):
+    """A count a limit bounds is already at the limit, so the act that would add one is refused (429)."""
+
+    status: ClassVar[int] = 429
+    # The act conflicts with the caller's own state: they hold as many as they may.
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.CONFLICT
+
+
 class PreconditionFailedError(OperationError):
     """A precondition on the current resource state was not met (412).
 
@@ -184,6 +192,7 @@ __all__ = [
     "BadRequestError",
     "ConflictError",
     "ForbiddenError",
+    "LimitReachedError",
     "NotFoundError",
     "NotSupportedError",
     "OperationFailedError",

@@ -54,6 +54,16 @@ def selection_admits(name: str, include: Collection[str], exclude: Collection[st
     return name in include or (not include and name not in exclude)
 
 
+def nearest_parent_package(module: str, candidates: Collection[str]) -> str | None:
+    """The longest of ``candidates`` that is ``module`` or a parent package of it, or ``None``."""
+    parts = module.split(".")
+    for i in range(len(parts), 0, -1):
+        prefix = ".".join(parts[:i])
+        if prefix in candidates:
+            return prefix
+    return None
+
+
 class Manifest(ManifestContract):
     """Concrete manifest: builds the derived lookup maps and runs the include/exclude filtering.
 
@@ -244,12 +254,8 @@ class Manifest(ManifestContract):
         return None if row is None else row.connector
 
     def _tools_row_of(self, module: str) -> ToolsConfig | None:
-        parts = module.split(".")
-        for i in range(len(parts), 0, -1):
-            row = self.tools_map.get(".".join(parts[:i]))
-            if row is not None:
-                return row
-        return None
+        key = nearest_parent_package(module, self.tools_map)
+        return None if key is None else self.tools_map[key]
 
     def _is_plugin_module(self, module: str) -> bool:
         """Whether ``module`` belongs to an explicitly-loaded plugin the manifest names directly.
@@ -269,13 +275,10 @@ class Manifest(ManifestContract):
 
     @staticmethod
     def _find_module(current_module: str, modules: set[str]) -> str:
-        parts = current_module.split(".")
-        candidates = [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
-        found = [module for module in candidates if module in modules]
-        if not found:
+        found = nearest_parent_package(current_module, modules)
+        if found is None:
             raise ImportError(f"module {current_module} not found in manifest.")
-
-        return found[0]
+        return found
 
 
 __all__ = [
@@ -285,5 +288,6 @@ __all__ = [
     "Manifest",
     "TaiMCPConfig",
     "ToolsConfig",
+    "nearest_parent_package",
     "union_tool_extensions",
 ]

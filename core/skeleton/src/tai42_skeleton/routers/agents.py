@@ -1,42 +1,39 @@
-"""HTTP routes for the agents surface — ``/api/agents`` (all AUTHED).
+"""HTTP routes for the agents family — ``/api/agents*``, ``/api/agent-defaults``, ``/api/agent-kinds`` (all AUTHED).
 
-Four doors, bound to the :class:`~tai42_contract.agent.Agent` CONTRACT only (never
-to a concrete agent implementation):
+The agent-template family is the versioned-document family presets have, as thin adapters over
+:mod:`tai42_skeleton.operations.sessions`:
 
-* ``GET /api/agents`` — every registered agent as ``{name, description,
-  tool_name, input_schema, spec_runnable}``. ``input_schema`` is the agent's
-  ``ToolInput`` JSON schema — the SAME source the agent-binding derives the
-  auto-generated ``run`` tool from, so the list schema and the run-tool schema
-  never diverge. ``spec_runnable`` is the agent's own capability marker (read, not
-  inferred): ``True`` means baking the composable spec fields as fixed kwargs
-  yields an authored agent.
-* ``GET /api/agents/spec-runnable`` — only the authorable agents (``spec_runnable``
-  is ``True``), the same shape as the list door. The compose UI's base-agent picker
-  consumes exactly this; an empty list means no authoring is possible.
-* ``POST /api/agents/{name}/runs`` — the agent's input (validated against that
-  same ``ToolInput`` model; 400 on mismatch, 404 on an unknown agent). The
-  validated input is mapped to ``run`` kwargs through the agent's
-  ``from_tool_input`` — the SAME mapping the binding applies — and driven through
-  ``agent.astream``. The response is an SSE stream: one frame per
-  :class:`~tai42_contract.agent.events.StreamEvent`, a terminal ``stream.end`` when
-  the iterator completes, or a terminal ``stream.error`` (and a logged traceback)
-  when the agent raises. A client disconnect cancels the underlying run so an
-  abandoned request never keeps executing.
-* ``POST /api/agents/authored/{name}/runs`` — stream a run of an AUTHORED agent (a
-  preset over an agent's run tool whose baked fields the agent honors). The baked spec
-  is resolved from
-  the ``PresetManager`` in-memory map (the one source of truth for every registered
-  preset). The request supplies only the non-baked
-  ``ToolInput`` fields; naming a baked field is a loud 400 (never a silent
-  override). The baked spec plus the request fields are combined, validated against
-  ``ToolInput``, mapped through ``from_tool_input``, and driven through
-  ``astream`` — the SAME field-combine → validate → map path the tool face applies.
-  The SSE framing is identical to the plain run door.
+* ``GET /api/agents`` — the one list: the templates in the caller's reach.
+* ``POST /api/agents`` — create version 1 (the templates limit, the template's refusals).
+* ``POST /api/agents/validate`` — check a draft against the template's refusals.
+* ``GET /api/agents/{name}`` / ``DELETE /api/agents/{name}`` — read / delete a template.
+* ``GET/POST /api/agents/{name}/versions``, ``GET .../versions/{version}``, ``PUT .../versions/{version}/tags``.
+* ``POST /api/agents/{name}/rollback`` / ``.../rename`` / ``.../share`` / ``.../unshare``.
+* ``GET /api/agent-defaults`` — the default tools and the default agent file's text.
+* ``GET /api/agent-kinds`` — the installed agent kinds.
 
-The two list doors are thin adapters over operations in
-``tai42_skeleton.operations.agents``; the two run doors are SSE streams
-(transport-shaped) that stay handlers. Success bodies are ``{"data": {...}}``;
-failures are ``{"error": "<message>"}``.
+The one-shot doors stay beside them, bound to the :class:`~tai42_contract.agent.Agent` contract:
+
+* ``GET /api/agents/spec-runnable`` — the authorable agents, ``{name, description, tool_name,
+  input_schema, spec_runnable}``; the compose UI's base-agent picker.
+* ``POST /api/agents/{name}/runs`` — the agent's input (validated against its ``ToolInput``
+  model; 400 on mismatch, 404 on an unknown agent), mapped to ``run`` kwargs through the agent's
+  ``from_tool_input`` and driven through ``agent.astream``. The response is an SSE stream: one
+  frame per :class:`~tai42_contract.agent.events.StreamEvent`, a terminal ``stream.end`` when the
+  iterator completes, or a terminal ``stream.error`` (and a logged traceback) when the agent
+  raises. A client disconnect cancels the underlying run so an abandoned request never keeps
+  executing.
+* ``POST /api/agents/authored/{name}/runs`` — stream a run of an AUTHORED agent (a preset over an
+  agent's run tool whose baked fields the agent honors). The baked spec is resolved from the
+  ``PresetManager`` in-memory map. The request supplies only the non-baked ``ToolInput`` fields;
+  naming a baked field is a loud 400 (never a silent override). The baked spec plus the request
+  fields are combined, validated against ``ToolInput``, mapped through ``from_tool_input``, and
+  driven through ``astream``. The SSE framing is identical to the plain run door.
+
+The run doors are SSE streams (transport-shaped) that stay handlers; every other door is an
+operation adapter. Success bodies are ``{"data": {...}}``; failures are ``{"error": "<message>"}``.
+Static paths register before ``{name}``: ``validate`` is POST-only, so a GET or DELETE of a template so named
+still reaches ``{name}``; ``spec-runnable`` shadows a template of that name.
 """
 
 from __future__ import annotations
@@ -62,11 +59,9 @@ from tai42_contract.agent.events import (
     SuspendedFinal,
 )
 from tai42_contract.app import tai42_app
-from tai42_contract.doors import DoorDeclaration
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states import StateSubject
 from tai42_contract.tools import tool_call_frame
-from tai42_kit.doors import register_door
 
 from tai42_skeleton.agent.thread_reservation import ReservedThreadNamespaceError, run_kwargs_from_tool_input
 from tai42_skeleton.app import instance
@@ -75,22 +70,26 @@ from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.operations import agents as agent_ops
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
-from tai42_skeleton.operations.agents import list_agents as _list_agents_op
 from tai42_skeleton.operations.agents import list_spec_runnable_agents as _list_spec_runnable_agents_op
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.sessions import create_agent as _create_agent_op
+from tai42_skeleton.operations.sessions import delete_agent as _delete_agent_op
+from tai42_skeleton.operations.sessions import get_agent as _get_agent_op
+from tai42_skeleton.operations.sessions import get_agent_defaults as _get_agent_defaults_op
+from tai42_skeleton.operations.sessions import get_agent_version as _get_agent_version_op
+from tai42_skeleton.operations.sessions import list_agent_kinds as _list_agent_kinds_op
+from tai42_skeleton.operations.sessions import list_agent_versions as _list_agent_versions_op
+from tai42_skeleton.operations.sessions import list_agents as _list_agents_op
+from tai42_skeleton.operations.sessions import rename_agent as _rename_agent_op
+from tai42_skeleton.operations.sessions import rollback_agent as _rollback_agent_op
+from tai42_skeleton.operations.sessions import save_agent_version as _save_agent_version_op
+from tai42_skeleton.operations.sessions import set_agent_version_tags as _set_agent_version_tags_op
+from tai42_skeleton.operations.sessions import share_agent as _share_agent_op
+from tai42_skeleton.operations.sessions import unshare_agent as _unshare_agent_op
+from tai42_skeleton.operations.sessions import validate_agent as _validate_agent_op
+from tai42_skeleton.operations.sessions.doors import API_AGENTS_DOOR
 from tai42_skeleton.routers.paths import AGENT_RUNS_TEMPLATE
 from tai42_skeleton.tools.turn_budget import drive_live_caller_astream
-
-#: The agents family's door.
-API_AGENTS_DOOR = DoorDeclaration(
-    name="api:agents",
-    identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
-    studio_page="agents",
-    owner=__name__,
-)
-register_door(API_AGENTS_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +159,7 @@ def _error_frame(exc: BaseException) -> str:
     return _sse(json.dumps({"type": "stream.error", "message": str(exc)}))
 
 
-# -- list routes (operation adapters) ----------------------------------------
+# -- the template family and the kinds (operation adapters) ------------------
 
 list_agents = register_operation_route(
     tai42_app,
@@ -171,11 +170,137 @@ list_agents = register_operation_route(
     action="read",
 )
 
+create_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_create_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents",
+    method="POST",
+    action="write",
+)
+
+validate_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_validate_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/validate",
+    method="POST",
+    action="write",
+)
+
 list_spec_runnable_agents = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_spec_runnable_agents_op),
     door=API_AGENTS_DOOR.name,
     path="/api/agents/spec-runnable",
+    method="GET",
+    action="read",
+)
+
+get_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_get_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}",
+    method="GET",
+    action="read",
+)
+
+delete_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_delete_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}",
+    method="DELETE",
+    action="write",
+)
+
+list_agent_versions = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_list_agent_versions_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/versions",
+    method="GET",
+    action="read",
+)
+
+save_agent_version = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_save_agent_version_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/versions",
+    method="POST",
+    action="write",
+)
+
+get_agent_version = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_get_agent_version_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/versions/{version}",
+    method="GET",
+    action="read",
+)
+
+set_agent_version_tags = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_set_agent_version_tags_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/versions/{version}/tags",
+    method="PUT",
+    action="write",
+)
+
+rollback_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_rollback_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/rollback",
+    method="POST",
+    action="write",
+)
+
+rename_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_rename_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/rename",
+    method="POST",
+    action="write",
+)
+
+share_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/share",
+    method="POST",
+    action="write",
+)
+
+unshare_agent = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_agent_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agents/{name}/unshare",
+    method="POST",
+    action="write",
+)
+
+get_agent_defaults = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_get_agent_defaults_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agent-defaults",
+    method="GET",
+    action="read",
+)
+
+list_agent_kinds = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_list_agent_kinds_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/agent-kinds",
     method="GET",
     action="read",
 )

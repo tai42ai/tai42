@@ -73,6 +73,7 @@ from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, PluginItem, PluginSpe
 from tai42_skeleton.app.route_defaults import STUDIO_SPA_ROUTER
 from tai42_skeleton.connectors.service.managed_entries import managed_entries
 from tai42_skeleton.marketplace.errors import ManifestBindingError, ManifestCollisionError
+from tai42_skeleton.marketplace.provides import declared_connector_id
 
 # The patch shape of the connectors an item ships: its installed-connector entry.
 CONNECTOR_ENTRY = "connector_entry"
@@ -108,13 +109,17 @@ def _mcp_entry_payload(item: PluginItem) -> dict[str, Any] | None:
     return payload
 
 
-def _config_row_payload(item: PluginItem) -> dict[str, Any]:
-    """The ``tools``/``agents`` row a module item contributes, naming the connector it ships or uses."""
+def _config_row_payload(item: PluginItem, field: str) -> dict[str, Any]:
+    """The ``tools``/``agents`` row a module item contributes; a ``tools`` row names the connector it ships or uses.
+
+    Each tool of a ``tools`` row receives its caller's connection of that connector; an ``agents``
+    row carries none — an agent kind names its sign-in connector in its own declaration.
+    """
     if item.module is None:
         raise AssertionError
     row: dict[str, Any] = {"title": item.module, "module": item.module}
-    connector = item.connector.id if item.connector is not None else item.uses_connector
-    if connector is not None:
+    connector = declared_connector_id(item)
+    if connector is not None and field == "tools":
         row["connector"] = connector
     return row
 
@@ -194,7 +199,7 @@ def _grouped_targets(spec: PluginSpec) -> dict[str, _FieldTargets]:
                 if payload is not None:
                     _add_payload(grouped, field, binding.mode, payload)
             elif binding.mode == "config_row":
-                _add_payload(grouped, field, binding.mode, _config_row_payload(item))
+                _add_payload(grouped, field, binding.mode, _config_row_payload(item, field))
             else:
                 _add_payload(grouped, field, binding.mode, _string_item_value(item, binding.mode))
         if item.connector is not None:

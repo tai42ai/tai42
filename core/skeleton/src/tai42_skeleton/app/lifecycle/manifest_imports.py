@@ -4,6 +4,7 @@ Two doors import manifest-named modules into a process: the epoch build
 (``BootMixin.start``, every boot and every reload) and ``tai setup --recover``. Both run
 :func:`prepare_manifest_imports` before the first import, so both see the plugins installed
 in the plugin layer, both refuse a loaded plugin whose required platform feature is off,
+both refuse a ``tools`` row of an item that declares a connector when the row names none,
 both refuse an out-of-date database with the ``tai db migrate`` fix instead of failing deeper
 on a missing table, and the first call in a process refuses plugin environments that do not
 match the install store with the ``tai plugins rebuild`` fix. Later calls (reloads, epoch
@@ -20,8 +21,7 @@ from tai42_skeleton.db.boot_gate import assert_deployment_schemas_applied
 from tai42_skeleton.db.discovery import manifest_plugin_specs
 
 if TYPE_CHECKING:
-    from tai42_contract.manifest import Manifest
-
+    from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 
@@ -43,7 +43,9 @@ async def prepare_manifest_imports(manifest: Manifest) -> InstalledPackages:
        :class:`~tai42_skeleton.marketplace.compat.CorePluginBootError`.
     3. The requirement gate: a required platform feature that is off or unknown raises
        :class:`~tai42_skeleton.marketplace.compat.CorePluginBootError`
-       (:func:`~tai42_skeleton.app.lifecycle.plugin_requirements.refuse_unmet_plugin_requirements`).
+       (:func:`~tai42_skeleton.app.lifecycle.plugin_requirements.refuse_unmet_plugin_requirements`);
+       then a ``tools`` row of an item that declares a connector, naming none, raises it too
+       (:func:`~tai42_skeleton.marketplace.row_connectors.refuse_tools_rows_missing_their_connector`).
     4. The schema gate (:func:`~tai42_skeleton.db.boot_gate.assert_deployment_schemas_applied`)
        raises :class:`~tai42_kit.db.SchemaOutOfDateError` on a pending or diverged chain — the
        skeleton's, the ``states`` chain, or one a loaded plugin declares.
@@ -54,25 +56,25 @@ async def prepare_manifest_imports(manifest: Manifest) -> InstalledPackages:
        the schema gate so a pending skeleton chain refuses before the install store is read, and
        later calls do not verify.
 
-    Both gates read the packaged spec of every plugin the deployment loads — the manifest's
+    The gates read the packaged spec of every plugin the deployment loads — the manifest's
     module imports, its ``studio_plugins`` packages and the selected config provider —
     import-free (:func:`~tai42_skeleton.db.discovery.manifest_plugin_specs`). The returned
     snapshot serves every compat verdict of the imports that follow. The marketplace imports are
     function-local to keep the app import chain free of the marketplace package.
     """
-    from tai42_skeleton.marketplace.compat import CorePluginBootError, distribution_map
+    from tai42_skeleton.marketplace.compat import CorePluginBootError, distribution_map_or_refusal
     from tai42_skeleton.marketplace.environments.activate import activate_plugins_dir
     from tai42_skeleton.marketplace.environments.boot_verification import verify_environments_at_boot
-    from tai42_skeleton.marketplace.errors import CurrentRecordError
+    from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 
     activate_plugins_dir()
+    installed = distribution_map_or_refusal()
+    specs = [spec for spec, _package_root in manifest_plugin_specs(manifest, installed).values()]
+    refuse_unmet_plugin_requirements(specs)
     try:
-        installed = distribution_map()
-    except CurrentRecordError as exc:
-        raise CorePluginBootError(exc.finding.boot_text()) from exc
-    refuse_unmet_plugin_requirements(
-        spec for spec, _package_root in manifest_plugin_specs(manifest, installed).values()
-    )
+        refuse_tools_rows_missing_their_connector(manifest, specs)
+    except ValueError as exc:
+        raise CorePluginBootError(str(exc)) from exc
     await assert_deployment_schemas_applied(manifest, installed)
     await verify_environments_at_boot()
     return installed

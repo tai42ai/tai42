@@ -97,7 +97,7 @@ def _channel_no_routes_spec(module: str = "acme_chan.channel") -> PluginSpec:
 def _packaged(specs: dict[str, PluginSpec], monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the packaged-spec lookup: module → its PluginSpec, else None."""
     monkeypatch.setattr(
-        "tai42_skeleton.app.mount_map._packaged_spec_for_module",
+        "tai42_skeleton.app.mount_map.packaged_spec_for_module",
         lambda module: specs.get(module),
     )
 

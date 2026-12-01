@@ -31,6 +31,7 @@ import pytest
 import yaml
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_kinds.names import FAKE_KIND, FAKE_KIND_MODULE
 
 from ._fleet import (
     assert_applied_by,
@@ -379,10 +380,9 @@ async def test_mcp_entry_remove_unknown_404(fresh_stack: Callable[..., TaiStack]
 _TOOLS_MODULE = "tai42_toolbox.tools.generate_uuid"
 _TOOLS_INCLUDE = ["generate_uuid"]
 
-# One reference agent whose module registers a single agent; adding it registers the agent
-# (and its run tool) with no LLM env — the model is resolved lazily at run time.
-_AGENTS_MODULE = "tai42_agents.tools_agent"
-_AGENTS_INCLUDE = ["tools_agent"]
+# The fake agent kind's item module; adding it registers the kind on every serve member.
+_AGENTS_MODULE = FAKE_KIND_MODULE
+_AGENTS_INCLUDE = [FAKE_KIND]
 
 
 @pytest.mark.needs(
@@ -424,7 +424,7 @@ async def test_tools_entries_add_remove_converges(
     "mutable",
     "process",
     "topology:multiworker",
-    "setting:agent:tools_agent",
+    "setting:agent-kind:e2e-fake-kind",
     "setting:router:backup",
 )
 async def test_agents_entries_add_remove_converges(

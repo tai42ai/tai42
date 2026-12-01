@@ -52,6 +52,11 @@ def mcp_entry_items(spec: PluginSpec) -> list[PluginItem]:
     return items
 
 
+def declared_connector_id(item: PluginItem) -> str | None:
+    """The id of the connector ``item`` ships or uses, or ``None`` when it declares none."""
+    return item.connector.id if item.connector is not None else item.uses_connector
+
+
 def shipped_connector_ids(spec: PluginSpec) -> list[str]:
     """The ids of the connectors the spec's items ship, in order."""
     return [item.connector.id for item in spec.provides if item.connector is not None]

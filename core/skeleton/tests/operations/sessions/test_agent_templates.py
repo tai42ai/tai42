@@ -1,0 +1,496 @@
+"""The agent-template family: versioning, the shared refusals, the limit, the one list, the share, the defaults."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
+
+import pytest
+from fastmcp.exceptions import ToolError
+from starlette.requests import Request
+from starlette.responses import Response
+from tai42_contract.agent import PRESET_NAME_PATTERN
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.sandbox import SandboxPolicy
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.db import locks as db_locks
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    LimitReachedError,
+    NotFoundError,
+    NotSupportedError,
+)
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.limits import EffectiveLimits, LimitValues, Person
+from tai42_skeleton.operations.limits.usage import usage_of
+from tai42_skeleton.operations.projection import _make_tool
+from tai42_skeleton.operations.sessions import kind_registry, template_reads, template_writes
+from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
+from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
+from tai42_skeleton.operations.sessions.template_store import agent_template_store
+from tai42_skeleton.ownership import check as check_module
+from tai42_skeleton.routers import agents as agents_router
+
+from ..._fakes.advisory_locks import FakeAdvisoryLocks
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.live_principals import every_owner_live
+from ..._fakes.ownership_check import set_ownership_gate
+from ...versioning.conftest import FakeVersioningPg
+from ._kinds import NeutralKind, kind_item
+
+_MANIFEST = {"tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}]}
+
+
+@pytest.fixture
+def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control on; every role reads agents; every owner's standing reads live."""
+
+    async def _readable(tags: Any) -> frozenset[str]:
+        return frozenset(tags)
+
+    set_ownership_gate(monkeypatch, enable=True)
+    monkeypatch.setattr(check_module, "readable_feature_tags", _readable)
+    every_owner_live(monkeypatch)
+
+
+@pytest.fixture
+def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Each principal a person of one, its templates limit the figure ``limits["max_agents"]`` names."""
+    figures = {"max_agents": 20}
+
+    async def _effective(principal_id: str) -> EffectiveLimits:
+        return EffectiveLimits(
+            person=Person(key=principal_id, principal_ids=(principal_id,)),
+            values=LimitValues(
+                max_open_sessions=5,
+                max_agents=figures["max_agents"],
+                max_lifetime_seconds=3600,
+                idle_shutdown_seconds=600,
+                network_reach="open",
+            ),
+        )
+
+    monkeypatch.setattr(template_writes, "effective_limits", _effective)
+    return figures
+
+
+def _agent_document(pg: FakeVersioningPg, name: str) -> dict[str, Any]:
+    (document,) = [doc for doc in pg.documents if doc["kind"] == "agent" and doc["name"] == name and doc["is_active"]]
+    return document
+
+
+def _agent_versions(pg: FakeVersioningPg, name: str) -> list[dict[str, Any]]:
+    document_id = _agent_document(pg, name)["id"]
+    return [version for version in pg.versions if version["document_id"] == document_id]
+
+
+def _in_app(body: Callable[[], Awaitable[None]]) -> None:
+    """Run ``body`` in a booted app whose installed kinds are the neutral kind alone."""
+
+    async def run() -> None:
+        async with instance.app.app_context(Manifest.model_validate(_MANIFEST)):
+            kind_registry.register_agent_kind(NeutralKind(), kind_item())
+            await body()
+
+    asyncio.run(run())
+
+
+async def _as(principal: str, act: Callable[[], Awaitable[Any]]) -> Any:
+    with bound_caller_identity(principal):
+        return await act()
+
+
+def _fields(**over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {"kind": "neutral", "instructions": "be brief"}
+    fields.update(over)
+    return fields
+
+
+async def _create(principal: str, name: str, **over: Any) -> dict[str, Any]:
+    return await _as(principal, lambda: template_writes.create_agent(name, **_fields(**over)))
+
+
+pytestmark = pytest.mark.usefixtures("pg", "gate_on", "limits")
+
+
+def test_a_create_is_version_one_owned_by_the_acting_principal_private() -> None:
+    async def body() -> None:
+        view = await _create(
+            "alice", "assistant", tools=["weather", "docs_*"], skills=[{"name": "a", "source": "a.md"}]
+        )
+        assert (view["name"], view["version"], view["kind"]) == ("assistant", 1, "neutral")
+        assert (view["owner"], view["visibility"], view["shared_with"], view["enabled"]) == (
+            "alice",
+            "private",
+            None,
+            True,
+        )
+        assert view["tools"] == ["weather", "docs_*"]
+
+    _in_app(body)
+
+
+def test_a_template_saved_with_no_network_stores_none(pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        (stored,) = [version["body"] for version in _agent_versions(pg, "assistant")]
+        assert "network" not in stored
+        assert "tools" not in stored
+        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["network"] is None
+
+    _in_app(body)
+
+
+def test_a_new_version_becomes_the_active_one_and_rollback_points_back() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        view = await _as(
+            "alice", lambda: template_writes.save_agent_version("assistant", **_fields(instructions="be thorough"))
+        )
+        assert (view["version"], view["instructions"]) == (2, "be thorough")
+        rolled = await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
+        assert (rolled["version"], rolled["instructions"]) == (1, "be brief")
+        versions = await _as("alice", lambda: template_reads.list_agent_versions("assistant"))
+        assert [(v["version"], v["is_current"]) for v in versions] == [(1, True), (2, False)]
+        second = await _as("alice", lambda: template_reads.get_agent_version("assistant", "2"))
+        assert second["body"].instructions == "be thorough"
+
+    _in_app(body)
+
+
+def test_tags_relabel_a_version_and_leave_its_body() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        tagged = await _as("alice", lambda: template_writes.set_agent_version_tags("assistant", "1", ["stable"]))
+        assert tagged == {"name": "assistant", "version": 1, "tags": ["stable"]}
+        (version,) = await _as("alice", lambda: template_reads.list_agent_versions("assistant"))
+        assert version["tags"] == ["stable"]
+        with pytest.raises(NotFoundError, match=r"^agent assistant has no version 9$"):
+            await _as("alice", lambda: template_writes.set_agent_version_tags("assistant", "9", ["x"]))
+
+    _in_app(body)
+
+
+def test_rename_moves_the_template_and_refuses_a_taken_name() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        await _create("alice", "other")
+        renamed = await _as("alice", lambda: template_writes.rename_agent("assistant", "helper"))
+        assert (renamed["name"], renamed["version"], renamed["owner"]) == ("helper", 1, "alice")
+        with pytest.raises(ConflictError, match=r"^agent other already exists$"):
+            await _as("alice", lambda: template_writes.rename_agent("helper", "other"))
+
+    _in_app(body)
+
+
+def test_delete_removes_the_template_from_every_read() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        assert await _as("alice", lambda: template_writes.delete_agent("assistant")) == {"name": "assistant"}
+        assert (await _as("alice", template_reads.list_agents))["items"] == []
+        with pytest.raises(RecordOutOfReachError):
+            await _as("alice", lambda: template_reads.get_agent("assistant"))
+
+    _in_app(body)
+
+
+def _json_request(method: str, path: str, body: dict[str, Any], **path_params: str) -> Request:
+    payload = json.dumps(body).encode()
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "headers": [(b"content-type", b"application/json")],
+        "query_string": b"",
+        "path_params": path_params,
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    return Request(scope, receive)
+
+
+async def _http_refusal(request: Request, handler: Callable[[Request], Awaitable[Response]]) -> str:
+    response = await _as("alice", lambda: handler(request))
+    assert response.status_code == 400
+    return json.loads(bytes(response.body))["error"]
+
+
+@pytest.mark.parametrize("bad_name", ["a/b", ""])
+def test_both_doors_refuse_a_name_outside_the_template_name_rule_with_one_answer(bad_name: str) -> None:
+    create = _make_tool(operation_metadata_of(template_writes.create_agent))
+    rename = _make_tool(operation_metadata_of(template_writes.rename_agent))
+    refusal = f"invalid agent name {bad_name!r}: must match {PRESET_NAME_PATTERN}"
+
+    async def body() -> None:
+        create_request = _json_request("POST", "/api/agents", {"name": bad_name, **_fields()})
+        assert await _http_refusal(create_request, agents_router.create_agent) == refusal
+        with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
+            await _as("alice", lambda: create(name=bad_name, **_fields()))
+        await _create("alice", "assistant")
+        rename_request = _json_request("POST", "/api/agents/assistant/rename", {"new_name": bad_name}, name="assistant")
+        assert await _http_refusal(rename_request, agents_router.rename_agent) == refusal
+        with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
+            await _as("alice", lambda: rename(name="assistant", new_name=bad_name))
+        assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
+
+    _in_app(body)
+
+
+def test_a_template_named_defaults_is_created_and_read_as_its_own_body() -> None:
+    async def body() -> None:
+        await _create("alice", "defaults", instructions="mine")
+        view = await _as("alice", lambda: template_reads.get_agent("defaults"))
+        assert (view["name"], view["version"], view["instructions"]) == ("defaults", 1, "mine")
+
+    _in_app(body)
+
+
+def test_a_create_of_a_taken_name_is_refused() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        with pytest.raises(ConflictError, match=r"^agent assistant already exists$"):
+            await _create("alice", "assistant")
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize(
+    ("over", "refusal"),
+    [
+        ({"kind": "absent"}, "kind absent is not registered"),
+        ({"tools": ["weather", "no_such_tool"]}, "unknown tool no_such_tool"),
+        ({"kind_settings": {"depth": "deep"}}, "kind_settings is not valid for kind neutral: depth:"),
+    ],
+)
+def test_the_create_the_new_version_and_the_validate_share_each_refusal(over: dict[str, Any], refusal: str) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        acts = [
+            lambda: template_writes.create_agent("second", **_fields(**over)),
+            lambda: template_writes.save_agent_version("assistant", **_fields(**over)),
+            lambda: template_writes.validate_agent(**_fields(**over)),
+        ]
+        for act in acts:
+            with pytest.raises(BadRequestError) as refused:
+                await _as("alice", act)
+            assert str(refused.value).startswith(refusal)
+        assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
+
+    _in_app(body)
+
+
+def test_a_pattern_may_match_no_tool() -> None:
+    async def body() -> None:
+        assert await _as("alice", lambda: template_writes.validate_agent(**_fields(tools=["nothing_*"]))) == {
+            "valid": True
+        }
+
+    _in_app(body)
+
+
+def test_a_network_above_the_ceiling_is_refused_at_validate_and_one_at_it_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ceiling = SandboxPolicy(egress="internal", isolation="container", scrub_transcript=False, durable=True)
+    monkeypatch.setattr("tai42_skeleton.sandbox.policy.resolve_sandbox_policy", lambda: ceiling)
+
+    async def body() -> None:
+        with pytest.raises(BadRequestError, match=r"^network egress is above the deployment ceiling internal$"):
+            await _as("alice", lambda: template_writes.validate_agent(**_fields(network="egress")))
+        assert await _as("alice", lambda: template_writes.validate_agent(**_fields(network="internal"))) == {
+            "valid": True
+        }
+
+    _in_app(body)
+
+
+def test_the_create_past_the_templates_limit_is_refused_429(limits: dict[str, int]) -> None:
+    limits["max_agents"] = 2
+
+    async def body() -> None:
+        await _create("alice", "one")
+        await _create("alice", "two")
+        with pytest.raises(LimitReachedError, match=r"^you have 2 agents; the limit is 2\.$") as refused:
+            await _create("alice", "three")
+        assert refused.value.status == 429
+        await _create("bob", "three")
+        assert await usage_of("max_agents", ("alice",)) == 2
+
+    _in_app(body)
+
+
+def test_two_creates_of_one_person_at_the_last_slot_admit_one(
+    limits: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits["max_agents"] = 1
+    locks = FakeAdvisoryLocks()
+    monkeypatch.setattr(db_locks, "pinned_connection", locks.pinned_connection)
+    count = template_writes.count_owned_templates
+
+    async def count_then_yield(principal_ids: Sequence[str]) -> int:
+        used = await count(principal_ids)
+        # Hand the loop to the other create between this count and this insert: only the lock keeps it out.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return used
+
+    monkeypatch.setattr(template_writes, "count_owned_templates", count_then_yield)
+
+    async def body() -> None:
+        outcomes = await asyncio.gather(_create("alice", "first"), _create("alice", "second"), return_exceptions=True)
+        assert sorted(type(outcome).__name__ for outcome in outcomes) == ["LimitReachedError", "dict"]
+        assert locks.contended.is_set()
+        assert await usage_of("max_agents", ("alice",)) == 1
+
+    _in_app(body)
+
+
+def test_the_one_list_is_the_callers_reach_with_each_entry_s_fields() -> None:
+    async def body() -> None:
+        await _create("alice", "mine")
+        await _create("bob", "theirs")
+        await _create("bob", "published")
+        await _as("bob", lambda: ownership_ops.share_agent("published", "*"))
+        await _as("bob", lambda: template_writes.save_agent_version("published", **_fields(instructions="v2")))
+        listing = await _as("alice", template_reads.list_agents)
+        assert listing["total"] == 2
+        by_name = {row["name"]: row for row in listing["items"]}
+        assert set(by_name) == {"mine", "published"}
+        assert by_name["published"] == {
+            "name": "published",
+            "kind": "neutral",
+            "version": 2,
+            "owner": "bob",
+            "visibility": "shared",
+            "shared_with": "*",
+            "enabled": True,
+        }
+
+    _in_app(body)
+
+
+def test_the_one_list_names_the_newest_version_and_its_kind_after_a_rollback() -> None:
+    async def body() -> None:
+        kind_registry.register_agent_kind(NeutralKind("other"), kind_item("other"))
+        await _create("alice", "assistant")
+        await _as("alice", lambda: template_writes.save_agent_version("assistant", **_fields(kind="other")))
+        await _as("alice", lambda: template_writes.rollback_agent("assistant", 1))
+        (row,) = (await _as("alice", template_reads.list_agents))["items"]
+        assert (row["version"], row["kind"]) == (2, "other")
+
+    _in_app(body)
+
+
+def test_a_private_template_is_out_of_another_principal_s_reach_for_every_act() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        refused = [
+            lambda: template_reads.get_agent("assistant"),
+            lambda: template_reads.list_agent_versions("assistant"),
+            lambda: template_reads.get_agent_version("assistant", "1"),
+            lambda: template_writes.save_agent_version("assistant", **_fields()),
+            lambda: template_writes.rollback_agent("assistant", 1),
+            lambda: template_writes.set_agent_version_tags("assistant", "1", ["x"]),
+            lambda: template_writes.rename_agent("assistant", "mine"),
+            lambda: template_writes.delete_agent("assistant"),
+            lambda: ownership_ops.share_agent("assistant", "*"),
+            lambda: ownership_ops.unshare_agent("assistant"),
+        ]
+        for act in refused:
+            with pytest.raises(RecordOutOfReachError, match=r"^agent assistant is not yours or does not exist$"):
+                await _as("bob", act)
+
+    _in_app(body)
+
+
+def test_a_shared_template_is_readable_by_its_sharee_and_writable_by_its_owner_alone() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        shared = await _as("alice", lambda: ownership_ops.share_agent("assistant", ["bob"]))
+        assert (shared.visibility, shared.shared_with) == ("shared", ["bob"])
+        assert (await _as("bob", lambda: template_reads.get_agent("assistant")))["owner"] == "alice"
+        with pytest.raises(RecordOutOfReachError):
+            await _as("bob", lambda: template_writes.delete_agent("assistant"))
+        unshared = await _as("alice", lambda: ownership_ops.unshare_agent("assistant"))
+        assert unshared.visibility == "private"
+
+    _in_app(body)
+
+
+def test_the_defaults_answer_the_default_tools_and_the_default_agent_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_AGENTS_DEFAULT_TOOLS", '["docs_*"]')
+    from tai42_kit.sessions import agent_template_defaults
+
+    agent_template_defaults.cache_clear()
+
+    async def body() -> None:
+        defaults = await template_reads.get_agent_defaults()
+        assert defaults == {"tools": ["docs_*"], "instructions": DEFAULT_AGENT_INSTRUCTIONS}
+        first, second = DEFAULT_AGENT_INSTRUCTIONS.splitlines()[:2]
+        assert first.startswith("Never write a secret into the workspace")
+        assert second.startswith("When you need to know how this platform works")
+
+    _in_app(body)
+    agent_template_defaults.cache_clear()
+
+
+def test_the_templates_count_is_registered_for_the_limits_read() -> None:
+    async def body() -> None:
+        await _create("alice", "one")
+        await _create("bob", "two")
+        assert await usage_of("max_agents", ("alice", "bob")) == 2
+
+    _in_app(body)
+
+
+def test_a_store_less_deployment_lists_none_and_refuses_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    monkeypatch.setattr(template_reads, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(ownership_ops, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(
+        "tai42_skeleton.operations.versioning_gate.component_store_configured", lambda _component: False
+    )
+
+    async def body() -> None:
+        assert await _as("alice", template_reads.list_agents) == {"items": [], "total": 0}
+        assert await usage_of("max_agents", ("alice",)) == 0
+        with pytest.raises(NotSupportedError):
+            await _create("alice", "assistant")
+
+    _in_app(body)
+
+
+def test_a_stored_body_that_does_not_parse_is_loud(pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        _agent_versions(pg, "assistant")[0]["body"]["persona"] = "x"
+        with pytest.raises(ValueError, match="Extra inputs"):
+            await agent_template_store().active("assistant")
+
+    _in_app(body)
+
+
+def test_an_unknown_name_is_out_of_reach(pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        with pytest.raises(RecordOutOfReachError, match=r"^agent nobody is not yours or does not exist$"):
+            await _as("alice", lambda: template_reads.get_agent("nobody"))
+
+    _in_app(body)
+
+
+def test_the_one_list_raises_where_a_stored_ownership_does_not_parse(pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        _agent_document(pg, "assistant")["ownership"] = {"owner": ""}
+        with pytest.raises(ValueError, match="owner"):
+            await _as("alice", template_reads.list_agents)
+
+    _in_app(body)

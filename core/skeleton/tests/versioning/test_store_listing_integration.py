@@ -1,4 +1,4 @@
-"""The versioned store's population reads on real Postgres: each active body, and every version.
+"""The versioned store's population reads on real Postgres: active, newest and every version, and the owned count.
 
 There is no fake here. These are OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without the opt-in they SKIP VISIBLY
@@ -72,6 +72,28 @@ async def test_each_active_document_reads_its_active_version_and_body(real_store
         assert await store.list_active_version_and_body(kind) == {"a": (1, {"gen": 1}), "b": (2, {"gen": 2})}
     finally:
         await _exec("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
+
+
+async def test_each_active_document_reads_its_newest_version_and_body(real_store) -> None:
+    store, kind = real_store
+    try:
+        await _seed(store, kind)
+        assert await store.list_newest_version_and_body(kind) == {"a": (1, {"gen": 1}), "b": (3, {"gen": 3})}
+    finally:
+        await _exec("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
+
+
+async def test_the_owned_count_reads_the_active_documents_of_the_owners_named(real_store) -> None:
+    store, kind = real_store
+    await store.create(kind, "a", {}, ownership={"owner": "p-1"})
+    await store.save_version(kind, "a", {"gen": 2})
+    await store.create(kind, "b", {}, ownership={"owner": "p-2"})
+    await store.create(kind, "c", {}, ownership={"owner": "p-1"})
+    await store.soft_delete(kind, "c")
+    await store.create(kind, "unowned", {})
+    assert await store.count_owned(kind, ["p-1"]) == 1
+    assert await store.count_owned(kind, ["p-1", "p-2"]) == 2
+    assert await store.count_owned(kind, ["p-3"]) == 0
 
 
 async def test_every_version_of_each_active_document_reads_oldest_first(real_store) -> None:

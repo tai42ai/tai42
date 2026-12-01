@@ -45,6 +45,7 @@ from tai42_skeleton.app.recycle import (
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations import versioning_gate
 
 from .._fakes.bus import FakeBus
 from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
@@ -203,7 +204,7 @@ def _install_pipeline(
 
     # The applier's own reload reports the key too.
     monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: [_MOVED_KEY])
-    monkeypatch.setattr(profile_ops, "_require_profile_store", lambda: None)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "_profile_store", lambda: _ProfileStore())
     monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(from_app))
     return stores, applied
