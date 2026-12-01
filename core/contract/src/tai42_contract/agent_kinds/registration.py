@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from itertools import combinations
 from pathlib import PurePosixPath
 
 from tai42_contract.agent_kinds.kind import AgentKind
@@ -13,6 +14,19 @@ def _skills_path_inside_workspace(path: str) -> bool:
     return bool(path) and not candidate.is_absolute() and ".." not in candidate.parts
 
 
+def _named(setting: str | None) -> set[str]:
+    return set() if setting is None else {setting}
+
+
+def _setting_roles(kind: AgentKind) -> list[tuple[str, set[str]]]:
+    """Each role a kind names settings in, in the order a refusal names two of them, with its settings."""
+    return [
+        ("a credential setting", set(kind.credential_settings)),
+        ("its connections setting", _named(kind.connections_setting)),
+        ("its sign-in fall-back", _named(kind.signin_fallback_setting)),
+    ]
+
+
 def kind_registration_refusals(kind: AgentKind, shipped_connectors: Collection[str]) -> list[str]:
     """Every refusal of ``kind``'s registration; ``shipped_connectors`` are the ids of the connectors its item ships."""
     refusals: list[str] = []
@@ -20,9 +34,11 @@ def kind_registration_refusals(kind: AgentKind, shipped_connectors: Collection[s
         refusals.append(
             f"agent kind {kind.name}: signin_connector {kind.signin_connector} names no connector its item ships"
         )
-    if kind.signin_fallback_setting is not None and kind.signin_fallback_setting in kind.credential_settings:
-        setting = kind.signin_fallback_setting
-        refusals.append(f"agent kind {kind.name}: {setting} is both a credential setting and its sign-in fall-back")
+    for (first_role, first_settings), (second_role, second_settings) in combinations(_setting_roles(kind), 2):
+        refusals.extend(
+            f"agent kind {kind.name}: {setting} is both {first_role} and {second_role}"
+            for setting in sorted(first_settings & second_settings)
+        )
     if not _skills_path_inside_workspace(kind.skills_path):
         refusals.append(f"agent kind {kind.name}: skills_path {kind.skills_path} is not a directory inside /workspace")
     return refusals

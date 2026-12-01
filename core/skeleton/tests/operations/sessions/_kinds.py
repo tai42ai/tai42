@@ -44,12 +44,14 @@ class NeutralKind:
         name: str = "neutral",
         *,
         skills_path: str = ".skills",
+        connections_setting: str | None = None,
         signin_connector: str | None = None,
         signin_fallback_setting: str | None = None,
     ) -> None:
         self.name = name
         self.credential_settings = ["NEUTRAL_KEY"]
         self.skills_path = skills_path
+        self.connections_setting = connections_setting
         self.signin_connector = signin_connector
         self.signin_fallback_setting = signin_fallback_setting
 

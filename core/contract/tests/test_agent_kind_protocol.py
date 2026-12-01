@@ -28,6 +28,7 @@ class _Declaration:
     name: str = "neutral"
     skills_path: str = ".skills"
     credential_settings: list[str] = field(default_factory=lambda: ["NEUTRAL_KEY"])
+    connections_setting: str | None = None
     signin_connector: str | None = None
     signin_fallback_setting: str | None = None
     capabilities: KindCapabilities = field(default_factory=KindCapabilities)
@@ -41,6 +42,7 @@ def test_the_kind_declares_every_member_the_plug_point_names() -> None:
         "kind_settings_schema",
         "skills_path",
         "credential_settings",
+        "connections_setting",
         "signin_connector",
         "signin_fallback_setting",
         "engine_hosts",
@@ -87,7 +89,11 @@ def test_a_sound_declaration_registers() -> None:
 
 
 def test_a_signin_connector_its_item_ships_registers() -> None:
-    declaration = _Declaration(signin_connector="neutral-signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    declaration = _Declaration(
+        connections_setting="NEUTRAL_CONNECTIONS",
+        signin_connector="neutral-signin",
+        signin_fallback_setting="NEUTRAL_FALLBACK",
+    )
     assert kind_registration_refusals(declaration, shipped_connectors={"neutral-signin"}) == []  # type: ignore[arg-type]
 
 
@@ -98,11 +104,30 @@ def test_a_signin_connector_its_item_does_not_ship_is_refused() -> None:
     ]
 
 
-def test_a_fallback_setting_among_the_credential_settings_is_refused() -> None:
-    declaration = _Declaration(signin_fallback_setting="NEUTRAL_KEY")
-    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [  # type: ignore[arg-type]
-        "agent kind neutral: NEUTRAL_KEY is both a credential setting and its sign-in fall-back"
-    ]
+@pytest.mark.parametrize(
+    ("declaration", "refusal"),
+    [
+        (
+            _Declaration(connections_setting="NEUTRAL_KEY"),
+            "agent kind neutral: NEUTRAL_KEY is both a credential setting and its connections setting",
+        ),
+        (
+            _Declaration(signin_fallback_setting="NEUTRAL_KEY"),
+            "agent kind neutral: NEUTRAL_KEY is both a credential setting and its sign-in fall-back",
+        ),
+        (
+            _Declaration(connections_setting="NEUTRAL_SHARED", signin_fallback_setting="NEUTRAL_SHARED"),
+            "agent kind neutral: NEUTRAL_SHARED is both its connections setting and its sign-in fall-back",
+        ),
+    ],
+)
+def test_a_setting_named_in_two_roles_is_refused(declaration: _Declaration, refusal: str) -> None:
+    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [refusal]  # type: ignore[arg-type]
+
+
+def test_a_credential_setting_named_twice_holds_one_role() -> None:
+    declaration = _Declaration(credential_settings=["NEUTRAL_KEY", "NEUTRAL_KEY"])
+    assert kind_registration_refusals(declaration, shipped_connectors=set()) == []  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("path", ["/workspace/skills", "../skills", "skills/../../etc", ""])

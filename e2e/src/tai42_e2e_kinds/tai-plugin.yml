@@ -16,6 +16,7 @@ provides:
       - key: E2E_FAKE_KIND_KEY
         secret: true
         stands_for: deployment
+      - key: E2E_FAKE_KIND_CONNECTIONS
   - kind: agent-kind
     name: e2e-signin-kind
     module: tai42_e2e_kinds.signin_kind

@@ -6,6 +6,8 @@ from typing import Final
 
 FAKE_KIND: Final = "e2e-fake-kind"
 FAKE_KIND_SETTING: Final = "E2E_FAKE_KIND_KEY"
+#: The fake kind's connections setting, whose value is a list of connection ids.
+FAKE_KIND_CONNECTIONS_SETTING: Final = "E2E_FAKE_KIND_CONNECTIONS"
 
 SIGNIN_KIND: Final = "e2e-signin-kind"
 SIGNIN_CONNECTOR: Final = "e2e_kind_signin"

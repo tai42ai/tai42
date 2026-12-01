@@ -30,7 +30,12 @@ def test_a_kind_no_item_registers_is_not_installed() -> None:
 
 
 def test_a_signin_connector_its_item_ships_registers() -> None:
-    kind = NeutralKind("signing", signin_connector="neutral_signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    kind = NeutralKind(
+        "signing",
+        connections_setting="NEUTRAL_CONNECTIONS",
+        signin_connector="neutral_signin",
+        signin_fallback_setting="NEUTRAL_FALLBACK",
+    )
     kind_registry.register_agent_kind(kind, kind_item("signing", connector=SIGNIN_CONNECTOR))
     assert kind_registry.installed_kind("signing") is not None
 
@@ -44,12 +49,14 @@ def test_a_signin_connector_its_item_does_not_ship_fails_the_registration() -> N
     assert kind_registry.installed_kind("borrowing") is None
 
 
-def test_a_fallback_among_the_credential_settings_fails_the_registration() -> None:
-    kind = NeutralKind("doubled", signin_fallback_setting="NEUTRAL_KEY")
+def test_a_setting_in_two_roles_fails_the_registration() -> None:
+    kind = NeutralKind("doubled", connections_setting="NEUTRAL_SHARED", signin_fallback_setting="NEUTRAL_SHARED")
     with pytest.raises(
-        ValueError, match=r"^agent kind doubled: NEUTRAL_KEY is both a credential setting and its sign-in fall-back$"
+        ValueError,
+        match=r"^agent kind doubled: NEUTRAL_SHARED is both its connections setting and its sign-in fall-back$",
     ):
         kind_registry.register_agent_kind(kind, kind_item("doubled"))
+    assert kind_registry.installed_kind("doubled") is None
 
 
 def test_a_skills_path_outside_the_workspace_fails_the_registration() -> None:

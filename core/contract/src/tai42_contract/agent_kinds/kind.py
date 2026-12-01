@@ -39,10 +39,11 @@ class AgentKind(Protocol):
     """One kind of agent, registered by the import of its item's module.
 
     ``skills_path`` is relative to ``/workspace`` and stays inside it; ``signin_connector`` names a
-    connector the kind's own item ships; ``signin_fallback_setting`` is never one of
-    ``credential_settings``. ``engine_hosts`` answers ``[]`` for an engine that runs outside the
-    session or dials nothing; ``remove`` and ``state_lifetime_seconds`` are ``None`` for a kind that
-    keeps nothing of a session outside its two disks.
+    connector the kind's own item ships; no setting is named in two of ``credential_settings``,
+    ``connections_setting`` and ``signin_fallback_setting``. ``connections_setting`` is ``None`` for
+    an engine that uses no shared connection. ``engine_hosts`` answers ``[]`` for an engine that runs
+    outside the session or dials nothing; ``remove`` and ``state_lifetime_seconds`` are ``None`` for a
+    kind that keeps nothing of a session outside its two disks.
     """
 
     @property
@@ -68,6 +69,11 @@ class AgentKind(Protocol):
     @property
     def credential_settings(self) -> list[str]:
         """The settings whose values every turn is handed as ``rt.credentials``."""
+        ...
+
+    @property
+    def connections_setting(self) -> str | None:
+        """The setting whose value is the list of the shared connections' ids the engine uses."""
         ...
 
     @property

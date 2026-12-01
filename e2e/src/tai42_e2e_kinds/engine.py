@@ -58,12 +58,14 @@ class ScriptedKind:
         name: str,
         *,
         credential_settings: list[str],
+        connections_setting: str | None = None,
         signin_connector: str | None = None,
         signin_fallback_setting: str | None = None,
         skills_path: str = ".skills",
     ) -> None:
         self.name = name
         self.credential_settings = credential_settings
+        self.connections_setting = connections_setting
         self.signin_connector = signin_connector
         self.signin_fallback_setting = signin_fallback_setting
         self.skills_path = skills_path
