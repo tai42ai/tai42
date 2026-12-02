@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.providers import SubServiceDescriptor
 from tai42_contract.connectors.service import ConnectionConflictError, StartConnectResult
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
+from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.state import FlowOperation
 from tai42_skeleton.connectors.oauth.state import decode as decode_state
 from tai42_skeleton.connectors.providers import registry
@@ -115,6 +118,32 @@ async def test_start_connect_refuses_a_second_private_connection_of_a_one_connec
     with pytest.raises(ConnectionConflictError):
         await _connect()
     assert events["state_put"] == []
+
+
+async def test_the_connects_pre_check_reads_the_owners_rows_of_the_connector_and_decrypts_nothing(harness, monkeypatch):
+    _, records, store, _, events, _ = harness
+    records[CID] = make_oauth_record()
+    for other in ("user:bob", "user:carol"):
+        cid = str(uuid.uuid4())
+        records[cid] = make_oauth_record(connection_id=cid, owner=other)
+
+    def _no_decrypt(*_args, **_kwargs):
+        raise AssertionError("the connect's pre-check decrypted a record")
+
+    monkeypatch.setattr(crypto, "decrypt", _no_decrypt)
+    with pytest.raises(ConnectionConflictError):
+        await _connect()
+    assert store.usable_reads == [("acme", OWNER)]
+    assert events["state_put"] == []
+
+
+async def test_the_connects_pre_check_passes_on_the_owners_shared_record_alone(harness):
+    _, records, store, _, events, _ = harness
+    records[CID] = make_oauth_record(visibility="shared")
+    result = await _connect()
+    assert isinstance(result, StartConnectResult)
+    assert store.usable_reads == [("acme", OWNER)]
+    assert len(events["state_put"]) == 1
 
 
 async def test_start_connect_a_second_private_connection_of_a_many_connector_goes_on(harness):

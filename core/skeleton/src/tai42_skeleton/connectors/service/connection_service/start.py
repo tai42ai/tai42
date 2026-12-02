@@ -39,16 +39,16 @@ async def _refuse_a_second_private(entry: InstalledConnector, owner: str) -> Non
     """Refuse a ``one`` connector's second private connection of ``owner`` before any flow starts.
 
     Refused while a private connection of theirs that a read serves stands, whichever record holds
-    the slot; a lapsed one alone refuses nothing (the connect's write purges it). The store's slot
-    index is the durable arbiter at the write; this answers the person before a sign-in they could
-    not complete.
+    the slot; a lapsed one alone refuses nothing (the connect's write purges it). The read is the
+    connector's live rows of ``owner`` from the store's slot columns, nothing decrypted. The store's
+    slot index is the durable arbiter at the write; this answers the person before a sign-in they
+    could not complete.
     """
     if entry.cardinality != "one":
         return
-    for served in await _svc.load_all_records():
-        record = served.record
-        if record.connector_id == entry.connector.id and record.owner == owner and not record.shared:
-            raise private_slot_conflict(entry.connector.id)
+    rows = await _svc.token_store().usable_connections(entry.connector.id, owner)
+    if any(row.visibility == "private" for row in rows):
+        raise private_slot_conflict(entry.connector.id)
 
 
 async def _refuse_a_regrant_beside_the_private_one(record: ConnectionRecord) -> None:

@@ -11,10 +11,10 @@ it loaded: a writer that lost the race raises
 
 The lifecycle operations reach their external collaborators through this package
 namespace (``get_connector``, ``token_store``, ``load_record``,
-``load_record_with_blob``, ``load_all_records``, ``connection_lock``,
-``clear_refresh_cooldown``, ``broadcast``, and the ``state`` module): the operation
-modules read them as attributes here at call time, so overriding one on this package
-object reaches every operation. They are bound before the operation modules are
+``load_record_with_blob``, ``connection_lock``, ``clear_refresh_cooldown``,
+``broadcast``, and the ``state`` module): the operation modules read them as
+attributes here at call time, so overriding one on this package object reaches
+every operation. They are bound before the operation modules are
 imported so the attributes exist as those modules bind against this package.
 """
 
@@ -28,7 +28,6 @@ from tai42_skeleton.connectors.runtime.locks import clear_refresh_cooldown as cl
 from tai42_skeleton.connectors.runtime.locks import connection_lock as connection_lock
 from tai42_skeleton.connectors.store import token_store as token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError as ConnectionNotFoundError
-from tai42_skeleton.connectors.store.persistence import load_all_records as load_all_records
 from tai42_skeleton.connectors.store.persistence import load_record as load_record
 from tai42_skeleton.connectors.store.persistence import load_record_with_blob as load_record_with_blob
 from tai42_skeleton.operations._broadcast import broadcast as broadcast

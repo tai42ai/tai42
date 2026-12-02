@@ -22,7 +22,7 @@ from tai42_contract.connectors.providers import (
     SubServiceDescriptor,
 )
 from tai42_contract.connectors.service import FlowOperation
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, SlotHolder
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
 
 import tai42_skeleton.connectors.service.connection_service as cs
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -30,7 +30,6 @@ from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import RevokeOutcome, TokenResponse
 from tai42_skeleton.connectors.oauth.state import OAuthFlowState
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.store.persistence import ServedRecord
 
 from ..conftest import (
     ACME_ISSUER,
@@ -71,6 +70,7 @@ class _FakeStore:
         self.slots: dict[tuple[str, str | None, str], str] = {}
         self.puts: list = []
         self.deleted: list = []
+        self.usable_reads: list[tuple[str, str]] = []
         # Connection ids whose session has lapsed: a default (serving) load reads
         # them as missing, only an include_expired cleanup load sees them.
         self.expired: set[str] = set()
@@ -117,6 +117,23 @@ class _FakeStore:
         holder = self.slots.get(_slot_key(slot))
         return None if holder is None else SlotHolder(connection_id=holder, lapsed=holder in self.expired)
 
+    async def usable_connections(self, connector_id, principal):
+        self.usable_reads.append((connector_id, principal))
+        held = set(self.slots.values())
+        return [
+            LiveConnection(
+                connection_id=cid,
+                owner=record.owner,
+                visibility=record.visibility,
+                single=cid in held,
+                blob=self.blobs.get(cid, _blob_for(cid)),
+            )
+            for cid, record in sorted(self.records.items())
+            if cid not in self.expired
+            and record.connector_id == connector_id
+            and (record.shared or record.owner == principal)
+        ]
+
 
 class ListingAdmin:
     """The admin facet's act listing: records each call as ``(titles, connection_id, principal)``."""
@@ -159,17 +176,8 @@ def harness(monkeypatch, vendor_app):
     async def fake_load_with_blob(cid, *, include_expired=False):
         return await fake_load(cid, include_expired=include_expired), store.blobs.get(cid, _blob_for(cid))
 
-    async def fake_load_all():
-        held = set(store.slots.values())
-        return [
-            ServedRecord(record=record, single=cid in held)
-            for cid, record in records.items()
-            if cid not in store.expired
-        ]
-
     monkeypatch.setattr(cs, "load_record", fake_load)
     monkeypatch.setattr(cs, "load_record_with_blob", fake_load_with_blob)
-    monkeypatch.setattr(cs, "load_all_records", fake_load_all)
 
     held_locks: set[tuple[asyncio.Task | None, str]] = set()
 
