@@ -1,7 +1,7 @@
 """Writing a typed cadence into RQ: the scheduler factory and the one schedule writer.
 
-``apply_normalized_schedule`` is shared by the create and import paths so every schedule
-lands the same way, mirroring the interval seconds or cron string into the job ``meta``
+``apply_normalized_schedule`` is shared by the create, import and update paths so every
+schedule lands the same way, mirroring the interval seconds or cron string into the job ``meta``
 for read-back. RQ cannot honour a relative interval: every write door refuses one first
 (:func:`~tai42_kit.backend.check_cadence_supported` over
 :class:`~tai42_backend_rq.schedule_store.RqScheduleStore`).
@@ -49,16 +49,18 @@ async def apply_normalized_schedule(
     schedule_name: str,
     *,
     extra_meta: dict[str, Any] | None = None,
+    first_run_at: datetime | None = None,
 ) -> None:
     """Create a scheduled job named ``schedule_name`` from a typed cadence.
 
     An interval becomes a recurring ``scheduler.schedule`` call (whole seconds), a crontab a
     ``scheduler.cron`` call; the interval seconds or cron string is mirrored into the job
-    ``meta`` for read-back, beside ``extra_meta``, saved with the job. The scheduler calls are
-    blocking, so they run off the event loop.
+    ``meta`` for read-back, beside ``extra_meta``, saved with the job. ``first_run_at``, when
+    given, is the job's first run; a crontab's is moved there after its creation. The
+    scheduler calls are blocking, so they run off the event loop.
 
-    An interval schedule's FIRST run is one interval out, not at creation: an
-    interval fires on its cadence, never the instant it is registered. Firing at
+    Without ``first_run_at``, an interval schedule's FIRST run is one interval out, not at
+    creation: an interval fires on its cadence, never the instant it is registered. Firing at
     creation would enqueue-and-reschedule the job immediately, and that reschedule
     (its zset re-add) races a delete issued right after creation, resurrecting a
     schedule the caller just removed. Deferring the first run by one interval
@@ -71,10 +73,11 @@ async def apply_normalized_schedule(
     if isinstance(cadence, IntervalCadence):
         interval_val = interval_seconds(cadence)
         meta_data["interval"] = interval_val
+        scheduled_time = first_run_at or datetime.now(UTC) + timedelta(seconds=interval_val)
 
         await asyncio.to_thread(
             lambda: scheduler.schedule(
-                scheduled_time=datetime.now(UTC) + timedelta(seconds=interval_val),
+                scheduled_time=scheduled_time,
                 func=func,
                 args=args,
                 kwargs=kwargs,
@@ -87,8 +90,8 @@ async def apply_normalized_schedule(
         cron = cadence.expression
         meta_data["cron_string"] = cron
 
-        await asyncio.to_thread(
-            lambda: scheduler.cron(
+        def _cron() -> None:
+            job = scheduler.cron(
                 cron,
                 func=func,
                 args=args,
@@ -96,4 +99,7 @@ async def apply_normalized_schedule(
                 id=schedule_name,
                 meta=meta_data,
             )
-        )
+            if first_run_at is not None:
+                scheduler.change_execution_time(job, first_run_at)
+
+        await asyncio.to_thread(_cron)

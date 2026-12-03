@@ -392,6 +392,32 @@ async def test_list_schedules_job_without_the_tool_key_raises(monkeypatch):
         await tools.backend_list_schedules()
 
 
+@pytest.mark.parametrize(
+    ("new_schedule", "kind_meta"),
+    [(300, {"interval": 300}), ("0 9 * * 1", {"cron_string": "0 9 * * 1"})],
+)
+async def test_update_to_a_new_cadence_goes_through_the_one_schedule_writer(monkeypatch, new_schedule, kind_meta):
+    """A new cadence is written by ``apply_normalized_schedule``, carrying the job's custom meta and the
+    asked first run, whichever kind the new cadence is."""
+    store = {"sched-1": _job(meta={"interval": 60.0, "keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON})}
+    zset = _update_env(monkeypatch, store)
+    written: list[dict] = []
+    writer = schedule_store.apply_normalized_schedule
+
+    async def _spy(*args, **kwargs):
+        written.append(kwargs)
+        await writer(*args, **kwargs)
+
+    monkeypatch.setattr(schedule_store, "apply_normalized_schedule", _spy)
+
+    at = datetime(2031, 5, 1, tzinfo=UTC)
+    result = await tools.backend_update_schedule("sched-1", new_schedule=new_schedule, next_run_at_ts=at.timestamp())
+    assert result["status"] == "updated"
+    assert written == [{"extra_meta": {"keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON}, "first_run_at": at}]
+    assert store["sched-1"].meta == {"keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON, **kind_meta}
+    assert zset["sched-1"] == at.timestamp()
+
+
 async def test_update_schedule_new_interval_with_explicit_next_run(monkeypatch):
     store = {"sched-1": _job(meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     zset = _update_env(monkeypatch, store)

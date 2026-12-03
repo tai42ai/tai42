@@ -243,41 +243,40 @@ class RqScheduleStore:
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
-            def _update() -> bool:
+            if cadence is None:
+                assert explicit is not None  # noqa: S101 the contract gives at least one change
+
+                def _move() -> bool:
+                    job = _fetch(scheduler, r, name)
+                    if job is None:
+                        return False
+                    scheduler.change_execution_time(job, explicit)
+                    return True
+
+                return await asyncio.to_thread(_move)
+
+            def _cancel() -> Any | None:
+                """The cancelled job, or ``None`` when the scheduler holds none."""
                 job = _fetch(scheduler, r, name)
                 if job is None:
-                    return False
-                if cadence is None:
-                    assert explicit is not None  # noqa: S101 the contract gives at least one change
-                    scheduler.change_execution_time(job, explicit)
-                    return True
-                # Computed before the cancel, so an interval RQ cannot represent raises while the
-                # prior schedule is still intact.
-                every = interval_seconds(cadence) if isinstance(cadence, IntervalCadence) else None
-                meta = {k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")}
+                    return None
+                # An interval RQ cannot represent raises here, while the prior schedule is still intact.
+                if isinstance(cadence, IntervalCadence):
+                    interval_seconds(cadence)
                 scheduler.cancel(name)
-                if every is not None:
-                    scheduler.schedule(
-                        scheduled_time=explicit or datetime.now(UTC),
-                        func=tool_execution,
-                        args=job.args,
-                        kwargs=job.kwargs,
-                        interval=every,
-                        id=name,
-                        meta={**meta, "interval": every},
-                    )
-                    return True
-                assert isinstance(cadence, CrontabCadence)  # noqa: S101 narrows the two-kind union
-                scheduler.cron(
-                    cadence.expression,
-                    func=tool_execution,
-                    args=job.args,
-                    kwargs=job.kwargs,
-                    id=name,
-                    meta={**meta, "cron_string": cadence.expression},
-                )
-                if explicit is not None:
-                    scheduler.change_execution_time(job, explicit)
-                return True
+                return job
 
-            return await asyncio.to_thread(_update)
+            job = await asyncio.to_thread(_cancel)
+            if job is None:
+                return False
+            await apply_normalized_schedule(
+                scheduler,
+                cadence,
+                tool_execution,
+                job.args,
+                job.kwargs,
+                name,
+                extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
+                first_run_at=explicit or (datetime.now(UTC) if isinstance(cadence, IntervalCadence) else None),
+            )
+            return True

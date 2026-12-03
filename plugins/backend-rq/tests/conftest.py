@@ -655,6 +655,7 @@ def _make_stateful_scheduler(store: dict[str, _StatefulScheduledJob], zset: dict
                 dict(meta),
             )
             times[id] = scheduled_time.timestamp()
+            return store[id]
 
         # ``id`` mirrors the rq-scheduler Scheduler.cron(..., id=...) signature this fake stands in for.
         def cron(self, cron_string, *, func, args, kwargs, id, meta, **rest):  # noqa: A002
@@ -666,6 +667,7 @@ def _make_stateful_scheduler(store: dict[str, _StatefulScheduledJob], zset: dict
                 dict(meta),
             )
             times[id] = _FAKE_CRON_NEXT_TS
+            return store[id]
 
         def change_execution_time(self, job, date_time):
             if job.id not in times:

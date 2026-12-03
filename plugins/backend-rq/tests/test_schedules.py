@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -38,12 +39,17 @@ class RecordingScheduler:
     def __init__(self) -> None:
         self.schedule_calls: list[dict[str, Any]] = []
         self.cron_calls: list[tuple[str, dict[str, Any]]] = []
+        self.moves: list[tuple[str, datetime]] = []
 
     def schedule(self, **kwargs: Any) -> None:
         self.schedule_calls.append(kwargs)
 
-    def cron(self, cron_string: str, **kwargs: Any) -> None:
+    def cron(self, cron_string: str, **kwargs: Any) -> str:
         self.cron_calls.append((cron_string, kwargs))
+        return kwargs["id"]
+
+    def change_execution_time(self, job: str, date_time: datetime) -> None:
+        self.moves.append((job, date_time))
 
 
 def _func() -> None:
@@ -81,6 +87,40 @@ async def test_apply_crontab_mirrors_meta():
     assert cron == "30 6 * * *"
     assert call["meta"] == {"cron_string": "30 6 * * *"}
     assert call["id"] == "s2"
+    # No first run given: the crontab keeps its next matching time.
+    assert scheduler.moves == []
+
+
+_FIRST_RUN = datetime(2031, 5, 1, tzinfo=UTC)
+
+
+async def test_apply_interval_runs_first_at_the_given_time_beside_the_extra_meta():
+    scheduler = RecordingScheduler()
+    await apply_normalized_schedule(
+        scheduler, IntervalCadence(every=60), _func, [], {}, "s1", extra_meta={"keep": 1}, first_run_at=_FIRST_RUN
+    )
+
+    [call] = scheduler.schedule_calls
+    assert call["scheduled_time"] == _FIRST_RUN
+    assert call["meta"] == {"keep": 1, "interval": 60}
+
+
+async def test_apply_crontab_moves_its_first_run_to_the_given_time():
+    scheduler = RecordingScheduler()
+    await apply_normalized_schedule(
+        scheduler,
+        CrontabCadence(minute="30", hour="6"),
+        _func,
+        [],
+        {},
+        "s2",
+        extra_meta={"keep": 1},
+        first_run_at=_FIRST_RUN,
+    )
+
+    [(_, call)] = scheduler.cron_calls
+    assert call["meta"] == {"keep": 1, "cron_string": "30 6 * * *"}
+    assert scheduler.moves == [("s2", _FIRST_RUN)]
 
 
 def test_a_task_budget_queue_defaults_its_job_timeout_to_task_timeout(monkeypatch: pytest.MonkeyPatch):
