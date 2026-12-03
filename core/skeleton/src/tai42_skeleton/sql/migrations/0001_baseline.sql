@@ -434,7 +434,7 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
 -- `ownership` is its ownership fields as opaque JSONB. An object with no row is
 -- no stored file.
 CREATE TABLE IF NOT EXISTS stored_file_ownership (
-    resource_id TEXT  NOT NULL,
+    resource_id TEXT COLLATE "C" NOT NULL,
     ownership   JSONB NOT NULL,
     PRIMARY KEY (resource_id)
 );

@@ -178,8 +178,8 @@ class PostgresStoredFileOwnership:
     async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
         """Every stored file whose key starts with ``prefix``: its ``resource_id`` and record, in ``resource_id`` order.
 
-        ``LIKE`` matches characters whatever the column's collation, where a range bound on the key
-        would follow the collation's order.
+        The key's ``C`` collation makes the primary key's index serve the prefix read; ``LIKE``
+        matches characters.
         """
         return await self._listed(
             "SELECT resource_id, ownership FROM stored_file_ownership "
