@@ -566,11 +566,13 @@ class FakeSandbox(ManagedSandbox):
     async def _list_labelled_objects(self) -> list[LabelledObject]:
         return [*self.objects.values(), *self.orphans]
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
         self.destroyed.append((obj.descriptor, False))
-        self.objects.pop(obj.descriptor, None)
+        removed = self.objects.pop(obj.descriptor, None) is not None
         if obj in self.orphans:
             self.orphans.remove(obj)
+            removed = True
+        return removed
 
     async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
         await self._end_compute(row, runtime, remove_workspace=False)

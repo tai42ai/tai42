@@ -48,6 +48,7 @@ from tai42_contract.backend import (
     ScheduleCreate,
 )
 from tai42_contract.errors import UnavailableError
+from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, OperationFailedError
@@ -880,6 +881,16 @@ async def test_list_rows_carrying_kwargs_are_a_structured_500(install) -> None:
         "the scheduling backend's backend_list_schedules returned rows that are not ScheduleListRow: "
         "0.kwargs: Extra inputs are not permitted"
     )
+
+
+async def test_the_raw_export_is_dispatched_as_the_platform_s_own_export(install) -> None:
+    class _ExportTools(_FakeTools):
+        async def run_tool(self, key: str, arguments: dict, **_: object) -> object:
+            assert_platform_schedule_export()
+            return []
+
+    install(_ExportTools(_MARKERS | {"backend_export_schedules"}))
+    assert await schedules_ops.export_schedules_raw() == []
 
 
 async def test_an_export_that_is_not_schedule_records_is_a_structured_500(install) -> None:

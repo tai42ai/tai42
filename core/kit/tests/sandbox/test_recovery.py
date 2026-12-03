@@ -93,10 +93,10 @@ async def test_an_act_whose_destroy_raises_is_aborted_and_raised_with_the_others
     failure = SandboxError("engine refused")
     original = sandbox._destroy_labelled_object
 
-    async def destroy(obj: LabelledObject) -> None:
+    async def destroy(obj: LabelledObject) -> bool:
         if obj.descriptor == "obj-bad":
             raise failure
-        await original(obj)
+        return await original(obj)
 
     with (
         wrapped_primitive(sandbox, "_destroy_labelled_object", lambda _original: destroy),
@@ -104,9 +104,7 @@ async def test_an_act_whose_destroy_raises_is_aborted_and_raised_with_the_others
     ):
         await sandbox.recover_orphans()
     assert raised.value.exceptions == (failure,)
-    assert raised.value.__notes__ == [
-        "made before the failure: destroyed the object obj-good with no row on workspace good, disks kept"
-    ]
+    assert raised.value.__notes__ == ["made: destroyed the object obj-good with no row on workspace good, disks kept"]
     assert ("obj-good", False) in sandbox.destroyed
     assert await sandbox.session_ledger.read_hold("bad") is None
 
@@ -358,3 +356,78 @@ async def test_an_asleep_row_whose_key_a_wake_holds_after_the_walk_listed_its_ro
     assert sandbox.objects_of("waking")
     assert await sandbox.recover_orphans() == []
     assert sandbox.objects_of("waking")
+
+
+def _frozen_listing(
+    listing: list[LabelledObject],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    def _wrap(_original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _list() -> list[LabelledObject]:
+            return list(listing)
+
+        return _list
+
+    return _wrap
+
+
+async def _two_walks_over_one_listing(sandbox: FakeSandbox) -> tuple[list[str], list[str]]:
+    """Two walks whose object listings were both read before either walk's acts."""
+    listing = await sandbox._list_labelled_objects()
+    with wrapped_primitive(sandbox, "_list_labelled_objects", _frozen_listing(listing)):
+        return await sandbox.recover_orphans(), await sandbox.recover_orphans()
+
+
+async def test_two_walks_whose_listings_hold_one_object_with_no_row_report_its_destroy_once() -> None:
+    sandbox = FakeSandbox(orphans=[LabelledObject(workspace_key="stray", durability="persistent", descriptor="o-1")])
+
+    first, second = await _two_walks_over_one_listing(sandbox)
+
+    assert first == ["destroyed the object o-1 with no row on workspace stray, disks kept"]
+    assert second == []
+
+
+async def test_two_walks_whose_listings_hold_one_object_under_an_asleep_row_report_its_destroy_once() -> None:
+    sandbox = _bound()
+    session = await sandbox.create_session(_spec("left-twice"))
+    await sandbox.sleep_session(session.id)
+    leftover = await _leftover_of_a_raising_create(sandbox, _spec("left-twice"))
+
+    first, second = await _two_walks_over_one_listing(sandbox)
+
+    assert first == [
+        f"destroyed the object(s) {leftover.descriptor} on workspace left-twice under its asleep row {session.id}, "
+        "disks kept"
+    ]
+    assert second == []
+
+
+async def test_two_walks_whose_listings_hold_one_leftover_beside_a_running_row_report_its_destroy_once() -> None:
+    sandbox = _bound()
+    leftover = await _leftover_of_a_raising_create(sandbox, _spec("beside-twice"))
+    session = await sandbox.create_session(_spec("beside-twice"))
+
+    first, second = await _two_walks_over_one_listing(sandbox)
+
+    assert first == [
+        f"destroyed the leftover object(s) {leftover.descriptor} on workspace beside-twice beside its running row "
+        f"{session.id}, disks kept"
+    ]
+    assert second == []
+
+
+async def test_a_walk_names_only_the_objects_its_destroy_removed() -> None:
+    sandbox = _bound()
+    session = await sandbox.create_session(_spec("half-gone"))
+    await sandbox.sleep_session(session.id)
+    gone = await _leftover_of_a_raising_create(sandbox, _spec("half-gone"))
+    standing = await _leftover_of_a_raising_create(sandbox, _spec("half-gone"))
+    listing = await sandbox._list_labelled_objects()
+    del sandbox.objects[gone.descriptor]
+
+    with wrapped_primitive(sandbox, "_list_labelled_objects", _frozen_listing(listing)):
+        acts = await sandbox.recover_orphans()
+
+    assert acts == [
+        f"destroyed the object(s) {standing.descriptor} on workspace half-gone under its asleep row {session.id}, "
+        "disks kept"
+    ]

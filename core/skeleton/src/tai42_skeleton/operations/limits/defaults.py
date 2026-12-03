@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -34,6 +34,17 @@ class PersonSettingsDefaults(TaiBaseSettings):
         default="open",
         description="What a person's sessions reach: `open` the network, `tools-only` the platform's tools alone.",
     )
+
+    @model_validator(mode="after")
+    def _idle_shutdown_within_lifetime(self) -> Self:
+        idle = self.sessions_idle_shutdown_seconds
+        lifetime = self.sessions_max_lifetime_seconds
+        if idle > lifetime:
+            raise ValueError(
+                f"TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS ({idle}) must not exceed "
+                f"TAI_SESSIONS_MAX_LIFETIME_SECONDS ({lifetime})"
+            )
+        return self
 
 
 @settings_cache

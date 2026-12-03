@@ -390,7 +390,7 @@ def test_several_failed_acts_of_a_verb_are_one_failure_of_the_verb_through_every
     engine = SandboxError("engine")
     refused = SandboxRefusedError("no")
     failed = SandboxActsFailedError("sandbox reap: 2 act(s) failed", [engine, refused])
-    failed.add_note("made before the failure: A")
+    failed.add_note("made: A")
 
     assert isinstance(failed, ExceptionGroup)
     assert isinstance(failed, SandboxError)
@@ -400,7 +400,7 @@ def test_several_failed_acts_of_a_verb_are_one_failure_of_the_verb_through_every
     assert isinstance(refusals, SandboxActsFailedError)
     assert isinstance(rest, SandboxActsFailedError)
     assert (refusals.exceptions, rest.exceptions) == ((refused,), (engine,))
-    assert rest.__notes__ == ["made before the failure: A"]
+    assert rest.__notes__ == ["made: A"]
     assert isinstance(failed.subgroup(SandboxRefusedError), SandboxActsFailedError)
 
 

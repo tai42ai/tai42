@@ -555,4 +555,6 @@ def set_version_tags(
     emit_result(ctx_obj, data)
 
 
-register_sharing_commands(app, group="presets", noun="preset", path="/api/presets/{name}", argument_help="Preset name.")
+register_sharing_commands(
+    app, group="presets", noun_with_article="a preset", path="/api/presets/{name}", argument_help="Preset name."
+)

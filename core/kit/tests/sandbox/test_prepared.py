@@ -134,7 +134,7 @@ async def test_a_retention_whose_first_removal_raises_removes_every_other_expire
 
     assert raised.value.exceptions == (failure,)
     assert failure.__notes__ == [f"the act that failed: the retention's removal of {failing.cache_key}"]
-    assert raised.value.__notes__ == [f"made before the failure: {ref.cache_key}" for ref in others]
+    assert raised.value.__notes__ == [f"made: {ref.cache_key}" for ref in others]
     assert await sandbox.list_prepared_environments() == [failing]
 
 

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 
+import click
 import httpx
 import pytest
+
+from tai42_cli import app as app_module
 
 from .remote_harness import data_response, run_cli
 
@@ -65,3 +69,23 @@ def test_share_takes_principals_or_everyone_and_not_both_nor_neither(
     result = run_cli(monkeypatch, handler, ["hooks", "share", "h1", *extra])
     assert result.exit_code != 0
     assert "--everyone" in result.output
+
+
+@pytest.mark.parametrize(
+    ("group", "share", "unshare", "record"),
+    [
+        ("agents", "share", "unshare", "an agent template"),
+        ("hooks", "share", "unshare", "a hook"),
+        ("hooks", "share-trigger-link", "unshare-trigger-link", "a trigger link"),
+        ("schedules", "share", "unshare", "a schedule"),
+        ("conversations", "share", "unshare", "a conversation route"),
+        ("presets", "share", "unshare", "a preset"),
+        ("storage", "share", "unshare", "a stored file"),
+    ],
+)
+def test_share_and_unshare_help_names_the_record_with_its_article(
+    group: str, share: str, unshare: str, record: str
+) -> None:
+    noun = cast(click.Group, app_module.app.commands[group])
+    assert (noun.commands[share].help or "").startswith(f"Share {record} with ")
+    assert (noun.commands[unshare].help or "").startswith(f"Return {record} to private;")

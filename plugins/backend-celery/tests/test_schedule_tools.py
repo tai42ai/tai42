@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from redbeat.decoder import RedBeatJSONEncoder
 from tai42_contract.backend import ScheduleRowError
+from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
 
 import tai42_backend_celery.core.schedule_store as schedule_store
@@ -466,6 +467,13 @@ _EMPTY_ERRORS: list = []
 def platform_write() -> Iterator[None]:
     """The import dispatched inside the platform's own schedule write, as the backup restore enters it."""
     with platform_schedule_write():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def platform_export() -> Iterator[None]:
+    """Each export dispatched inside the platform's own export, as the backup export enters it."""
+    with platform_schedule_export():
         yield
 
 

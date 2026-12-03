@@ -199,9 +199,9 @@ row plus `args` and `kwargs` —, `backend_delete_schedule`,
 `backend_update_schedule`) operate on those hashes, and
 `backend_export_schedules` / `backend_import_schedules` round-trip the
 contract's `ScheduleRecord` rows for backup (per-row import errors surfaced as
-`{"index", "name", "error"}`, never swallowed). The import is entered by the
-platform's backup restore, which decides each row first; a direct call is
-refused. A status reply is
+`{"index", "name", "error"}`, never swallowed). The export is entered by the
+platform's own export and the import by its backup restore, which decides each
+row first; a direct call to either is refused. A status reply is
 `{"status", "name"}`; an update given no change replies `skipped` with `No
 changes provided; nothing updated.` A schedule's cadence is the
 contract's typed `ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash

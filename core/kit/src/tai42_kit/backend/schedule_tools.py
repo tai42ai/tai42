@@ -12,7 +12,8 @@ Every tool that names a schedule asks the one ownership check of it: the list an
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
 share, unshare — the owner's, made under the owner's standing. A schedule the caller does not
 reach answers as one that is not stored. The import writes the records the platform door that
-entered it decided (the backup restore), as they are given, and is refused outside one.
+entered it decided (the backup restore), as they are given, and is refused outside one; the export
+answers every stored schedule to the platform's own export alone.
 """
 
 from collections.abc import Callable
@@ -46,6 +47,7 @@ from tai42_kit.backend.tool_surface import UnsupportedBackendTool, backend_tool
 from tai42_kit.backend.worker_fire import register_schedule_fire_store
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
+from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, assert_platform_schedule_write
 
 #: The message of an update given no change.
@@ -309,8 +311,10 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
         Each record carries the schedule's ``name``, the ``tool`` it fires, its ``args`` and
         ``kwargs``, its ``cadence``, ``paused`` and its ``ownership`` — its definition, never its
-        runtime state.
+        runtime state. Entered by the platform's own export alone; a direct dispatch is refused with
+        ``DirectScheduleExportError`` before any schedule is read.
         """
+        assert_platform_schedule_export()
         records: list[dict[str, Any]] = []
         for stored in await store.read_all():
             fired_tool, kwargs = split_fired_tool(stored.name, stored.kwargs, settings().tool_name_arg)

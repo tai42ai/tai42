@@ -373,11 +373,13 @@ def discard_hook_run(
     emit_result(ctx_obj, data)
 
 
-register_sharing_commands(app, group="hooks", noun="hook", path="/api/hooks/{name}", argument_help="Hook name.")
+register_sharing_commands(
+    app, group="hooks", noun_with_article="a hook", path="/api/hooks/{name}", argument_help="Hook name."
+)
 register_sharing_commands(
     app,
     group="hooks",
-    noun="trigger link",
+    noun_with_article="a trigger link",
     path="/api/hooks/trigger-links/{name}",
     argument_help="Trigger link name.",
     share_name="share-trigger-link",

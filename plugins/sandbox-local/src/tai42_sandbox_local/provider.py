@@ -251,8 +251,8 @@ class LocalSandbox(ManagedSandbox):
     async def _list_labelled_objects(self) -> list[LabelledObject]:
         return await list_compute_objects(_compute_parent(self._settings().root), end_holder=self._end_held_compute)
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
-        await destroy_compute_object(obj, end_holder=self._end_held_compute)
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
+        return await destroy_compute_object(obj, end_holder=self._end_held_compute)
 
     async def _end_held_compute(self, compute: StandingCompute) -> None:
         """End this worker's execs in a held compute, where this worker holds it."""

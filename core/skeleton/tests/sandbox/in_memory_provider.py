@@ -129,8 +129,8 @@ class InMemorySandbox(ManagedSandbox):
     async def _list_labelled_objects(self) -> list[LabelledObject]:
         return list(self.objects.values())
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
-        self.objects.pop(obj.workspace_key, None)
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
+        return self.objects.pop(obj.workspace_key, None) is not None
 
 
 def ledger_on_fakeredis(monkeypatch: pytest.MonkeyPatch) -> Any:

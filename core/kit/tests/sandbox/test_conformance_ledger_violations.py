@@ -32,9 +32,10 @@ from .fakes import FAKE_CONFORMANCE_CONFIG, CauseDroppingSandbox, FakeSandbox, f
 class _DiskDroppingSandbox(FakeSandbox):
     """A provider whose destroy of a listed object removes its key's kept disks with it."""
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
-        await super()._destroy_labelled_object(obj)
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
+        removed = await super()._destroy_labelled_object(obj)
         await self._remove_workspace_disks(obj.workspace_key)
+        return removed
 
 
 async def test_a_walk_s_destroy_of_a_compute_with_no_row_that_drops_its_disks_is_caught() -> None:

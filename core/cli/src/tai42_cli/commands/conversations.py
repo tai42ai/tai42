@@ -763,7 +763,7 @@ def delete_config(
 register_sharing_commands(
     app,
     group="conversations",
-    noun="conversation route",
+    noun_with_article="a conversation route",
     path="/api/conversations/{route_name}",
     argument_help="Route name (slug).",
 )

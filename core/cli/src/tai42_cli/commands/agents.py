@@ -180,7 +180,11 @@ def list_kinds(ctx: typer.Context) -> None:
 
 
 register_sharing_commands(
-    app, group="agents", noun="agent template", path="/api/agents/{name}", argument_help="Agent template name."
+    app,
+    group="agents",
+    noun_with_article="an agent template",
+    path="/api/agents/{name}",
+    argument_help="Agent template name.",
 )
 
 

@@ -203,5 +203,9 @@ def delete_schedule(ctx: typer.Context, name: Annotated[str, typer.Argument(help
 
 
 register_sharing_commands(
-    app, group="schedules", noun="schedule", path="/api/schedules/{schedule_name}", argument_help="Schedule name."
+    app,
+    group="schedules",
+    noun_with_article="a schedule",
+    path="/api/schedules/{schedule_name}",
+    argument_help="Schedule name.",
 )

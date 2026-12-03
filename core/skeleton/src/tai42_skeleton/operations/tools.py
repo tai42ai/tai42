@@ -9,6 +9,9 @@ Reads:
 * ``tool_schema`` — one tool's input/output/description (unknown name → 404).
 * ``tools_schema`` — the same schema view for every tool, keyed by name.
 
+Each read answers the tools in the caller's reach at the tool gate; a tool out of it is answered
+as one not registered.
+
 Mutations:
 
 * ``run_tool`` — execute an arbitrary registered tool with REAL side effects, on THIS
@@ -141,14 +144,20 @@ def _tool_schema(tool: Tool) -> dict[str, object]:
     }
 
 
-@operation(summary="List the registered tool names", tags=["tools"], response_model=StringListResponse)
-async def list_tools() -> list[str]:
-    """The sorted registered tool names the caller's reach admits at the tool gate."""
+async def _tools_in_reach() -> dict[str, Tool]:
+    """The registered tools the caller's reach admits at the tool gate, by name."""
     from tai42_skeleton.app import instance
     from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
     tools = await tai42_app.tools.get_tools()
-    return sorted(await tools_in_reach(instance.app, tools))
+    reached = await tools_in_reach(instance.app, tools)
+    return {name: tool for name, tool in tools.items() if name in reached}
+
+
+@operation(summary="List the registered tool names", tags=["tools"], response_model=StringListResponse)
+async def list_tools() -> list[str]:
+    """The sorted registered tool names the caller's reach admits at the tool gate."""
+    return sorted(await _tools_in_reach())
 
 
 @operation(
@@ -159,7 +168,7 @@ async def list_tools() -> list[str]:
 async def tool_tags() -> list[dict]:
     """The per-tool description and native ``tags`` plus the plugin-declared visibility and capability badges.
 
-    One ``{name, description, tags, hidden, badges, schedulable}`` entry per registered tool, ``tags`` and
+    One ``{name, description, tags, hidden, badges, schedulable}`` entry per tool in the caller's reach, ``tags`` and
     ``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description
     (null when it declares none). ``hidden`` is the tool's OWN declaration, read from the
     FastMCP ``meta`` under ``TOOL_META_HIDDEN`` (a tool that never declared it is
@@ -167,10 +176,10 @@ async def tool_tags() -> list[dict]:
     read from ``meta`` under ``TOOL_META_BADGES`` (a tool that declared none carries an empty list).
     The tool_meta overlay's tri-state override and its own badge set are merged on top
     client-side; this read exposes only the declaration. ``schedulable`` is whether the tool's
-    ``<name>_schedule_task`` vehicle is registered, so a client never spells the suffix. Additive to
+    ``<name>_schedule_task`` vehicle is in the caller's reach, so a client never spells the suffix. Additive to
     the flat names contract; a tool with no tags carries an empty list.
     """
-    tools = await tai42_app.tools.get_tools()
+    tools = await _tools_in_reach()
     return [
         {
             "name": name,
@@ -191,8 +200,8 @@ async def tool_tags() -> list[dict]:
     response_model=ToolSchemaView,
 )
 async def tool_schema(tool_name: str) -> dict:
-    """One tool's input/output/description view (unknown name → 404)."""
-    tools = await tai42_app.tools.get_tools()
+    """One tool's input/output/description view; a name not registered, or out of the caller's reach, is a 404."""
+    tools = await _tools_in_reach()
     tool = tools.get(tool_name)
     if tool is None:
         raise NotFoundError(f"Tool {tool_name!r} not registered")
@@ -201,8 +210,8 @@ async def tool_schema(tool_name: str) -> dict:
 
 @operation(summary="Get the input/output schema of every tool", tags=["tools"], response_model=ToolsSchemaMap)
 async def tools_schema() -> dict:
-    """The input/output/description view of every registered tool, keyed by name."""
-    tools = await tai42_app.tools.get_tools()
+    """The input/output/description view of every tool in the caller's reach, keyed by name."""
+    tools = await _tools_in_reach()
     # A schema view needs no callable body, so every registered tool's schema is served
     # here — identical to the per-tool route, which 404s only an unknown name and serves
     # any registered tool's schema. A tool whose ``fn`` is ``None`` is a registry-health

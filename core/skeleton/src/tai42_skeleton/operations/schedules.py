@@ -83,6 +83,7 @@ from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, ex
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.backend import fire_schedule_door
 from tai42_kit.utils.data import text_to_md5
+from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_OWNERSHIP_ARG,
@@ -242,7 +243,8 @@ async def export_schedules_raw() -> list[ScheduleRecord]:
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
     try:
-        raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
+        with platform_schedule_export():
+            raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
     except UnknownToolError as exc:
         # The export tool's own absence is NOT feature-off here: the marker tools passed
         # the presence pre-check, so the backend is installed but cannot report its

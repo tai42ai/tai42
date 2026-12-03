@@ -99,7 +99,7 @@ def tool_schema(ctx: typer.Context, name: Annotated[str, typer.Argument(help="To
 @app.command("schemas")
 @covers(("GET", "/api/tools-schema"))
 def tools_schema(ctx: typer.Context) -> None:
-    """Get the input/output schema of every registered tool.
+    """Get the input/output schema of every tool you can reach.
 
     Example: ``tai tools schemas --json``
     """

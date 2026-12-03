@@ -167,7 +167,7 @@ def delete_dir(ctx: typer.Context, dir_path: Annotated[str, typer.Argument(help=
 register_sharing_commands(
     app,
     group="storage",
-    noun="stored file",
+    noun_with_article="a stored file",
     path="/api/storage/resources/{resource_id:path}",
     argument_help="Resource id.",
     encode=subpath,

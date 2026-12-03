@@ -763,12 +763,12 @@ async def test_the_destroy_of_a_listed_held_compute_ends_its_holder_and_removes_
     )
     [obj] = await list_compute_objects(tmp_path, end_holder=ends)
 
-    await destroy_compute_object(obj, end_holder=ends)
+    assert await destroy_compute_object(obj, end_holder=ends) is True
 
     assert [compute.directory for compute in ends.ended] == [directory]
     assert ends.directory_there == [True]
     assert not directory.exists()
-    await destroy_compute_object(obj, end_holder=ends)
+    assert await destroy_compute_object(obj, end_holder=ends) is False
     assert len(ends.ended) == 1
 
 

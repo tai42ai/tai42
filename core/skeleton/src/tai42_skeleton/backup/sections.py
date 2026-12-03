@@ -43,6 +43,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -453,7 +454,8 @@ async def _export_schedules() -> list[dict[str, Any]]:
     An unbound backend has no export tool, so ``run_tool`` raises the unknown-tool error and the
     router records it per-section; an export of another shape raises loudly the same way.
     """
-    raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
+    with platform_schedule_export():
+        raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
     records = _SCHEDULE_RECORDS.validate_python(raw)
     return [record.model_dump(mode="json") for record in records]
 

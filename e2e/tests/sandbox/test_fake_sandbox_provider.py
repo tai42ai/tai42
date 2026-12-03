@@ -143,10 +143,10 @@ async def test_every_session_s_compute_is_listed_and_the_destroy_of_one_ends_its
         await session.exec_start(["sleep", "60"], timeout_seconds=120)
         assert runtime.command_lines() == ["sleep 60"]
         [listed] = [obj for obj in await fake_sandbox._list_labelled_objects() if obj.workspace_key == key]
-        await fake_sandbox._destroy_labelled_object(listed)
+        assert await fake_sandbox._destroy_labelled_object(listed) is True
         assert runtime.command_lines() == []
         assert not os.path.exists(compute_dir)
-        await fake_sandbox._destroy_labelled_object(listed)  # idempotent on a gone object
+        assert await fake_sandbox._destroy_labelled_object(listed) is False
     finally:
         await session.destroy()
         await kept.destroy()

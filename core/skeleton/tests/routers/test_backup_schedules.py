@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -57,7 +58,7 @@ def _json(resp) -> dict:
 class _FakeTools:
     """A tool registry where ``registered`` names run and return their queued
     result; any other name raises the binding's unknown-tool ``RuntimeError``. The import
-    runs only inside the platform's own schedule write."""
+    runs only inside the platform's own schedule write, the export inside its own export."""
 
     def __init__(self, registered: dict[str, object] | None = None) -> None:
         self._registered = registered or {}
@@ -68,6 +69,8 @@ class _FakeTools:
             raise UnknownToolError(key)
         if key == "backend_import_schedules":
             assert in_platform_schedule_write()
+        if key == "backend_export_schedules":
+            assert_platform_schedule_export()
         self.run_calls.append((key, arguments))
         return self._registered[key]
 

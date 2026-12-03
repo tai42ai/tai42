@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
 
 from tai42_backend_rq import schedule_store
@@ -45,6 +46,13 @@ _CRON = {
 def platform_write() -> Iterator[None]:
     """Each import dispatched inside the platform's own schedule write, as the backup restore enters it."""
     with platform_schedule_write():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def platform_export() -> Iterator[None]:
+    """Each export dispatched inside the platform's own export, as the backup export enters it."""
+    with platform_schedule_export():
         yield
 
 

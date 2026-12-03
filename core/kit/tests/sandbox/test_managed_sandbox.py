@@ -178,7 +178,7 @@ async def test_a_reap_whose_first_end_raises_ends_every_other_expired_session_th
 
     assert raised.value.exceptions == (failure,)
     assert failure.__notes__ == [f"the act that failed: the reap of {failing.id} on workspace {failing.workspace_key}"]
-    assert raised.value.__notes__ == [f"made before the failure: {row.id}" for row in others]
+    assert raised.value.__notes__ == [f"made: {row.id}" for row in others]
     assert [row.id for row in await sandbox.session_ledger.list_rows()] == [failing.id]
     assert [obj.workspace_key for obj in sandbox.objects.values()] == [failing.workspace_key]
 
@@ -283,7 +283,9 @@ async def test_an_end_whose_exec_kill_raises_is_aborted_and_leaves_the_session_l
     assert await sandbox.get_session(session.id) is session
 
 
-async def test_a_sleep_whose_exec_kill_raises_is_aborted_and_frees_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_sleep_whose_exec_kill_raises_after_its_compute_stopped_leaves_the_row_asleep_then_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sandbox = _bound()
     session = await _with_unkillable_exec(sandbox, monkeypatch, "unkillable")
 
@@ -292,10 +294,28 @@ async def test_a_sleep_whose_exec_kill_raises_is_aborted_and_frees_the_key(monke
 
     row, hold = await sandbox.session_ledger.read_key("unkillable")
     assert row is not None
-    assert (row.state, hold) == ("running", None)
-    assert await sandbox.recover_orphans() == [
-        f"the provider lists no object for the running row {row.id} on workspace unkillable: slept it, its disks kept"
-    ]
+    assert (row.state, row.state_cause, hold) == ("asleep", "sleep", None)
+    assert sandbox.held_sessions._held.get(session.id) is None
+    assert await sandbox.recover_orphans() == []
+    woken = await sandbox.create_session(_spec(workspace_key="unkillable", durability="persistent"))
+    assert woken.id == row.id
+
+
+async def test_a_sleep_whose_exec_kill_raises_and_whose_release_is_lost_raises_the_loss_noting_the_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = _bound()
+    session = await _with_unkillable_exec(sandbox, monkeypatch, "unkillable-lost")
+
+    async def _lost(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr(sandbox.session_ledger, "release", _lost)
+    with pytest.raises(ClaimLostError) as raised:
+        await sandbox.sleep_session(session.id)
+
+    assert len(raised.value.__notes__) == 1
+    assert raised.value.__notes__[0].startswith("the kill of the execs failed too: SandboxActsFailedError(")
 
 
 async def test_a_peer_s_destroy_ends_the_creating_worker_s_held_session() -> None:
@@ -960,3 +980,98 @@ async def test_a_walk_over_an_object_with_no_row_on_a_provider_lacking_its_destr
         for error in failed.value.exceptions
     )
     assert sandbox.orphans == [orphan]
+
+
+def _running_write_landing_then_raising(original: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
+    async def _release(*args: object, **kwargs: object) -> bool:
+        written = await original(*args, **kwargs)
+        if _is_running_write(kwargs):
+            raise SandboxError("the store's reply was lost")
+        return written
+
+    return _release
+
+
+def _running_write_raising_before_landing(original: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
+    async def _release(*args: object, **kwargs: object) -> bool:
+        if _is_running_write(kwargs):
+            raise SandboxError("the store refused the write")
+        return await original(*args, **kwargs)
+
+    return _release
+
+
+def _running_write_landing_then_unanswered(original: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
+    async def _release(*args: object, **kwargs: object) -> bool:
+        written = await original(*args, **kwargs)
+        if _is_running_write(kwargs):
+            await asyncio.Event().wait()
+        return written
+
+    return _release
+
+
+async def _fail_create(
+    sandbox: FakeSandbox, spec: SandboxSessionSpec, release: Callable[[Callable[..., Awaitable[bool]]], Any]
+) -> None:
+    ledger = sandbox.session_ledger
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ledger, "release", release(ledger.release))
+        with pytest.raises((SandboxError, ClaimExitUnansweredError)):
+            await sandbox.create_session(spec)
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        _running_write_landing_then_raising,
+        _running_write_raising_before_landing,
+        _running_write_landing_then_unanswered,
+    ],
+    ids=["landed-then-raised", "raised-before-landing", "landed-then-unanswered"],
+)
+async def test_a_failed_wake_ends_its_compute_and_leaves_the_row_asleep_as_it_found_it(
+    release: Callable[[Callable[..., Awaitable[bool]]], Any],
+) -> None:
+    sandbox = _bound()
+    with overridden_settings(sandbox, create_timeout_seconds=0.3):
+        session = await sandbox.create_session(_spec(workspace_key="failed-wake", durability="persistent"))
+        await sandbox.sleep_session(session.id)
+
+        await _fail_create(sandbox, _spec(workspace_key="failed-wake", durability="persistent"), release)
+
+    row, hold = await sandbox.session_ledger.read_key("failed-wake")
+    assert row is not None
+    assert (row.id, row.state, row.state_cause, row.holder, hold) == (session.id, "asleep", "sleep", "", None)
+    assert not sandbox.objects_of("failed-wake")
+    assert sandbox.held_sessions._held.get(session.id) is None
+
+
+async def test_a_failed_wake_whose_provider_create_raises_leaves_the_row_asleep_as_it_found_it() -> None:
+    sandbox = _bound()
+    session = await sandbox.create_session(_spec(workspace_key="refused-wake", durability="persistent"))
+    await sandbox.sleep_session(session.id)
+
+    with (
+        wrapped_primitive(sandbox, "_create_session_resources", raising(SandboxError("engine refused"))),
+        pytest.raises(SandboxError, match="engine refused"),
+    ):
+        await sandbox.create_session(_spec(workspace_key="refused-wake", durability="persistent"))
+
+    row, hold = await sandbox.session_ledger.read_key("refused-wake")
+    assert row is not None
+    assert (row.id, row.state, row.state_cause, row.holder, hold) == (session.id, "asleep", "sleep", "", None)
+
+
+@pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
+async def test_a_create_whose_running_write_raises_before_landing_frees_the_key_and_ends_its_compute(
+    durability: str,
+) -> None:
+    sandbox = _bound()
+
+    await _fail_create(
+        sandbox, _spec(workspace_key="unwritten", durability=durability), _running_write_raising_before_landing
+    )
+
+    assert await sandbox.session_ledger.read_key("unwritten") == (None, None)
+    assert not sandbox.objects_of("unwritten")

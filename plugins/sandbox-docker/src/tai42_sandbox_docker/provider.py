@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import ssl
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -38,6 +37,7 @@ from tai42_kit.sandbox import (
     LABEL_WORKSPACE,
     LabelledObject,
     ManagedSandbox,
+    remove_fallen_compute,
 )
 
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
@@ -61,10 +61,9 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_
 if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandboxSession
 
-logger = logging.getLogger(__name__)
 
-# The shared stem of a persistent session's container and durable volume, keyed by
-# ``workspace_key`` so two workers on one key converge on ONE container over ONE volume.
+# The stem of a persistent session's durable volume name, keyed by ``workspace_key`` so every
+# create on one key binds ONE volume.
 RESOURCE_PREFIX = "tai-sbx-"
 
 # The idle command: real work is driven through the exec API, never the container's main
@@ -87,11 +86,6 @@ _STANDING_STATES = frozenset({"created", "running"})
 
 _NANO = 1_000_000_000
 _MEBI = 1024 * 1024
-
-
-def container_name(workspace_key: str) -> str:
-    """The deterministic engine container name for ``workspace_key``."""
-    return f"{RESOURCE_PREFIX}{workspace_key}"
 
 
 def volume_name(workspace_key: str) -> str:
@@ -404,13 +398,11 @@ class DockerSandbox(ManagedSandbox):
             await self._ensure_image(docker, config["Image"], settings.pull_policy)
             if spec.durability == "persistent":
                 await self._ensure_volume(docker, spec)
-                container = await self._create_or_adopt(docker, config, _workspace_key(spec))
-            else:
-                container = await docker.containers.create(config)
-                await container.start()
+            container = await docker.containers.create(config)
+            await container.start()
         except DockerError as exc:
             # A runtime API error not already re-typed by a provisioning helper
-            # (the ephemeral create/start, an adopt-path start) — surface it loudly.
+            # (the container's create or start) — surface it loudly.
             raise self._engine_error(exc) from exc
         except (OSError, aiohttp.ClientError) as exc:
             raise self._connect_error(exc) from exc
@@ -563,41 +555,6 @@ class DockerSandbox(ManagedSandbox):
             if exc.status != 404:
                 raise self._engine_error(exc) from exc
 
-    async def _create_or_adopt(self, docker: Any, config: dict[str, Any], workspace_key: str) -> Any:
-        """Idempotent create for a persistent workspace.
-
-        Adopt an existing container of the same name rather than racing a second one over the shared volume.
-        """
-        name = container_name(workspace_key)
-        existing = await self._get_container(docker, name)
-        if existing is not None:
-            await self._ensure_running(existing)
-            return existing
-        try:
-            container = await docker.containers.create(config, name=name)
-        except DockerError as exc:
-            if exc.status == 409:
-                # Lost the name race to a concurrent create: adopt the winner.
-                container = await docker.containers.get(name)
-                await self._ensure_running(container)
-                return container
-            raise self._engine_error(exc) from exc
-        await container.start()
-        return container
-
-    async def _get_container(self, docker: Any, name: str) -> Any | None:
-        try:
-            return await docker.containers.get(name)
-        except DockerError as exc:
-            if exc.status == 404:
-                return None
-            raise self._engine_error(exc) from exc
-
-    async def _ensure_running(self, container: Any) -> None:
-        info = await container.show()
-        if not info.get("State", {}).get("Running", False):
-            await container.start()
-
     async def _ensure_volume(self, docker: Any, spec: SandboxSessionSpec) -> None:
         """Create (or adopt) the durable named volume.
 
@@ -693,7 +650,8 @@ class DockerSandbox(ManagedSandbox):
         """The session containers that still stand, ``created`` or ``running``; never a volume or a probe container.
 
         A session container in any other state, as the one list call reads it, no longer stands:
-        it is removed by its id there, logged at warning naming its key, and not listed.
+        it is removed by its id there, logged at warning naming its key where this call removed it,
+        and not listed.
         """
         docker = await self._engine()
         try:
@@ -714,19 +672,18 @@ class DockerSandbox(ManagedSandbox):
             if state in _STANDING_STATES:
                 listed.append(obj)
                 continue
-            await self._destroy_labelled_object(obj)
-            logger.warning(
-                "removed the session container %s of workspace %s, a compute that no longer stands: its state is %s",
-                obj.descriptor,
-                obj.workspace_key,
-                state,
+            await remove_fallen_compute(
+                lambda obj=obj: self._destroy_labelled_object(obj),
+                workspace_key=obj.workspace_key,
+                descriptor=obj.descriptor,
+                why=f"its state is {state}",
             )
         return listed
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
         """Delete a listed session container with its anonymous volume; a named volume is kept, a gone one a no-op.
 
-        A container another delete is already removing is a gone one.
+        A container another delete is already removing is a gone one. Returns whether this call deleted it.
         """
         docker = await self._engine()
         try:
@@ -734,8 +691,10 @@ class DockerSandbox(ManagedSandbox):
         except DockerError as exc:
             if not _container_gone(exc):
                 raise self._engine_error(exc) from exc
+            return False
         except (OSError, aiohttp.ClientError) as exc:
             raise self._connect_error(exc) from exc
+        return True
 
 
 # Plain call (not decorator) so ``DockerSandbox`` keeps its concrete class type.

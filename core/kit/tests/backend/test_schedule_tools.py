@@ -13,6 +13,7 @@ from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisable
 from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
 from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_tool
 from tai42_kit.utils.lc.signature_util import resolved_type_hints
+from tai42_kit.utils.schedule_export import DirectScheduleExportError, platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -217,8 +218,21 @@ def platform_write() -> Iterator[None]:
         yield
 
 
+@pytest.fixture
+def platform_export() -> Iterator[None]:
+    """The export dispatched inside the platform's own export, as the backup export enters it."""
+    with platform_schedule_export():
+        yield
+
+
+async def test_an_export_outside_the_platform_s_export_is_refused(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("s1", text="hi")
+    with pytest.raises(DirectScheduleExportError, match="dispatched directly"):
+        await tools["backend_export_schedules"]()
+
+
 async def test_export_replies_records_import_takes_back(
-    tools: SurfaceTools, store: FakeStore, platform_write: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
 ) -> None:
     store.seed("s1", text="hi")
     exported = await tools["backend_export_schedules"]()
@@ -240,7 +254,7 @@ async def test_export_replies_records_import_takes_back(
 
 
 async def test_import_skips_or_overwrites_an_existing_name(
-    tools: SurfaceTools, store: FakeStore, platform_write: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
 ) -> None:
     store.seed("s1")
     (record,) = await tools["backend_export_schedules"]()
@@ -303,7 +317,7 @@ _BOBS_DISABLED = ScheduleOwnership(owner="bob", visibility="private", enabled=Fa
 
 
 async def test_an_import_outside_the_platform_s_schedule_write_is_refused_and_writes_nothing(
-    tools: SurfaceTools, store: FakeStore
+    tools: SurfaceTools, store: FakeStore, platform_export: None
 ) -> None:
     store.seed("s1")
     (record,) = await tools["backend_export_schedules"]()
@@ -315,7 +329,7 @@ async def test_an_import_outside_the_platform_s_schedule_write_is_refused_and_wr
 
 
 async def test_the_import_writes_the_ownership_and_runs_as_pair_it_was_given(
-    tools: SurfaceTools, store: FakeStore, platform_write: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
 ) -> None:
     store.seed("bobs", ownership=_BOBS_DISABLED)
     (record,) = await tools["backend_export_schedules"]()
@@ -331,7 +345,7 @@ async def test_the_import_writes_the_ownership_and_runs_as_pair_it_was_given(
 
 
 async def test_a_row_whose_runs_as_pair_the_check_cannot_read_is_an_error_row(
-    tools: SurfaceTools, store: FakeStore, platform_write: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
 ) -> None:
     store.seed("s1")
     (record,) = await tools["backend_export_schedules"]()

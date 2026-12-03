@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts import AccountsProvider, LoginMethod, MemberAction, MemberEntry, MemberListing
@@ -27,6 +27,7 @@ from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, Op
 from tai42_skeleton.operations.limits import doors as doors_module
 from tai42_skeleton.operations.limits import person as person_module
 from tai42_skeleton.operations.limits import usage as usage_module
+from tai42_skeleton.operations.limits.defaults import person_settings_defaults
 from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.limits.person import PersonNotFoundError
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
@@ -182,6 +183,20 @@ async def test_the_defaults_are_read_at_each_use(monkeypatch: pytest.MonkeyPatch
     reset_all_settings()
     values = (await effective_limits("p-c")).values
     assert (values.network_reach, values.max_open_sessions) == ("tools-only", 9)
+
+
+def test_defaults_with_idle_shutdown_above_the_lifetime_are_refused_at_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_SESSIONS_MAX_LIFETIME_SECONDS", "600")
+    monkeypatch.setenv("TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS", "601")
+    reset_all_settings()
+    with pytest.raises(ValidationError) as caught:
+        person_settings_defaults()
+    assert "TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS (601) must not exceed TAI_SESSIONS_MAX_LIFETIME_SECONDS (600)" in str(
+        caught.value
+    )
+    monkeypatch.setenv("TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS", "600")
+    reset_all_settings()
+    assert person_settings_defaults().sessions_idle_shutdown_seconds == 600
 
 
 async def test_every_active_provider_is_asked_once_per_read(

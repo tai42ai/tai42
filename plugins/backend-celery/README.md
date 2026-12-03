@@ -297,9 +297,9 @@ Schedule tools (RedBeat): `backend_list_schedules` (the contract's
 trip `backend_export_schedules` / `backend_import_schedules` (the contract's
 `ScheduleRecord` rows, the fired `tool` split out of the stored kwargs; a
 `ScheduleImportReport` with skip/overwrite import mode keyed by name; per-row
-errors surfaced as `{"index", "name", "error"}`, never swallowed; the import is
-entered by the platform's backup restore, which decides each row first, and a
-direct call is refused). A status
+errors surfaced as `{"index", "name", "error"}`, never swallowed; the export is
+entered by the platform's own export and the import by its backup restore, which
+decides each row first; a direct call to either is refused). A status
 reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`

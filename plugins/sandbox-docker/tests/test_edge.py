@@ -110,7 +110,7 @@ async def test_destroy_when_volume_already_gone(fake_docker: FakeDocker) -> None
     await sandbox.destroy_session(session.id)  # a 404 on the volume is a no-op
 
 
-async def test_reconcile_swallows_missing_ephemeral_orphan(fake_docker: FakeDocker) -> None:
+async def test_a_walk_over_an_object_already_gone_when_its_destroy_runs_reports_no_act(fake_docker: FakeDocker) -> None:
     orphan = FakeContainer(
         container_id="orphan-eph",
         name=None,  # no Names -> display name falls back to the id
@@ -119,8 +119,7 @@ async def test_reconcile_swallows_missing_ephemeral_orphan(fake_docker: FakeDock
     orphan.delete_error = 404  # already gone when the sweep tries to remove it
     fake_docker.store_containers.append(orphan)
     sandbox = _sandbox(fake_docker)
-    handled = await sandbox.recover_orphans()
-    assert handled == ["destroyed the object orphan-eph with no row on workspace x, disks kept"]
+    assert await sandbox.recover_orphans() == []
 
 
 # -- exec handle lifetime --------------------------------------------------------

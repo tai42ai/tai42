@@ -15,7 +15,7 @@ from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, 
 from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
 
 from tai42_sandbox_docker import provider as provider_module
-from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, container_name, volume_name
+from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, volume_name
 from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
@@ -116,58 +116,18 @@ def test_build_ssl_context_missing_certs_raises() -> None:
         sandbox._build_ssl_context(_settings(tls_ca_path="/nonexistent/ca.pem"))
 
 
-# -- create / adopt race ---------------------------------------------------------
+# -- persistent create ----------------------------------------------------------
 
 
-class _RaceContainers:
-    """containers.get misses on the pre-check then adopts after a 409 create race."""
-
-    def __init__(self, existing: FakeContainer) -> None:
-        self.existing = existing
-        self._get_calls = 0
-
-    async def get(self, name: str) -> FakeContainer:
-        self._get_calls += 1
-        if self._get_calls == 1:
-            raise DockerError(404, "no such container")
-        return self.existing
-
-    async def create(self, config, *, name=None):
-        raise DockerError(409, "conflict")
-
-
-async def test_create_or_adopt_loses_name_race(fake_docker: FakeDocker) -> None:
+async def test_a_persistent_create_surfaces_an_engine_error_of_its_container_create(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    existing = FakeContainer(container_id="race", name=container_name("wsR"), config={})
-    existing.running = True  # already running: no re-start needed
-    fake_docker.containers = _RaceContainers(existing)  # type: ignore[assignment]
-
+    fake_docker.create_error = 500
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
     sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsR", durability="persistent"))
-    assert held_runtime(session).id == "race"
 
-
-async def test_create_or_adopt_reraises_non_409_create_error(fake_docker: FakeDocker) -> None:
-    async def _fail(config, *, name=None):
-        raise DockerError(500, "daemon error creating container")
-
-    fake_docker.containers.create = _fail  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    # No existing container of the name: the create is attempted and a non-409 engine
-    # failure is surfaced loudly, not adopted.
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._create_or_adopt(fake_docker, {}, "wsAdopt")
-
-
-async def test_get_container_reraises_non_404(fake_docker: FakeDocker) -> None:
-    async def _boom(name):
-        raise DockerError(500, "engine down")
-
-    fake_docker.containers.get = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._get_container(fake_docker, "any")
+    with pytest.raises(SandboxError, match=r"docker engine error.*container create failed"):
+        await sandbox.create_session(_spec(workspace_key="wsCreateFails", durability="persistent"))
+    assert volume_name("wsCreateFails") in fake_docker.store_volumes
 
 
 # -- ensure helpers --------------------------------------------------------------
@@ -379,7 +339,7 @@ async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it
     )
     fake_docker.store_containers.extend([stopped, coming_up])
 
-    with caplog.at_level(logging.WARNING, logger="tai42_sandbox_docker.provider"):
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
         listed = await sandbox._list_labelled_objects()
 
     assert listed == [
@@ -391,8 +351,8 @@ async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it
     assert any("wsStopped" in message and "exited" in message for message in caplog.messages)
 
 
-async def test_the_listing_leaves_a_container_another_worker_is_removing_out_without_an_error(
-    fake_docker: FakeDocker,
+async def test_the_listing_leaves_a_container_another_worker_is_removing_out_without_an_error_or_a_warning(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake_docker.seed_image("img:1")
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
@@ -406,11 +366,38 @@ async def test_the_listing_leaves_a_container_another_worker_is_removing_out_wit
     removing.removing = True
     fake_docker.store_containers.append(removing)
 
-    listed = await sandbox._list_labelled_objects()
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        listed = await sandbox._list_labelled_objects()
 
     assert listed == [
         LabelledObject(workspace_key="wsLive", durability="ephemeral", descriptor=held_runtime(session).id)
     ]
+    assert not [message for message in caplog.messages if "wsRemoving" in message]
+
+
+async def test_two_listings_that_read_one_stopped_container_log_its_removal_once(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+    stopped = FakeContainer(
+        container_id="stopped-2",
+        name="tai-sbx-stopped-twice",
+        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsStoppedTwice", LABEL_DURABILITY: "persistent"}},
+    )
+    stopped.stopped = True
+    fake_docker.store_containers.append(stopped)
+    read_once = await fake_docker.containers.list(all="true")
+
+    async def _the_read_both_listings_made(**_kwargs: Any) -> list[FakeContainer]:
+        return read_once
+
+    monkeypatch.setattr(fake_docker.containers, "list", _the_read_both_listings_made)
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        assert await sandbox._list_labelled_objects() == []
+        assert await sandbox._list_labelled_objects() == []
+
+    assert stopped.deleted is True
+    assert len([message for message in caplog.messages if "wsStoppedTwice" in message]) == 1
 
 
 async def test_the_destroy_of_a_listed_object_another_worker_is_removing_is_a_no_op(fake_docker: FakeDocker) -> None:
@@ -425,7 +412,7 @@ async def test_the_destroy_of_a_listed_object_another_worker_is_removing_is_a_no
     [listed] = await sandbox._list_labelled_objects()
     removing.removing = True
 
-    await sandbox._destroy_labelled_object(listed)
+    assert await sandbox._destroy_labelled_object(listed) is False
 
 
 async def test_the_destroy_of_a_listed_object_deletes_its_container_and_is_a_no_op_once_gone(
@@ -440,8 +427,8 @@ async def test_the_destroy_of_a_listed_object_deletes_its_container_and_is_a_no_
     fake_docker.store_containers.append(orphan)
     obj = LabelledObject(workspace_key="stray", durability="ephemeral", descriptor="orphan-1")
 
-    await sandbox._destroy_labelled_object(obj)
-    await sandbox._destroy_labelled_object(obj)
+    assert await sandbox._destroy_labelled_object(obj) is True
+    assert await sandbox._destroy_labelled_object(obj) is False
 
     assert orphan.deleted is True
     assert orphan.delete_calls == [{"force": True, "v": True}]

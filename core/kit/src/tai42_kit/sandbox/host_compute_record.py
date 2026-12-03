@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import enum
 import fcntl
-import logging
 import os
 import shutil
 import tempfile
@@ -29,8 +28,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
 
 from tai42_kit.sandbox.base import LABEL_SESSION, LabelledObject
-
-logger = logging.getLogger(__name__)
+from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
 
 RECORD_NAME = "compute.json"
 LOCK_WAIT_SECONDS: Final[float] = 0.05
@@ -214,13 +212,12 @@ async def read_standing_computes(directories: Iterable[Path], *, end_holder: End
         if death is None:
             standing.append(StandingCompute(directory=directory, record=record, state=_state_of(record)))
             continue
-        if await remove_compute_directory(directory, end_holder=end_holder):
-            logger.warning(
-                "removed the compute of workspace %s at %s, a compute that no longer stands: %s",
-                record.workspace_key,
-                directory,
-                death,
-            )
+        await remove_fallen_compute(
+            lambda directory=directory: remove_compute_directory(directory, end_holder=end_holder),
+            workspace_key=record.workspace_key,
+            descriptor=str(directory),
+            why=death,
+        )
     return standing
 
 
@@ -251,9 +248,12 @@ async def list_compute_objects(parent: Path, *, end_holder: EndHolder) -> list[L
     return [compute.labelled_object for compute in standing]
 
 
-async def destroy_compute_object(obj: LabelledObject, *, end_holder: EndHolder) -> None:
-    """Destroy a listed compute: its directory removed whole, a standing holder ended first; a gone one is a no-op."""
-    await remove_compute_directory(Path(obj.descriptor), end_holder=end_holder)
+async def destroy_compute_object(obj: LabelledObject, *, end_holder: EndHolder) -> bool:
+    """Destroy a listed compute: its directory removed whole, a standing holder ended first; a gone one is a no-op.
+
+    Returns whether this call removed it (:func:`remove_compute_directory`).
+    """
+    return await remove_compute_directory(Path(obj.descriptor), end_holder=end_holder)
 
 
 def _remove_record_last(directory: Path, directory_fd: int, record: ComputeRecord) -> bool:

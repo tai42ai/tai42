@@ -549,8 +549,8 @@ async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whol
     handle = await session.exec_start(["sleep", "60"], timeout_seconds=60)
     [obj] = await sandbox._list_labelled_objects()
 
-    await sandbox._destroy_labelled_object(obj)
-    await sandbox._destroy_labelled_object(obj)
+    assert await sandbox._destroy_labelled_object(obj) is True
+    assert await sandbox._destroy_labelled_object(obj) is False
 
     assert not Path(obj.descriptor).exists()
     assert not os.path.exists(session.workspace_path)

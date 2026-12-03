@@ -152,6 +152,33 @@ def test_the_tools_list_route_answers_the_callers_reach(monkeypatch: pytest.Monk
     assert "fenced_job" not in names
 
 
+@pytest.mark.parametrize(("is_admin", "listed"), [(False, False), (True, True)])
+def test_the_tags_and_schema_listings_answer_the_callers_reach(
+    monkeypatch: pytest.MonkeyPatch, is_admin: bool, listed: bool
+):
+    from tai42_skeleton.operations.errors import NotFoundError
+    from tai42_skeleton.operations.tools import tool_schema, tool_tags, tools_schema
+
+    _admin_is(monkeypatch, is_admin)
+
+    async def run() -> tuple[set[str], set[str]]:
+        async with app.app_context(_manifest()):
+            tagged = {entry["name"] for entry in await tool_tags()}
+            schemas = set(await tools_schema())
+            if listed:
+                assert (await tool_schema("fenced_job"))["description"] is not None
+            else:
+                with pytest.raises(NotFoundError, match=r"^Tool 'fenced_job' not registered$"):
+                    await tool_schema("fenced_job")
+            return tagged, schemas
+
+    tagged, schemas = asyncio.run(run())
+    assert "plain_job" in tagged
+    assert "plain_job" in schemas
+    assert ("fenced_job" in tagged) is listed
+    assert ("fenced_job" in schemas) is listed
+
+
 def test_a_preset_the_caller_may_not_use_is_left_out_of_the_listing(monkeypatch: pytest.MonkeyPatch):
     from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 

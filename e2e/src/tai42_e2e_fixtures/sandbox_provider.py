@@ -560,8 +560,8 @@ class FakeSandbox(ManagedSandbox):
     async def _list_labelled_objects(self) -> list[LabelledObject]:
         return await list_compute_objects(self._compute_parent(), end_holder=self._end_held_compute)
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> None:
-        await destroy_compute_object(obj, end_holder=self._end_held_compute)
+    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
+        return await destroy_compute_object(obj, end_holder=self._end_held_compute)
 
     async def _end_held_compute(self, compute: StandingCompute) -> None:
         """End the processes this worker runs in a held compute, where this worker holds it."""

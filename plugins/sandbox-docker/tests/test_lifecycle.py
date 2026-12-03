@@ -1,4 +1,4 @@
-"""Session lifecycle against the in-memory engine fake: create/adopt, image and
+"""Session lifecycle against the in-memory engine fake: create, image and
 network provisioning, teardown/reap volume behaviour, and orphan recovery."""
 
 from __future__ import annotations
@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     SandboxError,
@@ -25,7 +26,6 @@ from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
 from tai42_sandbox_docker.provider import (
     INTERNAL_NETWORK,
     DockerSandbox,
-    container_name,
     volume_name,
 )
 from tai42_sandbox_docker.settings import DockerSandboxSettings
@@ -45,6 +45,11 @@ def _sandbox(fake_docker: FakeDocker, **settings_overrides) -> DockerSandbox:
     )
     sandbox.bind_policy(permissive_policy())
     return sandbox
+
+
+def _container_of(fake_docker: FakeDocker, session: Any) -> FakeContainer:
+    [container] = [c for c in fake_docker.store_containers if c.id == held_runtime(session).id]
+    return container
 
 
 def _spec(**overrides) -> SandboxSessionSpec:
@@ -93,27 +98,44 @@ async def test_internal_network_is_provisioned(fake_docker: FakeDocker) -> None:
     assert created["Internal"] is True
 
 
-async def test_persistent_session_creates_named_container_and_volume(fake_docker: FakeDocker) -> None:
+async def test_persistent_session_creates_its_own_container_and_the_named_volume(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = _sandbox(fake_docker)
-    await sandbox.create_session(_spec(workspace_key="wsK", durability="persistent"))
+    session = await sandbox.create_session(_spec(workspace_key="wsK", durability="persistent"))
 
-    assert container_name("wsK") in fake_docker.containers_by_name
+    [container] = fake_docker.store_containers
+    assert container.id == held_runtime(session).id
+    assert container.running
     assert volume_name("wsK") in fake_docker.store_volumes
 
 
-async def test_persistent_adopts_existing_container(fake_docker: FakeDocker) -> None:
+async def test_a_persistent_create_over_a_container_an_earlier_create_left_standing_makes_its_own(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake_docker.seed_image("img:1")
-    name = container_name("wsA")
-    existing = await fake_docker.containers.create({"Labels": {}}, name=name)
     sandbox = _sandbox(fake_docker)
+    started = FakeContainer.start
 
-    session = await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent"))
+    async def _start_reply_lost(container: FakeContainer) -> None:
+        raise DockerError(500, f"start {container.id}: the reply was lost")
 
-    # Adopted, not double-created, and ensured running.
-    assert len(fake_docker.store_containers) == 1
-    assert held_runtime(session).id == existing.id
-    assert existing.running
+    monkeypatch.setattr(FakeContainer, "start", _start_reply_lost)
+    with pytest.raises(SandboxError):
+        await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent", env={"RUN": "first"}))
+    [leftover] = fake_docker.store_containers
+    monkeypatch.setattr(FakeContainer, "start", started)
+
+    session = await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent", env={"RUN": "second"}))
+
+    own = held_runtime(session).id
+    assert own != leftover.id
+    [made] = [container for container in fake_docker.store_containers if container.id == own]
+    assert made.running
+    assert made.config["Env"] == ["RUN=second"]
+    assert not leftover.running
+    await sandbox.recover_orphans()
+    assert leftover.deleted
+    assert not made.deleted
 
 
 async def test_persistent_volume_rejected_when_engine_cannot_create(fake_docker: FakeDocker) -> None:
@@ -242,7 +264,7 @@ async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_a
         assert info.state == "running"
         row, hold = await sandbox.session_ledger.read_key("rowless-key")
         assert (row, hold) == (None, None)
-        assert fake_docker.containers_by_name[container_name("refusing")].running
+        assert _container_of(fake_docker, session).running
         await session.exec(["true"], timeout_seconds=30)
     finally:
         await session.destroy()
@@ -254,7 +276,7 @@ async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_se
     fake_docker.seed_image("img:1")
     sandbox = _sandbox(fake_docker)
     session = await sandbox.create_session(_spec(workspace_key="unheld-destroy", durability="persistent"))
-    container = fake_docker.containers_by_name[container_name("unheld-destroy")]
+    container = _container_of(fake_docker, session)
     peer = _sandbox(fake_docker)
 
     with pytest.raises(SandboxVerbNotSupportedError, match=r"^remove_workspace: not supported by DockerSandbox$"):

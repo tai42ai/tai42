@@ -14,6 +14,7 @@ from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_pref
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
+from tai42_kit.utils.schedule_export import platform_schedule_export
 
 from tai42_backend_arq import inspection, scheduler
 from tai42_backend_arq.jobs import register_queue
@@ -588,7 +589,10 @@ async def test_an_un_reset_store_is_loud_on_list_export_and_get(fake_redis, bind
     fake_redis._store[key][b"schedule"] = _OLD_FORMAT
 
     for read in (backend_tools().backend_list_schedules, backend_tools().backend_export_schedules):
-        with pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:schedule:\\*'"):
+        with (
+            platform_schedule_export(),
+            pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:schedule:\\*'"),
+        ):
             await read()
     with pytest.raises(ScheduleStoreFormatError):
         await backend_tools().backend_get_schedule("s1")

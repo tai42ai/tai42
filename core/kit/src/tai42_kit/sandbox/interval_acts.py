@@ -20,7 +20,7 @@ async def act_on_each[T](
     """Run ``act`` on every item, each appending the texts of the acts it made; return the texts.
 
     A failed item's error is noted with its ``label``; after the last item the failures are raised
-    as one :class:`SandboxActsFailedError`, each act already made riding it as a note.
+    as one :class:`SandboxActsFailedError`, each act made, before or after a failure, riding it as a note.
     """
     acts: list[str] = []
     errors: list[Exception] = []
@@ -39,4 +39,4 @@ async def act_on_each[T](
 
 def _note_acts(error: BaseException, acts: list[str]) -> None:
     for made in acts:
-        error.add_note(f"made before the failure: {made}")
+        error.add_note(f"made: {made}")

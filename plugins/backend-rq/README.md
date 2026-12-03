@@ -71,8 +71,9 @@ Importing the package registers, as an import side-effect on the global
   `backend_list_schedules`, `backend_delete_schedule`,
   `backend_export_schedules`, and `backend_import_schedules` are the marker
   tools the host probes for scheduling availability and uses for the backup
-  round-trip; the import is entered by the platform's backup restore, which
-  decides each row first, and a direct call is refused.
+  round-trip; the export is entered by the platform's own export and the import
+  by its backup restore, which decides each row first; a direct call to either
+  is refused.
 - **Three BACKEND tool extensions** via `@tai42_app.extensions.extension`:
   `sync_task` (queue and wait for the result), `async_task` (queue and return
   the job id), and `schedule_task` (register a recurring schedule from the
@@ -314,8 +315,8 @@ schedule as it is — RQ has no paused-schedule state),
 `backend_export_schedules`, `backend_import_schedules` (the contract's
 `ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
 `{"index", "name", "error"}`, never swallowed; a relative interval or a
-paused row is a per-row error; entered by the platform's backup restore alone,
-a direct call refused). A status reply is `{"status", "name"}`; an
+paused row is a per-row error; the export entered by the platform's own export
+alone, the import by its backup restore alone, a direct call refused). A status reply is `{"status", "name"}`; an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`
 

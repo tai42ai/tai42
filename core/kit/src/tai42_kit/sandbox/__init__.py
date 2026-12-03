@@ -61,6 +61,7 @@ from tai42_kit.sandbox.base import (
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
+from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
 from tai42_kit.sandbox.host_compute_record import (
     ComputeHolder,
     ComputeRecord,
@@ -111,6 +112,7 @@ __all__ = [
     "read_standing_computes",
     "read_while_feeding",
     "remove_compute_directory",
+    "remove_fallen_compute",
     "run_host_process",
     "run_sandbox_conformance",
     "sandbox_settings",
