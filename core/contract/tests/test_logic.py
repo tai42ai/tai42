@@ -488,7 +488,7 @@ def test_assert_not_root_accepts_real_path():
     assert assert_not_root("some/dir") is None
 
 
-@pytest.mark.parametrize("bad", ["", "   ", "/", ".", "..", "/./"])
+@pytest.mark.parametrize("bad", ["", "/", "//", ".", "..", "/./", "./.", "/./."])
 def test_assert_not_root_rejects_root_like_paths(bad: str):
     with pytest.raises(ValueError, match="Refusing to delete the storage root"):
         assert_not_root(bad)
@@ -501,8 +501,9 @@ def test_assert_not_root_rejects_paths_normalizing_to_or_above_root(bad: str):
         assert_not_root(bad)
 
 
-@pytest.mark.parametrize("ok", ["a/b", "a/../b"])
-def test_assert_not_root_accepts_paths_normalizing_inside_root(ok: str):
+@pytest.mark.parametrize("ok", ["a/b", "a/../b", "....", "...", "..../a", "   ", " / ", " . ", "\t"])
+def test_assert_not_root_accepts_paths_naming_a_directory(ok: str):
+    # A segment the store key guard admits is a name here too, so it never names the root.
     # Internal ".." segments that still resolve to a concrete sub-path are fine.
     assert assert_not_root(ok) is None
 

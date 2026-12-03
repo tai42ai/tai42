@@ -75,7 +75,14 @@ async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_no
     assert sorted(store.objects) == ["dirx/c.j2", "top.j2"]
 
 
-@pytest.mark.parametrize("root", ["", "/", ".", "a/.."])
+@pytest.mark.parametrize("name", ["....", " ", " . "])
+async def test_a_directory_delete_of_a_name_the_key_guard_admits_deletes_its_ids(manager, store, name: str) -> None:
+    store.put(f"{name}/a.j2", b"x")
+    await manager.delete_template_dir(name, [f"{name}/a.j2"], standing=nullcontext())
+    assert sorted(store.objects) == ["dir/a.j2", "dir/sub/b.j2", "dirx/c.j2", "top.j2"]
+
+
+@pytest.mark.parametrize("root", ["", "/", "//", ".", "/./", "a/..", "./x/../..", "../a", "a/../../b"])
 async def test_a_directory_delete_of_the_root_is_refused_before_any_read(manager, store, root: str) -> None:
     with pytest.raises(ValueError, match="Refusing to delete the storage root"):
         await manager.delete_template_dir(root, [], standing=nullcontext())

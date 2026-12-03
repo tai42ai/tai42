@@ -241,10 +241,8 @@ async def delete_template_dir(path: str) -> dict:
     The directory's templates are the caller's stored files under it, read from the records; a
     file under it the caller may not delete is left as it is, and a directory holding none of the
     caller's files is a loud ``404``. The key guard refuses every spelling of the template root
-    (``.``, ``a/..``) with a ``400``. A blank directory is a ``400`` before any read. A root spelling
-    the key guard admits (only dots, slashes and spaces) is read like any directory: a ``404`` where
-    none of the caller's files lie under it, otherwise a ``400`` refusing the storage root, deleting
-    nothing.
+    (``.``, ``a/..``) with a ``400``; every directory it admits (``....`` and ``" "`` among them) is
+    a name, deleted like any other.
     A directory holding a template a stored object names is refused with a ``409`` naming every
     holder, deleting nothing. A file whose record is not as this delete read it when it acts —
     gone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted. A

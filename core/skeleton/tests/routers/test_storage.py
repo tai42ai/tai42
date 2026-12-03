@@ -531,27 +531,27 @@ async def test_delete_dir_store_valueerror_is_400(files, install, monkeypatch):
     files.own("d/a.txt")
 
     async def refuse(path: str, ids: list[str], *, standing):
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
+        raise ValueError("Refusing to delete the storage root or above it; a directory path is required.")
 
     monkeypatch.setattr(instance.app.storage.resource_manager, "delete_template_dir", refuse)
     resp = await router.delete_dir(_req(dir_path="d"))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "Refusing to delete the storage root; a directory path is required."}
+    assert _json(resp) == {"error": "Refusing to delete the storage root or above it; a directory path is required."}
     assert list(fake.objects) == ["d/a.txt"]
     assert list(files.records) == ["d/a.txt"]
 
 
-@pytest.mark.parametrize("blank", [" ", "  ", "\t"])
-async def test_delete_dir_blank_directory_is_400(files, install, blank):
-    # The key guard admits a whitespace-only key; the store refuses it as a directory.
+@pytest.mark.parametrize("name", ["....", "...", " ", "  ", "\t", " . "])
+async def test_delete_dir_of_a_name_the_key_guard_admits_deletes_the_files_stored_under_it(files, install, name):
     fake = cast(_FakeStorage, install(_FakeStorage()))
     fake.objects = {"d/a.txt": (b"x", None)}
-    record = files.own("d/a.txt")
-    resp = await router.delete_dir(_req(dir_path=blank))
-    assert resp.status_code == 400
-    assert _json(resp) == {"error": "A directory path is required; a blank path names no directory."}
+    files.own("d/a.txt")
+    stored = await router.upload_resource(_body_req(json.dumps({"id": f"{name}/a.txt", "content_text": "t"}).encode()))
+    assert stored.status_code == 200
+    resp = await router.delete_dir(_req(dir_path=name))
+    assert _json(resp) == {"data": {"dir": name, "deleted": True}}
     assert fake.objects == {"d/a.txt": (b"x", None)}
-    assert files.records == {"d/a.txt": record}
+    assert list(files.records) == ["d/a.txt"]
 
 
 # -- Content-Disposition filename is a well-formed quoted-string ---------------

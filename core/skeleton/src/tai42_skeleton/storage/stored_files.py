@@ -272,8 +272,8 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
 
     Each record is the one this listing read; the delete acts on it and reads none again. A
     directory holding none of them is ``404 directory '<directory>' not found``; a file under it
-    the principal may not delete is left out. A directory the store refuses, as blank, is a ``400``
-    in its words, nothing read.
+    the principal may not delete is left out. A directory that is the storage root or above it is
+    a ``400`` in the store's words, nothing read.
     """
     deletable: list[tuple[str, StoredFileOwnership]] = []
     async with store_refusal_as_bad_request():

@@ -456,24 +456,11 @@ async def test_delete_template_dir_store_value_error_is_bad_request(
     files.own("prompts/archive/a.j2")
 
     async def _boundary(path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
+        raise ValueError("Refusing to delete the storage root or above it; a directory path is required.")
 
     monkeypatch.setattr(manager, "delete_template_dir", _boundary)
     with pytest.raises(BadRequestError, match="storage root"):
         await delete_template_dir("prompts/archive")
-
-
-@pytest.mark.parametrize("blank", [" ", "  ", "\t"])
-async def test_delete_template_dir_blank_directory_is_bad_request(
-    manager: _ResourceManager, files: MemoryStoredFileOwnership, blank: str
-) -> None:
-    # The key guard admits a whitespace-only key; the store refuses it as a directory.
-    record = files.own("prompts/archive/a.j2")
-    with pytest.raises(BadRequestError) as caught:
-        await delete_template_dir(blank)
-    assert caught.value.message == "A directory path is required; a blank path names no directory."
-    assert manager.deleted == []
-    assert files.records == {"prompts/archive/a.j2": record}
 
 
 async def test_delete_template_dir_infra_error_propagates(
@@ -624,6 +611,22 @@ async def test_a_forked_job_child_s_template_delete_removes_the_object_and_its_r
     assert files.records == {}
     assert [local for _, _, local in fork_child.bus.publish_calls] == [None]
     assert [row["name"] for row in result["fanout"]["results"]] == ["backend-1"]
+
+
+@pytest.mark.parametrize("name", ["....", "...", " ", "  ", "\t", " . "])
+async def test_a_directory_delete_of_a_name_the_key_guard_admits_deletes_the_templates_stored_under_it(
+    fork_child: SimpleNamespace, files: MemoryStoredFileOwnership, name: str
+) -> None:
+    fork_child.provider.put("notes/a", b"x")
+    files.own("notes/a")
+    await upload_template(f"{name}/a", "t")
+
+    result = await delete_template_dir(name)
+
+    assert result["path"] == name
+    assert result["deleted"] is True
+    assert sorted(fork_child.provider.objects) == ["notes/a"]
+    assert list(files.records) == ["notes/a"]
 
 
 # -- a held object's delete is refused --

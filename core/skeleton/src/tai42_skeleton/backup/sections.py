@@ -391,7 +391,7 @@ async def _restore_storage_row(
         _reject_template(report, path, exc)
         return
     except StoragePathConflictError as exc:
-        # A key colliding with a directory that still holds objects.
+        # A key colliding with stored objects: a directory still holding objects, or a file above it.
         _reject_template(report, path, exc)
         return
     if replaced:

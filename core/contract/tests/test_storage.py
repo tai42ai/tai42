@@ -15,13 +15,14 @@ import asyncio
 import builtins
 import inspect
 import mimetypes
+import re
 
 import pydantic
 import pytest
 
 from tai42_contract.app import AppStorage
 from tai42_contract.manifest import Manifest
-from tai42_contract.storage import ObjectStat, Storage, StoredObject, directory_prefix
+from tai42_contract.storage import ObjectStat, Storage, StoredObject, directory_prefix, is_name_segment
 
 
 class _MemoryTextStorage(Storage):
@@ -190,15 +191,29 @@ def test_stored_object_is_frozen():
         stored.data = b"y"  # pyright: ignore[reportAttributeAccessIssue]
 
 
-@pytest.mark.parametrize(("directory", "prefix"), [("a/b", "a/b/"), ("a/b/", "a/b/"), ("/a", "a/")])
+@pytest.mark.parametrize(
+    ("directory", "prefix"),
+    [("a/b", "a/b/"), ("a/b/", "a/b/"), ("/a", "a/"), ("....", "..../"), (" ", " /"), ("/ . /", " . /")],
+)
 def test_directory_prefix_is_the_directory_and_one_slash(directory: str, prefix: str):
     assert directory_prefix(directory) == prefix
 
 
-@pytest.mark.parametrize("directory", ["", "/", "//", " "])
-def test_directory_prefix_refuses_a_blank_directory(directory: str):
-    with pytest.raises(ValueError, match="A directory path is required"):
+@pytest.mark.parametrize("directory", ["", "/", "//", ".", "/./", "a/..", "../a"])
+def test_directory_prefix_refuses_the_root_and_above_it(directory: str):
+    with pytest.raises(
+        ValueError,
+        match=f"^A directory path is required; {re.escape(repr(directory))} is the storage root or above it.$",
+    ):
         directory_prefix(directory)
+
+
+@pytest.mark.parametrize(
+    ("segment", "named"),
+    [("a", True), ("....", True), (" ", True), (" . ", True), ("", False), (".", False), ("..", False)],
+)
+def test_is_name_segment_admits_every_segment_but_empty_dot_and_dot_dot(segment: str, named: bool):
+    assert is_name_segment(segment) is named
 
 
 def test_upload_bytes_bridges_through_upload():

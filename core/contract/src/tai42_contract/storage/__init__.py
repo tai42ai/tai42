@@ -5,8 +5,9 @@
 exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set delete
 ``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
-whole-object read ``load_object`` (the bytes with their content type), with the
-module-level ``assert_not_root`` guarding deletes against the store root. ``stat`` and
+whole-object read ``load_object`` (the bytes with their content type). The module-level
+``is_name_segment`` is the one rule of what a store key's segment names; ``assert_not_root``
+(guarding deletes against the store root) and ``directory_prefix`` read it. ``stat`` and
 ``load_range`` are abstract: only the backend knows an object's size and how to read a
 slice of it without reading all of it. ``delete_objects`` ships a default built on
 ``delete``, ``load_bytes`` / ``upload_bytes`` text-bridging defaults and ``load_object`` a
@@ -16,7 +17,6 @@ default built on ``load_bytes`` and ``stat``; a backend with a native form overr
 from __future__ import annotations
 
 import builtins
-import posixpath
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
@@ -91,32 +91,54 @@ class StoredObject(BaseModel):
     content_type: str | None
 
 
-def assert_not_root(path: str) -> None:
-    """Reject a directory path that resolves to the storage root.
+def is_name_segment(segment: str) -> bool:
+    """Whether ``segment`` of a ``/``-separated store key or directory path is a name.
 
-    A blank path, one consisting only of slashes and dots (``""``, ``"."``,
-    ``"/"``, ``"  "``), or one whose normalized form escapes to or above the
-    root (``"a/.."``, ``"./x/../.."``) would target every stored item, so
-    deleting it is refused. Shared by all storage backends to keep the guard
-    identical.
+    Every segment is a name but the empty one, ``.`` and ``..``; spaces and dots inside a
+    segment are part of its name (``"...."`` and ``" "`` are names).
     """
-    if not path or path.strip().strip("/.") == "":
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
-    normalized = posixpath.normpath(path.strip())
-    if normalized in (".", "/", "//") or normalized == ".." or normalized.startswith(("../", "/../")):
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
+    return segment not in ("", ".", "..")
+
+
+def _at_or_above_storage_root(path: str) -> bool:
+    """Whether the directory ``path`` is the storage root or above it, rather than a directory under it.
+
+    Read segment by segment: a name (:func:`is_name_segment`) steps down, ``..`` steps back up
+    and an empty or ``.`` segment stays. ``path`` is the root when it ends where it started
+    (``""``, ``"/"``, ``"./"``, ``"a/.."``) and above it when it steps higher (``"../a"``).
+    """
+    depth = 0
+    for segment in path.split("/"):
+        if segment == "..":
+            if depth == 0:
+                return True
+            depth -= 1
+        elif is_name_segment(segment):
+            depth += 1
+    return depth == 0
+
+
+def assert_not_root(path: str) -> None:
+    """Reject a directory path that is the storage root or above it (see :func:`_at_or_above_storage_root`).
+
+    Such a path would target every stored item or none under the root, so deleting it is
+    refused. A path holding a name (:func:`is_name_segment`) that stays beneath the root,
+    ``"...."`` and ``" "`` included, is a directory.
+    """
+    if _at_or_above_storage_root(path):
+        raise ValueError("Refusing to delete the storage root or above it; a directory path is required.")
 
 
 def directory_prefix(directory: str) -> str:
     """The key prefix every object beneath ``directory`` starts with: the directory and one ``/``.
 
-    Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A blank
-    ``directory`` (``""``, ``"/"``) names no directory and raises ``ValueError``.
+    Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A ``directory``
+    that is the storage root or above it (as :func:`assert_not_root` reads it: ``""``, ``"/"``,
+    ``"."``, ``"a/.."``, ``"../a"``) names no directory and raises ``ValueError``.
     """
-    name = directory.strip("/")
-    if not name.strip():
-        raise ValueError("A directory path is required; a blank path names no directory.")
-    return f"{name}/"
+    if _at_or_above_storage_root(directory):
+        raise ValueError(f"A directory path is required; {directory!r} is the storage root or above it.")
+    return f"{directory.strip('/')}/"
 
 
 class Storage(ABC):
@@ -153,8 +175,8 @@ class Storage(ABC):
         With no ``directory``, every object in the store. With a ``directory``, only the
         objects beneath it (the paths starting with :func:`directory_prefix` of it), read
         from the backend by that prefix rather than by listing the whole store; a
-        directory holding no objects answers ``[]``. A blank ``directory`` raises
-        ``ValueError``.
+        directory holding no objects answers ``[]``. A ``directory`` that is the storage
+        root or above it raises ``ValueError``.
         """
         raise NotImplementedError
 
@@ -246,4 +268,12 @@ class Storage(ABC):
         raise NotImplementedError
 
 
-__all__ = ["ObjectStat", "Storage", "StoragePathConflictError", "StoredObject", "assert_not_root", "directory_prefix"]
+__all__ = [
+    "ObjectStat",
+    "Storage",
+    "StoragePathConflictError",
+    "StoredObject",
+    "assert_not_root",
+    "directory_prefix",
+    "is_name_segment",
+]

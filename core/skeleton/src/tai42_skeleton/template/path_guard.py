@@ -1,7 +1,8 @@
 """The one guard for a caller-supplied store key.
 
-A store key is a canonical, relative, ``/``-separated name: no empty, ``.`` or
-``..`` segment, no backslash, no NUL. Every door that takes a key runs it through
+A store key is a canonical, relative, ``/``-separated name: every segment a name
+(``tai42_contract.storage.is_name_segment``: not empty, ``.`` or ``..``), no
+backslash, no NUL. Every door that takes a key runs it through
 :func:`safe_template_path` (operations map it with ``checked_store_key``): the
 storage file actions and their download route, the template operations, both entry
 doors through the entry reader, the backup importer, the read seam in
@@ -12,6 +13,8 @@ file loading by id), and the storage prefix-mark declarations.
 from __future__ import annotations
 
 import os
+
+from tai42_contract.storage import is_name_segment
 
 
 class UnsafeTemplatePathError(ValueError):
@@ -30,8 +33,9 @@ _TEMPLATE_ROOT = "/tai-template-root"
 def safe_template_path(path: object) -> str:
     r"""Return ``path`` when it is a canonical store key; raise ``UnsafeTemplatePathError`` otherwise.
 
-    A key with an empty, ``.`` or ``..`` segment (a leading, trailing or doubled
-    ``/`` included) is refused first. Then LEXICAL containment: the key is resolved with ``os.path.realpath`` under the
+    A key with a segment that is no name (:func:`~tai42_contract.storage.is_name_segment`:
+    an empty, ``.`` or ``..`` segment, a leading, trailing or doubled ``/`` included) is
+    refused first. Then LEXICAL containment: the key is resolved with ``os.path.realpath`` under the
     virtual ``_TEMPLATE_ROOT`` anchor (which is not on disk), so realpath collapses
     ``..`` and drops an absolute key but does NOT follow filesystem symlinks — an
     absolute key or a ``..`` escape resolves outside the root and is refused
@@ -41,7 +45,7 @@ def safe_template_path(path: object) -> str:
     """
     if not isinstance(path, str) or not path:
         raise UnsafeTemplatePathError("path must be a non-empty string")
-    if any(segment in ("", ".", "..") for segment in path.split("/")):
+    if not all(is_name_segment(segment) for segment in path.split("/")):
         raise UnsafeTemplatePathError(
             f"non-canonical store key {path!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
         )

@@ -220,21 +220,24 @@ async def test_list_recursive_of_a_directory_holding_no_objects_is_empty(tmp_pat
     assert await _driver(tmp_path).list_recursive(directory) == []
 
 
-@pytest.mark.parametrize("directory", ["../outside", "d/../.."])
-async def test_list_recursive_refuses_a_directory_outside_the_root(tmp_path, directory):
+async def test_list_recursive_refuses_a_directory_linked_outside_the_root(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "link").symlink_to(tmp_path)
     with pytest.raises(ValueError, match="outside the storage root"):
-        await _driver(tmp_path).list_recursive(directory)
+        await _driver(root).list_recursive("link")
 
 
-@pytest.mark.parametrize("directory", ["d/..", "."])
-async def test_list_recursive_refuses_a_directory_resolving_to_the_root(tmp_path, directory):
+async def test_list_recursive_refuses_a_directory_linked_to_the_root(tmp_path):
+    (tmp_path / "self").symlink_to(".")
     with pytest.raises(ValueError, match="resolves to the storage root"):
-        await _driver(tmp_path).list_recursive(directory)
+        await _driver(tmp_path).list_recursive("self")
 
 
-async def test_list_recursive_refuses_a_blank_directory(tmp_path):
+@pytest.mark.parametrize("directory", ["/", ".", "d/..", "../outside", "d/../.."])
+async def test_list_recursive_refuses_a_directory_path_at_or_above_the_root(tmp_path, directory):
     with pytest.raises(ValueError, match="A directory path is required"):
-        await _driver(tmp_path).list_recursive("/")
+        await _driver(tmp_path).list_recursive(directory)
 
 
 # --- file/directory id collisions + empty-parent pruning --------------------
