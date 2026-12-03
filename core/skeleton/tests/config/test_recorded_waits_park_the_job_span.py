@@ -123,7 +123,7 @@ async def test_a_job_waiting_for_a_recorded_lock_does_not_count_until_it_holds_i
     inside: list[int] = []
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=_ARRIVES), hold_recorded(lock, _nobody()):
+        async with fork_gate.job_span_async(timeout=_ARRIVES), hold_recorded(lock.held(), _nobody()):
             inside.append(fork_gate.live_spans)
 
     task = asyncio.create_task(job())
@@ -141,7 +141,7 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
     ran: list[bool] = []
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=_ARRIVES), hold_recorded(lock, _nobody()):
+        async with fork_gate.job_span_async(timeout=_ARRIVES), hold_recorded(lock.held(), _nobody()):
             ran.append(True)
 
     task = asyncio.create_task(job())

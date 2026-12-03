@@ -26,7 +26,6 @@ from tai42_skeleton.access_control.principals_mixin import _PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.storage import ownership as ownership_module
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
@@ -34,7 +33,6 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
     HeldStoredFiles,
-    MemoryStoredFileOwnership,
     install_held_stored_files,
     stage_another_makers_private_file,
 )
@@ -434,9 +432,7 @@ async def test_an_administrator_s_edit_of_a_principal_policy_naming_another_make
     pg.add_principal("p1")
     await management.create_principal_policy("p1", [], None, None)
     before = pg.policy_body("p1")
-    stage_another_makers_private_file(monkeypatch, "jq/acl", maker="x")
-    records = ownership_module.stored_file_ownership()
-    assert isinstance(records, MemoryStoredFileOwnership)
+    records = stage_another_makers_private_file(monkeypatch, "jq/acl", maker="x")
 
     with bound_caller_identity("root", is_admin=True):
         with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):

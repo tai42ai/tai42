@@ -941,7 +941,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
     let_go = asyncio.Event()
 
     async def _waiter() -> None:
-        async with hold_recorded(lock):
+        async with hold_recorded(lock.held()):
             log.append("waiter held the lock")
         log.append("waiter answered")
 

@@ -57,7 +57,7 @@ async def write_exclusion(lock: ProcessLock, span: AbstractContextManager[None])
     completed = False
     release_failure: Exception | None = None
     try:
-        async with hold_recorded(lock) as party, hold_recorded_blocking(span, party):
+        async with hold_recorded(lock.held()) as (party, _held), hold_recorded_blocking(span, party):
             try:
                 yield record
             except BaseException as exc:

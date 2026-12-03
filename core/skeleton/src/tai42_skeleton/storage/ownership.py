@@ -4,6 +4,10 @@ A stored file is an object a principal added through the storage or the template
 its key (its ``resource_id``), with one ownership record, kept beside the object in the skeleton
 database, one row per file. An object of the content store with no record is no stored file to
 either door: neither lists nor reaches it, and a create refuses its key.
+
+A configuration's write may hold records across the process's own reload (a settings-profile
+apply's epoch build), so a hold or a claim waiting for the records lock is recorded on its
+generation and parks its fork-gate job span while it waits, whichever store stands.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connectio
 from tai42_kit.db import component_store_configured, component_store_settings
 from tai42_kit.ownership import whole_store_registration
 
+from tai42_skeleton.app.reload_gate import hold_recorded
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
@@ -249,6 +254,37 @@ class PostgresStoredFileOwnership:
             yield _PostgresHeldRecords(cur, {resource_id: StoredFileOwnership.model_validate(row[0])})
 
 
+class _RecordedLockWaits:
+    """``store`` whose ``held`` and ``claim_or_hold`` wait for the records lock as a recorded wait."""
+
+    def __init__(self, store: StoredFileOwnershipStore) -> None:
+        self._store = store
+
+    async def get(self, resource_id: str) -> StoredFileOwnership | None:
+        return await self._store.get(resource_id)
+
+    async def get_many(self, resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        return await self._store.get_many(resource_ids)
+
+    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        return await self._store.read_all()
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        return await self._store.read_under(prefix)
+
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:
+        async with hold_recorded(self._store.held(resource_ids)) as (_party, held):
+            yield held
+
+    @asynccontextmanager
+    async def claim_or_hold(
+        self, resource_id: str, ownership: StoredFileOwnership
+    ) -> AsyncIterator[HeldStoredFileRecords]:
+        async with hold_recorded(self._store.claim_or_hold(resource_id, ownership)) as (_party, held):
+            yield held
+
+
 _STORE: Final = PostgresStoredFileOwnership()
 
 _NOT_CONFIGURED_NOUN = "stored file store"
@@ -258,7 +294,7 @@ def stored_file_ownership() -> StoredFileOwnershipStore:
     """The stored files' ownership store; a deploy with no skeleton database has none (a ``501``)."""
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN))
-    return _STORE
+    return _RecordedLockWaits(_STORE)
 
 
 async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnership:

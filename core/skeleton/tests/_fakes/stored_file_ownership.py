@@ -196,10 +196,14 @@ def install_held_stored_files(
     return install_stored_file_ownership(monkeypatch, HeldStoredFiles(provider, owner))
 
 
-def stage_another_makers_private_file(monkeypatch: pytest.MonkeyPatch, resource_id: str, maker: str = "x") -> None:
+def stage_another_makers_private_file(
+    monkeypatch: pytest.MonkeyPatch, resource_id: str, maker: str = "x"
+) -> MemoryStoredFileOwnership:
     """Stage ``resource_id`` as ``maker``'s private stored file, the ownership rule as access control on has it.
 
-    A run acting as any other principal cannot use it; the records hold it.
+    A run acting as any other principal cannot use it; answers the records that hold it.
     """
     set_ownership_gate(monkeypatch, enable=True)
-    install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()).own(resource_id, maker)
+    records = install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+    records.own(resource_id, maker)
+    return records
