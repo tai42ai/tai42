@@ -82,13 +82,12 @@ from tai42_kit.sandbox import (
     list_compute_objects,
     make_compute_directory,
     remove_compute_directory,
-    resolve_workspace_path,
     run_host_process,
 )
-from tai42_kit.sandbox.host_files import read_host_file, write_host_file
+from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
-from tai42_kit.sandbox.session_marker import entries_without_marker, marker_refusing_filter, without_marker
-from tai42_kit.sandbox.workspace_paths import resolve_host_transfer_path
+from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
@@ -167,26 +166,26 @@ def _entry_kind(entry: os.DirEntry[str]) -> SandboxDirEntryKind:
     return "other"
 
 
-def _unpack_tar(tar_stream: bytes, resolved: str, path: str, *, root: str) -> None:
+def _unpack_tar(tar_stream: bytes, path: str, *, root: str) -> None:
     refuse = marker_refusing_filter(root)
     try:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
-                refuse(member, resolved)
-            _make_dir(resolved)
-            archive.extractall(resolved, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
+                refuse(member, path)
+            _make_dir(path)
+            archive.extractall(path, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
     except (tarfile.TarError, OSError) as exc:
         raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
 
 
-def _pack_tar(resolved: str, path: str, *, root: str) -> bytes:
+def _pack_tar(path: str) -> bytes:
     buffer = io.BytesIO()
     try:
         with tarfile.open(fileobj=buffer, mode="w") as archive:
-            archive.add(resolved, arcname=".")
+            archive.add(path, arcname=".")
     except OSError as exc:
         raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
-    return without_marker(buffer.getvalue(), target=resolved, root=root)
+    return buffer.getvalue()
 
 
 class FakeSandboxSession(ManagedSandboxSession):
@@ -194,9 +193,9 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     Its ``id`` is its compute directory: its record, and an ephemeral session's workspace and home.
 
-    Paths of the file verbs arrive absolute and contained in the workspace (the kit session's
-    containment). Every process an exec spawns is held until it ends or the session's processes
-    are ended.
+    Paths of the file verbs and every ``cwd`` arrive absolute and resolved by the kit session, every link on
+    them followed and contained in the workspace. Every process an exec spawns is held until it ends or the
+    session's processes are ended.
     """
 
     def __init__(
@@ -246,7 +245,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         """The command line of every process of the session still running."""
         return [line for process, line in self._processes.items() if process.running]
 
-    # -- env + cwd --------------------------------------------------------------------------
+    # -- env --------------------------------------------------------------------------------
 
     def _build_env(self, env: dict[str, SecretStr] | None, extra: dict[str, str]) -> dict[str, str]:
         """The CLEAN subprocess env: ``PATH``, the home disk as ``HOME``, ``spec.env``, the per-exec
@@ -262,13 +261,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         merged.update(extra)
         return merged
 
-    def _resolve_cwd(self, cwd: str | None) -> str:
-        if cwd is None:
-            return self._workspace_path
-        return resolve_workspace_path(cwd, root=self._workspace_path)
-
     async def _spawn(
-        self, argv: Sequence[str], *, cwd: str | None, env: dict[str, SecretStr] | None, stdin: bool
+        self, argv: Sequence[str], *, cwd: str, env: dict[str, SecretStr] | None, stdin: bool
     ) -> HostProcess:
         """Spawn a subprocess in its own process group, anchored by the kit, and hold it.
 
@@ -278,10 +272,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         launch, extra = resolve_launch(argv)
         if not launch:
             raise SandboxError("sandbox exec requires a non-empty argv")
-        workdir = self._resolve_cwd(cwd)
         child_env = self._build_env(env, extra)
         try:
-            process = await HostProcess.spawn(launch, cwd=workdir, env=child_env, stdin=stdin)
+            process = await HostProcess.spawn(launch, cwd=cwd, env=child_env, stdin=stdin)
         except (OSError, ValueError) as exc:
             raise SandboxError(f"sandbox exec could not spawn {launch[0]!r}: {exc}") from exc
         self._processes = {held: line for held, line in self._processes.items() if held.running}
@@ -294,7 +287,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -312,7 +305,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
@@ -324,8 +317,11 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     # -- files ------------------------------------------------------------------------------
 
-    async def put_file(self, path: str, data: bytes) -> None:
-        await write_host_file(path, data, root=self._workspace_path)
+    async def stat_path(self, path: str) -> PathEntry | None:
+        return stat_host_path(path)
+
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        await write_host_file(path, data)
 
     async def get_file(self, path: str) -> bytes:
         hold = read_hold(self._image, path)
@@ -335,12 +331,11 @@ class FakeSandboxSession(ManagedSandboxSession):
             await asyncio.sleep(HELD_TRANSFER_SECONDS)  # noqa: TID251 — the transfer held open under test
         if (hold is not None or holds_read(self._image, path)) and not os.path.isdir(self.id):
             raise SandboxError(f"the compute {self.id} ended under the transfer of {path!r}")
-        return await read_host_file(path, root=self._workspace_path)
+        return await read_host_file(path)
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
-        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
         try:
-            with os.scandir(resolved) as scan:
+            with os.scandir(path) as scan:
                 entries = sorted(scan, key=lambda entry: entry.name)
                 listed = [
                     SandboxDirEntry(
@@ -355,7 +350,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxFileNotFoundError(path) from exc
         except OSError as exc:
             raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
-        return entries_without_marker(listed, target=resolved, root=self._workspace_path)
+        return listed
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         """Unpack ``tar_stream`` into ``path``, its entries landing through the kit's marker-refusing filter.
@@ -364,17 +359,11 @@ class FakeSandboxSession(ManagedSandboxSession):
         of it) or that lands at the platform's marker fails the put: refused before anything lands where
         the workspace as it stands shows it, as it is reached where a link an earlier entry made does.
         """
-        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
-        await asyncio.to_thread(_unpack_tar, tar_stream, resolved, path, root=self._workspace_path)
+        await asyncio.to_thread(_unpack_tar, tar_stream, path, root=self._workspace_path)
 
     async def get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream rooted at its content."""
-        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
-        if not os.path.exists(resolved):
-            raise SandboxFileNotFoundError(path)
-        if not os.path.isdir(resolved):
-            raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: not a directory")
-        return await asyncio.to_thread(_pack_tar, resolved, path, root=self._workspace_path)
+        return await asyncio.to_thread(_pack_tar, path)
 
     # -- teardown ---------------------------------------------------------------------------
 

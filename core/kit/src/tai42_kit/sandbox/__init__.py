@@ -35,10 +35,7 @@ holding a file from the shell functions of :mod:`~tai42_kit.sandbox.open_file_sc
 :func:`~tai42_kit.sandbox.sibling_kill_one_shot.run_one_shot`, and builds its exec handle on
 :class:`~tai42_kit.sandbox.sibling_kill_handle.SiblingKillExecHandle`; it imports them from
 those modules, which this package does not load, so a host-process provider never loads them.
-A provider whose workspace mounts at a fixed path in the session's runtime resolves a
-``cwd`` or file path against it with
-:func:`~tai42_kit.sandbox.workspace_paths.resolve_workspace_path`. Every provider feeds a
-one-shot exec's stdin while it reads the exec's output, with
+Every provider feeds a one-shot exec's stdin while it reads the exec's output, with
 :func:`~tai42_kit.sandbox.stdin_feed.read_while_feeding`. Cleanup that must finish though its
 caller is cancelled (a cleanup kill, the teardown of a half-built session) is awaited through
 :func:`~tai42_kit.sandbox.uncancellable_wait.wait_through_cancellation`, or, once the caller
@@ -84,7 +81,6 @@ from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.session import ManagedSandboxSession
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.stdin_feed import read_while_feeding
-from tai42_kit.sandbox.workspace_paths import resolve_workspace_path
 
 __all__ = [
     "LABEL_DURABILITY",
@@ -115,7 +111,6 @@ __all__ = [
     "read_standing_computes",
     "read_while_feeding",
     "remove_compute_directory",
-    "resolve_workspace_path",
     "run_host_process",
     "run_sandbox_conformance",
     "sandbox_settings",

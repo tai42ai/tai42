@@ -4,23 +4,19 @@ breaks exactly the property it certifies.
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_bounds` against deliberately
 non-conformant fakes: one that runs past the exec output bound or miscounts the bytes it dropped,
 answers a file a refused transfer never put, alters a stored file, lists nothing, gets a directory
-with no file, serves a get through a symbolic link leaving the workspace, lists or carries the marker
-through a link to the root, takes a tar entry landing at the marker, writes the marker while refusing
-the entry, loses an entry landing beside it, loses a file on a directory get put back, or lands a
-symbolic-link entry replacing the link to the marker elsewhere than it names.
+with no file, takes a tar entry landing at the marker, writes the marker while refusing the entry,
+loses an entry landing beside it, loses a file on a directory get put back, or lands a symbolic-link
+entry replacing the link to the marker elsewhere than it names.
 """
 
 from __future__ import annotations
 
-import io
-import tarfile
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import ClassVar
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SESSION_MARKER_NAME, ExecResult, SandboxDirEntry, SandboxPlatformPathError
+from tai42_contract.sandbox import SESSION_MARKER_NAME, ExecResult, SandboxPlatformPathError
 
 from tai42_kit.sandbox.conformance_bounds import (
     check_exec_output_bound,
@@ -50,7 +46,7 @@ class _BoundIgnoringSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -72,7 +68,7 @@ class _DropMiscountingSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -122,38 +118,6 @@ async def test_a_directory_get_of_the_workspace_root_that_loses_a_file_is_caught
         )
 
 
-class _LinkEscapingGetSession(FakeSandboxSession):
-    async def get_file(self, path: str) -> bytes:
-        if path.endswith("/outside/x"):
-            return b""  # a get through a link leaving the workspace that should be refused
-        return await super().get_file(path)
-
-
-class _MarkerListedThroughALinkSession(FakeSandboxSession):
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
-        entries = await super().list_dir(path)
-        if path.endswith("/rootlink"):
-            stamp = datetime(2020, 1, 1, tzinfo=UTC)
-            # The root listed through a link with the marker among it.
-            entries.append(SandboxDirEntry(name=SESSION_MARKER_NAME, kind="file", bytes=6, modified_at=stamp))
-        return entries
-
-
-class _MarkerCarriedThroughALinkSession(FakeSandboxSession):
-    async def get_directory(self, path: str) -> bytes:
-        got = await super().get_directory(path)
-        if not path.endswith("/rootlink"):
-            return got
-        stream = io.BytesIO()
-        with tarfile.open(fileobj=io.BytesIO(got)) as source, tarfile.open(fileobj=stream, mode="w") as archive:
-            for member in source.getmembers():
-                archive.addfile(member, source.extractfile(member))
-            entry = tarfile.TarInfo(SESSION_MARKER_NAME)
-            entry.size = 6
-            archive.addfile(entry, io.BytesIO(b"marker"))  # the root's tar through a link carrying the marker
-        return stream.getvalue()
-
-
 class _AbsoluteEntryTakenSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         if any(member.name.startswith("/") for member in tar_members(tar_stream, verb="put_file")):
@@ -197,21 +161,9 @@ class _LinkEntryLandingElsewhereSession(FakeSandboxSession):
         await super().put_directory(path, tar_stream)
 
 
-async def test_a_get_through_a_symbolic_link_leaving_the_workspace_not_refused_is_caught() -> None:
-    with pytest.raises(
-        AssertionError, match=r"^get_file through a symbolic link leaving the workspace was not refused$"
-    ):
-        await check_file_path_containment(permissive_sandbox_of(_LinkEscapingGetSession), FAKE_CONFORMANCE_CONFIG)
-
-
 @pytest.mark.parametrize(
     ("session_cls", "failure"),
     [
-        (_MarkerListedThroughALinkSession, r"^list_dir of the root as 'rootlink' showed the marker or hid a file: "),
-        (
-            _MarkerCarriedThroughALinkSession,
-            r"^a directory get of the root as 'rootlink' carried the marker or lost a file: ",
-        ),
         (
             _AbsoluteEntryTakenSession,
             r"^a tar put at the root as '\.' with an entry by an absolute name: "

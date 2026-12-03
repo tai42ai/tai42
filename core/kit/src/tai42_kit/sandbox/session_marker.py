@@ -5,8 +5,7 @@ files verb serves or writes it: a put or a get at its path, the put's alone or a
 tar, is refused with :class:`~tai42_contract.sandbox.SandboxPlatformPathError`, and a listing or a
 directory get of the root carries it not. Paths here are contained absolute paths. A directory
 put's rule is read at the extraction's hook on each entry's landing path; a listing's and a
-directory get's on the target the provider's runtime resolved, every symbolic link on it followed,
-the runtime applying them after its resolution.
+directory get's on the resolved target, every symbolic link on it followed.
 """
 
 from __future__ import annotations
@@ -29,16 +28,6 @@ def _marker_path(root: str) -> str:
 def check_not_marker(target: str, *, root: str, path: str) -> None:
     """Refuse ``path``, resolved to ``target``, where it is the marker's path."""
     if target == _marker_path(root):
-        raise SandboxPlatformPathError(path)
-
-
-def check_not_marker_through_link(resolved: str, *, named: str, root: str, path: str) -> None:
-    """Refuse ``path`` where the symbolic links on it resolve it to the marker's path.
-
-    ``named`` is the normalised path before any link is followed. A path that names the marker itself
-    passes: it is the runtime's own write of the marker, the files verbs having refused it before.
-    """
-    if resolved == _marker_path(root) and named != resolved:
         raise SandboxPlatformPathError(path)
 
 

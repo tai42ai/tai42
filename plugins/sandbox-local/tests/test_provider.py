@@ -449,6 +449,26 @@ async def test_file_transfer_round_trip_and_containment(sandbox: LocalSandbox) -
         await session.destroy()
 
 
+async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
+    sandbox: LocalSandbox, tmp_path: Path
+) -> None:
+    """A link names its target by its own text: one that reaches the workspace through another host spelling of
+    the root is outside the workspace, and nothing is read or written through it."""
+    session = await sandbox.create_session(_spec())
+    try:
+        await session.put_file("note.txt", b"inside")
+        alias = tmp_path / "alias"
+        os.symlink(session.workspace_path, alias)
+        os.symlink(os.path.join(alias, "note.txt"), os.path.join(session.workspace_path, "via"))
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'via' escapes the workspace root"):
+            await session.get_file("via")
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'via' escapes the workspace root"):
+            await session.put_file("via", b"forged")
+        assert await session.get_file("note.txt") == b"inside"
+    finally:
+        await session.destroy()
+
+
 # -- teardown coherence ----------------------------------------------------------
 
 

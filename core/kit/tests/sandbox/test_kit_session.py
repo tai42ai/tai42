@@ -1,4 +1,4 @@
-"""The kit session: the bounds, the containment and the marker it holds, and its reader's handle's refusals."""
+"""The kit session: the bounds, the path walk, the containment and the marker it holds, and its reader's refusals."""
 
 from __future__ import annotations
 
@@ -12,10 +12,12 @@ from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     ExecResult,
     SandboxError,
+    SandboxFileNotFoundError,
     SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
+    SandboxRefusedError,
     SandboxSession,
     SandboxSessionNotHeldError,
     SandboxSessionSpec,
@@ -23,6 +25,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import KitSandboxSession, permissive_policy
 from tai42_kit.sandbox.conformance_harness import delayed, held_runtime, overridden_settings, wrapped_primitive
+from tai42_kit.sandbox.session import PathEntry
 
 from .fakes import FakeSandbox
 
@@ -55,7 +58,9 @@ def _tar(*names: str) -> bytes:
 
 async def _plant_marker(session: KitSandboxSession) -> None:
     runtime = held_runtime(session)
-    await runtime.put_file(f"{session.workspace_path}/{SESSION_MARKER_NAME}", b"the-key\n")
+    await runtime.put_file(
+        f"{session.workspace_path}/{SESSION_MARKER_NAME}", b"the-key\n", existing_directory=session.workspace_path
+    )
 
 
 async def test_a_put_past_the_bound_is_refused_before_it_starts() -> None:
@@ -129,13 +134,94 @@ async def test_a_directory_read_as_a_file_is_refused_naming_the_caller_s_path() 
     assert refused.value.path == "sub"
 
 
-async def test_a_refusal_the_runtime_reads_through_a_link_names_the_caller_s_path() -> None:
+async def test_a_link_to_the_marker_is_refused_as_the_marker_naming_the_caller_s_path() -> None:
     _, session = await _session("a-link")
     await _plant_marker(session)
     await session.exec(["ln", "-s", SESSION_MARKER_NAME, "mark"], timeout_seconds=5)
     with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$") as refused:
         await session.get_file("mark")
     assert refused.value.path == "mark"
+
+
+async def test_a_put_at_a_directory_is_refused_by_its_class_and_writes_nothing() -> None:
+    _, session = await _session("put-at-a-directory")
+    await session.put_file("sub/inner.txt", b"inner")
+    with pytest.raises(SandboxIsADirectoryError, match=r"^path 'sub' is a directory$"):
+        await session.put_file("sub", b"x")
+    assert await session.get_file("sub/inner.txt") == b"inner"
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "tar"])
+async def test_a_put_under_a_file_is_refused(directory: bool) -> None:
+    _, session = await _session("under-a-file")
+    await session.put_file("afile", b"x")
+    body = _tar("kept.txt") if directory else b"y"
+    with pytest.raises(SandboxRefusedError, match=r"^path 'afile/inner' lies under a file$"):
+        await session.put_file("afile/inner", body, directory=directory)
+    assert await session.get_file("afile") == b"x"
+
+
+async def test_a_directory_verb_at_a_file_is_refused() -> None:
+    _, session = await _session("not-a-directory")
+    await session.put_file("afile", b"x")
+    calls: list[Callable[[], Awaitable[object]]] = [
+        lambda: session.put_file("afile", _tar("kept.txt"), directory=True),
+        lambda: session.get_file("afile", directory=True),
+        lambda: session.list_dir("afile"),
+    ]
+    for call in calls:
+        with pytest.raises(SandboxRefusedError, match=r"^path 'afile' is not a directory$"):
+            await call()
+    assert await session.get_file("afile") == b"x"
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "tar"])
+async def test_a_get_or_a_listing_where_nothing_is_is_a_miss(directory: bool) -> None:
+    _, session = await _session("a-miss")
+    with pytest.raises(SandboxFileNotFoundError, match=r"^sandbox file 'absent' not found$"):
+        await session.get_file("absent", directory=directory)
+    with pytest.raises(SandboxFileNotFoundError, match=r"^sandbox file 'absent' not found$"):
+        await session.list_dir("absent")
+
+
+async def test_a_file_verb_at_another_kind_than_a_regular_file_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, session = await _session("another-kind")
+    runtime = held_runtime(session)
+    pipe = f"{session.workspace_path}/pipe"
+    answered = runtime.stat_path
+
+    async def a_pipe(path: str) -> PathEntry | None:
+        return PathEntry("other", None) if path == pipe else await answered(path)
+
+    monkeypatch.setattr(runtime, "stat_path", a_pipe)
+    for call in (session.get_file("pipe"), session.put_file("pipe", b"x")):
+        with pytest.raises(SandboxRefusedError, match=r"^path 'pipe' is not a regular file$"):
+            await call
+
+
+async def test_a_relative_cwd_resolves_through_its_links_and_an_absolute_one_runs_as_given() -> None:
+    _, session = await _session("cwd")
+    await session.put_file("real/inner.txt", b"x")
+    await session.exec(["ln", "-s", "real", "reallink"], timeout_seconds=5)
+    for cwd, expected in (
+        (None, session.workspace_path),
+        ("reallink", f"{session.workspace_path}/real"),
+        ("/elsewhere", "/elsewhere"),
+    ):
+        result = await session.exec(["pwd"], cwd=cwd, timeout_seconds=5)
+        assert result.stdout == f"{expected}\n"
+
+
+async def test_a_relative_cwd_through_a_link_out_of_the_workspace_is_refused_on_either_exec() -> None:
+    _, session = await _session("cwd-out")
+    await session.exec(["ln", "-s", "/", "outside"], timeout_seconds=5)
+    calls: list[Callable[[], Awaitable[object]]] = [
+        lambda: session.exec(["pwd"], cwd="outside/etc", timeout_seconds=5),
+        lambda: session.exec_start(["pwd"], cwd="outside/etc", timeout_seconds=5),
+    ]
+    for call in calls:
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'outside/etc' escapes the workspace root "):
+            await call()
 
 
 async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:
@@ -247,6 +333,7 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
 
 async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox, session = await _session("slow-transfer")
+    await session.put_file("note.txt", b"note")
     runtime = held_runtime(session)
 
     async def slow_get_file(path: str) -> bytes:

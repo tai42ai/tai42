@@ -22,6 +22,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 from tai42_kit.sandbox import LabelledObject, ManagedSandbox, ManagedSandboxSession, SandboxDispatchSettings
+from tai42_kit.sandbox.session import PathEntry
 
 
 class InMemorySession(ManagedSandboxSession):
@@ -42,7 +43,7 @@ class InMemorySession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -74,13 +75,20 @@ class InMemorySession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
         raise NotImplementedError
 
-    async def put_file(self, path: str, data: bytes) -> None:
+    async def stat_path(self, path: str) -> PathEntry | None:
+        if path in self.files:
+            return PathEntry("file", None)
+        if any(name.startswith(f"{path}/") for name in self.files):
+            return PathEntry("directory", None)
+        return None
+
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         self.files[path] = data
 
     async def get_file(self, path: str) -> bytes:

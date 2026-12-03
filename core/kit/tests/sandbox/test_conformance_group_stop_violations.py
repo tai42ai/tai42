@@ -57,7 +57,7 @@ class _OneShotSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,

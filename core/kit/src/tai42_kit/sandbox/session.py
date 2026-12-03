@@ -1,24 +1,47 @@
 """``ManagedSandboxSession`` — a provider's runtime session, its I/O carrier and nothing else.
 
-A provider subclasses this and implements its runtime I/O (``workspace_path``, ``exec``,
+A provider subclasses this and implements its runtime I/O (``workspace_path``, ``stat_path``, ``exec``,
 ``exec_start``, ``put_file``, ``get_file``); ``list_dir`` and the directory transfers answer the
 loud refusal of a verb the provider lacks until it implements them. The session's identity and
-lifecycle — the ledger id, ``info``, ``touch``, ``destroy`` — and the bounds and containment of
-every verb are the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which holds the runtime
-session and delegates each runtime act to it; no consumer receives a runtime session.
+lifecycle — the ledger id, ``info``, ``touch``, ``destroy`` — and the bounds, the path resolution and
+the containment of every verb are the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which
+holds the runtime session and delegates each runtime act to it; no consumer receives a runtime
+session. Every path and ``cwd`` a runtime verb receives is absolute and resolved by the kit, every
+symbolic link on it followed.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
-from tai42_contract.sandbox import ExecResult, SandboxDirEntry, SandboxExecHandle, SandboxVerbNotSupportedError
+from tai42_contract.sandbox import (
+    ExecResult,
+    SandboxDirEntry,
+    SandboxDirEntryKind,
+    SandboxExecHandle,
+    SandboxVerbNotSupportedError,
+)
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
+
+
+@dataclass(frozen=True, slots=True)
+class PathEntry:
+    """What is at one path, the path's own last component read and not followed.
+
+    ``kind`` is the entry's kind. ``link_target`` is, for a symbolic link, where it points as the runtime reads it:
+    the link's own target path, relative to the link's directory or absolute; a runtime that can read only the path
+    its filesystem evaluates the link to answers that path. ``None`` on a link means the runtime evaluated the link
+    and a non-directory lies on the way: nothing is or can be at or under the link. ``None`` on any other kind.
+    """
+
+    kind: SandboxDirEntryKind
+    link_target: str | None
 
 
 class ManagedSandboxSession(ABC):
@@ -43,20 +66,29 @@ class ManagedSandboxSession(ABC):
         """The ABSOLUTE root path of this session's workspace."""
 
     @abstractmethod
+    async def stat_path(self, path: str) -> PathEntry | None:
+        """The entry at the absolute runtime ``path``, or ``None`` where nothing is there.
+
+        ``path`` is ``<directory>/<name>`` where the kit has just read ``<directory>`` as a directory (the workspace
+        root is one). A runtime failure (an engine error, a host error that is no "no such entry") raises
+        :class:`~tai42_contract.sandbox.SandboxError`; the runtime never answers ``None`` for a failure.
+        """
+
+    @abstractmethod
     async def exec(
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
         output_max_bytes: int,
     ) -> ExecResult:
-        """Run ``argv`` to completion, as :meth:`~tai42_contract.sandbox.SessionSandbox.exec` states.
+        """Run ``argv`` to completion in the absolute directory ``cwd``.
 
-        Output past ``output_max_bytes`` ends the exec; the result then carries ``output_truncated``
-        with the bytes dropped.
+        As :meth:`~tai42_contract.sandbox.SessionSandbox.exec` states. Output past ``output_max_bytes`` ends the
+        exec; the result then carries ``output_truncated`` with the bytes dropped.
         """
 
     @abstractmethod
@@ -64,48 +96,46 @@ class ManagedSandboxSession(ABC):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
-        """Start ``argv`` interactively, as :meth:`~tai42_contract.sandbox.SessionSandbox.exec_start` states."""
+        """Start ``argv`` interactively in the absolute directory ``cwd``.
+
+        As :meth:`~tai42_contract.sandbox.SessionSandbox.exec_start` states.
+        """
 
     @abstractmethod
-    async def put_file(self, path: str, data: bytes) -> None:
-        """Write ``data`` to ``path``, an absolute path inside the workspace."""
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        """Write ``data`` to the regular file at ``path``, making the directories between it and ``existing_directory``.
+
+        ``path`` is the resolved path, no link on it; ``existing_directory`` the deepest directory on it that exists.
+        """
 
     @abstractmethod
     async def get_file(self, path: str) -> bytes:
-        """Read ``path``, an absolute path inside the workspace.
+        """Read the resolved ``path``, which the kit read as a regular file.
 
-        Raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when ``path`` does not exist,
-        and :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when it is a directory.
+        Where the workspace changed since: raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when
+        nothing is there now, :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when a directory is, and the
+        base :class:`~tai42_contract.sandbox.SandboxError` for any other kind.
         """
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Unpack ``tar_stream`` into the directory ``path``; refused until the provider implements it.
+        """Unpack ``tar_stream`` into the resolved directory ``path``; refused until the provider implements it.
 
-        ``path`` resolved as the runtime resolves it, every link followed and contained. An entry whose write
-        would land at the platform's marker — through a link the workspace holds or one an earlier entry of
-        the same tar made, or as a hard link to it — raises
-        :class:`~tai42_contract.sandbox.SandboxPlatformPathError` and the marker's bytes stay as they were;
-        where the workspace as it stands routes an entry there, nothing of the tar lands. ``tar_stream`` is a
+        ``path`` is an existing directory or one to be made. An entry whose write would land at the platform's
+        marker — through a link the workspace holds or one an earlier entry of the same tar made, or as a hard link
+        to it — raises :class:`~tai42_contract.sandbox.SandboxPlatformPathError` and the marker's bytes stay as they
+        were; where the workspace as it stands routes an entry there, nothing of the tar lands. ``tar_stream`` is a
         tar stream: the kit session refuses one that is not before this runs.
         """
         raise SandboxVerbNotSupportedError("put_file(directory=True)", type(self._sandbox).__name__)
 
     async def get_directory(self, path: str) -> bytes:
-        """The directory ``path`` as a tar stream; refused until the provider implements it.
-
-        ``path`` resolved as the runtime resolves it, every link followed and contained; the tar carries no
-        platform's marker (:func:`~tai42_kit.sandbox.session_marker.without_marker` on the resolved path).
-        """
+        """The resolved directory ``path`` as a tar stream, every entry; refused until the provider implements it."""
         raise SandboxVerbNotSupportedError("get_file(directory=True)", type(self._sandbox).__name__)
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
-        """The entries of the directory ``path``; refused until the provider implements it.
-
-        ``path`` resolved as the runtime resolves it, every link followed and contained; the platform's marker is
-        never among them (:func:`~tai42_kit.sandbox.session_marker.entries_without_marker` on the resolved path).
-        """
+        """Every entry of the resolved directory ``path``; refused until the provider implements it."""
         raise SandboxVerbNotSupportedError("list_dir", type(self._sandbox).__name__)

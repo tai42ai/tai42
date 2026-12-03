@@ -27,7 +27,7 @@ from tai42_sandbox_docker.readiness import (
     resolve_ipv4,
     resolver_from_resolv_conf,
 )
-from tai42_sandbox_docker.sessions import DockerSandboxSession
+from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 from .conftest import FakeDocker, wrapped_exec_id
@@ -176,7 +176,7 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
     # The daemon goes away: an exec surfaces aiodocker's connection-failure status.
     session._container.exec_error = readiness.ENGINE_UNREACHABLE_STATUS
     with pytest.raises(SandboxError):
-        await session.exec(["true"], timeout_seconds=5, output_max_bytes=1 << 20)
+        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=1 << 20)
     assert sandbox._engine_verified is False
 
     await sandbox.create_session(_spec(workspace_key="s2"))

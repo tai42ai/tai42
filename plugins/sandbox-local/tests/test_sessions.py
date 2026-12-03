@@ -30,6 +30,7 @@ from tai42_contract.sandbox import (
     SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
+    SandboxRefusedError,
     SandboxSessionSpec,
     SandboxStreamChunk,
     SandboxStreamExit,
@@ -336,14 +337,14 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
 # -- file transfer OSError (non-miss) --------------------------------------------
 
 
-async def test_put_file_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox) -> None:
-    """A ``put_file`` whose parent component is a regular file raises a typed error
-    NAMING the path (a non-``FileNotFound`` OSError, not a miss)."""
+async def test_put_file_under_a_file_is_refused_naming_the_path(sandbox: LocalSandbox) -> None:
+    """A ``put_file`` whose parent component is a regular file is refused before anything is written."""
     session = await sandbox.create_session(_spec())
     try:
         await session.put_file("occupied", b"i am a file")
-        with pytest.raises(SandboxError, match=r"put_file failed for '/\S+/occupied/child'"):
+        with pytest.raises(SandboxRefusedError, match=r"^path 'occupied/child' lies under a file$"):
             await session.put_file("occupied/child", b"nope")
+        assert await session.get_file("occupied") == b"i am a file"
     finally:
         await session.destroy()
 
@@ -384,17 +385,16 @@ async def test_get_file_under_a_file_is_a_miss_of_the_caller_s_path(sandbox: Loc
         await session.destroy()
 
 
-async def test_get_file_real_error_raises_base_sandbox_error(
+async def test_get_file_of_a_socket_is_refused_as_no_regular_file(
     sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A real read failure (a socket, an unreadable non-file) stays the base error and is never
-    mistaken for a refusal."""
+    """A get of a socket is refused before any read, by the refusal's base class and not a miss or a directory."""
     session = await sandbox.create_session(_spec())
     try:
         monkeypatch.chdir(session.workspace_path)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind("sock")
-            with pytest.raises(SandboxError, match=r"get_file failed for '/\S+/sock'") as excinfo:
+            with pytest.raises(SandboxRefusedError, match=r"^path 'sock' is not a regular file$") as excinfo:
                 await session.get_file("sock")
         assert not isinstance(excinfo.value, (SandboxFileNotFoundError, SandboxIsADirectoryError))
     finally:
@@ -511,10 +511,9 @@ async def test_a_file_transfer_through_a_link_leaving_the_workspace_is_refused(
 
 
 async def test_a_relative_cwd_leaving_the_workspace_is_refused_by_its_class(sandbox: LocalSandbox) -> None:
-    kit_session = await sandbox.create_session(_spec())
-    runtime = held_runtime(kit_session)
+    session = await sandbox.create_session(_spec())
     try:
         with pytest.raises(SandboxPathOutsideWorkspaceError):
-            await runtime.exec(["true"], cwd="../elsewhere", timeout_seconds=30, output_max_bytes=1024)
+            await session.exec(["true"], cwd="../elsewhere", timeout_seconds=30)
     finally:
-        await kit_session.destroy()
+        await session.destroy()

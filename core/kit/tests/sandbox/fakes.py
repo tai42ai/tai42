@@ -31,7 +31,6 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
-    SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxSession,
     SandboxSessionInfo,
@@ -54,15 +53,11 @@ from tai42_kit.sandbox import (
     conformance_group_stop,
     conformance_ledger,
     permissive_policy,
-    resolve_workspace_path,
 )
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
-from tai42_kit.sandbox.session_marker import (
-    check_not_marker_through_link,
-    entries_without_marker,
-    without_marker,
-)
+from tai42_kit.sandbox.path_walk import walk_workspace_path
+from tai42_kit.sandbox.session import PathEntry
 
 # The cases of the group-stop checks, each with its own exec and markers.
 _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
@@ -208,30 +203,24 @@ class FakeSandboxSession(ManagedSandboxSession):
     def _resolve(self, path: str) -> str:
         return path if path.startswith("/") else f"{self.workspace_path}/{path}"
 
-    def _file_path(self, path: str) -> str:
-        """The contained path a file verb of ``path`` reaches, every symbolic link on it followed."""
-        named = self._resolve(path)
-        pending = [part for part in named.split("/") if part]
-        resolved = "/"
-        while pending:
-            candidate = posixpath.join(resolved, pending.pop(0))
-            if candidate in self._links:
-                pending[:0] = [part for part in self._links[candidate].split("/") if part]
-                resolved = "/"
-            else:
-                resolved = candidate
-        try:
-            contained = resolve_workspace_path(resolved, root=self.workspace_path, contain_absolute=True)
-        except SandboxPathOutsideWorkspaceError as escape:
-            raise SandboxPathOutsideWorkspaceError(path, self.workspace_path) from escape
-        check_not_marker_through_link(contained, named=named, root=self.workspace_path, path=path)
-        return contained
+    async def stat_path(self, path: str) -> PathEntry | None:
+        if path in self._links:
+            return PathEntry("symlink", self._links[path])
+        if path in self._files:
+            return PathEntry("file", None)
+        if any(name.startswith(f"{path}/") for name in (*self._files, *self._links)):
+            return PathEntry("directory", None)
+        return None
+
+    async def _landing(self, path: str) -> str:
+        """The path a write at the absolute ``path`` lands at, every link on it followed."""
+        return (await walk_workspace_path(path, root=self.workspace_path, stat=self.stat_path)).path
 
     async def exec(
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -248,7 +237,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None,
+        cwd: str,
         env: dict[str, SecretStr] | None,
         stdin: bytes | None,
         timeout_seconds: float,
@@ -273,8 +262,7 @@ class FakeSandboxSession(ManagedSandboxSession):
                 return ExecResult(exit_code=1, stdout="", stderr="")
             return ExecResult(exit_code=0, stdout=f"{merged[name]}\n", stderr="")
         if cmd[0] == "pwd":
-            resolved = self.workspace_path if cwd is None else self._resolve(cwd)
-            return ExecResult(exit_code=0, stdout=f"{resolved}\n", stderr="")
+            return ExecResult(exit_code=0, stdout=f"{cwd}\n", stderr="")
         if cmd[0] == "cat":
             return ExecResult(exit_code=0, stdout=(stdin or b"").decode(), stderr="")
         if cmd[:2] == ["ln", "-s"]:
@@ -332,7 +320,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
@@ -392,20 +380,18 @@ class FakeSandboxSession(ManagedSandboxSession):
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=bytes(4096), held=True)
         return self.handle_cls(argv, timeout_seconds=timeout_seconds)
 
-    async def put_file(self, path: str, data: bytes) -> None:
-        self._files[self._file_path(path)] = data
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        self._files[path] = data
 
     async def get_file(self, path: str) -> bytes:
-        resolved = self._file_path(path)
-        if resolved not in self._files:
-            if any(name.startswith(f"{resolved.rstrip('/')}/") for name in self._files):
+        if path not in self._files:
+            if any(name.startswith(f"{path}/") for name in self._files):
                 raise SandboxIsADirectoryError(path)
             raise SandboxFileNotFoundError(path)
-        return self._files[resolved]
+        return self._files[path]
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
-        resolved = self._file_path(path)
-        prefix = resolved.rstrip("/") + "/"
+        prefix = path.rstrip("/") + "/"
         names = sorted({name[len(prefix) :].split("/")[0] for name in self._files if name.startswith(prefix)})
         stamp = datetime(2020, 1, 1, tzinfo=UTC)
         entries: list[SandboxDirEntry] = []
@@ -415,24 +401,23 @@ class FakeSandboxSession(ManagedSandboxSession):
                 entries.append(SandboxDirEntry(name=name, kind="file", bytes=len(self._files[full]), modified_at=stamp))
             else:
                 entries.append(SandboxDirEntry(name=name, kind="directory", bytes=0, modified_at=stamp))
-        return entries_without_marker(entries, target=resolved, root=self.workspace_path)
+        return entries
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         """Each entry lands at its path under ``path``, every link on it followed as the entries before it left
         them, a symbolic-link entry's own name not followed; one landing at the marker, or a hard link to it,
         is refused, before any file is stored."""
-        resolved = self._file_path(path)
         marker = posixpath.join(self.workspace_path, SESSION_MARKER_NAME)
         landed: dict[str, bytes] = {}
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
-                named = posixpath.normpath(posixpath.join(resolved, member.name.lstrip("/")))
+                named = posixpath.normpath(posixpath.join(path, member.name.lstrip("/")))
                 if member.issym():
-                    landing = posixpath.join(self._file_path(posixpath.dirname(named)), posixpath.basename(named))
+                    landing = posixpath.join(await self._landing(posixpath.dirname(named)), posixpath.basename(named))
                 else:
-                    landing = self._file_path(named)
+                    landing = await self._landing(named)
                 if landing == marker or (
-                    member.islnk() and self._file_path(posixpath.join(resolved, member.linkname)) == marker
+                    member.islnk() and await self._landing(posixpath.join(path, member.linkname)) == marker
                 ):
                     raise SandboxPlatformPathError(member.name)
                 if member.issym():
@@ -446,8 +431,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._files.update(landed)
 
     async def get_directory(self, path: str) -> bytes:
-        resolved = self._file_path(path)
-        prefix = resolved.rstrip("/") + "/"
+        prefix = path.rstrip("/") + "/"
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
             for name, data in sorted(self._files.items()):
@@ -455,7 +439,7 @@ class FakeSandboxSession(ManagedSandboxSession):
                     info = tarfile.TarInfo(name[len(prefix) :])
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
-        return without_marker(buffer.getvalue(), target=resolved, root=self.workspace_path)
+        return buffer.getvalue()
 
 
 class FakeSandbox(ManagedSandbox):
@@ -647,7 +631,10 @@ class ReadFailingSandbox(FakeSandbox):
 
 
 class PhantomFileSession(FakeSandboxSession):
-    """A session whose ``get_file`` answers a missing file instead of raising."""
+    """A session that answers a file where nothing is, and reads it as bytes."""
+
+    async def stat_path(self, path: str) -> PathEntry | None:
+        return await super().stat_path(path) or PathEntry("file", None)
 
     async def get_file(self, path: str) -> bytes:
         try:
@@ -692,7 +679,7 @@ class CommandFailingSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None,
+        cwd: str,
         env: dict[str, SecretStr] | None,
         stdin: bytes | None,
         timeout_seconds: float,

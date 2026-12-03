@@ -55,7 +55,7 @@ class _DialingSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None,
+        cwd: str,
         env: dict[str, SecretStr] | None,
         stdin: bytes | None,
         timeout_seconds: float,

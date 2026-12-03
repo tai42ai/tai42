@@ -1,7 +1,7 @@
 """The host-subprocess session.
 
 ``LocalSandboxSession`` implements only the runtime I/O the contract asks of a
-:class:`~tai42_contract.sandbox.SandboxSession` — ``workspace_path``, ``exec``,
+:class:`~tai42_contract.sandbox.SandboxSession` — ``workspace_path``, ``stat_path``, ``exec``,
 ``exec_start``, ``put_file``, ``get_file`` — over a plain host subprocess (a
 :class:`~tai42_kit.sandbox.HostProcess`, its interactive exec a
 :class:`~tai42_kit.sandbox.HostExecHandle`) and the host filesystem; the ledger/TTL
@@ -13,10 +13,9 @@ SECURITY INVARIANTS held here:
 - CLEAN env — a subprocess is spawned with a fixed ``PATH`` base plus the session's
   ``spec.env`` and any per-exec ``env`` overlay, NEVER the host ``os.environ``. A
   ``SecretStr`` value is unwrapped ONLY at the spawn call, never into a repr/log/error.
-- REALPATH CONTAINMENT — a workspace-relative ``cwd`` / ``put_file`` / ``get_file``
-  path resolves against ``workspace_path`` and a resolved path escaping the workspace
-  root raises loudly, so neither a ``..`` component nor a symbolic link can walk out of
-  the workspace, and a file transfer through a link to the platform's marker is refused.
+- HOST I/O AT THE KIT'S PATH — the session answers what is at a host path, every link
+  answered with its own target, and performs real host I/O at the path the kit resolved;
+  the containment of every path and relative ``cwd`` is the kit's.
 - LOUD failure — every host error surfaces as a typed
   :class:`~tai42_contract.sandbox.SandboxError`; the only swallowed case is the
   contract's idempotent no-op on destroy (an already-gone directory). A kill reaches a
@@ -26,7 +25,6 @@ SECURITY INVARIANTS held here:
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -38,8 +36,8 @@ from tai42_contract.sandbox import (
     SandboxExecHandle,
 )
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, ManagedSandboxSession, run_host_process
-from tai42_kit.sandbox.host_files import read_host_file, write_host_file
-from tai42_kit.sandbox.workspace_paths import resolve_host_workspace_path
+from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
+from tai42_kit.sandbox.session import PathEntry
 
 if TYPE_CHECKING:
     from tai42_sandbox_local.provider import LocalSandbox
@@ -64,8 +62,7 @@ class LocalSandboxSession(ManagedSandboxSession):
     ) -> None:
         """Bind the session to its realpath-resolved ``workspace_path``, base env and sidecar."""
         super().__init__(sandbox=sandbox, session_id=session_id)
-        # The ABSOLUTE, realpath-resolved workspace root (equal to the child's cwd for
-        # an unset cwd, and the anchor for workspace-relative path resolution).
+        # The ABSOLUTE, realpath-resolved workspace root.
         self._workspace_path = workspace_path
         self._durability: SandboxDurability = durability
         self._base_path = base_path
@@ -88,7 +85,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         """The sidecar file of a persistent workspace disk, removed with it; ``None`` for an ephemeral session."""
         return self._sidecar_path
 
-    # -- env + path resolution ----------------------------------------------------
+    # -- env ----------------------------------------------------------------------
 
     def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
         """The CLEAN subprocess env: the fixed ``PATH`` base, overlaid by ``spec.env`` then per-exec ``env``.
@@ -103,20 +100,6 @@ class LocalSandboxSession(ManagedSandboxSession):
             for key, value in env.items():
                 merged[key] = value.get_secret_value()
         return merged
-
-    def _resolve_cwd(self, cwd: str | None) -> str:
-        """The child's working directory.
-
-        Unset defaults to the workspace root; a relative value resolves WITHIN the
-        workspace with realpath containment; an ABSOLUTE value is allowed as given — this
-        provider is isolation=none, so the subprocess already has full host reach and
-        containing an absolute cwd adds no security.
-        """
-        if cwd is None:
-            return self._workspace_path
-        if os.path.isabs(cwd):
-            return cwd
-        return resolve_host_workspace_path(cwd, root=self._workspace_path)
 
     # -- exec ---------------------------------------------------------------------
 
@@ -145,7 +128,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -159,7 +142,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         """
         process = await self._spawn(
             argv,
-            cwd=self._resolve_cwd(cwd),
+            cwd=cwd,
             env=self._build_env(env),
             stdin=stdin is not None,
         )
@@ -171,7 +154,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
@@ -183,7 +166,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         deadline = ExecDeadline.from_now(timeout_seconds)
         process = await self._spawn(
             argv,
-            cwd=self._resolve_cwd(cwd),
+            cwd=cwd,
             env=self._build_env(env),
             stdin=True,
         )
@@ -193,26 +176,17 @@ class LocalSandboxSession(ManagedSandboxSession):
 
     # -- file transfer ------------------------------------------------------------
 
-    async def put_file(self, path: str, data: bytes) -> None:
-        """Write ``data`` under the workspace, with realpath containment enforced.
+    async def stat_path(self, path: str) -> PathEntry | None:
+        """What is at the host ``path``, its last component not followed."""
+        return stat_host_path(path)
 
-        UNLIKE ``cwd``, file transfer is I/O the PROVIDER performs on the host, so realpath
-        containment is enforced unconditionally: an absolute ``path`` built from
-        ``workspace_path`` passes, but an absolute ``path`` resolving OUTSIDE the workspace
-        is refused loudly because on a host provider it would be a real host write (a
-        permitted tightening — see the contract path invariant).
-        """
-        await write_host_file(path, data, root=self._workspace_path)
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        """Write ``data`` to the regular file at the resolved host ``path``, its missing directories made."""
+        await write_host_file(path, data)
 
     async def get_file(self, path: str) -> bytes:
-        """Read ``path`` from the workspace, with realpath containment enforced.
-
-        Containment is enforced unconditionally for the same reason as :meth:`put_file`:
-        this provider performs a real host read, so an absolute ``path`` built from
-        ``workspace_path`` passes while one resolving OUTSIDE the workspace is refused
-        loudly.
-        """
-        return await read_host_file(path, root=self._workspace_path)
+        """Read the regular file at the resolved host ``path``."""
+        return await read_host_file(path)
 
     # -- teardown -----------------------------------------------------------------
 

@@ -183,7 +183,7 @@ class SandboxPathOutsideWorkspaceError(SandboxRefusedError):
 
 
 class SandboxIsADirectoryError(SandboxRefusedError):
-    """A ``get_file`` without ``directory`` of a workspace ``path`` that is a directory."""
+    """A file verb at a workspace ``path`` that is a directory: a get or a put without ``directory``."""
 
     __tai_error_kind__ = ErrorKind.BAD_INPUT
 

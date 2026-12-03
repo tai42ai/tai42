@@ -21,6 +21,7 @@ from tai42_contract.sandbox import (
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
+    SandboxRefusedError,
     SandboxSession,
     SandboxStreamChunk,
     SandboxStreamExit,
@@ -35,6 +36,7 @@ from tai42_kit.sandbox.conformance_harness import (
     make_symbolic_link,
     overridden_settings,
 )
+from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS
 
 _BOUND = 16
 _OUTPUT = b"x" * 64
@@ -138,7 +140,8 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
 async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A file verb's path resolving outside the workspace is refused, an absolute one included.
 
-    So is one a symbolic link on it resolves outside the workspace, on a get, a put and a listing.
+    So is one a symbolic link on it resolves outside the workspace, on a get, a put and a listing, and one whose
+    links loop, on a get and a put, nothing written.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-contain"))
     try:
@@ -161,12 +164,32 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
             except SandboxPathOutsideWorkspaceError:
                 continue
             raise AssertionError(f"{verb} through a symbolic link leaving the workspace was not refused")
+        await make_symbolic_link(session, "loop-b", "loop-a")
+        await make_symbolic_link(session, "loop-a", "loop-b")
+        # The put first: the get after it, refused the same, shows the put wrote nothing over the link.
+        looping: dict[str, Callable[[], Awaitable[object]]] = {
+            "put_file": lambda: session.put_file("loop-a", b"x"),
+            "get_file": lambda: session.get_file("loop-a"),
+        }
+        for verb, call in looping.items():
+            await _expect_loop_refused(verb, call)
         await session.put_file(f"{session.workspace_path}/inside.txt", b"inside")
         await expect_file_as_put(
             session, "inside.txt", b"inside", "an absolute path inside the workspace did not resolve there"
         )
     finally:
         await session.destroy()
+
+
+async def _expect_loop_refused(verb: str, call: Callable[[], Awaitable[object]]) -> None:
+    """``call``, a ``verb`` of the link ``loop-a`` in a loop of two links, is refused past the hop bound."""
+    try:
+        await call()
+    except SandboxRefusedError as refused:
+        if str(refused) != f"path 'loop-a' follows more than {MAX_SYMBOLIC_LINK_HOPS} symbolic links":
+            raise AssertionError(f"{verb} of a link loop was refused with another text: {refused}") from refused
+        return
+    raise AssertionError(f"{verb} of a link loop was not refused")
 
 
 async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -180,7 +203,9 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-marker"))
     try:
         await held_runtime(session).put_file(
-            posixpath.join(session.workspace_path, SESSION_MARKER_NAME), b"conf-marker\n"
+            posixpath.join(session.workspace_path, SESSION_MARKER_NAME),
+            b"conf-marker\n",
+            existing_directory=session.workspace_path,
         )
         await session.put_file("seen.txt", b"seen")
         for at in (SESSION_MARKER_NAME, f"./{SESSION_MARKER_NAME}"):

@@ -3,11 +3,12 @@ session property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
 non-conformant fakes: one that lets an ephemeral workspace outlive its session or starts a
-persistent one fresh, keeps a reaped session resolvable, answers a missing file, alters a stored
-one or fails its read, answers a path under a file as a fault, makes no symbolic link, reads or
-writes a path not as its links resolve it, reads a directory as a file, accepts a spec it should
-reject, runs two sessions in one workspace, drops its sessions' expiry, lists, gets or puts a
-directory wrongly, reaps nothing, or fails a command, its ``pwd`` among them.
+persistent one fresh, keeps a reaped session resolvable, answers a file where nothing is, alters a
+stored one or fails its read, answers a file as a directory and fails the path under it, makes no
+symbolic link, answers a link as a file, reads or writes another file than the resolved path names,
+answers a directory as a file, accepts a spec it should reject, runs two sessions in one workspace,
+drops its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, or fails a
+command, its ``pwd`` among them.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from tai42_kit.sandbox.conformance_session import (
     check_two_sessions_at_once,
     check_workspace_path,
 )
+from tai42_kit.sandbox.session import PathEntry
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -60,6 +62,10 @@ def _capped_spec() -> SandboxSessionSpec:
 
 
 class _FileOnlySession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        entry = await super().stat_path(path)
+        return PathEntry("file", None) if entry == PathEntry("directory", None) else entry  # a directory as a file
+
     async def get_file(self, path: str) -> bytes:
         if any(name.startswith(f"{path}/") for name in self._files):
             raise SandboxError(f"{path} is not a readable file")  # a directory that should be refused by its class
@@ -71,10 +77,12 @@ class _FileOnlySandbox(FakeSandbox):
 
 
 class _UnderAFileFaultSession(FakeSandboxSession):
-    async def get_file(self, path: str) -> bytes:
-        if path.endswith("afile/inner.txt"):
-            raise SandboxError(f"get_file failed for {path!r}: Not a directory")  # a miss that should be not-found
-        return await super().get_file(path)
+    async def stat_path(self, path: str) -> PathEntry | None:
+        if path.endswith("/afile") and path in self._files:
+            return PathEntry("directory", None)  # a file answered as a directory
+        if path.endswith("/afile/inner.txt"):
+            raise SandboxError(f"stat of {path!r} failed: Not a directory")  # so the path under it fails
+        return await super().stat_path(path)
 
 
 class _UnderAFileFaultSandbox(FakeSandbox):
@@ -86,7 +94,7 @@ class _UnlinkableSession(FakeSandboxSession):
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
+        cwd: str,
         env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
@@ -109,6 +117,11 @@ class _UnlinkableSandbox(FakeSandbox):
 
 
 class _LinkReadAsItselfSession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        if path.endswith("/link.txt"):
+            return PathEntry("file", None)  # a link answered as a file
+        return await super().stat_path(path)
+
     async def get_file(self, path: str) -> bytes:
         if path.endswith("/link.txt"):
             return b"link.txt"  # the link's own text, not what it resolves to
@@ -121,8 +134,8 @@ class _LinkReadAsItselfSandbox(FakeSandbox):
 
 class _LinkOnThePathNotFollowedOnGetSession(FakeSandboxSession):
     async def get_file(self, path: str) -> bytes:
-        if path.endswith("/heldlink/b.txt"):
-            return b""  # a get through a link on the path that reads nothing of its target
+        if path.endswith("/held/b.txt"):
+            return b""  # a get at the resolved path that reads another file than it names
         return await super().get_file(path)
 
 
@@ -131,11 +144,12 @@ class _LinkOnThePathNotFollowedOnGetSandbox(FakeSandbox):
 
 
 class _LinkOnThePathNotFollowedOnPutSession(FakeSandboxSession):
-    async def put_file(self, path: str, data: bytes) -> None:
-        if path.endswith("/heldlink/c.txt"):
-            await super().put_file(path, b"")  # a put through a link on the path that writes nothing of its data
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        if path.endswith("/held/c.txt"):
+            # A put at the resolved path that writes nothing of its data.
+            await super().put_file(path, b"", existing_directory=existing_directory)
             return
-        await super().put_file(path, data)
+        await super().put_file(path, data, existing_directory=existing_directory)
 
 
 class _LinkOnThePathNotFollowedOnPutSandbox(FakeSandbox):
@@ -143,6 +157,12 @@ class _LinkOnThePathNotFollowedOnPutSandbox(FakeSandbox):
 
 
 class _DirectoryReadAsAFileSession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        entry = await super().stat_path(path)
+        if path.endswith("/held") and entry is not None:
+            return PathEntry("file", None)  # a directory answered as a file
+        return entry
+
     async def get_file(self, path: str) -> bytes:
         if path.endswith("/held"):
             return b""  # a directory read as an empty file

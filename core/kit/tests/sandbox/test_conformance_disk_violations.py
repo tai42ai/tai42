@@ -71,8 +71,8 @@ class _HomeHoldingSandbox(FakeSandbox):
 class _ServedHomeSession(_HomeHoldingSession):
     """A home-holding session whose home disk holds a profile the file verbs serve."""
 
-    async def put_file(self, path: str, data: bytes) -> None:
-        await super().put_file(path, data)
+    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        await super().put_file(path, data, existing_directory=existing_directory)
         self._files["/home/conformance/.profile"] = b"profile"
 
 
