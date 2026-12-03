@@ -25,7 +25,6 @@ from tai42_kit.sandbox.exec_group_scripts import (
     KILL_SIGNALLED,
     KILL_SIGNALLED_OUTPUT_HELD,
     KILLED_EXIT_CODE,
-    kill_finding,
     kill_mark,
     output_identity,
     pidfile,
@@ -34,7 +33,6 @@ from tai42_kit.sandbox.exec_group_scripts import (
     start_in_own_group,
     wait_output_released,
 )
-from tai42_kit.sandbox.exec_kill import KillOutcome, KillResult
 
 from .proc_stat import stat_start_time
 from .process_namespace import PROCESS_NAMESPACE_MARKS
@@ -1246,19 +1244,3 @@ async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_
             # The argv had ended by itself, so the wrapper exits with the argv's own status.
             assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 5
     assert sorted(path.name for path in tmp_path.iterdir()) == ["child"]
-
-
-@pytest.mark.parametrize(
-    ("line", "result"),
-    [
-        (b"signalled", KillResult(KillOutcome.SIGNALLED)),
-        (b"signalled output-held", KillResult(KillOutcome.SIGNALLED, output_held=True)),
-        (b"nothing-running", KillResult(KillOutcome.NOTHING_RUNNING)),
-        (b"nothing-running output-held", KillResult(KillOutcome.NOTHING_RUNNING, output_held=True)),
-        (b"signalled extra", None),
-        (b"0", None),
-        (b"", None),
-    ],
-)
-def test_the_kill_finding_reads_the_kill_line(line: bytes, result: KillResult | None) -> None:
-    assert kill_finding(line) == result

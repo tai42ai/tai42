@@ -28,6 +28,7 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
     delayed,
+    expect_file_as_put,
     overridden_settings,
     peer_of,
     wrapped_primitive,
@@ -237,12 +238,9 @@ async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
     await _walk_over_a_compute_with_no_row(sandbox, rowless)
     again = await sandbox.create_session(spec)
     try:
-        try:
-            kept = await again.get_file("kept.txt")
-        except SandboxFileNotFoundError:
-            kept = None
-        if kept != b"kept":
-            raise AssertionError("the walk's destroy of a compute with no row did not keep its disks")
+        await expect_file_as_put(
+            again, "kept.txt", b"kept", "the walk's destroy of a compute with no row did not keep its disks"
+        )
     finally:
         await again.destroy()
 

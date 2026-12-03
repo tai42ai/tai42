@@ -19,7 +19,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxPolicy, SandboxSession, SandboxSessionSpec, SandboxVerbNotSupportedError
+from tai42_contract.sandbox import (
+    SandboxFileNotFoundError,
+    SandboxPolicy,
+    SandboxSession,
+    SandboxSessionSpec,
+    SandboxVerbNotSupportedError,
+)
 
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 
@@ -230,6 +236,16 @@ async def expect_refused(sandbox: ManagedSandbox, verb: str, call: Awaitable[obj
             raise AssertionError(f"the refusal of {verb} does not name the provider: {refused}") from refused
         return
     raise AssertionError(f"{verb} is named refused for the provider but was not refused")
+
+
+async def expect_file_as_put(session: SandboxSession, path: str, expected: bytes, clause: str) -> None:
+    """Read ``path`` and assert it holds ``expected``; a missing file breaks the clause as altered bytes do."""
+    try:
+        held = await session.get_file(path)
+    except SandboxFileNotFoundError as missing:
+        raise AssertionError(clause) from missing
+    if held != expected:
+        raise AssertionError(clause)
 
 
 def peer_of(config: SandboxConformanceConfig) -> ManagedSandbox:

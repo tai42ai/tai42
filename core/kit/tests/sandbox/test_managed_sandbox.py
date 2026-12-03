@@ -925,3 +925,38 @@ async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_end
     [note] = raised.value.__notes__
     assert note.startswith("the end of the unreceived create of ")
     assert note.endswith(" was cut at 0.2 s")
+
+
+async def test_a_sleep_of_a_gone_session_is_refused() -> None:
+    with pytest.raises(SandboxSessionNotFoundError, match="sbx-gone"):
+        await _bound().sleep_session("sbx-gone")
+
+
+async def test_the_info_of_a_destroyed_session_is_refused() -> None:
+    sandbox = _bound()
+    session = await sandbox.create_session(_spec())
+    await session.destroy()
+
+    with pytest.raises(SandboxSessionNotFoundError, match=session.id):
+        await sandbox.session_info(session.id, runtime=None)
+
+
+class _ListedObjectKeepingSandbox(FakeSandbox):
+    """A provider that lacks the destroy of a listed object."""
+
+    _destroy_labelled_object = ManagedSandbox._destroy_labelled_object
+
+
+async def test_a_walk_over_an_object_with_no_row_on_a_provider_lacking_its_destroy_is_refused() -> None:
+    orphan = LabelledObject(workspace_key="ws-orphan", durability="ephemeral", descriptor="orphan-1")
+    sandbox = _ListedObjectKeepingSandbox(orphans=[orphan])
+    sandbox.bind_policy(permissive_policy())
+
+    with pytest.raises(SandboxActsFailedError) as failed:
+        await sandbox.recover_orphans()
+    assert any(
+        isinstance(error, SandboxVerbNotSupportedError)
+        and str(error) == "the destroy of a listed object: not supported by _ListedObjectKeepingSandbox"
+        for error in failed.value.exceptions
+    )
+    assert sandbox.orphans == [orphan]

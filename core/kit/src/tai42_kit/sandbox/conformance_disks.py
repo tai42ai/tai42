@@ -19,7 +19,12 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec, expect_refused
+from tai42_kit.sandbox.conformance_harness import (
+    SandboxConformanceConfig,
+    conformance_spec,
+    expect_file_as_put,
+    expect_refused,
+)
 
 _HOME_PATH = "/home/conformance"
 
@@ -31,8 +36,7 @@ async def check_one_disk_without_home_path(sandbox: ManagedSandbox, config: Sand
     )
     try:
         await session.put_file("one.txt", b"one disk")
-        if await session.get_file("one.txt") != b"one disk":
-            raise AssertionError("a one-disk session did not round-trip a file")
+        await expect_file_as_put(session, "one.txt", b"one disk", "a one-disk session did not round-trip a file")
     finally:
         await session.destroy()
 
@@ -94,8 +98,7 @@ async def check_sleep_and_wake_with_the_new_spec(sandbox: ManagedSandbox, config
             raise AssertionError("the wake did not apply the new spec")
         if (info.state_cause, info.state_detail) != (None, None):
             raise AssertionError("the wake did not clear the row's state_cause and state_detail")
-        if await woken.get_file("kept.txt") != b"kept":
-            raise AssertionError("a slept session's disk did not survive its sleep")
+        await expect_file_as_put(woken, "kept.txt", b"kept", "a slept session's disk did not survive its sleep")
     finally:
         await woken.destroy()
 

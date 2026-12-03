@@ -29,6 +29,7 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxSession,
+    SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxStreamChunk,
@@ -542,6 +543,153 @@ class FakeSandbox(ManagedSandbox):
 
     async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
         self.prepared.pop(ref.cache_key, None)
+
+
+class VerbLackingSession(FakeSandboxSession):
+    """A session of a provider that lacks the directory verbs and ``list_dir``: the base's refusals stand."""
+
+    put_directory = ManagedSandboxSession.put_directory
+    get_directory = ManagedSandboxSession.get_directory
+    list_dir = ManagedSandboxSession.list_dir
+
+
+class VerbLackingSandbox(FakeSandbox):
+    """A provider that lacks every refusable verb: sleep, the removal of disks, prepared environments and the
+    directory verbs keep the base's refusals."""
+
+    session_cls: ClassVar[type[FakeSandboxSession]] = VerbLackingSession
+    _sleep_session_resources = ManagedSandbox._sleep_session_resources
+    _remove_workspace_disks = ManagedSandbox._remove_workspace_disks
+    _prepare_environment = ManagedSandbox._prepare_environment
+    _remove_prepared_environment = ManagedSandbox._remove_prepared_environment
+
+
+class AlteringFileSession(FakeSandboxSession):
+    """A session whose ``get_file`` answers a stored file with a byte appended."""
+
+    async def get_file(self, path: str) -> bytes:
+        return await super().get_file(path) + b"~"
+
+
+class AlteringFileSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = AlteringFileSession
+
+
+class ReadFailingSession(FakeSandboxSession):
+    """A session whose ``get_file`` fails with a failure other than a missing file."""
+
+    async def get_file(self, path: str) -> bytes:
+        raise SandboxError("the read failed")
+
+
+class ReadFailingSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = ReadFailingSession
+
+
+class PhantomFileSession(FakeSandboxSession):
+    """A session whose ``get_file`` answers a missing file instead of raising."""
+
+    async def get_file(self, path: str) -> bytes:
+        try:
+            return await super().get_file(path)
+        except SandboxError:
+            return b"phantom"
+
+
+class PhantomFileSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = PhantomFileSession
+
+
+class EmptyListingSession(FakeSandboxSession):
+    """A session whose ``list_dir`` lists nothing."""
+
+    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+        return []
+
+
+class EmptyListingSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = EmptyListingSession
+
+
+class EmptyDirectorySession(FakeSandboxSession):
+    """A session whose directory get answers a tar stream with no member."""
+
+    async def get_directory(self, path: str) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w"):
+            pass
+        return buffer.getvalue()
+
+
+class EmptyDirectorySandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = EmptyDirectorySession
+
+
+class CommandFailingSession(FakeSandboxSession):
+    """A session whose one-shot exec of its provider's ``failing_command`` exits 1."""
+
+    async def _run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None,
+        env: dict[str, SecretStr] | None,
+        stdin: bytes | None,
+        timeout_seconds: float,
+    ) -> ExecResult:
+        sandbox = self._sandbox
+        assert isinstance(sandbox, CommandFailingSandbox)
+        if argv[0] == sandbox.failing_command:
+            return ExecResult(exit_code=1, stdout="", stderr=f"{argv[0]}: failed")
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+
+
+class CommandFailingSandbox(FakeSandbox):
+    """A provider whose sessions fail every one-shot exec of the command ``failing_command`` names."""
+
+    session_cls: ClassVar[type[FakeSandboxSession]] = CommandFailingSession
+
+    def __init__(self, failing_command: str = "", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.failing_command = failing_command
+
+    def peer(self) -> FakeSandbox:
+        peer = super().peer()
+        assert isinstance(peer, CommandFailingSandbox)
+        peer.failing_command = self.failing_command
+        return peer
+
+
+class CauseDroppingSandbox(FakeSandbox):
+    """A provider whose ``list_sessions`` drops each row's ``state_cause``."""
+
+    async def list_sessions(self) -> list[SandboxSessionInfo]:
+        return [info.model_copy(update={"state_cause": None}) for info in await super().list_sessions()]
+
+
+class ExpiryDroppingSandbox(FakeSandbox):
+    """A provider whose session info drops the ``expires_at`` of every session."""
+
+    async def session_info(self, session_id: str, *, runtime: ManagedSandboxSession | None) -> SandboxSessionInfo:
+        info = await super().session_info(session_id, runtime=runtime)
+        return info.model_copy(update={"expires_at": None})
+
+
+class NothingReapingSandbox(FakeSandbox):
+    """A provider whose reap ends no session, expired or not."""
+
+    async def reap(self) -> list[str]:
+        return []
+
+
+class EveryRowReapingSandbox(FakeSandbox):
+    """A provider whose reap ends every session, expired or not."""
+
+    async def reap(self) -> list[str]:
+        rows = await self.session_ledger.list_rows()
+        for row in rows:
+            await self.destroy_session(row.id, remove_workspace=False)
+        return [row.id for row in rows]
 
 
 async def _describe_fake_objects(session: SandboxSession) -> str:

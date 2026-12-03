@@ -12,9 +12,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
@@ -26,6 +27,7 @@ from tai42_kit.sandbox import (
     LabelledObject,
     StandingCompute,
     destroy_compute_object,
+    host_compute_record,
     list_compute_directories,
     list_compute_objects,
     make_compute_directory,
@@ -768,3 +770,127 @@ async def test_the_destroy_of_a_listed_held_compute_ends_its_holder_and_removes_
     assert not directory.exists()
     await destroy_compute_object(obj, end_holder=ends)
     assert len(ends.ended) == 1
+
+
+def test_a_boot_id_the_host_does_not_give_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_compute_record, "_BOOT_ID_PATH", tmp_path / "absent")
+
+    with pytest.raises(SandboxError, match="the host's boot id cannot be read"):
+        current_boot_id()
+
+
+async def test_a_compute_directory_under_a_parent_that_is_a_file_cannot_be_made(tmp_path: Path) -> None:
+    parent = tmp_path / "file"
+    parent.write_text("x")
+
+    with pytest.raises(SandboxError, match="cannot be made"):
+        await make_compute_directory(parent, _create_spec("ws-1", "ephemeral"), end_holder=_Ends())
+
+
+async def test_a_compute_directory_whose_workspace_cannot_be_made_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "mkdtemp", _busy)
+
+    with pytest.raises(SandboxError, match=r"the workspace in the compute directory .* cannot be made: \[Errno 16\]"):
+        await make_compute_directory(tmp_path, _create_spec("ws-1", "ephemeral"), end_holder=_Ends())
+    assert list_compute_directories(tmp_path) == []
+
+
+def test_the_compute_directories_of_a_parent_that_is_a_file_cannot_be_read(tmp_path: Path) -> None:
+    parent = tmp_path / "file"
+    parent.write_text("x")
+
+    with pytest.raises(SandboxError, match=r"the compute directories in .* cannot be read"):
+        list_compute_directories(parent)
+
+
+async def test_a_record_that_cannot_be_read_fails_the_listing(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    (directory / RECORD_NAME).mkdir()
+
+    with pytest.raises(SandboxError, match=r"the compute record in .* cannot be read"):
+        await read_standing_computes([directory], end_holder=ends)
+
+
+async def test_a_removal_of_a_compute_path_that_is_no_directory_fails(tmp_path: Path, ends: _Ends) -> None:
+    path = tmp_path / "file"
+    path.write_text("x")
+
+    with pytest.raises(SandboxError, match=r"the compute directory .* cannot be opened"):
+        await remove_compute_directory(path, end_holder=ends)
+
+
+async def test_a_lock_the_host_refuses_fails_the_removal(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    monkeypatch.setattr(fcntl, "flock", _busy)
+
+    with pytest.raises(SandboxError, match=r"the lock on the compute directory .* cannot be taken: \[Errno 16\]"):
+        await remove_compute_directory(directory, end_holder=ends)
+    assert (directory / RECORD_NAME).is_file()
+
+
+async def test_the_removal_of_a_dead_compute_removes_its_files_and_its_directories(tmp_path: Path, ends: _Ends) -> None:
+    directory = await _dead_compute(tmp_path)
+    (directory / "file").write_text("x")
+
+    assert await remove_compute_directory(directory, end_holder=ends)
+    assert not directory.exists()
+
+
+def _gone_at(name: str, real: Callable[..., None]) -> Callable[..., None]:
+    """``real``, where at the path ``name`` another remover removes it first and this call finds it gone."""
+
+    def gone(path: str | os.PathLike[str], *args: object, **kwargs: object) -> None:
+        real(path, *args, **kwargs)
+        if os.fspath(path) == name:
+            raise FileNotFoundError(errno.ENOENT, "gone", name)
+
+    return gone
+
+
+async def test_an_entry_another_remover_took_first_is_passed_over(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    (directory / "file").write_text("x")
+    monkeypatch.setattr(os, "unlink", _gone_at("file", os.unlink))
+
+    assert await remove_compute_directory(directory, end_holder=ends)
+    assert not directory.exists()
+
+
+async def test_a_record_another_remover_took_first_is_no_removal_of_this_call(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    monkeypatch.setattr(os, "unlink", _gone_at(RECORD_NAME, os.unlink))
+
+    assert not await remove_compute_directory(directory, end_holder=ends)
+    assert not (directory / RECORD_NAME).exists()
+
+
+async def test_a_directory_another_remover_took_first_is_no_removal_of_this_call(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    monkeypatch.setattr(os, "rmdir", _gone_at(str(directory), os.rmdir))
+
+    assert not await remove_compute_directory(directory, end_holder=ends)
+    assert not directory.exists()
+
+
+def test_a_process_state_the_host_does_not_give_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+    read_text = Path.read_text
+
+    def unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            _busy()
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+
+    with pytest.raises(SandboxError, match=rf"the state of process {os.getpid()} cannot be read"):
+        ComputeHolder.of_process(os.getpid())

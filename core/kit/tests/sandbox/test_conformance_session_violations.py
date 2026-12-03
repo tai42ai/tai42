@@ -2,8 +2,11 @@
 session property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
-non-conformant fakes: one that lets an ephemeral workspace outlive its session, keeps a reaped
-session resolvable, answers a missing file, or accepts a spec it should reject.
+non-conformant fakes: one that lets an ephemeral workspace outlive its session or starts a
+persistent one fresh, keeps a reaped session resolvable, answers a missing file, alters a stored
+one or fails its read, accepts a spec it should reject, runs two sessions in one workspace, drops
+its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, or fails a command,
+its ``pwd`` among them.
 """
 
 from __future__ import annotations
@@ -12,38 +15,40 @@ import dataclasses
 from typing import ClassVar
 
 import pytest
-from tai42_contract.sandbox import (
-    SandboxError,
-    SandboxSessionSpec,
-)
+from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxSessionSpec
 
-from tai42_kit.sandbox import KitSandboxSession
+from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession
 from tai42_kit.sandbox.conformance_session import (
     check_file_transfer,
+    check_list_dir_and_directory_transfer,
     check_persistent_survives_reap,
     check_reap_and_destroy,
     check_spec_rejection,
+    check_touch_extends,
+    check_two_sessions_at_once,
+    check_workspace_path,
 )
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import (
+    FAKE_CONFORMANCE_CONFIG,
+    AlteringFileSandbox,
+    CommandFailingSandbox,
+    EmptyDirectorySandbox,
+    EmptyListingSandbox,
+    ExpiryDroppingSandbox,
+    FakeSandbox,
+    FakeSandboxSession,
+    NothingReapingSandbox,
+    PhantomFileSandbox,
+    ReadFailingSandbox,
+    with_permissive_policy,
+)
 
 
 def _capped_spec() -> SandboxSessionSpec:
     return SandboxSessionSpec(
         image="fake:image", workspace_key="capped", durability="ephemeral", network="egress", ttl_seconds=300, cpu=1.0
     )
-
-
-class _PhantomFileSession(FakeSandboxSession):
-    async def get_file(self, path: str) -> bytes:
-        try:
-            return await super().get_file(path)
-        except SandboxError:
-            return b"phantom"  # a miss that should have raised
-
-
-class _PhantomFileSandbox(FakeSandbox):
-    session_cls: ClassVar[type[FakeSandboxSession]] = _PhantomFileSession
 
 
 class _ClingySandbox(FakeSandbox):
@@ -65,7 +70,7 @@ class _ClingySandbox(FakeSandbox):
 
 async def test_a_missing_file_that_does_not_raise_is_caught() -> None:
     with pytest.raises(AssertionError, match="get_file on a miss"):
-        await check_file_transfer(with_permissive_policy(_PhantomFileSandbox()), FAKE_CONFORMANCE_CONFIG)
+        await check_file_transfer(with_permissive_policy(PhantomFileSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_an_ephemeral_workspace_that_outlives_its_session_is_caught() -> None:
@@ -84,3 +89,122 @@ async def test_a_spec_the_provider_should_reject_but_accepts_is_caught() -> None
     config = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, reject_specs=[_capped_spec()])
     with pytest.raises(AssertionError, match="was not rejected"):
         await check_spec_rejection(with_permissive_policy(FakeSandbox(reject_caps=False)), config)
+
+
+class _DirectoryAlteringSession(FakeSandboxSession):
+    """A session whose directory put lands each file with a byte appended."""
+
+    async def put_directory(self, path: str, tar_stream: bytes) -> None:
+        await super().put_directory(path, tar_stream)
+        prefix = path.rstrip("/") + "/"
+        for name in [name for name in self._files if name.startswith(prefix)]:
+            self._files[name] += b"~"
+
+
+class _DirectoryAlteringSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _DirectoryAlteringSession
+
+
+class _FreshWorkspaceSandbox(FakeSandbox):
+    """A provider whose every create starts its key from a fresh workspace, a persistent one included."""
+
+    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+        self._persistent.pop(str(spec.workspace_key), None)
+        return await super()._create_session_resources(spec)
+
+
+class _SharedWorkspaceSession(FakeSandboxSession):
+    """A session whose workspace is one path, whatever its key."""
+
+    @property
+    def workspace_path(self) -> str:
+        return "/ws/shared"
+
+
+class _SharedWorkspaceSandbox(FakeSandbox):
+    """A provider whose sessions all work in one workspace: one path and one file map."""
+
+    session_cls: ClassVar[type[FakeSandboxSession]] = _SharedWorkspaceSession
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._shared_files: dict[str, bytes] = {}
+
+    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+        session = await super()._create_session_resources(spec)
+        assert isinstance(session, FakeSandboxSession)
+        session._files = self._shared_files
+        return session
+
+
+async def test_a_file_that_does_not_come_back_as_put_is_caught() -> None:
+    with pytest.raises(AssertionError, match=r"^a file put into the workspace did not come back as it was put$"):
+        await check_file_transfer(with_permissive_policy(AlteringFileSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_persistent_workspace_that_does_not_survive_reap_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent workspace did not survive reap") as caught:
+        await check_persistent_survives_reap(with_permissive_policy(_FreshWorkspaceSandbox()), FAKE_CONFORMANCE_CONFIG)
+    assert isinstance(caught.value.__cause__, SandboxFileNotFoundError)
+
+
+async def test_a_persistent_workspace_read_failing_otherwise_fails_the_check_with_its_failure() -> None:
+    with pytest.raises(SandboxError, match=r"^the read failed$"):
+        await check_persistent_survives_reap(with_permissive_policy(ReadFailingSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_persistent_workspace_whose_file_comes_back_altered_after_reap_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent workspace did not survive reap"):
+        await check_persistent_survives_reap(with_permissive_policy(AlteringFileSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_two_sessions_at_once_that_share_one_workspace_are_caught() -> None:
+    with pytest.raises(AssertionError, match="two sessions at once shared a workspace"):
+        await check_two_sessions_at_once(with_permissive_policy(_SharedWorkspaceSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_two_sessions_at_once_whose_command_fails_are_caught() -> None:
+    sandbox = with_permissive_policy(CommandFailingSandbox("sleep"))
+    with pytest.raises(AssertionError, match="two sessions executing at once did not both run"):
+        await check_two_sessions_at_once(sandbox, FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_list_dir_that_does_not_report_the_directory_s_file_is_caught() -> None:
+    with pytest.raises(AssertionError, match="list_dir did not report the directory's file"):
+        await check_list_dir_and_directory_transfer(
+            with_permissive_policy(EmptyListingSandbox()), FAKE_CONFORMANCE_CONFIG
+        )
+
+
+async def test_a_directory_get_that_does_not_carry_its_file_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a directory's tar stream did not carry its file"):
+        await check_list_dir_and_directory_transfer(
+            with_permissive_policy(EmptyDirectorySandbox()), FAKE_CONFORMANCE_CONFIG
+        )
+
+
+async def test_a_directory_put_that_does_not_land_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a directory put as a tar stream did not land"):
+        await check_list_dir_and_directory_transfer(
+            with_permissive_policy(_DirectoryAlteringSandbox()), FAKE_CONFORMANCE_CONFIG
+        )
+
+
+async def test_an_expired_session_the_reap_does_not_end_is_caught() -> None:
+    with pytest.raises(AssertionError, match="an expired session was not reaped"):
+        await check_reap_and_destroy(with_permissive_policy(NothingReapingSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_an_exec_whose_working_directory_cannot_be_read_is_caught() -> None:
+    with pytest.raises(AssertionError, match="unset cwd did not default to workspace_path"):
+        await check_workspace_path(with_permissive_policy(CommandFailingSandbox("pwd")), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_session_whose_info_carries_no_expiry_fails_the_touch_check() -> None:
+    with pytest.raises(AssertionError, match="touch did not extend expires_at"):
+        await check_touch_extends(with_permissive_policy(ExpiryDroppingSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_session_whose_info_carries_no_expiry_cannot_be_expired_for_the_reap() -> None:
+    with pytest.raises(AssertionError, match=r"session .* has no TTL to expire"):
+        await check_reap_and_destroy(with_permissive_policy(ExpiryDroppingSandbox()), FAKE_CONFORMANCE_CONFIG)

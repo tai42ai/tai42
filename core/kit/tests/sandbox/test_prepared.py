@@ -13,9 +13,10 @@ from tai42_contract.sandbox import (
     SandboxActsFailedError,
     SandboxError,
     SandboxSessionSpec,
+    SandboxSpecRejectedError,
 )
 
-from tai42_kit.sandbox import permissive_policy
+from tai42_kit.sandbox import ManagedSandbox, permissive_policy
 from tai42_kit.sandbox.claims import ClaimLostError, Hold, HoldKind
 from tai42_kit.sandbox.conformance_harness import delayed, overridden_settings, raising, wrapped_primitive
 from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
@@ -251,3 +252,56 @@ async def test_a_prepare_cancelled_during_a_ready_write_that_lost_its_claim_remo
     [note] = raised.value.__notes__
     assert "ClaimLostError" in note
     assert "was lost before its release" in note
+
+
+async def test_a_create_naming_an_environment_never_prepared_is_refused() -> None:
+    sandbox = _bound()
+    unprepared = PreparedEnvironmentRef(cache_key=_env("never").cache_key, ref="fake-env-never")
+
+    with pytest.raises(SandboxSpecRejectedError, match=f"prepared_environment {unprepared.cache_key} is not prepared"):
+        await sandbox.create_session(
+            SandboxSessionSpec(
+                prepared_environment=unprepared, workspace_key="w", durability="ephemeral", ttl_seconds=60
+            )
+        )
+    assert sandbox.created_specs == []
+
+
+class _MiskeyingSandbox(FakeSandbox):
+    """A provider that prepares a definition under another definition's key."""
+
+    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+        return await super()._prepare_environment(_env("other"))
+
+
+async def test_an_environment_prepared_under_another_key_is_removed_and_the_prepare_raises() -> None:
+    sandbox = _MiskeyingSandbox()
+    sandbox.bind_policy(permissive_policy())
+
+    with pytest.raises(
+        SandboxError, match=f"the provider prepared {_env('other').cache_key} for the definition {_env('a').cache_key}"
+    ):
+        await sandbox.prepare_environment(_env("a"))
+    assert sandbox.prepared == {}
+    assert await sandbox.list_prepared_environments() == []
+
+
+class _RemovalLackingSandbox(FakeSandbox):
+    """A provider that prepares environments and lacks their removal."""
+
+    _remove_prepared_environment = ManagedSandbox._remove_prepared_environment
+
+
+async def test_the_retention_on_a_provider_lacking_the_removal_is_refused_and_keeps_the_environment() -> None:
+    sandbox = _RemovalLackingSandbox()
+    sandbox.bind_policy(permissive_policy())
+    kept = await sandbox.prepare_environment(_env("a"))
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    sandbox.clock += timedelta(seconds=retention * 2)
+
+    with pytest.raises(SandboxActsFailedError) as raised:
+        await sandbox.remove_expired_prepared_environments()
+    assert [str(error) for error in raised.value.exceptions] == [
+        "the removal of a prepared environment: not supported by _RemovalLackingSandbox"
+    ]
+    assert await sandbox.list_prepared_environments() == [kept]

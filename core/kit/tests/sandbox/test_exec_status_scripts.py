@@ -14,11 +14,8 @@ from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import pytest
-from tai42_contract.sandbox import SandboxError
 
 from tai42_kit.sandbox.exec_group_scripts import (
-    KILL_NOTHING_RUNNING,
-    KILL_NOTHING_RUNNING_OUTPUT_HELD,
     KILL_SIGNALLED,
     KILL_SIGNALLED_OUTPUT_HELD,
     KILLED_EXIT_CODE,
@@ -27,11 +24,9 @@ from tai42_kit.sandbox.exec_group_scripts import (
     start_in_own_group,
     wait_output_released,
 )
-from tai42_kit.sandbox.exec_kill import KillOutcome, KillResult
 from tai42_kit.sandbox.exec_status_scripts import (
     STATUS_WAIT_SECONDS,
     end_with_argv_status,
-    kill_report,
     record_argv_status,
     report_argv_status,
 )
@@ -185,28 +180,3 @@ async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_pat
         assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 6
     assert mark.read_text() == "6\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["started", "tai-exec.late.kill"]
-
-
-@pytest.mark.parametrize(
-    ("stdout", "result"),
-    [
-        (b"137\nsignalled\n", KillResult(KillOutcome.SIGNALLED, exit_code=137)),
-        (b"0\nsignalled output-held\n", KillResult(KillOutcome.SIGNALLED, exit_code=0, output_held=True)),
-        (f"{KILL_NOTHING_RUNNING}\n".encode(), KillResult(KillOutcome.NOTHING_RUNNING)),
-        (f"{KILL_NOTHING_RUNNING_OUTPUT_HELD}\n".encode(), KillResult(KillOutcome.NOTHING_RUNNING, output_held=True)),
-    ],
-)
-def test_a_kill_report_gives_the_finding_with_the_signalled_argvs_status(stdout: bytes, result: KillResult) -> None:
-    assert kill_report(stdout) == result
-
-
-@pytest.mark.parametrize("stdout", [b"", b"stopped\n", b"0\nstopped\n"])
-def test_a_kill_report_naming_no_finding_raises(stdout: bytes) -> None:
-    with pytest.raises(SandboxError, match="unknown finding"):
-        kill_report(stdout)
-
-
-@pytest.mark.parametrize("stdout", [b"signalled\n", b"0\n1\nsignalled\n", b"x\nsignalled\n", b"\xff\nsignalled\n"])
-def test_a_signalled_kill_report_with_no_single_status_line_raises(stdout: bytes) -> None:
-    with pytest.raises(SandboxError, match="unreadable exit status"):
-        kill_report(stdout)

@@ -21,7 +21,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import KitSandboxSession, permissive_policy
-from tai42_kit.sandbox.conformance_harness import held_runtime, overridden_settings
+from tai42_kit.sandbox.conformance_harness import delayed, held_runtime, overridden_settings, wrapped_primitive
 
 from .fakes import FakeSandbox
 
@@ -193,3 +193,53 @@ async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_a
     assert ender.cancelled()
     with pytest.raises(SandboxError, match=f"^sandbox session {session.id} ended while its exec ran$"):
         await caller
+
+
+async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_it_lands() -> None:
+    _, session = await _session("not-a-tar")
+
+    with pytest.raises(SandboxError, match="put_file: the directory transfer is not a tar stream"):
+        await session.put_file("dir", b"not a tar stream", directory=True)
+    assert await session.list_dir(".") == []
+    await session.destroy()
+
+
+async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox, session = await _session("slow-transfer")
+    runtime = held_runtime(session)
+
+    async def slow_get_file(path: str) -> bytes:
+        await asyncio.sleep(5)
+        return b""
+
+    monkeypatch.setattr(runtime, "get_file", slow_get_file)
+    with (
+        overridden_settings(sandbox, file_transfer_timeout_seconds=0.05),
+        pytest.raises(SandboxError, match=r"get_file of 'note\.txt' exceeded the 0\.05s transfer timeout"),
+    ):
+        await session.get_file("note.txt")
+    await session.destroy()
+
+
+async def test_a_reader_s_handle_reads_the_row_s_durability_and_workspace_path() -> None:
+    sandbox, session = await _session("reader-row")
+    reader = await _peer(sandbox).get_session(session.id)
+
+    assert (reader.durability, reader.workspace_path) == ("ephemeral", session.workspace_path)
+    await session.destroy()
+
+
+async def test_a_reader_s_handle_on_a_creating_row_has_no_workspace_path() -> None:
+    sandbox = FakeSandbox()
+    sandbox.bind_policy(permissive_policy())
+    with wrapped_primitive(sandbox, "_create_session_resources", delayed(0.5)):
+        create = asyncio.create_task(sandbox.create_session(_spec("creating")))
+        while not (rows := await sandbox.session_ledger.list_rows()):
+            await asyncio.sleep(0.01)
+        reader = await _peer(sandbox).get_session(rows[0].id)
+        with pytest.raises(
+            SandboxError, match=f"sandbox session {rows[0].id} has no workspace path while it is creating"
+        ):
+            _ = reader.workspace_path
+        session = await create
+    await session.destroy()

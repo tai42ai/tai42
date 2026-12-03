@@ -22,6 +22,7 @@ from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
+    expect_file_as_put,
     expect_refused,
     moved_clock,
 )
@@ -35,8 +36,9 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
     session = await sandbox.create_session(conformance_spec(config))
     try:
         await session.put_file("note.txt", b"conf-bytes")
-        if await session.get_file("note.txt") != b"conf-bytes":
-            raise AssertionError
+        await expect_file_as_put(
+            session, "note.txt", b"conf-bytes", "a file put into the workspace did not come back as it was put"
+        )
 
         try:
             await session.get_file("absent.txt")
@@ -69,8 +71,7 @@ async def check_list_dir_and_directory_transfer(sandbox: ManagedSandbox, config:
         if "a.txt" not in names:
             raise AssertionError("a directory's tar stream did not carry its file")
         await session.put_file("copy", stream, directory=True)
-        if await session.get_file("copy/a.txt") != b"abc":
-            raise AssertionError("a directory put as a tar stream did not land")
+        await expect_file_as_put(session, "copy/a.txt", b"abc", "a directory put as a tar stream did not land")
     finally:
         await session.destroy()
 
@@ -141,8 +142,7 @@ async def check_persistent_survives_reap(sandbox: ManagedSandbox, config: Sandbo
         conformance_spec(config, workspace_key=persistent_key, durability="persistent")
     )
     try:
-        if await second.get_file("kept.txt") != b"survives":
-            raise AssertionError("a persistent workspace did not survive reap")
+        await expect_file_as_put(second, "kept.txt", b"survives", "a persistent workspace did not survive reap")
     finally:
         await second.destroy()
 
@@ -206,8 +206,9 @@ async def check_two_sessions_at_once(sandbox: ManagedSandbox, config: SandboxCon
         )
         if any(result.exit_code != 0 for result in results):
             raise AssertionError("two sessions executing at once did not both run")
-        if (await first.get_file("own.txt"), await second.get_file("own.txt")) != (b"a", b"b"):
-            raise AssertionError("two sessions at once shared a workspace")
+        shared = "two sessions at once shared a workspace"
+        await expect_file_as_put(first, "own.txt", b"a", shared)
+        await expect_file_as_put(second, "own.txt", b"b", shared)
     finally:
         await first.destroy()
         await second.destroy()

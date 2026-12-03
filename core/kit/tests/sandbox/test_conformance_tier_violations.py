@@ -2,7 +2,9 @@
 means and FAILS loudly against one whose tier reaches a target it must not, or misses one it must.
 
 These drive :func:`tai42_kit.sandbox.conformance_tiers.check_declared_tiers` against a fake that
-declares tiers and answers the probe's dial from a scripted reach per tier.
+declares tiers and answers the probe's dial from a scripted reach per tier. The allow-list check
+passes a provider that enforces the list and one that refuses with the contract's text, and FAILS
+against one that refuses with another.
 """
 
 from __future__ import annotations
@@ -12,10 +14,10 @@ from typing import ClassVar
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import ExecResult, SandboxNetwork, SandboxSessionSpec
+from tai42_contract.sandbox import ExecResult, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
 
-from tai42_kit.sandbox import SandboxConformanceConfig, TierProbe, permissive_policy
-from tai42_kit.sandbox.conformance_tiers import check_declared_tiers
+from tai42_kit.sandbox import KitSandboxSession, SandboxConformanceConfig, TierProbe, permissive_policy
+from tai42_kit.sandbox.conformance_tiers import check_declared_tiers, check_egress_allow_list
 from tai42_kit.sandbox.session import ManagedSandboxSession
 
 from .fakes import FakeSandbox, FakeSandboxSession, fake_config
@@ -157,3 +159,41 @@ async def test_a_tier_the_contract_does_not_know_is_caught() -> None:
     sandbox = _tiered(["none", "open"], _HONOURED)  # pyright: ignore[reportArgumentType]
     with pytest.raises(AssertionError, match=r"tiers the contract does not know: \['open'\]"):
         await check_declared_tiers(sandbox, _config(sandbox))
+
+
+class _AllowListEnforcingSandbox(FakeSandbox):
+    """A provider that enforces the egress allow-list."""
+
+    @property
+    def enforces_egress_allow_list(self) -> bool:
+        return True
+
+
+class _OtherTextAllowListSandbox(FakeSandbox):
+    """A provider that refuses an egress spec under the allow-list with a text of its own."""
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        if self.sandbox_settings().egress_allow:
+            raise SandboxSpecRejectedError("no allow-list here")
+        return await super().create_session(spec)
+
+
+async def test_a_provider_enforcing_the_allow_list_creates_under_it() -> None:
+    sandbox = _AllowListEnforcingSandbox()
+    sandbox.bind_policy(permissive_policy())
+    await check_egress_allow_list(sandbox, fake_config(sandbox))
+    assert [spec.workspace_key for spec in sandbox.created_specs] == ["conf-allow"]
+
+
+async def test_a_provider_refusing_under_the_allow_list_with_the_contract_s_text_passes() -> None:
+    sandbox = FakeSandbox()
+    sandbox.bind_policy(permissive_policy())
+    await check_egress_allow_list(sandbox, fake_config(sandbox))
+    assert sandbox.created_specs == []
+
+
+async def test_an_allow_list_refusal_with_another_text_is_caught() -> None:
+    sandbox = _OtherTextAllowListSandbox()
+    sandbox.bind_policy(permissive_policy())
+    with pytest.raises(AssertionError, match="the allow-list refusal is not the contract's text: no allow-list here"):
+        await check_egress_allow_list(sandbox, fake_config(sandbox))

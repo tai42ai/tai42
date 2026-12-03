@@ -8,9 +8,10 @@ of the settings registry.
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 from pydantic_settings import SettingsConfigDict
 
-from tai42_kit.sandbox import SandboxDispatchSettings
+from tai42_kit.sandbox import SandboxDispatchSettings, SandboxSettings
 from tai42_kit.settings import registered_settings
 
 
@@ -92,3 +93,15 @@ def test_a_managed_sandbox_without_dispatch_settings_cannot_be_instantiated() ->
 
     with pytest.raises(TypeError, match="dispatch_settings"):
         _Incomplete()  # type: ignore[abstract]
+
+
+def test_an_egress_allow_list_of_host_names_and_cidrs_is_kept() -> None:
+    allowed = ["example.com", "a-1.example.org", "10.0.0.0/8", "192.0.2.1", "2001:db8::/32"]
+
+    assert SandboxSettings(egress_allow=allowed).egress_allow == allowed
+
+
+@pytest.mark.parametrize("entry", ["not a host", "-leading.example.com", "example..com", "10.0.0.0/33"])
+def test_an_egress_allow_entry_neither_a_host_name_nor_a_cidr_is_refused(entry: str) -> None:
+    with pytest.raises(ValidationError, match=f"egress_allow entry {entry!r} is neither a host name nor a CIDR"):
+        SandboxSettings(egress_allow=[entry])

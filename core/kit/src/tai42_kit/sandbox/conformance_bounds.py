@@ -30,6 +30,7 @@ from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
+    expect_file_as_put,
     held_runtime,
     overridden_settings,
 )
@@ -144,8 +145,9 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
                 continue
             raise AssertionError(f"a file path outside the workspace was not refused: {path!r}")
         await session.put_file(f"{session.workspace_path}/inside.txt", b"inside")
-        if await session.get_file("inside.txt") != b"inside":
-            raise AssertionError("an absolute path inside the workspace did not resolve there")
+        await expect_file_as_put(
+            session, "inside.txt", b"inside", "an absolute path inside the workspace did not resolve there"
+        )
     finally:
         await session.destroy()
 
