@@ -1,9 +1,9 @@
 """The input's attachments bound to it before its write, and an image refused where the kind reads none.
 
 An HTTP input's attachment is a pending media of the media door the caller owns, bound to the input:
-its life is then the input's record's, and an input whose write fails releases what it bound. A
-route-delivered input's attachment a channel's ingest already bound to its message stays the
-message's, the input holding its id.
+its life is then the input's record's, and an input whose bind or write fails returns what it bound to
+pending. A route-delivered input's attachment a channel's ingest already bound to its message stays
+the message's, the input holding its id.
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
-from tai42_skeleton.interactions.media_ingest import bind_media_to_input, release_media_of_input
+from tai42_skeleton.interactions.media_ingest import bind_media_to_input
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.sessions.kind_registry import installed_kind
 from tai42_skeleton.operations.sessions.session_views import caller
+from tai42_skeleton.sessions.kind_registry import installed_kind
 
 
 def _unknown(media_id: str) -> BadRequestError:
@@ -56,10 +56,4 @@ async def bind_input_media(
                 raise _unknown(meta.media_id) from exc
 
 
-async def release_input_media(input_id: str, media_ids: Sequence[str]) -> None:
-    """Make every media the input ``input_id`` owns due for the media retention reaper."""
-    for media_id in media_ids:
-        await release_media_of_input(media_id, input_id=input_id)
-
-
-__all__ = ["bind_input_media", "release_input_media"]
+__all__ = ["bind_input_media"]

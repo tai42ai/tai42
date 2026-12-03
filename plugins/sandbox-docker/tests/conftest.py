@@ -12,10 +12,13 @@ conformance leg is gated behind the ``docker`` marker (see ``test_conformance``)
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import posixpath
 import tarfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
@@ -259,6 +262,57 @@ class FakeKillAttachment:
         self._closed.set()
 
 
+# Go's ``io/fs`` ``ModeDir`` and ``ModeSymlink``: the directory and link bits of the mode the engine's path stat
+# carries.
+_GO_MODE_DIR = 1 << 31
+_GO_MODE_SYMLINK = 1 << 27
+
+
+class FakeArchiveResponse:
+    """The engine's answer to an archive GET: the path's stat in its header, the tar a body read on demand."""
+
+    def __init__(self, stat: dict[str, Any], body: bytes) -> None:
+        self.status = 200
+        self.headers = {"X-Docker-Container-Path-Stat": base64.b64encode(json.dumps(stat).encode()).decode()}
+        self._body = body
+        self.body_read = False
+        self.closed = False
+
+    async def read(self) -> bytes:
+        self.body_read = True
+        return self._body
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def __aenter__(self) -> FakeArchiveResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.closed = True
+
+
+class FakeEngineQuery:
+    """The container's engine, as ``DockerContainer.docker``: the archive GET its ``_query`` answers."""
+
+    def __init__(self, container: FakeContainer) -> None:
+        self._container = container
+        self.responses: list[FakeArchiveResponse] = []
+        # The path of every archive request, answered or refused.
+        self.requested: list[str] = []
+
+    @asynccontextmanager
+    async def _query(
+        self, path: str, method: str = "GET", *, params: dict[str, Any] | None = None
+    ) -> AsyncIterator[FakeArchiveResponse]:
+        assert (path, method) == (f"containers/{self._container.id}/archive", "GET")
+        assert params is not None
+        self.requested.append(params["path"])
+        response = self._container.archive_response(params["path"])
+        self.responses.append(response)
+        yield response
+
+
 class FakeContainer:
     def __init__(self, *, container_id: str, name: str | None, config: dict[str, Any]) -> None:
         self._id = container_id
@@ -280,6 +334,8 @@ class FakeContainer:
         self.attach_drops = False
         self.execs: list[FakeExec] = []
         self.files: dict[str, bytes | None] = {}
+        # Symbolic links: a path to the target the engine's stat names, its ultimate one, resolved in the container.
+        self.links: dict[str, str] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
         # Output every exec's attachment already holds when it opens (see ``FakeAttachment.received``).
         self.received: list[SandboxStreamChunk] = []
@@ -330,6 +386,7 @@ class FakeContainer:
         self.kill_round_trip = 0.0
         self.kill_requested = asyncio.Event()
         self.get_archive_error: int | None = None
+        self.docker = FakeEngineQuery(self)
         # How many inspects of a wrapped exec fail with an engine error before they answer again.
         self.inspect_failures = 0
         # When set, the provider's attach to an exec raises this engine error.
@@ -473,24 +530,55 @@ class FakeContainer:
                 return (KILL_SIGNALLED_OUTPUT_HELD if held else KILL_SIGNALLED), target._exit_code
         return nothing_running, None
 
+    def _kernel_path(self, path: str) -> str:
+        """``path`` as the kernel reaches it: every link on an inner component followed, the last one left as it is."""
+        parent, name = posixpath.split(path)
+        resolved = ""
+        for part in parent.strip("/").split("/"):
+            if part:
+                resolved = f"{resolved}/{part}"
+                resolved = self.links.get(resolved, resolved)
+        return f"{resolved}/{name}"
+
     async def put_archive(self, path: str, data: bytes) -> None:
+        """The engine's extract: at the fully resolved directory ``path``, each entry replacing a link at its path."""
+        base = self._kernel_path(path)
+        base = self.links.get(base, base)
+        if base != "/workspace" and base not in self.files:
+            raise _not_found("file", path)
+        if base != "/workspace" and self.files[base] is not None:
+            raise DockerError(400, "extraction point is not a directory")
         with tarfile.open(fileobj=BytesIO(data)) as tar:
             for member in tar.getmembers():
+                at = self._kernel_path(f"{base}/{member.name}")
+                self.links.pop(at, None)
                 extracted = tar.extractfile(member)
-                content = extracted.read() if extracted is not None else b""
-                self.files[f"{path.rstrip('/')}/{member.name}"] = content
+                self.files[at] = None if member.isdir() else extracted.read() if extracted is not None else b""
 
-    async def get_archive(self, path: str) -> tarfile.TarFile:
+    def archive_response(self, path: str) -> FakeArchiveResponse:
         if self.get_archive_error is not None:
             raise DockerError(self.get_archive_error, f"archive {path}: engine error")
-        if path not in self.files:
+        path = self._kernel_path(path)
+        name = path.rsplit("/", 1)[-1]
+        ancestor = posixpath.dirname(path)
+        while ancestor != "/":
+            if self.files.get(ancestor) is not None:
+                # The engine answers a path under a regular file with its lstat's error text, no structured code.
+                raise DockerError(500, f"lstat {path}: not a directory")
+            ancestor = posixpath.dirname(ancestor)
+        if path in self.links:
+            under_a_file = self._first_under_a_file(self.links[path])
+            if under_a_file is not None:
+                # The engine evaluates a link's target in its stat: a component under a regular file fails its lstat.
+                raise DockerError(500, f"lstat {under_a_file}: not a directory")
+            return _link_archive_response(name, self.links[path])
+        # The workspace is the container's mount: a directory whether or not a file was put in it.
+        if path != "/workspace" and path not in self.files:
             raise _not_found("file", path)
         buffer = BytesIO()
+        data = None if path == "/workspace" else self.files[path]
         with tarfile.open(fileobj=buffer, mode="w") as tar:
-            data = self.files[path]
-            name = path.rsplit("/", 1)[-1]
             if data is None:
-                # A directory member: ``extractfile`` returns None for a non-regular file.
                 info = tarfile.TarInfo(name=name)
                 info.type = tarfile.DIRTYPE
                 tar.addfile(info)
@@ -498,8 +586,35 @@ class FakeContainer:
                 info = tarfile.TarInfo(name=name)
                 info.size = len(data)
                 tar.addfile(info, BytesIO(data))
-        buffer.seek(0)
-        return tarfile.open(fileobj=buffer)
+        mode = _GO_MODE_DIR | 0o755 if data is None else 0o644
+        stat = {"name": name, "size": 4096 if data is None else len(data), "mode": mode, "mtime": "", "linkTarget": ""}
+        return FakeArchiveResponse(stat, buffer.getvalue())
+
+    def _first_under_a_file(self, path: str) -> str | None:
+        """The first prefix of ``path`` whose parent is a regular file, ``None`` where no component lies under one."""
+        prefix = ""
+        for part in path.strip("/").split("/"):
+            if prefix and self.files.get(prefix) is not None:
+                return f"{prefix}/{part}"
+            prefix = f"{prefix}/{part}"
+        return None
+
+
+def _link_archive_response(name: str, target: str) -> FakeArchiveResponse:
+    """The engine's archive of a symbolic link: the link's own stat with its target, the link entry alone."""
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        info = tarfile.TarInfo(name=name)
+        info.type = tarfile.SYMTYPE
+        info.linkname = posixpath.basename(target)
+        tar.addfile(info)
+    stat = {"name": name, "size": len(target), "mode": _GO_MODE_SYMLINK | 0o777, "mtime": "", "linkTarget": target}
+    return FakeArchiveResponse(stat, buffer.getvalue())
+
+
+def bare_container() -> FakeContainer:
+    """A container ``c1`` with no name and an empty config."""
+    return FakeContainer(container_id="c1", name=None, config={})
 
 
 class FakeVolume:

@@ -33,7 +33,37 @@ _HOLDS_SQL: Final = "SELECT 1 FROM session_events WHERE session_id = %s AND seq 
 
 _NEWEST_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = %s "  # noqa: S608 -- constant fragment
-    "AND (%s::text IS NULL OR frame_id = %s) ORDER BY seq DESC LIMIT 1"
+    "AND (%s::text IS NULL OR frame_id = %s) AND (%s::int IS NULL OR turn = %s) ORDER BY seq DESC LIMIT 1"
+)
+
+# The newest ``turn.started`` where no ``turn.ended`` of its turn follows it.
+_OPEN_TURN_SQL: Final = (
+    f"WITH started AS (SELECT {_COLUMNS} FROM session_events "  # noqa: S608 -- constant fragment
+    "WHERE session_id = %s AND event = 'turn.started' ORDER BY seq DESC LIMIT 1) "
+    f"SELECT {_COLUMNS} FROM started WHERE NOT EXISTS (SELECT 1 FROM session_events ended "
+    "WHERE ended.session_id = started.session_id AND ended.event = 'turn.ended' AND ended.turn = started.turn "
+    "AND ended.seq > started.seq)"
+)
+
+_NEWEST_FRAME_SQL: Final = (
+    "SELECT frame_id FROM session_events WHERE session_id = %s AND frame_id IS NOT NULL ORDER BY seq DESC LIMIT 1"
+)
+
+_BRIDGE_RESULT_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+    "AND event = 'bridge.result' AND data ->> 'call_id' = %s ORDER BY seq DESC LIMIT 1"
+)
+
+_UNANSWERED_CALLS_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events made "  # noqa: S608 -- constant fragment
+    "WHERE session_id = %s AND event = 'bridge.call' AND NOT EXISTS (SELECT 1 FROM session_events answered "
+    "WHERE answered.session_id = made.session_id AND answered.event = 'bridge.result' "
+    "AND answered.data ->> 'call_id' = made.data ->> 'call_id') ORDER BY seq"
+)
+
+_REWIND_DROPPING_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+    "AND event = 'session.rewound' AND seq > %s AND (data ->> 'turn')::int <= %s ORDER BY seq LIMIT 1"
 )
 
 
@@ -90,19 +120,66 @@ async def read_events_after(session_id: str, after: int, *, limit: int = 500) ->
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
-async def newest_event(session_id: str, event: str, *, frame_id: str | None = None) -> LoggedEvent | None:
-    """The newest ``event`` of the session's log, carrying ``frame_id`` where one is given; ``None`` for none."""
+async def _first(sql: str, params: Sequence[Any]) -> Sequence[Any] | None:
     async with sessions_read() as conn:
-        cursor = await conn.execute(_NEWEST_SQL, (session_id, event, frame_id, frame_id))
-        row = await cursor.fetchone()
+        cursor = await conn.execute(sql, params)
+        return await cursor.fetchone()
+
+
+async def _first_event(sql: str, params: Sequence[Any]) -> LoggedEvent | None:
+    row = await _first(sql, params)
     return None if row is None else _event_of(row)
+
+
+async def newest_event(
+    session_id: str, event: str, *, frame_id: str | None = None, turn: int | None = None
+) -> LoggedEvent | None:
+    """The newest ``event`` of the session's log, of ``frame_id`` and of ``turn`` where given; ``None`` for none."""
+    return await _first_event(_NEWEST_SQL, (session_id, event, frame_id, frame_id, turn, turn))
+
+
+async def open_turn_started(session_id: str) -> LoggedEvent | None:
+    """The ``turn.started`` of the turn the log holds open: the newest, where no ``turn.ended`` of it follows."""
+    return await _first_event(_OPEN_TURN_SQL, (session_id,))
+
+
+async def newest_frame_id(session_id: str) -> str | None:
+    """The newest ``frame_id`` the session's log holds, whichever event carries it."""
+    row = await _first(_NEWEST_FRAME_SQL, (session_id,))
+    return None if row is None else str(row[0])
+
+
+async def bridge_result_of(session_id: str, call_id: str) -> LoggedEvent | None:
+    """The newest ``bridge.result`` of the call ``call_id``, or ``None`` where the log answers it with none."""
+    return await _first_event(_BRIDGE_RESULT_SQL, (session_id, call_id))
+
+
+async def unanswered_bridge_calls(session_id: str) -> list[LoggedEvent]:
+    """Every ``bridge.call`` the log holds no ``bridge.result`` of, oldest first."""
+    async with sessions_read() as conn:
+        cursor = await conn.execute(_UNANSWERED_CALLS_SQL, (session_id,))
+        return [_event_of(row) for row in await cursor.fetchall()]
+
+
+async def rewind_dropping(started: LoggedEvent) -> LoggedEvent | None:
+    """The first ``session.rewound`` after the ``turn.started`` ``started`` whose point is at or before its turn."""
+    return await _first_event(_REWIND_DROPPING_SQL, (started.session_id, started.seq, started.turn))
 
 
 async def log_holds(session_id: str, seq: int) -> bool:
     """Whether the session's log holds the event ``seq``."""
-    async with sessions_read() as conn:
-        cursor = await conn.execute(_HOLDS_SQL, (session_id, seq))
-        return await cursor.fetchone() is not None
+    return await _first(_HOLDS_SQL, (session_id, seq)) is not None
 
 
-__all__ = ["LoggedEvent", "insert_event", "log_holds", "newest_event", "read_events_after"]
+__all__ = [
+    "LoggedEvent",
+    "bridge_result_of",
+    "insert_event",
+    "log_holds",
+    "newest_event",
+    "newest_frame_id",
+    "open_turn_started",
+    "read_events_after",
+    "rewind_dropping",
+    "unanswered_bridge_calls",
+]

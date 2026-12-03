@@ -113,8 +113,10 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/interactions/media/{media_id}"),
     ("HEAD", "/api/interactions/media/{media_id}"),
     ("GET", "/api/schedules"),
-    # The open refuses a kind whose state lifetime or engine hosts declaration is not valid with a
-    # 503; it is not reload-gated, so it carries that 503 alone.
+    # The open and the fork refuse a kind whose state lifetime or engine hosts declaration is not
+    # valid, the files door answers a transfer the compute's end interrupted, and the media door a
+    # media store that is unavailable, each with a 503; none is reload-gated, so each carries that
+    # 503 alone.
     ("GET", "/api/sessions/{session_id}/files/{path:path}"),
     ("POST", "/api/media"),
     ("POST", "/api/sessions"),

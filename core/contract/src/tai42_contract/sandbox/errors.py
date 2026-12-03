@@ -66,10 +66,10 @@ class SandboxFileNotFoundError(SandboxRefusedError):
     """No file exists at the requested path in the session's workspace.
 
     Raised by a provider's ``get_file`` ONLY when ``path`` does not exist in the session's
-    workspace. Every OTHER read failure (an IO/permission/engine error, an unreadable non-file)
-    stays the base :class:`SandboxError` carrying the real message, so a caller can tell a genuine
-    miss (report the file absent) from a real fault (surface the error), never masking one as the
-    other.
+    workspace. A directory read as a file is :class:`SandboxIsADirectoryError`; every OTHER read
+    failure (an IO/permission/engine error, an unreadable non-file) stays the base
+    :class:`SandboxError` carrying the real message, so a caller can tell a genuine miss (report the
+    file absent) from a real fault (surface the error), never masking one as the other.
     """
 
     # The addressed file does not exist in the workspace.
@@ -180,6 +180,17 @@ class SandboxPathOutsideWorkspaceError(SandboxRefusedError):
         super().__init__(f"path {path!r} escapes the workspace root {root!r}")
         self.path = path
         self.root = root
+
+
+class SandboxIsADirectoryError(SandboxRefusedError):
+    """A ``get_file`` without ``directory`` of a workspace ``path`` that is a directory."""
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+    def __init__(self, path: str):
+        """Build the refusal of ``path``."""
+        super().__init__(f"path {path!r} is a directory")
+        self.path = path
 
 
 class SandboxPlatformPathError(SandboxRefusedError):

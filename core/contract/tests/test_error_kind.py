@@ -61,6 +61,7 @@ from tai42_contract.sandbox.errors import (
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
@@ -144,6 +145,7 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (SandboxVerbNotSupportedError("v", "P"), ErrorKind.UNAVAILABLE),
     (SandboxPathOutsideWorkspaceError("..", "/workspace"), ErrorKind.BAD_INPUT),
     (SandboxPlatformPathError(".tai42-session"), ErrorKind.BAD_INPUT),
+    (SandboxIsADirectoryError("skills"), ErrorKind.BAD_INPUT),
     (SandboxPutFileBoundError(2, 1), ErrorKind.BAD_INPUT),
     # agent
     (AgentInterruptedError([]), ErrorKind.CANCELLED),

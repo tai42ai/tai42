@@ -18,7 +18,6 @@ from unittest.mock import AsyncMock
 import pytest
 from fakeredis import aioredis
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions.models import MediaKind
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.doors import lookup_door
@@ -35,6 +34,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.ownership_check import set_ownership_gate
+from .conftest import media_blob, put_media_meta
 
 tai42_app.bind(instance.build_app())
 
@@ -95,34 +95,6 @@ def _install_provider(monkeypatch: pytest.MonkeyPatch, provider: _FakeProvider |
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
 
 
-def _blob(media_id: str) -> str:
-    return f"inbound-media/{media_id}"
-
-
-async def _put(
-    store: InboundMediaMetaStore,
-    media_id: str,
-    *,
-    pending: bool,
-    message_id: str | None,
-    expiry_at: float,
-) -> None:
-    await store.put(
-        media_id,
-        mime="image/png",
-        size=42,
-        sha256="abc",
-        filename="pic.png",
-        kind=MediaKind.IMAGE,
-        storage_path=_blob(media_id),
-        pending=pending,
-        owner_channel_id="web",
-        owner_participant_identity="sess-1",
-        message_id=message_id,
-        expiry_at=expiry_at,
-    )
-
-
 @pytest.fixture
 def fixed_now(monkeypatch: pytest.MonkeyPatch):
     """Pin the reaper's ``time.time()`` so a due/not-due horizon is deterministic."""
@@ -135,19 +107,19 @@ def fixed_now(monkeypatch: pytest.MonkeyPatch):
 
 async def test_reaps_expired_bound_blob_and_meta(store, lua_redis, monkeypatch, fixed_now):
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("due"), _blob("live")})
+    provider = _FakeProvider({media_blob("due"), media_blob("live")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
-    await _put(store, "live", pending=False, message_id="msg-2", expiry_at=9000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "live", pending=False, bound_record_id="msg-2", expiry_at=9000.0)
 
     reaped = await media_reaper.reap_expired_media_once()
 
     assert reaped == 1
-    assert provider.deleted == [_blob("due")]
+    assert provider.deleted == [media_blob("due")]
     assert await store.get("due") is None
     assert await store.score("due") is None
     # The not-yet-due member is untouched: blob, hash and expiry member all survive.
-    assert _blob("live") in provider.existing
+    assert media_blob("live") in provider.existing
     assert await store.get("live") is not None
     assert await store.score("live") == 9000.0
 
@@ -155,41 +127,41 @@ async def test_reaps_expired_bound_blob_and_meta(store, lua_redis, monkeypatch, 
 async def test_reaps_expired_bound_when_meta_hash_already_gone(store, lua_redis, monkeypatch, fixed_now):
     # The member alone names the blob — a hash already gone (a re-driven crash) still reclaims the blob.
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("due")})
+    provider = _FakeProvider({media_blob("due")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
     await lua_redis.delete(store.meta_key("due"))  # simulate the hash gone but the member remaining
 
     reaped = await media_reaper.reap_expired_media_once()
 
     assert reaped == 1
-    assert provider.deleted == [_blob("due")]
+    assert provider.deleted == [media_blob("due")]
     assert await store.score("due") is None
 
 
 async def test_media_reaper_reaps_abandoned_pending(store, lua_redis, monkeypatch, fixed_now):
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("abandoned"), _blob("fresh")})
+    provider = _FakeProvider({media_blob("abandoned"), media_blob("fresh")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "abandoned", pending=True, message_id=None, expiry_at=1000.0)
-    await _put(store, "fresh", pending=True, message_id=None, expiry_at=9000.0)
+    await put_media_meta(store, "abandoned", pending=True, bound_record_id=None, expiry_at=1000.0)
+    await put_media_meta(store, "fresh", pending=True, bound_record_id=None, expiry_at=9000.0)
 
     reaped = await media_reaper.reap_expired_media_once()
 
     assert reaped == 1
-    assert provider.deleted == [_blob("abandoned")]
+    assert provider.deleted == [media_blob("abandoned")]
     assert await store.get("abandoned") is None
     # A pending upload still inside its window is untouched.
     assert await store.get("fresh") is not None
-    assert _blob("fresh") in provider.existing
+    assert media_blob("fresh") in provider.existing
 
 
 async def test_media_reaper_bound_rescored_survives_pending_horizon(store, lua_redis, monkeypatch, fixed_now):
     # A pending member re-scored to the record horizon by bind is NOT reaped at a pass past the OLD
     # pending horizon but before the record horizon — the re-score moved it out of the due window.
-    provider = _FakeProvider({_blob("rescored")})
+    provider = _FakeProvider({media_blob("rescored")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "rescored", pending=True, message_id=None, expiry_at=3000.0)
+    await put_media_meta(store, "rescored", pending=True, bound_record_id=None, expiry_at=3000.0)
     code = await store.bind(
         "rescored",
         message_id="msg-1",
@@ -215,7 +187,7 @@ async def test_media_reaper_crash_mid_delete_is_redriven(store, lua_redis, monke
     fixed_now(2000.0)
     provider = _FakeProvider(set())  # the blob is absent
     _install_provider(monkeypatch, provider)
-    await _put(store, "half", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "half", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     reaped = await media_reaper.reap_expired_media_once()
 
@@ -225,7 +197,7 @@ async def test_media_reaper_crash_mid_delete_is_redriven(store, lua_redis, monke
     assert await store.score("half") is None
 
     # A member whose hash was deleted but not yet ZREM'd is likewise re-driven off the bare member.
-    await _put(store, "orphan", pending=False, message_id="msg-2", expiry_at=1000.0)
+    await put_media_meta(store, "orphan", pending=False, bound_record_id="msg-2", expiry_at=1000.0)
     await lua_redis.delete(store.meta_key("orphan"))
     reaped = await media_reaper.reap_expired_media_once()
     assert reaped == 1
@@ -238,7 +210,7 @@ async def test_reaper_maps_missing_blob_to_proceed(store, lua_redis, monkeypatch
     fixed_now(2000.0)
     provider = _FakeProvider(set())
     _install_provider(monkeypatch, provider)
-    await _put(store, "noblob", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "noblob", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     reaped = await media_reaper.reap_expired_media_once()
 
@@ -250,9 +222,9 @@ async def test_reaper_maps_missing_blob_to_proceed(store, lua_redis, monkeypatch
 async def test_media_reaper_is_sole_deleter(store, lua_redis, monkeypatch, fixed_now):
     # No hash TTL and no put/bind delete: only a reaper pass removes the blob/meta/member.
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("kept"), _blob("due")})
+    provider = _FakeProvider({media_blob("kept"), media_blob("due")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "kept", pending=False, message_id="msg-1", expiry_at=9000.0)
+    await put_media_meta(store, "kept", pending=False, bound_record_id="msg-1", expiry_at=9000.0)
 
     # The meta hash carries no Redis TTL — the durable index is the enumerator, not a hash expiry.
     assert await lua_redis.pttl(store.meta_key("kept")) == -1
@@ -260,10 +232,10 @@ async def test_media_reaper_is_sole_deleter(store, lua_redis, monkeypatch, fixed
     # A pass over a surface with nothing due deletes nothing.
     assert await media_reaper.reap_expired_media_once() == 0
     assert await store.get("kept") is not None
-    assert _blob("kept") in provider.existing
+    assert media_blob("kept") in provider.existing
 
     # Only when a member is past its horizon does the reaper delete it.
-    await _put(store, "due", pending=False, message_id="msg-2", expiry_at=1000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-2", expiry_at=1000.0)
     assert await media_reaper.reap_expired_media_once() == 1
     assert await store.get("due") is None
     assert await store.get("kept") is not None
@@ -271,14 +243,14 @@ async def test_media_reaper_is_sole_deleter(store, lua_redis, monkeypatch, fixed
 
 async def test_media_reaper_per_member_fault_left_for_next_pass(store, lua_redis, monkeypatch, fixed_now):
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("bad"), _blob("good")})
-    provider.fault_on = {_blob("bad")}
+    provider = _FakeProvider({media_blob("bad"), media_blob("good")})
+    provider.fault_on = {media_blob("bad")}
     _install_provider(monkeypatch, provider)
     events: list[tuple[str, dict]] = []
     hooks = SimpleNamespace(on_event=AsyncMock(side_effect=lambda *, topic, payload: events.append((topic, payload))))
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
-    await _put(store, "bad", pending=False, message_id="msg-1", expiry_at=1000.0)
-    await _put(store, "good", pending=False, message_id="msg-2", expiry_at=1000.0)
+    await put_media_meta(store, "bad", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "good", pending=False, bound_record_id="msg-2", expiry_at=1000.0)
 
     reaped = await media_reaper.reap_expired_media_once()
 
@@ -295,12 +267,12 @@ async def test_reaper_store_fault_on_delete_leaves_member_for_next_pass(store, l
     # Branch (b): a NON-FileNotFoundError store fault keeps the member (hash + expiry member), a
     # subsequent pass retries; branch (a) FileNotFoundError proceeds to delete. Exact distinction.
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("stuck")})
-    provider.fault_on = {_blob("stuck")}
+    provider = _FakeProvider({media_blob("stuck")})
+    provider.fault_on = {media_blob("stuck")}
     _install_provider(monkeypatch, provider)
     hooks = SimpleNamespace(on_event=AsyncMock())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
-    await _put(store, "stuck", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "stuck", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     assert await media_reaper.reap_expired_media_once() == 0
     assert await store.get("stuck") is not None
@@ -316,13 +288,13 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     store, lua_redis, monkeypatch, fixed_now, referees, caplog
 ):
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("held")})
+    provider = _FakeProvider({media_blob("held")})
     _install_provider(monkeypatch, provider)
     events: list[tuple[str, dict]] = []
     hooks = SimpleNamespace(on_event=AsyncMock(side_effect=lambda *, topic, payload: events.append((topic, payload))))
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
-    await _put(store, "held", pending=False, message_id="msg-1", expiry_at=1000.0)
-    held = {_blob("held")}
+    await put_media_meta(store, "held", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
+    held = {media_blob("held")}
 
     async def _referee(ids: frozenset[str]) -> list[ReferenceHolder]:
         return [
@@ -333,16 +305,17 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     referees.register(_referee)
 
     assert await media_reaper.reap_expired_media_once() == 0
-    assert provider.existing == {_blob("held")}
+    assert provider.existing == {media_blob("held")}
     assert await store.get("held") is not None
     assert await store.score("held") == 1000.0
     assert events == [(media_reaper.MEDIA_REAP_FAILED_EVENT_TOPIC, {"media_id": "held"})]
     # The reaper calls the template layer directly, so its log reads the typed refusal: the head and each holder.
-    assert f"file {_blob('held')} cannot be deleted\nhook 'h' names '{_blob('held')}' at condition" in caplog.text
+    blob = media_blob("held")
+    assert f"file {blob} cannot be deleted\nhook 'h' names '{blob}' at condition" in caplog.text
 
     held.clear()
     assert await media_reaper.reap_expired_media_once() == 1
-    assert provider.deleted == [_blob("held")]
+    assert provider.deleted == [media_blob("held")]
     assert await store.get("held") is None
 
 
@@ -355,9 +328,9 @@ async def test_a_pass_runs_under_the_system_door_with_no_subject_and_no_actor(
 ):
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", access_control)
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("due")})
+    provider = _FakeProvider({media_blob("due")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     assert await media_reaper.reap_expired_media_once() == 1
 
@@ -401,9 +374,9 @@ async def test_a_pass_runs_as_the_internal_principal_whose_dispatch_every_check_
     resolved = SimpleNamespace(operation=object(), call_arguments={}) if dispatch == "operation" else None
     monkeypatch.setattr(execution_module, "resolve_dispatch", lambda *_args, **_kwargs: resolved)
     fixed_now(2000.0)
-    provider = _IdentityProbeProvider({_blob("due")})
+    provider = _IdentityProbeProvider({media_blob("due")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     assert await media_reaper.reap_expired_media_once() == 1
 
@@ -420,9 +393,9 @@ async def test_a_pass_after_a_rebuild_deposits_a_system_door_the_new_generation_
     declare_core_doors()
     door_registry.commit_staging()
     fixed_now(2000.0)
-    provider = _FakeProvider({_blob("due")})
+    provider = _FakeProvider({media_blob("due")})
     _install_provider(monkeypatch, provider)
-    await _put(store, "due", pending=False, message_id="msg-1", expiry_at=1000.0)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
 
     assert await media_reaper.reap_expired_media_once() == 1
 

@@ -366,6 +366,9 @@ CREATE TABLE IF NOT EXISTS session_events (
     PRIMARY KEY (session_id, seq)
 );
 
+-- A session's events of one name, newest by `seq`: the log's reads that ask for one event.
+CREATE INDEX IF NOT EXISTS session_events_event_idx ON session_events (session_id, event, seq);
+
 -- The commands of record, in the order they were written (`id`); a command is
 -- never removed but with its session.
 CREATE TABLE IF NOT EXISTS session_commands (
@@ -380,7 +383,7 @@ CREATE TABLE IF NOT EXISTS session_commands (
     PRIMARY KEY (id),
     CONSTRAINT session_commands_kind_check CHECK (
         kind IN ('open', 'input', 'answer', 'stop', 'close', 'agent_version', 'fork', 'rewind', 'engine_turn',
-                 'wake', 'sleep', 'expire', 'remove')
+                 'fail', 'wake', 'sleep', 'expire', 'remove')
     )
 );
 CREATE INDEX IF NOT EXISTS session_commands_pending_idx
@@ -676,7 +679,7 @@ CREATE TABLE IF NOT EXISTS run_index (
 
 -- The list door pages newest-first over `started_at` and the retention prune deletes
 -- by `started_at` cutoff, so a DESC index backs both the ordered page scan and the
--- range delete.
+-- range delete. A row of a session that exists lives with the session.
 CREATE INDEX IF NOT EXISTS run_index_started_at_idx
     ON run_index (started_at DESC);
 

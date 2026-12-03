@@ -12,8 +12,8 @@ import pytest
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations.sessions import kind_registry
 from tai42_skeleton.operations.sessions.kinds import list_agent_kinds
+from tai42_skeleton.sessions import kind_registry
 
 from ._kinds import SIGNIN_CONNECTOR, NeutralKind, kind_item
 

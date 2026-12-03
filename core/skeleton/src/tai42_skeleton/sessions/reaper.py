@@ -3,8 +3,9 @@
 One walk runs at a time (a Redis ``SET NX PX`` of the interval's length). Per session, in order: past
 its deadline, the ``expire``; idle with its compute up, the ``sleep``; held by nobody with something
 to hold, its take-over by this worker; past its ``removal_at``, ``closed`` or ``expired``, the
-``remove``. A failure on one session is that session's, logged, and the walk goes on; a failure
-outside a session's command raises and the loop restarts at the next tick.
+``remove``. A walk that wrote a command is a sender: it tries the hold after the write, as every sender does. A
+failure on one session is that session's, logged, and the walk goes on; a failure outside a session's command raises
+and the loop restarts at the next tick.
 """
 
 from __future__ import annotations
@@ -63,11 +64,16 @@ def _unheld(record: SessionRecord, now: datetime) -> bool:
 
 
 async def walk_session(record: SessionRecord, now: datetime) -> None:
-    """Decide one session's commands this walk and, where nobody holds it, take it."""
+    """Decide one session's commands this walk and, where nobody holds it, take it.
+
+    A command it writes makes it a sender: it tries the hold after the write, whatever its listing read of the holder.
+    """
     pending = await _pending_kinds(record.id)
+    wrote = False
     if deadline_passed_unwritten(record, now) and "expire" not in pending:
         await _write_command(record.id, "expire")
         pending.add("expire")
+        wrote = True
     elif (
         record.state != "closed"
         and "sleep" not in pending
@@ -77,6 +83,7 @@ async def walk_session(record: SessionRecord, now: datetime) -> None:
     ):
         await _write_command(record.id, "sleep")
         pending.add("sleep")
+        wrote = True
     if (
         record.state in {"closed", "expired"}
         and record.removal_at is not None
@@ -85,6 +92,7 @@ async def walk_session(record: SessionRecord, now: datetime) -> None:
     ):
         await _write_command(record.id, "remove")
         pending.add("remove")
+        wrote = True
     something = (
         bool(pending)
         or record.state in {"opening", "running", "waiting", "closing"}
@@ -92,7 +100,7 @@ async def walk_session(record: SessionRecord, now: datetime) -> None:
         or (record.keep_running and await compute_state(record.sandbox_session_id) == "running")
     )
     forked_opening = record.forked_from is not None and record.state == "opening"
-    if something and not forked_opening and _unheld(record, now):
+    if something and not forked_opening and (wrote or _unheld(record, now)):
         await hold_and_serve(record.id)
 
 

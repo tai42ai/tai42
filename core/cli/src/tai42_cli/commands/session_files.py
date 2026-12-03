@@ -1,14 +1,14 @@
 """``tai session files`` — put a file or a folder into a session's workspace, get one out, list a directory.
 
-A folder travels as a tar rooted at its content (``Content-Type: application/x-tar``); the skills
-folder put at the kind's ``skills_path`` is a put of a folder.
+A folder travels as a tar rooted at its content (``Content-Type: application/x-tar``), both ways: a
+get of a directory answers its tar. The skills folder put at the kind's ``skills_path`` is a put of a folder.
 """
 
 from __future__ import annotations
 
 import io
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 import typer
@@ -18,6 +18,9 @@ from tai42_cli.commands._common import app_context, covers, emit_records, emit_r
 app = typer.Typer(name="files", help="Move files between you and a session's workspace.", no_args_is_help=True)
 
 _TAR = "application/x-tar"
+
+#: What a get takes: a file's bytes, or a directory's tar.
+_GET_TYPES = f"application/octet-stream, {_TAR}"
 
 
 def _route(session_id: str, path: str) -> str:
@@ -59,18 +62,23 @@ def get_file(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
     path: Annotated[str, typer.Argument(help="The workspace path to get.")],
-    local: Annotated[Path, typer.Argument(help="The local file to write, or the folder a directory unpacks into.")],
-    directory: Annotated[bool, typer.Option("--dir", help="Get a directory and unpack it into LOCAL.")] = False,
+    local: Annotated[
+        Path | None,
+        typer.Argument(
+            help="The local file to write, or the folder a directory unpacks into; the path's name here without one."
+        ),
+    ] = None,
 ) -> None:
-    """Get a workspace file into a local file, or a directory (``--dir``) into a local folder.
+    """Get a workspace file into a local file, or a directory into a local folder.
 
     Example: ``tai session files get <id> report.md ./report.md``
     """
+    if local is None:
+        local = Path(PurePosixPath(path).name)
     ctx_obj = app_context(ctx)
-    accept = _TAR if directory else "application/octet-stream"
     with ctx_obj.client() as client:
-        response = client.request_raw("GET", _route(session_id, path), headers={"Accept": accept})
-    if directory:
+        response = client.request_raw("GET", _route(session_id, path), headers={"Accept": _GET_TYPES})
+    if response.headers.get("content-type", "").split(";", 1)[0].strip() == _TAR:
         local.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(response.content)) as archive:
             archive.extractall(local, filter="data")

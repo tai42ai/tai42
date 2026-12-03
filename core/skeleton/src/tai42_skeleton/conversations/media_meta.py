@@ -6,7 +6,7 @@ its retention horizon in EPOCH SECONDS. The hash holds NO Redis TTL — the dura
 enumerator the reaper walks, so a horizon never expires the hash out from under the reaper and
 orphans its blob.
 
-The two mutations (``put``, ``bind``) are SINGLE Lua scripts, so the hash write and the
+The mutations (``put``, the binds and the input's unbind) are SINGLE Lua scripts, so the hash write and the
 expiry-index ZADD are ATOMIC: never a hash without its member (a permanent orphan), never a member
 without its hash (a premature reap). ``bind`` does the ownership, expiry and bound-state checks and
 the pending→bound flip + re-score in ONE script, returning a code the wrapper maps to the typed
@@ -42,7 +42,7 @@ def inbound_media_blob_path(media_id: str) -> str:
 # Atomic write of the metadata hash AND its expiry-index member. The expiry score is validated
 # numeric at the TOP, before any write, so a malformed score aborts the whole script leaving
 # NEITHER the hash nor the member. ARGV = mime, size, sha256, filename, kind, storage_path,
-# pending, owner_channel_id, owner_participant_identity, message_id, expiry_at, media_id, owner_principal.
+# pending, owner_channel_id, owner_participant_identity, bound_record_id, expiry_at, media_id, owner_principal.
 _MEDIA_PUT_LUA = """
 -- conversations:media-meta:put
 local score = tonumber(ARGV[11])
@@ -50,7 +50,7 @@ if score == nil then return redis.error_reply('media-meta put: expiry score is n
 redis.call('HSET', KEYS[1],
   'mime', ARGV[1], 'size', ARGV[2], 'sha256', ARGV[3], 'filename', ARGV[4], 'kind', ARGV[5],
   'storage_path', ARGV[6], 'pending', ARGV[7], 'owner_channel_id', ARGV[8],
-  'owner_participant_identity', ARGV[9], 'message_id', ARGV[10], 'owner_principal', ARGV[13])
+  'owner_participant_identity', ARGV[9], 'bound_record_id', ARGV[10], 'owner_principal', ARGV[13])
 redis.call('ZADD', KEYS[2], score, ARGV[12])
 return 1
 """
@@ -66,13 +66,26 @@ if now == nil then return redis.error_reply('media-meta bind-input: now is not a
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[2] then return -1 end
 if redis.call('HGET', KEYS[1], 'pending') == '0' then
-  if redis.call('HGET', KEYS[1], 'message_id') == ARGV[1] then return 0 end
+  if redis.call('HGET', KEYS[1], 'bound_record_id') == ARGV[1] then return 0 end
   return -1
 end
 local exp = redis.call('ZSCORE', KEYS[2], ARGV[4])
 if (not exp) or tonumber(exp) < now then return -1 end
-redis.call('HSET', KEYS[1], 'pending', '0', 'message_id', ARGV[1])
+redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_id', ARGV[1])
 redis.call('ZREM', KEYS[2], ARGV[4])
+return 1
+"""
+
+# Atomic undo of an input's bind: a media bound to that input returns to pending, the principal's, scored at
+# the pending horizon given; a media in any other state is left as it is. ARGV = input_id, expiry_at, media_id.
+_MEDIA_UNBIND_INPUT_LUA = """
+-- conversations:media-meta:unbind-input
+local score = tonumber(ARGV[2])
+if score == nil then return redis.error_reply('media-meta unbind-input: expiry score is not a number') end
+if redis.call('HGET', KEYS[1], 'pending') ~= '0' then return 0 end
+if redis.call('HGET', KEYS[1], 'bound_record_id') ~= ARGV[1] then return 0 end
+redis.call('HSET', KEYS[1], 'pending', '1', 'bound_record_id', '')
+redis.call('ZADD', KEYS[2], score, ARGV[3])
 return 1
 """
 
@@ -95,13 +108,13 @@ if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
   return -1
 end
 if redis.call('HGET', KEYS[1], 'pending') == '0' then
-  if redis.call('HGET', KEYS[1], 'message_id') == ARGV[1] then
+  if redis.call('HGET', KEYS[1], 'bound_record_id') == ARGV[1] then
     redis.call('ZADD', KEYS[2], score, ARGV[6])
     return 0
   end
   return -2
 end
-redis.call('HSET', KEYS[1], 'pending', '0', 'message_id', ARGV[1])
+redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_id', ARGV[1])
 redis.call('ZADD', KEYS[2], score, ARGV[6])
 return 1
 """
@@ -111,7 +124,8 @@ class InboundMediaMeta(BaseModel):
     """One ingested media's stored metadata plus its two-phase state — a skeleton-internal shape.
 
     ``bind_media`` and the retention reaper read this ONE shape. ``pending`` is ``True`` until a
-    message binds it; ``message_id`` is empty while pending. The owner is a channel's visitor
+    channel's message or a principal's session input binds it; ``bound_record_id`` is that record's
+    id, ``None`` while pending. The owner is a channel's visitor
     (``owner_channel_id``, ``owner_participant_identity``), or a principal (``owner_principal``, the
     two channel fields empty) whose pending media an input binds. NOT a contract model.
     """
@@ -127,7 +141,7 @@ class InboundMediaMeta(BaseModel):
     owner_channel_id: str
     owner_participant_identity: str
     owner_principal: str | None = None
-    message_id: str | None = None
+    bound_record_id: str | None = None
 
 
 class InboundMediaMetaStore:
@@ -166,7 +180,7 @@ class InboundMediaMetaStore:
         pending: bool,
         owner_channel_id: str,
         owner_participant_identity: str,
-        message_id: str | None,
+        bound_record_id: str | None,
         expiry_at: float,
         owner_principal: str | None = None,
     ) -> None:
@@ -187,7 +201,7 @@ class InboundMediaMetaStore:
                 "1" if pending else "0",
                 owner_channel_id,
                 owner_participant_identity,
-                message_id or "",
+                bound_record_id or "",
                 str(expiry_at),
                 media_id,
                 owner_principal or "",
@@ -208,6 +222,20 @@ class InboundMediaMetaStore:
                     str(now),
                     media_id,
                 )
+            )
+
+    async def unbind_from_input(self, media_id: str, *, input_id: str, expiry_at: float) -> None:
+        """Return a media bound to the input ``input_id`` to pending at the horizon ``expiry_at``; any other is left."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            await eval_script(
+                r,
+                _MEDIA_UNBIND_INPUT_LUA,
+                2,
+                self.meta_key(media_id),
+                self.expiry_key,
+                input_id,
+                str(expiry_at),
+                media_id,
             )
 
     async def make_due(self, media_id: str, *, now: float) -> None:
@@ -261,7 +289,7 @@ class InboundMediaMetaStore:
             owner_channel_id=hashed["owner_channel_id"],
             owner_participant_identity=hashed["owner_participant_identity"],
             owner_principal=hashed["owner_principal"] or None,
-            message_id=hashed["message_id"] or None,
+            bound_record_id=hashed["bound_record_id"] or None,
         )
 
     async def score(self, media_id: str) -> float | None:

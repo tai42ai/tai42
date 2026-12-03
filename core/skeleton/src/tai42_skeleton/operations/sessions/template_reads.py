@@ -25,13 +25,13 @@ from tai42_skeleton.operations.response_models.agent_templates import (
     AgentTemplateView,
 )
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
-from tai42_skeleton.operations.sessions.template_ownership import reached_template, templates_in_reach
-from tai42_skeleton.operations.sessions.template_store import (
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.sessions.template_reach import reached_template, templates_in_reach
+from tai42_skeleton.sessions.template_store import (
     agent_template_store,
     stored_template_body,
     template_ownership_of,
 )
-from tai42_skeleton.operations.versioning_gate import require_versioned_store
 
 _OWNERSHIP_FIELDS = {"owner", "visibility", "shared_with", "enabled"}
 

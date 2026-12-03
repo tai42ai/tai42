@@ -25,7 +25,7 @@ from urllib.parse import quote
 import pytest
 
 from tai42_e2e import wait_for_async
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -40,11 +40,6 @@ _RESUME_BUFFERED_MARKER_KEY = "tai42:resume_buffered"
 def _record_path(state: str, key: str) -> str:
     parts = [quote(part, safe="") for part in (state, "agent", "relay", "thread", key)]
     return "/api/states/{}/records/{}/{}/{}/{}".format(*parts)
-
-
-async def _runs(api: ApiClient, preset: str, outcome: str) -> list[dict[str, Any]]:
-    page: Any = await api.get(f"/api/runs?preset={quote(preset, safe='')}&outcome={outcome}")
-    return list(page["items"])
 
 
 async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no_update(
@@ -98,11 +93,13 @@ async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no
     assert record["data"] == {"mark": "control"}
 
     async def both_rows_terminal() -> bool:
-        return bool(await _runs(api, preset, "success")) and bool(await _runs(api, preset, "parked"))
+        return bool(await listed(api, preset=preset, outcome="success")) and bool(
+            await listed(api, preset=preset, outcome="parked")
+        )
 
     await wait_for_async(both_rows_terminal, deadline=30.0, message="the runs index never recorded both terminals")
-    [succeeded] = await _runs(api, preset, "success")
-    [parked] = await _runs(api, preset, "parked")
+    [succeeded] = await listed(api, preset=preset, outcome="success")
+    [parked] = await listed(api, preset=preset, outcome="parked")
     assert succeeded["interactionId"] is None
     assert parked["interactionId"] is None
     assert parked["endedAt"] is not None

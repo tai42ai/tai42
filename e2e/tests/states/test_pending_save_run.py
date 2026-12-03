@@ -11,12 +11,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
 
 import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -62,8 +62,7 @@ async def test_a_pending_save_names_the_runs_index_row_of_its_run(
     answer = await api.post("/api/run-tool", json={"tool_name": caller, "arguments": {}}, expect=200)
     assert answer["kind"] == "result", answer
 
-    page = await api.get(f"/api/runs?preset={quote(caller, safe='')}")
-    [row] = page["items"]
+    [row] = await listed(api, preset=caller)
     save = await wait_for_async(
         lambda: _outstanding_save_calling(api, gate),
         deadline=30.0,

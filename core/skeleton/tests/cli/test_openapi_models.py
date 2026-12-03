@@ -502,8 +502,8 @@ def test_body_routes_declare_a_request_body(spec: dict, api_routes: list[RouteMe
     # (GET/HEAD) parses its typed parameters from the query string, so even when its
     # operation carries a ``request_model`` it documents no body — a GET request body
     # would misdocument the endpoint. A write body references its model's VALIDATION-mode
-    # component: its bare name, or the ``-Input`` component when the model's validation and
-    # serialization schemas differ.
+    # component, under each media type the route reads its body as: its bare name, or the
+    # ``-Input`` component when the model's validation and serialization schemas differ.
     schemas = spec["components"]["schemas"]
     for meta in api_routes:
         if meta.request_model is None:
@@ -512,10 +512,13 @@ def test_body_routes_declare_a_request_body(spec: dict, api_routes: list[RouteMe
         for method in meta.methods:
             op = _operation(spec, meta, method)
             if method_to_action(method) == "write":
-                ref = op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
-                component = ref.rsplit("/", 1)[-1]
-                assert component in (name, f"{name}-Input"), f"{meta.path} body $ref {ref}"
-                assert component in schemas
+                content = op["requestBody"]["content"]
+                assert list(content) == list(meta.request_media_types or ("application/json",)), meta.path
+                for media_type in content.values():
+                    ref = media_type["schema"]["$ref"]
+                    component = ref.rsplit("/", 1)[-1]
+                    assert component in (name, f"{name}-Input"), f"{meta.path} body $ref {ref}"
+                    assert component in schemas
             else:
                 assert "requestBody" not in op, f"{method} {meta.path} must not document a request body"
 

@@ -16,7 +16,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template
+from tai42_e2e.session_driving import close, event, events, events_named, final_text, opened, person, state, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import UNLISTED_EVENT
@@ -76,7 +76,7 @@ async def test_a_mounted_entry_s_tools_are_named_entry_tool_in_the_reach_and_cal
     answered = json.loads(await final_text(api, session_id, 1))
     assert answered["ok"] is True
     assert "mounted-call" in json.dumps(answered["result"])
-    (call,) = [frame for frame in await events(api, session_id) if frame["event"] == "bridge.call"]
+    (call,) = await events_named(api, session_id, "bridge.call")
     assert call["data"]["name"] == f"{prefix}echo"
     await close(api, session_id)
 

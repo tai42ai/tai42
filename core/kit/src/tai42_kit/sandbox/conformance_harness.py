@@ -148,6 +148,13 @@ async def stop_descendant(session: SandboxSession, argv: Sequence[str], case: st
         )
 
 
+async def make_symbolic_link(session: SandboxSession, target: str, link: str) -> None:
+    """Make, through a one-shot exec in the workspace, the symbolic link ``link`` to ``target``; a failed one fails."""
+    result = await session.exec(["ln", "-s", target, link], timeout_seconds=30)
+    if result.exit_code != 0:
+        raise AssertionError(f"the symbolic link {link!r} could not be made (exit {result.exit_code}): {result.stderr}")
+
+
 def held_runtime(session: SandboxSession) -> ManagedSandboxSession:
     """The provider's runtime session behind ``session``, the handle of the worker that created it.
 

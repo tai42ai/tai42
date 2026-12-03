@@ -342,7 +342,7 @@ async def _ingest(
         pending=pending,
         owner_channel_id=owner.channel_id,
         owner_participant_identity=owner.participant_identity,
-        message_id=owner.message_id,
+        bound_record_id=owner.message_id,
         expiry_at=expiry_at,
         owner_principal=owner.principal,
     )
@@ -448,11 +448,18 @@ async def bind_media_to_input(media_id: str, *, principal: str, input_id: str) -
     return meta
 
 
+async def unbind_media_from_input(media_id: str, *, input_id: str) -> None:
+    """Return the media ``input_id`` holds to its principal's pending life from now; another record's is left."""
+    meta_store = get_conversations_manager().media_meta
+    expiry_at = time.time() + media_ingest_settings().pending_ttl_seconds
+    await meta_store.unbind_from_input(media_id, input_id=input_id, expiry_at=expiry_at)
+
+
 async def release_media_of_input(media_id: str, *, input_id: str) -> None:
     """Make the media ``input_id`` owns due for the retention reaper, its one deleter; another record's is left."""
     meta_store = get_conversations_manager().media_meta
     meta = await meta_store.get(media_id)
-    if meta is not None and meta.owner_principal is not None and meta.message_id == input_id:
+    if meta is not None and meta.owner_principal is not None and meta.bound_record_id == input_id:
         await meta_store.make_due(media_id, now=time.time())
 
 

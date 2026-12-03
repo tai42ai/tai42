@@ -709,7 +709,7 @@ async def test_bind_pending_promotes_to_record_horizon(provider, meta):
     assert bound.media_id == pending.media_id
     stored = await meta.get(pending.media_id)
     assert stored is not None
-    assert stored.message_id == "m-1"
+    assert stored.bound_record_id == "m-1"
     score = await meta.score(pending.media_id)
     assert score is not None
     assert score > time.time() + 29 * 86400
@@ -837,10 +837,10 @@ async def test_an_input_binds_its_principal_s_media_with_no_horizon(provider, me
     media_id = await _principal_png()
     bound = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
     assert bound.pending is False
-    assert bound.message_id == "in-1"
+    assert bound.bound_record_id == "in-1"
     assert await meta.score(media_id) is None
     again = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
-    assert again.message_id == "in-1"
+    assert again.bound_record_id == "in-1"
     with pytest.raises(MediaNotFoundError):
         await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-2")
 
@@ -860,6 +860,25 @@ async def test_an_input_s_release_makes_its_media_due_for_the_reaper(provider, m
     score = await meta.score(media_id)
     assert score is not None
     assert score <= time.time()
+
+
+async def test_an_input_s_unbind_returns_its_media_to_the_principal_s_pending_life(provider, meta):
+    media_id = await _principal_png()
+    await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
+    before = time.time()
+    await media_ingest.unbind_media_from_input(media_id, input_id="in-1")
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id, stored.owner_principal) == (True, None, "alice")
+    score = await meta.score(media_id)
+    assert score is not None
+    assert (
+        before + media_ingest_settings().pending_ttl_seconds
+        <= score
+        <= time.time() + media_ingest_settings().pending_ttl_seconds
+    )
+    rebound = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-2")
+    assert rebound.bound_record_id == "in-2"
 
 
 async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):

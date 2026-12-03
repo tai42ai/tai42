@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_contract.sandbox import (
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
+    SandboxSessionSpec,
+    SandboxSpecRejectedError,
+)
 from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, ExecDeadline, permissive_policy
 
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
@@ -14,7 +22,7 @@ from tai42_sandbox_docker.readiness import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.sessions import DockerSandboxExecHandle, DockerSandboxSession, engine_error
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
-from .conftest import FakeContainer, FakeDocker, FakeExec, attach_fake
+from .conftest import FakeContainer, FakeDocker, FakeExec, attach_fake, bare_container
 
 
 def _settings() -> DockerSandboxSettings:
@@ -37,10 +45,6 @@ def _spec(**overrides) -> SandboxSessionSpec:
     }
     base.update(overrides)
     return SandboxSessionSpec(**base)
-
-
-def _container() -> FakeContainer:
-    return FakeContainer(container_id="c1", name=None, config={})
 
 
 def _session(container: FakeContainer) -> DockerSandboxSession:
@@ -124,7 +128,7 @@ async def test_reconcile_swallows_missing_ephemeral_orphan(fake_docker: FakeDock
 
 
 async def test_write_stdin_on_a_closed_stream_raises() -> None:
-    container = _container()
+    container = bare_container()
     exec_obj = await _wrapped_cat(container)
     handle = _handle(container, exec_obj)
     assert exec_obj.attachment is not None
@@ -137,7 +141,7 @@ async def test_write_stdin_on_a_closed_stream_raises() -> None:
 
 
 async def test_a_kill_that_loses_the_engine_makes_the_next_create_re_prove_the_firewall() -> None:
-    container = _container()
+    container = bare_container()
     session = _session(container)
     session._sandbox._engine_verified = True
     handle = await session.exec_start(["cat"], timeout_seconds=5)
@@ -149,7 +153,7 @@ async def test_a_kill_that_loses_the_engine_makes_the_next_create_re_prove_the_f
 
 
 async def test_close_stdin_after_finished_is_noop() -> None:
-    container = _container()
+    container = bare_container()
     exec_obj = await _wrapped_cat(container)
     handle = _handle(container, exec_obj)
     handle._finished = True
@@ -157,7 +161,7 @@ async def test_close_stdin_after_finished_is_noop() -> None:
 
 
 async def test_kill_when_already_exited() -> None:
-    container = _container()
+    container = bare_container()
     exec_obj = await _wrapped_cat(container)
     exec_obj.running = False
     handle = _handle(container, exec_obj)
@@ -181,7 +185,7 @@ async def test_kill_after_the_session_is_destroyed_is_a_no_op(fake_docker: FakeD
 
 
 async def test_kill_engine_error_is_typed() -> None:
-    container = _container()
+    container = bare_container()
     exec_obj = await _wrapped_cat(container)
     exec_obj.started = True  # the engine runs it, as once its attach is made
     handle = _handle(container, exec_obj)
@@ -195,7 +199,7 @@ async def test_kill_engine_error_is_typed() -> None:
 
 
 async def test_get_file_engine_error_is_typed() -> None:
-    container = _container()
+    container = bare_container()
     container.get_archive_error = 500
     session = _session(container)
     with pytest.raises(SandboxError, match="docker engine error"):
@@ -203,8 +207,288 @@ async def test_get_file_engine_error_is_typed() -> None:
 
 
 async def test_get_file_on_directory_member_raises() -> None:
-    container = _container()
+    container = bare_container()
     container.files["/workspace/adir"] = None  # a directory, not a readable file
     session = _session(container)
-    with pytest.raises(SandboxError, match="not a readable file"):
+    with pytest.raises(SandboxIsADirectoryError, match=r"^path 'adir' is a directory$"):
         await session.get_file("adir")
+    (response,) = container.docker.responses
+    assert (response.body_read, response.closed) == (False, True)
+
+
+async def test_get_file_reads_a_file_s_bytes_after_its_stat() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    session = _session(container)
+    assert await session.get_file("note.txt") == b"bytes"
+    stat, read = container.docker.responses
+    assert (stat.body_read, stat.closed) == (False, True)
+    assert (read.body_read, read.closed) == (True, True)
+
+
+# -- symbolic links: read as what they resolve to ------------------------------------------
+
+
+async def test_get_file_of_a_link_to_a_file_reads_the_target_in_three_archive_requests() -> None:
+    container = bare_container()
+    container.files["/workspace/real.txt"] = b"real bytes"
+    container.links["/workspace/link.txt"] = "/workspace/real.txt"
+    session = _session(container)
+    assert await session.get_file("link.txt") == b"real bytes"
+    link, target, read = container.docker.responses
+    assert (link.body_read, link.closed) == (False, True)
+    assert (target.body_read, target.closed) == (False, True)
+    assert (read.body_read, read.closed) == (True, True)
+
+
+async def test_get_file_of_a_link_to_a_directory_is_a_directory() -> None:
+    container = bare_container()
+    container.files["/workspace/dir"] = None
+    container.links["/workspace/linkdir"] = "/workspace/dir"
+    session = _session(container)
+    with pytest.raises(SandboxIsADirectoryError, match=r"^path 'linkdir' is a directory$"):
+        await session.get_file("linkdir")
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_of_a_dangling_link_is_a_miss_of_the_caller_s_path() -> None:
+    container = bare_container()
+    container.links["/workspace/dangling.txt"] = "/workspace/missing.txt"
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("dangling.txt")
+    assert raised.value.path == "dangling.txt"
+
+
+async def test_get_file_of_a_link_leaving_the_workspace_is_refused_after_one_request() -> None:
+    container = bare_container()
+    container.files["/etc/hostname"] = b"host"
+    container.links["/workspace/outside.txt"] = "/etc/hostname"
+    session = _session(container)
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as raised:
+        await session.get_file("outside.txt")
+    assert raised.value.path == "outside.txt"
+    (response,) = container.docker.responses
+    assert (response.body_read, response.closed) == (False, True)
+
+
+async def test_get_file_of_a_link_to_the_marker_is_refused_with_nothing_read() -> None:
+    container = bare_container()
+    container.files["/workspace/.tai42-session"] = b"marker"
+    container.links["/workspace/mark"] = "/workspace/.tai42-session"
+    session = _session(container)
+    with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$"):
+        await session.get_file("mark")
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_of_a_link_whose_target_is_again_a_link_raises() -> None:
+    # The engine's stat names a link's ultimate target, so a target that is a link again is a workspace
+    # changed between the two requests.
+    container = bare_container()
+    container.links["/workspace/link.txt"] = "/workspace/moved.txt"
+    container.links["/workspace/moved.txt"] = "/workspace/real.txt"
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"link\.txt") as raised:
+        await session.get_file("link.txt")
+    assert type(raised.value) is SandboxError
+    assert len(container.docker.responses) == 2
+
+
+# -- symbolic links on an inner component: the path resolves component by component ------------------
+
+
+async def test_get_file_through_an_inner_link_leaving_the_workspace_is_refused_after_one_request() -> None:
+    container = bare_container()
+    container.files["/etc/hostname"] = b"host"
+    container.links["/workspace/outdir"] = "/etc"
+    session = _session(container)
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as raised:
+        await session.get_file("outdir/hostname")
+    assert raised.value.path == "outdir/hostname"
+    (response,) = container.docker.responses
+    assert (response.body_read, response.closed) == (False, True)
+
+
+async def test_get_file_of_the_marker_through_an_inner_link_is_refused_with_nothing_read() -> None:
+    container = bare_container()
+    container.files["/workspace/.tai42-session"] = b"marker"
+    container.links["/workspace/rootlink"] = "/workspace"
+    session = _session(container)
+    with pytest.raises(SandboxPlatformPathError, match=r"^path rootlink/\.tai42-session is the platform's$"):
+        await session.get_file("rootlink/.tai42-session")
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_through_an_inner_link_into_the_workspace_reads_the_target_in_four_requests() -> None:
+    # The link's stat, its target's, the file's, then the read.
+    container = bare_container()
+    container.files["/workspace/dir"] = None
+    container.files["/workspace/dir/in.txt"] = b"in"
+    container.links["/workspace/dirlink"] = "/workspace/dir"
+    session = _session(container)
+    assert await session.get_file("dirlink/in.txt") == b"in"
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+        (False, True),
+        (True, True),
+    ]
+
+
+async def test_get_file_through_an_inner_link_whose_target_is_again_a_link_raises() -> None:
+    container = bare_container()
+    container.files["/workspace/dir"] = None
+    container.files["/workspace/dir/in.txt"] = b"in"
+    container.links["/workspace/dirlink"] = "/workspace/moved"
+    container.links["/workspace/moved"] = "/workspace/dir"
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"symbolic link again") as raised:
+        await session.get_file("dirlink/in.txt")
+    assert type(raised.value) is SandboxError
+    assert len(container.docker.responses) == 2
+
+
+# -- a path under a regular file names nothing --------------------------------------------------
+
+
+async def test_get_file_under_a_file_is_a_miss_of_the_caller_s_path_after_one_request() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("note.txt/x")
+    assert raised.value.path == "note.txt/x"
+    (response,) = container.docker.responses
+    assert (response.body_read, response.closed) == (False, True)
+
+
+async def test_get_file_under_a_link_to_a_file_is_a_miss_of_the_caller_s_path_after_two_requests() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    container.links["/workspace/filelink"] = "/workspace/note.txt"
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("filelink/x")
+    assert raised.value.path == "filelink/x"
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_through_a_dangling_inner_link_is_a_miss_of_the_caller_s_path() -> None:
+    container = bare_container()
+    container.links["/workspace/dang"] = "/workspace/missing"
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("dang/x")
+    assert raised.value.path == "dang/x"
+
+
+# -- a link whose target lies under a regular file names nothing -----------------------------------
+
+
+@pytest.mark.parametrize("path", ["dlink", "dlink/z"])
+async def test_get_file_of_a_link_whose_target_lies_under_a_file_is_a_miss_after_one_request(path: str) -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    container.links["/workspace/dlink"] = "/workspace/note.txt/y"
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file(path)
+    assert raised.value.path == path
+    assert container.docker.requested == ["/workspace/dlink"]
+
+
+async def test_a_component_s_stat_failing_with_another_engine_error_raises_the_engine_error() -> None:
+    container = bare_container()
+    container.get_archive_error = 500
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"docker engine error \[500\]") as raised:
+        await session.get_file("dir/in.txt")
+    assert not isinstance(raised.value, SandboxFileNotFoundError)
+    assert container.docker.requested == ["/workspace/dir"]
+
+
+def _changed_after_the_stat(container: FakeContainer, change) -> None:
+    """Apply ``change`` to the container's workspace once the provider's first archive request is answered."""
+    answer = container.archive_response
+
+    def changing(path: str):
+        response = answer(path)
+        change()
+        container.archive_response = answer  # type: ignore[method-assign]
+        return response
+
+    container.archive_response = changing  # type: ignore[method-assign]
+
+
+async def test_get_file_of_a_file_turned_into_a_directory_after_its_resolution_is_a_directory_unread() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    _changed_after_the_stat(container, lambda: container.files.update({"/workspace/note.txt": None}))
+    session = _session(container)
+    with pytest.raises(SandboxIsADirectoryError, match=r"^path 'note.txt' is a directory$"):
+        await session.get_file("note.txt")
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_of_a_file_turned_into_a_link_after_its_resolution_raises_unread() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    _changed_after_the_stat(container, lambda: container.links.update({"/workspace/note.txt": "/workspace/x"}))
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"symbolic link again") as raised:
+        await session.get_file("note.txt")
+    assert type(raised.value) is SandboxError
+    assert [(response.body_read, response.closed) for response in container.docker.responses] == [
+        (False, True),
+        (False, True),
+    ]
+
+
+async def test_get_file_of_a_file_whose_directory_became_a_file_after_its_resolution_is_a_miss() -> None:
+    container = bare_container()
+    container.files["/workspace/dir"] = None
+    container.files["/workspace/dir/in.txt"] = b"in"
+    answer = container.archive_response
+    answered: list[str] = []
+
+    def changing(path: str):
+        response = answer(path)
+        answered.append(path)
+        if len(answered) == 2:
+            del container.files["/workspace/dir/in.txt"]
+            container.files["/workspace/dir"] = b"now a file"
+        return response
+
+    container.archive_response = changing  # type: ignore[method-assign]
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("dir/in.txt")
+    assert raised.value.path == "dir/in.txt"
+    assert container.docker.requested == ["/workspace/dir", "/workspace/dir/in.txt", "/workspace/dir/in.txt"]
+
+
+async def test_get_file_of_a_file_removed_after_its_resolution_is_a_miss() -> None:
+    container = bare_container()
+    container.files["/workspace/note.txt"] = b"bytes"
+    _changed_after_the_stat(container, lambda: container.files.pop("/workspace/note.txt"))
+    session = _session(container)
+    with pytest.raises(SandboxFileNotFoundError) as raised:
+        await session.get_file("note.txt")
+    assert raised.value.path == "note.txt"

@@ -128,7 +128,9 @@ def rename_agent(
     name: Annotated[str, typer.Argument(help="Agent template name.")],
     new_name: Annotated[str, typer.Argument(help="The template's new name.")],
 ) -> None:
-    """Rename an agent template; its versions, tags and sharing move with it.
+    """Rename an agent that has no open session.
+
+    Its versions, tags and sharing move with it.
 
     Example: ``tai agents rename assistant helper``
     """
@@ -141,7 +143,7 @@ def rename_agent(
 @app.command("delete")
 @covers(("DELETE", "/api/agents/{name}"))
 def delete_agent(ctx: typer.Context, name: Annotated[str, typer.Argument(help="Agent template name.")]) -> None:
-    """Delete an agent template.
+    """Delete an agent that has no open session.
 
     Example: ``tai agents delete assistant``
     """

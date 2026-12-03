@@ -18,6 +18,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import SignedInPerson, sign_in_person
@@ -45,7 +46,7 @@ def _notices_about(listing: dict[str, Any], run_id: str, opening: str) -> list[d
 
 async def _dispatch_row(person: SignedInPerson) -> str:
     """The id of the runs-index row of ``person``'s key's one ``api:tools`` dispatch."""
-    rows = (await person.key.get("/api/runs?pageSize=200"))["items"]
+    rows = await listed(person.key)
     (row,) = [row for row in rows if row["door"] == "api:tools"]
     assert (row["principal"], row["key"]) == (person.principal, person.key_id), row
     return row["runId"]

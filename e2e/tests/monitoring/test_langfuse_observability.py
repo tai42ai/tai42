@@ -7,13 +7,14 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from urllib.parse import urlencode
+from typing import Any
 
 import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
 # The monitoring stack runs no backend worker; skip this module on non-default
@@ -42,11 +43,9 @@ async def _marked_run(api: ApiClient, marker: str, since: str) -> dict:
     row's ``traceId`` is the key to its trace, which the backend ingests with a delay, so the
     marker, which only this test's calls carry in their input, picks its own trace among
     them. A trace that never arrives within the deadline fails naming the marker."""
-    query = urlencode({"from": since, "pageSize": 100})
 
     async def marked_row() -> dict | None:
-        runs = await api.get(f"/api/runs?{query}")
-        for row in runs.get("items") or []:
+        for row in await listed(api, **{"from": since, "pageSize": 100}):
             trace_id = row.get("traceId")
             if not trace_id:
                 continue
@@ -136,12 +135,17 @@ async def _create_preset(api, name: str, base_tool: str, fixed_kwargs: dict) -> 
     )
 
 
-def _runs_row(page: object, preset: str) -> dict | None:
-    items = page.get("items") if isinstance(page, dict) else None
-    for row in items or []:
-        if isinstance(row, dict) and row.get("preset") == preset:
+def _runs_row(rows: list[dict[str, Any]], preset: str) -> dict[str, Any] | None:
+    for row in rows:
+        if row.get("preset") == preset:
             return row
     return None
+
+
+async def _traced_row(api: ApiClient, preset: str) -> dict[str, Any] | None:
+    """The runs-index row of ``preset``'s run once it carries a trace id."""
+    row = _runs_row(await listed(api), preset)
+    return row if row is not None and row.get("traceId") else None
 
 
 @pytest.mark.needs("probe-tools")
@@ -161,17 +165,11 @@ async def test_direct_run_tool_of_a_preset_opens_a_trace_root_and_populates_the_
 
     await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
 
-    async def row_has_trace_id() -> bool:
-        row = _runs_row(await api.get("/api/runs"), name)
-        return row is not None and bool(row.get("traceId"))
-
-    await wait_for_async(
-        row_has_trace_id,
+    row = await wait_for_async(
+        lambda: _traced_row(api, name),
         deadline=30.0,
         message="direct preset run-tool never produced a runs-index row with a non-null traceId",
     )
-    row = _runs_row(await api.get("/api/runs"), name)
-    assert row is not None
     trace_id = row["traceId"]
     assert trace_id
 
@@ -206,12 +204,8 @@ async def test_mcp_call_of_a_preset_registers_a_runs_index_row(
     async with monitoring_stack.mcp() as mcp:
         await mcp.call_tool(name, {})
 
-    async def row_present() -> bool:
-        row = _runs_row(await api.get("/api/runs"), name)
-        return row is not None and bool(row.get("traceId"))
-
     await wait_for_async(
-        row_present,
+        lambda: _traced_row(api, name),
         deadline=30.0,
         message="MCP-invoked preset registered no runs-index row with a traceId",
     )
@@ -240,7 +234,7 @@ async def test_a_run_with_a_deferred_step_is_one_trace_with_one_root(
     target_nodes = {"first", "second"}
 
     async def target_row_in_the_trace() -> dict | None:
-        row = _runs_row(await api.get("/api/runs"), target)
+        row = _runs_row(await listed(api), target)
         return row if row is not None and row.get("traceId") == trace_id else None
 
     await wait_for_async(

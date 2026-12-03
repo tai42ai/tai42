@@ -103,6 +103,11 @@ def image_switch(image: str | None) -> ImageSwitch | None:
     )
 
 
+def switch_image(switch: str, tag: str) -> str:
+    """The image whose name orders ``switch`` over the environment ``tag`` names."""
+    return f"fake-switch/{switch}:{tag}"
+
+
 def check_prepare(image: str | None) -> None:
     """End the prepare of ``image`` where its switch names the prepare."""
     switch = image_switch(image)
@@ -222,4 +227,5 @@ __all__ = [
     "image_switch",
     "read_hold",
     "release_held",
+    "switch_image",
 ]

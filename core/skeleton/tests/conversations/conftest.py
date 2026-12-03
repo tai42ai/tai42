@@ -30,6 +30,7 @@ from tai42_contract.conversations import (
     ReplyTexts,
     conversation_door_kind,
 )
+from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils import render as door_contract_module
 from tests._helpers import AddressingChannel
@@ -51,6 +52,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     DoorFlipRefusedError,
 )
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
@@ -790,6 +792,37 @@ async def create_record(
 ) -> str:
     """Create ``record`` through ``store`` as a door does: under its route."""
     return await store.create_record(record, route=route if route is not None else route_of(record), **kwargs)
+
+
+def media_blob(media_id: str) -> str:
+    """The storage path of the media ``media_id``'s bytes."""
+    return f"inbound-media/{media_id}"
+
+
+async def put_media_meta(
+    store: InboundMediaMetaStore,
+    media_id: str,
+    *,
+    pending: bool,
+    bound_record_id: str | None,
+    expiry_at: float,
+) -> None:
+    """Store the meta record of an image ``media_id`` held by the web channel's ``sess-1``, its bytes at
+    ``media_blob(media_id)``."""
+    await store.put(
+        media_id,
+        mime="image/png",
+        size=42,
+        sha256="abc",
+        filename="pic.png",
+        kind=MediaKind.IMAGE,
+        storage_path=media_blob(media_id),
+        pending=pending,
+        owner_channel_id="web",
+        owner_participant_identity="sess-1",
+        bound_record_id=bound_record_id,
+        expiry_at=expiry_at,
+    )
 
 
 def _expr(text: str | None) -> TemplatedText | None:

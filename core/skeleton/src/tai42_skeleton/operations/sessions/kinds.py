@@ -6,7 +6,7 @@ from typing import Any
 
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.response_models.agent_kinds import AgentKindListing
-from tai42_skeleton.operations.sessions.kind_registry import InstalledKind, installed_kinds
+from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kinds
 
 
 def _kind_entry(installed: InstalledKind) -> dict[str, Any]:

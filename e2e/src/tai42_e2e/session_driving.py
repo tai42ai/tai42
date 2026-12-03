@@ -1,20 +1,27 @@
-"""What the e2e sets drive a session with: a person's client, a template of the fake kind, the log's reads, the
-commands written for it as the stack's store holds them, the loss of the worker holding a session, and the sandbox
-probe's acts on its compute."""
+"""What the e2e sets drive a session with: a person's client, a template of the fake kind, the log's reads, its row in
+the sessions index and a turn's row in the runs index, the log, the commands written for it and its state as the stack's
+store holds them, the fake engine's refused turn, the loss and the graceful stop of the worker holding a session, and
+the sandbox probe's acts on its compute."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, LiteralString
 
 import psycopg
 
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import row_of
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e_fixtures import sandbox_switches
+from tai42_e2e_kinds.engine_state import ATTACHED_FILE, ENGINE_ACTS_FILE
+from tai42_e2e_kinds.host_signals import read_opened
 from tai42_e2e_kinds.names import FAKE_KIND
 
 #: How long a session's act is waited for on its log.
@@ -28,6 +35,13 @@ FIRST_REPLICA = "serve-a"
 
 #: How long a take-over is waited for: the respawn, the lease's lapse and a walk.
 TAKE_OVER_DEADLINE = 90.0
+
+#: How long a worker's graceful stop runs before it is killed: the server's own cap on the requests it still serves,
+#: then the app's stop, the holders' bound among it.
+STOP_GRACE = 60.0
+
+#: The line the server writes as the app's stop begins; the app tells each of its holders at once after it.
+APP_STOP_LINE = "Waiting for application shutdown."
 
 #: The password an account the sets sign in sets and signs in with.
 ACCOUNT_PASSWORD = "session-owner-password-1"
@@ -56,6 +70,11 @@ async def template(api: ApiClient, uniq: Callable[[str], str], **fields: Any) ->
     body = {"name": name, "kind": FAKE_KIND, "instructions": "Answer in one line.", **fields}
     await api.post("/api/agents", json=body)
     return name
+
+
+def switch_image(uniq: Callable[[str], str], switch: str) -> str:
+    """An image whose name orders the fake provider's ``switch`` over the set's own environment."""
+    return sandbox_switches.switch_image(switch, uniq("env").replace("_", "-"))
 
 
 async def opened(api: ApiClient, agent: str, **body: Any) -> str:
@@ -89,33 +108,147 @@ async def events(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
     return frames(await api.sse_until_idle(f"/api/sessions/{session_id}/events"))
 
 
+async def event_names(api: ApiClient, session_id: str) -> list[str]:
+    """The name of each event of the session's log, in order."""
+    return [frame["event"] for frame in await events(api, session_id)]
+
+
+async def events_named(api: ApiClient, session_id: str, name: str) -> list[dict[str, Any]]:
+    """Each frame of the session's log named ``name``, in order."""
+    return [frame for frame in await events(api, session_id) if frame["event"] == name]
+
+
+def engine_turns(logged: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``turn.started`` frames of ``logged`` whose turn the engine opened."""
+    return [
+        frame
+        for frame in logged
+        if frame["event"] == "turn.started" and frame["data"].get("origin", {}).get("source") == "engine"
+    ]
+
+
 async def event(
     api: ApiClient, session_id: str, name: str, *, count: int = 1, deadline: float = SESSION_DEADLINE
 ) -> dict[str, Any]:
     """The ``count``-th event ``name`` of the session's log, waited for up to ``deadline`` seconds."""
 
     async def logged() -> dict[str, Any] | None:
-        named = [frame for frame in await events(api, session_id) if frame["event"] == name]
+        named = await events_named(api, session_id, name)
         return named[count - 1] if len(named) >= count else None
 
     return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never logged {name}")
 
 
-async def state(api: ApiClient, session_id: str, wanted: str, *, deadline: float = SESSION_DEADLINE) -> dict[str, Any]:
-    """The session's detail once it reads ``wanted``, waited for up to ``deadline`` seconds."""
+async def state(
+    api: ApiClient, session_id: str, wanted: str, *, compute: str | None = None, deadline: float = SESSION_DEADLINE
+) -> dict[str, Any]:
+    """The session's detail once it reads ``wanted``, and its compute ``compute`` where one is given, waited for up to
+    ``deadline`` seconds."""
 
     async def reached() -> dict[str, Any] | None:
         detail = await api.get(f"/api/sessions/{session_id}")
-        return detail if detail["state"] == wanted else None
+        return detail if detail["state"] == wanted and compute in (None, detail["compute"]) else None
 
-    return await wait_for_async(reached, deadline=deadline, message=f"session {session_id} never reached {wanted}")
+    outcome = wanted if compute is None else f"{wanted} with its compute {compute}"
+    return await wait_for_async(reached, deadline=deadline, message=f"session {session_id} never reached {outcome}")
 
 
 async def final_text(api: ApiClient, session_id: str, turn: int) -> str:
     """The text of turn ``turn``'s ``message.final``."""
-    finals = [frame for frame in await events(api, session_id) if frame["event"] == "message.final"]
-    (final,) = [frame for frame in finals if frame["turn"] == turn]
+    (final,) = [frame for frame in await events_named(api, session_id, "message.final") if frame["turn"] == turn]
     return str(final["data"]["text"])
+
+
+async def turn_row(api: ApiClient, session_id: str, number: int, *, ended: bool = False) -> dict[str, Any]:
+    """Turn ``number``'s row of the session in the runs index, once it is listed and, with ``ended``, once it records
+    the turn's end."""
+    return await row_of(api, f"turn-{session_id}-{number}", ended=ended)
+
+
+async def engine_turn_refused(api: ApiClient, session_id: str, message: str, signal_dir: Path) -> None:
+    """Assert the fake engine's turn refused: its command not applied at turn ``0`` with ``message``, its ``open_turn``
+    call (answered to ``signal_dir``) raising it, and no engine-originated ``turn.started``."""
+    refused = await event(api, session_id, "error")
+    assert (refused["turn"], refused["data"]) == (0, {"code": "engine_turn_refused", "message": message})
+    (opened_turn,) = wait_for(lambda: read_opened(str(signal_dir)), deadline=30.0, message="open_turn never answered")
+    assert opened_turn.raised is not None
+    assert message in opened_turn.raised
+    assert engine_turns(await events(api, session_id)) == []
+
+
+async def turn_reply(api: ApiClient, session_id: str, *, count: int = 1, deadline: float = SESSION_DEADLINE) -> str:
+    """The final text of the session's ``count``-th turn, its start and its end each waited for up to ``deadline``
+    seconds."""
+    started = await event(api, session_id, "turn.started", count=count, deadline=deadline)
+    await event(api, session_id, "turn.ended", count=count, deadline=deadline)
+    return await final_text(api, session_id, started["turn"])
+
+
+async def input_reply(api: ApiClient, session_id: str, text: str, *, deadline: float = SESSION_DEADLINE) -> str:
+    """The final text of the turn the input ``text`` runs, its start and its end each waited for up to ``deadline``
+    seconds."""
+    turns = (await event_names(api, session_id)).count("turn.started")
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
+    return await turn_reply(api, session_id, count=turns + 1, deadline=deadline)
+
+
+async def listed_row(api: ApiClient, session_id: str) -> dict[str, Any]:
+    """The session's one row as the sessions index lists it, apart from its detail."""
+    [row] = [row for row in (await api.get("/api/sessions"))["items"] if row["id"] == session_id]
+    return row
+
+
+async def session_compute(api: ApiClient, session_id: str) -> str:
+    """The session's compute as its detail reads it."""
+    return str((await api.get(f"/api/sessions/{session_id}"))["compute"])
+
+
+async def session_file(api: ApiClient, session_id: str, path: str) -> bytes:
+    """What the files door serves of the workspace file ``path``; the read is answered ``200``."""
+    got = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{path}")
+    assert got.status_code == 200, got.text
+    return got.content
+
+
+async def file_put(api: ApiClient, session_id: str, path: str, data: bytes) -> None:
+    """Write ``data`` to the workspace file ``path`` through the files door; the write is answered ``200``."""
+    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/{path}", content=data)
+    assert put.status_code == 200, put.text
+
+
+async def engine_acts(api: ApiClient, session_id: str) -> list[str]:
+    """Each act the fake engine recorded in the session's workspace, in order."""
+    return (await session_file(api, session_id, ENGINE_ACTS_FILE)).decode().split()
+
+
+async def attach_acknowledged(api: ApiClient, session_id: str) -> dict[str, Any]:
+    """What the latest ``kind.attach`` of the session acknowledged, once the fake kind wrote it to its workspace."""
+
+    async def written() -> dict[str, Any] | None:
+        read = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ATTACHED_FILE}")
+        return read.json() if read.status_code == 200 else None
+
+    return await wait_for_async(written, deadline=TAKE_OVER_DEADLINE, message=f"session {session_id} never attached")
+
+
+async def refusal_of(
+    api: ApiClient,
+    method: str,
+    path: str,
+    *,
+    json: Any = None,
+    content: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """The status and the error the API answers a request with."""
+    answer = await api.request_raw(method, path, json=json, content=content, headers=headers)
+    return answer.status_code, answer.json()["error"]
+
+
+async def send_abandoned(sending: asyncio.Future[Any]) -> None:
+    """Let go of a send its worker's end leaves unanswered."""
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
 
 
 async def close(api: ApiClient, session_id: str) -> None:
@@ -123,8 +256,8 @@ async def close(api: ApiClient, session_id: str) -> None:
     await api.post(f"/api/sessions/{session_id}/close", json={"force": True})
 
 
-def written_commands(stack: TaiStack, session_id: str) -> list[str]:
-    """The kind of every command written for the session, in written order, read from the stack's Postgres."""
+def _stored(stack: TaiStack, query: LiteralString, session_id: str) -> list[tuple[Any, ...]]:
+    """The rows ``query`` reads for the session from the stack's Postgres."""
     res = stack.resources
     with (
         psycopg.connect(
@@ -132,8 +265,44 @@ def written_commands(stack: TaiStack, session_id: str) -> list[str]:
         ) as conn,
         conn.cursor() as cur,
     ):
-        cur.execute("SELECT kind FROM session_commands WHERE session_id = %s ORDER BY id", (session_id,))
-        return [str(kind) for (kind,) in cur.fetchall()]
+        cur.execute(query, (session_id,))
+        return cur.fetchall()
+
+
+def written_commands(stack: TaiStack, session_id: str) -> list[str]:
+    """The kind of every command written for the session, in written order, read from the stack's Postgres."""
+    rows = _stored(stack, "SELECT kind FROM session_commands WHERE session_id = %s ORDER BY id", session_id)
+    return [str(kind) for (kind,) in rows]
+
+
+async def wakes_written(stack: TaiStack, session_id: str, count: int = 1) -> None:
+    """Return once ``count`` ``wake`` commands were written for the session."""
+
+    async def written() -> bool:
+        return written_commands(stack, session_id).count("wake") >= count
+
+    await wait_for_async(
+        written, deadline=SESSION_DEADLINE, message=f"session {session_id} never had {count} wake written"
+    )
+
+
+def pending_commands(stack: TaiStack, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """The kind and payload of each command of the session not done yet, in written order, from the stack's Postgres."""
+    query = "SELECT kind, payload FROM session_commands WHERE session_id = %s AND done_at IS NULL ORDER BY id"
+    return [(str(kind), dict(payload)) for (kind, payload) in _stored(stack, query, session_id)]
+
+
+def stored_events(stack: TaiStack, session_id: str) -> list[str]:
+    """The name of each event of the session's log of record, in order, read from the stack's Postgres: readable while
+    no worker serves."""
+    rows = _stored(stack, "SELECT event FROM session_events WHERE session_id = %s ORDER BY seq", session_id)
+    return [str(name) for (name,) in rows]
+
+
+def stored_state(stack: TaiStack, session_id: str) -> str:
+    """The session's state as the stack's Postgres holds it; the session's row is there."""
+    [(stored,)] = _stored(stack, "SELECT state FROM sessions WHERE id = %s", session_id)
+    return str(stored)
 
 
 async def sandbox_probe(stack: TaiStack, op: str, **arguments: Any) -> dict[str, Any]:
@@ -149,6 +318,39 @@ def lose_the_holder(stack: TaiStack) -> None:
     stack.restart(WORKER)
 
 
+def worker_log_size(stack: TaiStack) -> int:
+    """The size of the worker's log now: where what it writes from here begins."""
+    path = stack.process(WORKER).log_path
+    return path.stat().st_size if path.exists() else 0
+
+
+def worker_log_since(stack: TaiStack, offset: int) -> str:
+    """What the worker wrote to its log from ``offset`` on."""
+    with stack.process(WORKER).log_path.open("rb") as log:
+        log.seek(offset)
+        return log.read().decode("utf-8", errors="replace")
+
+
+def begin_the_worker_s_stop(stack: TaiStack) -> asyncio.Future[None]:
+    """Stop the worker holding every session as its process manager does, a SIGTERM; the stop, done once it exited."""
+    handle = stack.process(WORKER)
+    return asyncio.ensure_future(asyncio.to_thread(handle.terminate, sigterm_grace=STOP_GRACE))
+
+
+async def wait_for_the_app_s_stop(stack: TaiStack, offset: int) -> None:
+    """Return once the worker's app began its stop: ``APP_STOP_LINE`` in its log from ``offset`` on."""
+
+    async def stopping() -> bool:
+        return APP_STOP_LINE in worker_log_since(stack, offset)
+
+    await wait_for_async(stopping, deadline=STOP_GRACE, message="the worker's app never began its stop")
+
+
+def respawn_the_worker(stack: TaiStack) -> None:
+    """Start the worker again once it ended."""
+    stack.restart(WORKER)
+
+
 def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
     """Wait for the worker the fake kind ended, then respawn it."""
     handle = stack.procs[WORKER]
@@ -158,23 +360,50 @@ def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
 
 __all__ = [
     "ACCOUNT_PASSWORD",
+    "APP_STOP_LINE",
     "FIRST_REPLICA",
     "SESSION_DEADLINE",
+    "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
     "WORKER",
     "account",
+    "attach_acknowledged",
+    "begin_the_worker_s_stop",
     "close",
+    "engine_acts",
+    "engine_turn_refused",
+    "engine_turns",
     "event",
+    "event_names",
     "events",
+    "events_named",
+    "file_put",
     "final_text",
     "frames",
+    "input_reply",
+    "listed_row",
     "lose_the_holder",
     "media_upload",
     "opened",
+    "pending_commands",
     "person",
+    "refusal_of",
     "respawn_after_the_engine_ended_it",
+    "respawn_the_worker",
     "sandbox_probe",
+    "send_abandoned",
+    "session_compute",
+    "session_file",
     "state",
+    "stored_events",
+    "stored_state",
+    "switch_image",
     "template",
+    "turn_reply",
+    "turn_row",
+    "wait_for_the_app_s_stop",
+    "wakes_written",
+    "worker_log_since",
+    "worker_log_size",
     "written_commands",
 ]

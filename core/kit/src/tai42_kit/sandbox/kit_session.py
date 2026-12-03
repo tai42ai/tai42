@@ -22,13 +22,15 @@ from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
-    SESSION_MARKER_NAME,
     ExecResult,
     SandboxActsFailedError,
     SandboxDirEntry,
     SandboxError,
     SandboxExecHandle,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
     SandboxPolicy,
     SandboxPutFileBoundError,
     SandboxSession,
@@ -37,7 +39,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
-from tai42_kit.sandbox.session_marker import check_not_marker, refuse_marker_entries, without_marker
+from tai42_kit.sandbox.session_marker import check_not_marker
 from tai42_kit.sandbox.workspace_paths import resolve_workspace_path
 
 if TYPE_CHECKING:
@@ -170,11 +172,20 @@ class KitSandboxSession(SandboxSession):
         return target
 
     async def _transfer[T](self, work: Awaitable[T], *, verb: str, path: str) -> T:
+        """Run one runtime transfer under the transfer timeout; its path refusals name the caller's own ``path``."""
         timeout = self._sandbox.sandbox_settings().file_transfer_timeout_seconds
         try:
             return await asyncio.wait_for(work, timeout)
         except TimeoutError as exc:
             raise SandboxError(f"{verb} of {path!r} exceeded the {timeout}s transfer timeout") from exc
+        except SandboxFileNotFoundError as missing:
+            raise SandboxFileNotFoundError(path) from missing
+        except SandboxIsADirectoryError as a_directory:
+            raise SandboxIsADirectoryError(path) from a_directory
+        except SandboxPathOutsideWorkspaceError as escape:
+            raise SandboxPathOutsideWorkspaceError(path, escape.root) from escape
+        except SandboxPlatformPathError as platform_s:
+            raise SandboxPlatformPathError(path) from platform_s
 
     async def put_file(self, path: str, data: bytes, *, directory: bool = False) -> None:
         """Write ``data`` to the contained workspace ``path``; refused before it starts past the put-file bound."""
@@ -183,8 +194,6 @@ class KitSandboxSession(SandboxSession):
         if len(data) > limit:
             raise SandboxPutFileBoundError(len(data), limit)
         target = self._contained(runtime, path)
-        if directory:
-            refuse_marker_entries(data, target=target, root=runtime.workspace_path)
         work = runtime.put_directory(target, data) if directory else runtime.put_file(target, data)
         await self._transfer(work, verb="put_file", path=path)
 
@@ -192,23 +201,14 @@ class KitSandboxSession(SandboxSession):
         """Read the contained workspace ``path``; with ``directory``, the directory as a tar stream."""
         runtime = self._held_runtime()
         target = self._contained(runtime, path)
-        if not directory:
-            try:
-                return await self._transfer(runtime.get_file(target), verb="get_file", path=path)
-            except SandboxFileNotFoundError as missing:
-                # The miss names the caller's own path, whatever path the provider read.
-                raise SandboxFileNotFoundError(path) from missing
-        tar_stream = await self._transfer(runtime.get_directory(target), verb="get_file", path=path)
-        return without_marker(tar_stream, target=target, root=runtime.workspace_path)
+        work = runtime.get_directory(target) if directory else runtime.get_file(target)
+        return await self._transfer(work, verb="get_file", path=path)
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
         """The entries of the contained workspace directory ``path``, the platform's marker never among them."""
         runtime = self._held_runtime()
         target = self._contained(runtime, path)
-        entries = await self._transfer(runtime.list_dir(target), verb="list_dir", path=path)
-        if target != runtime.workspace_path:
-            return entries
-        return [entry for entry in entries if entry.name != SESSION_MARKER_NAME]
+        return await self._transfer(runtime.list_dir(target), verb="list_dir", path=path)
 
     async def touch(self) -> None:
         """Refresh ``expires_at`` in the row; a reader's handle is refused."""

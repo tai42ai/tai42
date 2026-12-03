@@ -245,6 +245,8 @@ async def caller_reads_trace(trace_id: str) -> bool:
 async def prune_runs() -> dict:
     """Delete runs-index rows older than the configured retention window; return the window and count pruned.
 
+    A row of a session that exists lives with the session.
+
     A no-op (nothing deleted) when the store is OFF or ``TAI_RUNS_INDEX_RETENTION_DAYS``
     is unset — each reported in ``skipped``, mirroring the checkpoint-retention sweep's
     disabled-retention posture (unset = rows kept forever).

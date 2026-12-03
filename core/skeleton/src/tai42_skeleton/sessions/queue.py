@@ -1,8 +1,10 @@
 """The session's one command queue and its hold: the commands of record, the take of the lease, the release.
 
-The hold is one update that takes a lease nobody holds or that lapsed; a fork-opened session that
-is still ``opening`` is taken by its source's holder alone, in a write fenced by its source lease.
-The release reads the queue in the same statement, so a command written before it keeps the hold.
+A sender's take locks the session's row, then takes a lease nobody holds or that lapsed, in one transaction; a
+fork-opened session that is still ``opening`` is taken by its source's holder alone, in a write fenced by its source
+lease. The release is a fenced write whose statement reads the queue as it releases: after the renewal took the row it
+sees every command a write that held the row committed, and a sender's take waits behind it, so a command written as
+the hold ends either keeps the hold or is taken up by its sender.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import sessions_read, sessions_transaction
+from tai42_skeleton.sessions.store import lock_record_on, sessions_read, sessions_transaction
 from tai42_skeleton.sessions.writes import SessionWrite
 
 #: Every kind of command a session's queue carries.
@@ -26,6 +28,7 @@ CommandKind = Literal[
     "fork",
     "rewind",
     "engine_turn",
+    "fail",
     "wake",
     "sleep",
     "expire",
@@ -56,6 +59,11 @@ _PENDING_SQL: Final = (
     "WHERE session_id = %s AND done_at IS NULL ORDER BY id"
 )
 
+_PENDING_FAIL_SQL: Final = (
+    "SELECT id, kind, payload, written_at, taken_at, taken_by FROM session_commands "
+    "WHERE session_id = %s AND kind = 'fail' AND done_at IS NULL ORDER BY id LIMIT 1"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Command:
@@ -71,9 +79,14 @@ class Command:
 
 
 async def take_hold(session_id: str, token: str) -> bool:
-    """Take the session's hold for ``token`` where nobody holds it or the lease lapsed."""
+    """Take the session's hold for ``token`` where nobody holds it or the lease lapsed, its row locked first.
+
+    The lock is a statement of its own: behind a release in flight, the update reads the row as the release committed
+    it.
+    """
     lease = sessions_settings().lease_seconds
     async with sessions_transaction() as conn:
+        await lock_record_on(conn, session_id)
         cursor = await conn.execute(_TAKE_HOLD_SQL, {"token": token, "lease": lease, "id": session_id})
         return cursor.rowcount == 1
 
@@ -85,11 +98,17 @@ async def take_forked_hold(write: SessionWrite, session_id: str, token: str) -> 
     return bool(cursor.rowcount == 1)
 
 
-async def release_hold(session_id: str, token: str) -> bool:
-    """Release the hold where no command waits untaken; ``False`` keeps it, a command written since."""
-    async with sessions_transaction() as conn:
-        cursor = await conn.execute(_RELEASE_SQL, {"token": token, "id": session_id})
-        return cursor.rowcount == 1
+async def release_hold(write: SessionWrite, session_id: str, token: str) -> bool:
+    """Release the hold of ``token`` where no command waits untaken, in the holder's fenced ``write``.
+
+    ``False`` keeps the hold, a command written since.
+    """
+    cursor = await write.execute(_RELEASE_SQL, {"token": token, "id": session_id})
+    return bool(cursor.rowcount == 1)
+
+
+def _command(session_id: str, row: Any) -> Command:
+    return Command(int(row[0]), session_id, row[1], dict(row[2]), row[3], row[4], row[5])
 
 
 async def pending_commands(session_id: str) -> list[Command]:
@@ -97,7 +116,33 @@ async def pending_commands(session_id: str) -> list[Command]:
     async with sessions_read() as conn:
         cursor = await conn.execute(_PENDING_SQL, (session_id,))
         rows = await cursor.fetchall()
-    return [Command(int(row[0]), session_id, row[1], dict(row[2]), row[3], row[4], row[5]) for row in rows]
+    return [_command(session_id, row) for row in rows]
 
 
-__all__ = ["Command", "CommandKind", "pending_commands", "release_hold", "take_forked_hold", "take_hold"]
+async def pending_fail(session_id: str, write: SessionWrite | None = None) -> Command | None:
+    """The session's first ``fail`` command not done, read in ``write``'s transaction where one is given."""
+    if write is not None:
+        cursor = await write.execute(_PENDING_FAIL_SQL, (session_id,))
+        row = await cursor.fetchone()
+    else:
+        async with sessions_read() as conn:
+            cursor = await conn.execute(_PENDING_FAIL_SQL, (session_id,))
+            row = await cursor.fetchone()
+    return None if row is None else _command(session_id, row)
+
+
+async def pending_command(session_id: str, command_id: int) -> Command | None:
+    """The session's command ``command_id`` while it is not done, else ``None``."""
+    return next((command for command in await pending_commands(session_id) if command.id == command_id), None)
+
+
+__all__ = [
+    "Command",
+    "CommandKind",
+    "pending_command",
+    "pending_commands",
+    "pending_fail",
+    "release_hold",
+    "take_forked_hold",
+    "take_hold",
+]

@@ -1,13 +1,18 @@
-"""The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue."""
+"""The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
+
+The media an input's attachments name are the input's, released with it; an input never written returns them to pending.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
 from tai42_kit.clients.impl.postgres import Json
 
+from tai42_skeleton.interactions.media_ingest import release_media_of_input, unbind_media_from_input
 from tai42_skeleton.sessions.store import sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
 
@@ -40,6 +45,18 @@ class InputRecord:
     key: str | None
     reply_to: dict[str, Any] | None
     turn: int | None
+
+    def echo(self) -> dict[str, Any]:
+        """The input as its log events carry it: ``{input_id, text, attachments, door, reply_to?}``."""
+        echo: dict[str, Any] = {
+            "input_id": self.input_id,
+            "text": self.text,
+            "attachments": self.attachments,
+            "door": self.door,
+        }
+        if self.reply_to is not None:
+            echo["reply_to"] = self.reply_to
+        return echo
 
 
 async def insert_input(
@@ -92,4 +109,23 @@ async def inputs_with_attachments(session_id: str) -> list[tuple[str, list[str]]
         return [(str(input_id), list(attachments)) for input_id, attachments in await cursor.fetchall()]
 
 
-__all__ = ["InputRecord", "inputs_with_attachments", "insert_input", "read_input"]
+async def release_input_media(input_id: str, media_ids: Sequence[str]) -> None:
+    """Make every media the input ``input_id`` owns due for the media retention reaper."""
+    for media_id in media_ids:
+        await release_media_of_input(media_id, input_id=input_id)
+
+
+async def unbind_input_media(input_id: str, media_ids: Sequence[str]) -> None:
+    """Return every media bound to the input ``input_id`` to pending; a media not bound to it is left as it is."""
+    for media_id in media_ids:
+        await unbind_media_from_input(media_id, input_id=input_id)
+
+
+__all__ = [
+    "InputRecord",
+    "inputs_with_attachments",
+    "insert_input",
+    "read_input",
+    "release_input_media",
+    "unbind_input_media",
+]

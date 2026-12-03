@@ -11,9 +11,8 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template
+from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template, turn_row
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "probe-tools")
 
@@ -34,12 +33,7 @@ async def test_a_bridge_call_runs_the_tool_once_under_the_turn_and_its_usage_is_
     assert (call["turn"], result["turn"], result["data"]["ok"]) == (1, 1, True)
     assert detail["usage"] == {"turns": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0}
 
-    async def turn_row() -> dict | None:
-        page = await api.get("/api/runs?pageSize=200")
-        rows = [row for row in page["items"] if row.get("runId") == f"turn-{session_id}-1"]
-        return rows[0] if rows else None
-
-    row = await wait_for_async(turn_row, deadline=30.0, message="the turn's row was never listed")
+    row = await turn_row(api, session_id, 1)
     assert (row["kind"], row["door"]) == ("turn", "api:sessions")
     await close(api, session_id)
 

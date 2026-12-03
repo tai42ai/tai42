@@ -40,9 +40,20 @@ class ScriptSettings(BaseModel):
 
 
 class ScriptedKind:
-    """A kind whose every call is recorded; a turn echoes its input, held open while ``hold_turn`` is set.
+    """A kind whose every call is recorded; a turn echoes its input, held open while ``hold_turn`` is clear.
 
-    A turn makes the ``bridge_calls`` set before it, each ``(call_id, tool, arguments)``, before its hold.
+    A shutdown is recorded when called and returns once ``hold_shutdown`` is set; a fork likewise once ``hold_fork``
+    is set, and a start once ``hold_start`` is set, recording ``start held`` while it waits. A start, a fork or a
+    rewind with its ``<call>_fails`` set fails the session through the runtime from a task of the kind's own, awaits
+    it, records how the task ended (``written`` where it returned) and returns, or raises where its
+    ``<call>_raises_after_fail`` is set. A start or a fork with its ``<call>_fails_from_a_listener`` set starts a
+    listener task of the kind's own that fails the session through the runtime — a start at its end, a fork before its
+    hold: the call awaits the listener's ``fail`` before it goes on where ``listener_runs_before_the_call_returns`` is
+    set, else the listener runs at the first wait after it. Each listener is kept in ``listeners``.
+
+    A turn makes the ``bridge_calls`` set before it, each ``(call_id, tool, arguments)``, before its hold; with
+    ``bridge_wait`` set it waits that many seconds at most for each, the id of each it stopped waiting for kept in
+    ``bridge_waits_ended``.
     """
 
     capabilities = KindCapabilities()
@@ -59,9 +70,25 @@ class ScriptedKind:
         self.calls: list[str] = []
         self.hold_turn = asyncio.Event()
         self.hold_turn.set()
+        self.hold_shutdown = asyncio.Event()
+        self.hold_shutdown.set()
+        self.hold_fork = asyncio.Event()
+        self.hold_fork.set()
+        self.hold_start = asyncio.Event()
+        self.hold_start.set()
         self.start_raises: str | None = None
+        self.start_fails: tuple[str, str] | None = None
+        self.start_raises_after_fail: str | None = None
+        self.start_fails_from_a_listener: dict[str, str] | None = None
+        self.listener_runs_before_the_call_returns = False
+        self.listeners: list[asyncio.Task[None]] = []
         self.build_raises: str | None = None
         self.fork_raises: str | None = None
+        self.fork_fails: tuple[str, str] | None = None
+        self.fork_fails_from_a_listener: dict[str, str] | None = None
+        self.fork_raises_after_fail: str | None = None
+        self.rewind_fails: tuple[str, str] | None = None
+        self.rewind_raises_after_fail: str | None = None
         self.shutdown_failure: str | None = None
         self.start_work: str | None = None
         self.removed: list[str] = []
@@ -70,6 +97,8 @@ class ScriptedKind:
         self.credentials_seen: list[list[str]] = []
         self.bridge_calls: list[tuple[str, str, dict[str, Any]]] = []
         self.bridge_results: list[BridgeCallResult] = []
+        self.bridge_wait: float | None = None
+        self.bridge_waits_ended: list[str] = []
         self._frames = count(1)
         self.remove: Callable[[SessionRecord], Awaitable[None]] | None = self._remove
 
@@ -94,8 +123,31 @@ class ScriptedKind:
     async def start(self, rt: SessionRuntime) -> None:
         self.calls.append("start")
         self.runtime = rt
+        if not self.hold_start.is_set():
+            self.calls.append("start held")
+            await self.hold_start.wait()
         if self.start_raises is not None:
             raise RuntimeError(self.start_raises)
+        if self.start_fails is not None:
+            await self._fail_from_a_task(rt, "start", self.start_fails, self.start_raises_after_fail)
+        if self.start_fails_from_a_listener is not None:
+            await self._fail_from_a_listener(rt, self.start_fails_from_a_listener)
+
+    async def _fail_from_a_listener(self, rt: SessionRuntime, failure: dict[str, str]) -> None:
+        listener = asyncio.create_task(rt.fail(**failure))
+        self.listeners.append(listener)
+        if self.listener_runs_before_the_call_returns:
+            await asyncio.wait({listener})
+
+    async def _fail_from_a_task(
+        self, rt: SessionRuntime, call: str, failure: tuple[str, str], raises_after: str | None
+    ) -> None:
+        failing = asyncio.create_task(rt.fail(*failure))
+        await asyncio.wait({failing})
+        failed = failing.exception()
+        self.calls.append(f"{call} fail {'written' if failed is None else type(failed).__name__}")
+        if raises_after is not None:
+            raise RuntimeError(raises_after)
 
     async def place_credentials(self, rt: SessionRuntime) -> None:
         self.calls.append("place")
@@ -110,7 +162,12 @@ class ScriptedKind:
         self.listed.append([tool.name for tool in await rt.bridge.list()])
         yield MessageDeltaEvent(frame_id=self._frame(), data=MessageText(text="echo"))
         for call_id, tool, arguments in self.bridge_calls:
-            self.bridge_results.append(await rt.bridge.call(call_id, tool, arguments))
+            try:
+                self.bridge_results.append(
+                    await asyncio.wait_for(rt.bridge.call(call_id, tool, arguments), self.bridge_wait)
+                )
+            except TimeoutError:
+                self.bridge_waits_ended.append(call_id)
         await self.hold_turn.wait()
         if self.start_work is not None:
             yield BackgroundStartedEvent(frame_id=self._frame(), data=WorkStarted(work_id=self.start_work, label="w"))
@@ -126,15 +183,23 @@ class ScriptedKind:
 
     async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
         self.calls.append(f"fork {turn} from {source.policy.egress}")
+        if self.fork_fails_from_a_listener is not None:
+            await self._fail_from_a_listener(rt, self.fork_fails_from_a_listener)
+        await self.hold_fork.wait()
         if self.fork_raises is not None:
             raise RuntimeError(self.fork_raises)
+        if self.fork_fails is not None:
+            await self._fail_from_a_task(rt, "fork", self.fork_fails, self.fork_raises_after_fail)
 
     async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
         self.calls.append(f"rewind {turn}")
+        if self.rewind_fails is not None:
+            await self._fail_from_a_task(rt, "rewind", self.rewind_fails, self.rewind_raises_after_fail)
         return RewindResult(files_restored=True)
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         self.calls.append("shutdown")
+        await self.hold_shutdown.wait()
         return ShutdownResult(failure=self.shutdown_failure)
 
 

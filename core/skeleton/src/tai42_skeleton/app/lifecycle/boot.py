@@ -31,6 +31,7 @@ from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.rate_limit import warn_if_rate_limiting_off
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.sessions.kind_registry import reset_kind_registry
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_env
 from tai42_skeleton.tools import ToolRegistry
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
@@ -79,10 +80,7 @@ class BootMixin(LifecycleState):
         reset_registry()
 
         # Clear the agent-kind registry's write-target generation: each agents-module import of
-        # this pass registers its item's kind again. Imported here: the sessions operation imports
-        # the app instance.
-        from tai42_skeleton.operations.sessions.kind_registry import reset_kind_registry
-
+        # this pass registers its item's kind again.
         reset_kind_registry()
 
         # Clear the identity-provider registry's write-target generation before

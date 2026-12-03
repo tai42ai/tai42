@@ -17,9 +17,10 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import listed, row_of
 from tai42_e2e.stack import TaiStack
 
-from ._runs_scope_support import TRACE_REFUSAL, create_shared_preset, listed, provision_person, row_of, run_tool
+from ._runs_scope_support import TRACE_REFUSAL, create_shared_preset, provision_person, run_tool
 
 pytestmark = pytest.mark.needs(
     "kind:identity", "kind:accounts", "setting:tai42_e2e_fixtures.seams", "setting:seeded-access-control"

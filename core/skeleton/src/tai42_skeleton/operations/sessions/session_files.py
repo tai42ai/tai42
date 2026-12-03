@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,6 +24,7 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
@@ -32,9 +34,9 @@ from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, PayloadTooLargeError
-from tai42_skeleton.operations.sessions.session_holds import try_hold
 from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
 from tai42_skeleton.sessions.actor.compute import compute_state
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail, state_read
 from tai42_skeleton.sessions.event_wait import first_event_after
 from tai42_skeleton.sessions.log import LoggedEvent
@@ -87,7 +89,7 @@ async def _wake(record: SessionRecord, after: int) -> None:
             await write.write_command(session_id, "wake", {})
     except ForeignKeyViolation as exc:
         raise not_yours(session_id) from exc
-    await try_hold(session_id)
+    await hold_and_serve(session_id)
     ended = await _waited(session_id, after, _wake_ended)
     if ended.event == "session.woke":
         return
@@ -115,7 +117,7 @@ async def _served_handle(session_id: str, *, put: bool) -> tuple[SessionRecord, 
     if await compute_state(record.sandbox_session_id) != "running":
         await _wake(record, after)
         record = await _reread(session_id)
-        _refuse_by_state(record, put=put)
+    _refuse_by_state(record, put=put)
     if record.sandbox_session_id is None:
         raise UnavailableError(f"the transfer was interrupted: session {session_id} has no compute")
     return record, await tai42_app.sandboxes.require_sandbox().get_session(record.sandbox_session_id)
@@ -140,6 +142,11 @@ async def _files_clock(record: SessionRecord) -> AsyncIterator[None]:
         await mark_files_act(record.id)
 
 
+def transfer_over_bound(limit: int) -> str:
+    """The refusal of a transfer past the put-file bound ``limit``, at the door's body read and at the provider."""
+    return f"the transfer exceeds TAI_SANDBOX_PUT_FILE_MAX_BYTES ({limit})"
+
+
 async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> T:
     """Run one transfer under the files clock, each refusal of the provider read by its class."""
     async with _files_clock(record):
@@ -150,7 +157,7 @@ async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> 
         except SandboxPlatformPathError as exc:
             raise BadRequestError(f"path {path} is the platform's") from exc
         except SandboxPutFileBoundError as exc:
-            raise PayloadTooLargeError(f"the transfer exceeds TAI_SANDBOX_PUT_FILE_MAX_BYTES ({exc.limit})") from exc
+            raise PayloadTooLargeError(transfer_over_bound(exc.limit)) from exc
         except SandboxFileNotFoundError as exc:
             raise NotFoundError(f"{path} is not in the workspace") from exc
         except SandboxError as exc:
@@ -164,10 +171,25 @@ async def put_session_file(session_id: str, path: str, data: bytes, *, directory
     return {"path": path, "bytes": len(data)}
 
 
-async def get_session_file(session_id: str, path: str, *, directory: bool) -> bytes:
-    """The workspace ``path``'s bytes; with ``directory``, the directory as a tar rooted at its content."""
+@dataclass(frozen=True, slots=True)
+class WorkspaceRead:
+    """What a get read at a workspace path: a file's bytes, or a directory's tar rooted at its content."""
+
+    content: bytes
+    directory: bool
+
+
+async def _read_path(handle: SandboxSession, path: str) -> WorkspaceRead:
+    try:
+        return WorkspaceRead(content=await handle.get_file(path), directory=False)
+    except SandboxIsADirectoryError:
+        return WorkspaceRead(content=await handle.get_file(path, directory=True), directory=True)
+
+
+async def get_session_file(session_id: str, path: str) -> WorkspaceRead:
+    """The workspace ``path``: a file's bytes, or a directory as a tar rooted at its content."""
     record, handle = await _served_handle(session_id, put=False)
-    return await _transfer(record, path, handle.get_file(path, directory=directory))
+    return await _transfer(record, path, _read_path(handle, path))
 
 
 async def list_session_files(session_id: str, path: str) -> list[SandboxDirEntry]:
@@ -176,4 +198,4 @@ async def list_session_files(session_id: str, path: str) -> list[SandboxDirEntry
     return await _transfer(record, path, handle.list_dir(path))
 
 
-__all__ = ["get_session_file", "list_session_files", "put_session_file"]
+__all__ = ["WorkspaceRead", "get_session_file", "list_session_files", "put_session_file", "transfer_over_bound"]

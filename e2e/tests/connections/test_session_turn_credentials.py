@@ -25,9 +25,18 @@ import pytest
 
 from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template
+from tai42_e2e.session_driving import (
+    close,
+    event,
+    event_names,
+    final_text,
+    opened,
+    person,
+    state,
+    template,
+    turn_row,
+)
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import (
     FAKE_KIND_CONNECTIONS_SETTING,
     FAKE_KIND_SETTING,
@@ -69,14 +78,7 @@ async def _connected(api: ApiClient, *, shared: bool = False) -> str:
 
 async def _turn_row_connections(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
     """The ``connections`` turn 1's run row records."""
-
-    async def turn_row() -> dict[str, Any] | None:
-        page = await api.get("/api/runs?pageSize=200")
-        rows = [row for row in page["items"] if row.get("runId") == f"turn-{session_id}-1"]
-        return rows[0] if rows else None
-
-    row = await wait_for_async(turn_row, deadline=30.0, message="the turn's row was never listed")
-    return list(row.get("connections") or [])
+    return list((await turn_row(api, session_id, 1)).get("connections") or [])
 
 
 async def _handed(api: ApiClient, agent: str) -> tuple[str, dict[str, str | None]]:
@@ -98,7 +100,7 @@ async def _refused(api: ApiClient, agent: str) -> tuple[str, str]:
     assert (refusal["turn"], refusal["data"]["code"]) == (0, "credential_unresolved"), refusal
     detail = await state(api, session_id, "idle")
     assert detail["usage"]["turns"] == 0, detail
-    assert "turn.started" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "turn.started" not in await event_names(api, session_id)
     return session_id, str(refusal["data"]["message"])
 
 

@@ -1,4 +1,4 @@
-"""The session's pure rules: the ended predicate, the idle definition, the turns ran, a kind's declarations."""
+"""The session's pure rules: the ended predicate, the idle definition, a kind's declarations."""
 
 from __future__ import annotations
 
@@ -11,8 +11,6 @@ from tai42_contract.sessions import SessionRecord
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten, ended_detail, has_ended, state_read
 from tai42_skeleton.sessions.idle import idle_by_record, last_activity
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
-from tai42_skeleton.sessions.log import LoggedEvent
-from tai42_skeleton.sessions.turn_points import dropped_by_rewind, turns_ran
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
@@ -86,26 +84,6 @@ def test_a_session_with_open_work_or_a_turn_is_never_idle() -> None:
     assert not idle_by_record(_record(open_work={"w-1": 1}), _NOW)
     assert not idle_by_record(_record(state="waiting"), _NOW)
     assert idle_by_record(_record(state="expired", expires_at=_NOW - timedelta(days=1)), _NOW)
-
-
-def _event(seq: int, turn: int, name: str, data: dict[str, Any] | None = None) -> LoggedEvent:
-    return LoggedEvent(_ID, seq, turn, _NOW, name, data or {})
-
-
-def test_a_rewind_drops_the_turns_from_its_point_that_started_before_it() -> None:
-    events = [
-        _event(1, 1, "turn.started"),
-        _event(2, 2, "turn.started"),
-        _event(3, 3, "turn.started"),
-        _event(4, 0, "session.rewound", {"turn": 2, "files_restored": False}),
-        _event(5, 4, "turn.started"),
-    ]
-    assert turns_ran(events) == {1, 2, 3, 4}
-    assert dropped_by_rewind(events, 1) is None
-    assert dropped_by_rewind(events, 2) == 2
-    assert dropped_by_rewind(events, 3) == 2
-    assert dropped_by_rewind(events, 4) is None
-    assert dropped_by_rewind(events, 9) is None
 
 
 class _Kind:

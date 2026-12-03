@@ -37,8 +37,9 @@ ATTACHED_FILE = ".attached.json"
 #: Where a script ends the engine's worker: after the frame of that event was written, after ``open_turn``
 #: wrote its turn's ``turn.started`` (``turn.started``), after it wrote its ``engine_turn`` command and
 #: before the holder took it (``engine_turn``), inside the engine's shutdown (``shutdown``), in a fork's
-#: ``kind.fork`` before it acts (``fork``) or after it acted (``forked``), or once the kind's ``rt.fail`` of a step
-#: returned (``failed``).
+#: ``kind.fork`` before it acts (``fork``) or after it acted (``forked``), once a step's ``rt.fail`` wrote its ``fail``
+#: and before the holder executed it (``fail_written``), or once the holder executed that ``fail`` and the record
+#: reads ``failed`` (``failed``).
 LossPoint = Literal[
     "background.finished",
     "message.final",
@@ -48,6 +49,7 @@ LossPoint = Literal[
     "shutdown",
     "fork",
     "forked",
+    "fail_written",
     "failed",
 ]
 

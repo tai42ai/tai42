@@ -60,7 +60,7 @@ CORE_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.well_known",
 )
 
-# The 40 route-registering API router modules mounted by default under
+# The 41 route-registering API router modules mounted by default under
 # ``"all"``/``"api"``. Ordered alphabetically; among these each owns a distinct
 # ``/api/*`` (or ``/health``/``/ready``/``/metrics``) prefix, so their relative order is
 # not load-bearing — only the SPA catch-all's last position is.

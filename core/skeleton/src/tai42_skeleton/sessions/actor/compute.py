@@ -1,7 +1,9 @@
 """The session's compute, read at its one home — the ledger row — and brought up, slept or ended by its holder.
 
 A prepare or a create the contract refuses fails the step under the refused act's code, read by
-the refusal's class; every other failure of either fails it under the command's code.
+the refusal's class; every other failure of either fails it under the command's code. The compute's
+acts and the handle's acquisition are refused once the hold has ended. The exec handle is dropped here alone: at
+a sleep, at an end and at the holder's stop.
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ async def _ledger_state(sandbox_session_id: str) -> str | None:
 
 async def running_handle(held: HeldSession) -> bool:
     """Whether the compute is up, the holder's handle set to it where it is; a row not ``running`` drops it."""
+    held.require_hold()
     sandbox_session_id = held.record.sandbox_session_id
     if sandbox_session_id is None:
         held.sandbox = None
@@ -75,10 +78,14 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
     """Prepare the kind's environment and create the sandbox session over the session's disks; return its id.
 
     The prepare's refusal raises ``prepare_refused``, the engine hosts' invalid declaration and the
-    create's refusal ``create_refused``, every other failure ``failure_code``.
+    create's refusal ``create_refused``, every other failure — the kind's environment among them — ``failure_code``.
     """
+    held.require_hold()
     sandbox = tai42_app.sandboxes.require_sandbox()
-    environment = held.kind.environment(held.template)
+    try:
+        environment = held.kind.environment(held.template)
+    except Exception as exc:
+        raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
     try:
         prepared = await sandbox.prepare_environment(environment)
     except SandboxRefusedError as exc:
@@ -122,11 +129,17 @@ async def wake_compute(held: HeldSession, *, failure_code: str) -> bool:
     return True
 
 
-async def sleep_compute(held: HeldSession) -> None:
-    """Sleep the compute, its disks kept."""
-    sandbox_session_id = held.record.sandbox_session_id
+def drop_exec_handle(held: HeldSession) -> None:
+    """Drop the holder's exec handle and the worker's cached one."""
     drop_handle(held.session_id)
     held.sandbox = None
+
+
+async def sleep_compute(held: HeldSession) -> None:
+    """Sleep the compute, its disks kept."""
+    held.require_hold()
+    sandbox_session_id = held.record.sandbox_session_id
+    drop_exec_handle(held)
     held.engine_up = False
     if sandbox_session_id is not None:
         await tai42_app.sandboxes.require_sandbox().sleep_session(sandbox_session_id)
@@ -134,10 +147,10 @@ async def sleep_compute(held: HeldSession) -> None:
 
 async def end_compute(held: HeldSession, *, remove_disks: bool) -> None:
     """End the compute; with ``remove_disks`` both disks go, and with no ledger row the kept disks alone."""
+    held.require_hold()
     sandbox = tai42_app.sandboxes.require_sandbox()
     sandbox_session_id = held.record.sandbox_session_id
-    drop_handle(held.session_id)
-    held.sandbox = None
+    drop_exec_handle(held)
     held.engine_up = False
     if sandbox_session_id is not None and await ledger_info(sandbox_session_id) is not None:
         await sandbox.destroy_session(sandbox_session_id, remove_workspace=remove_disks)
@@ -150,6 +163,7 @@ __all__ = [
     "StepFailedError",
     "bring_compute_up",
     "compute_state",
+    "drop_exec_handle",
     "end_compute",
     "ledger_info",
     "running_handle",

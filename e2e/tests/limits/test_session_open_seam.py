@@ -15,9 +15,8 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS
-from tai42_e2e.session_driving import close, event, events, opened, state
+from tai42_e2e.session_driving import close, event, events, opened, refusal_of, state, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e_kinds.names import FAKE_KIND
 
 from ._limits_support import ensure_human, key_of
 
@@ -45,12 +44,6 @@ async def _person(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[ApiClien
     return root, await key_of(stack, root, uniq, principal)
 
 
-async def _template(api: ApiClient, uniq: Callable[[str], str], **fields: Any) -> str:
-    name = uniq("seam").replace("_", "-")
-    await api.post("/api/agents", json={"name": name, "kind": FAKE_KIND, "instructions": "One line.", **fields})
-    return name
-
-
 async def _open_count(api: ApiClient) -> int:
     return len([row for row in (await api.get("/api/sessions"))["items"] if row["state"] != "closed"])
 
@@ -65,7 +58,7 @@ async def test_the_open_past_the_open_sessions_limit_is_refused_and_a_race_takes
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    agent = await _template(api, uniq)
+    agent = await template(api, uniq)
     used = await _open_count(api)
     await root.put(f"/api/limits/{_MEMBER}", json={"max_open_sessions": used + 1})
     try:
@@ -89,20 +82,18 @@ async def test_the_network_reach_decides_the_tier_at_the_open(
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    asks_internal = await _template(api, uniq, network="internal")
-    asks_none = await _template(api, uniq, network="none")
+    asks_internal = await template(api, uniq, network="internal")
+    asks_none = await template(api, uniq, network="none")
     opened = await api.post("/api/sessions", json={"agent": asks_internal})
     assert opened["network"] == "internal"
     await root.put(f"/api/limits/{_MEMBER}", json={"network_reach": "tools-only"})
     try:
-        refused = await api.request_raw("POST", "/api/sessions", json={"agent": asks_internal})
-        assert (refused.status_code, refused.json()["error"]) == (
+        assert await refusal_of(api, "POST", "/api/sessions", json={"agent": asks_internal}) == (
             400,
             f"your network reach is platform tools only; agent {asks_internal} asks for network internal",
         )
         assert (await api.post("/api/sessions", json={"agent": asks_none}))["network"] == "none"
-        forked = await api.request_raw("POST", f"/api/sessions/{opened['id']}/fork", json={})
-        assert (forked.status_code, forked.json()["error"]) == (
+        assert await refusal_of(api, "POST", f"/api/sessions/{opened['id']}/fork", json={}) == (
             400,
             f"your network reach is platform tools only; agent {asks_internal} asks for network internal",
         )
@@ -115,15 +106,14 @@ async def test_an_expired_session_counts_toward_the_open_sessions_limit_until_it
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    agent = await _template(api, uniq)
+    agent = await template(api, uniq)
     used = await _open_count(api)
     limits = {"max_open_sessions": used + 1, "max_lifetime_seconds": _SHORT_LIFETIME_SECONDS}
     await root.put(f"/api/limits/{_MEMBER}", json=limits)
     try:
         session_id = await opened(api, agent)
         await state(api, session_id, "expired", deadline=_EXPIRY_DEADLINE)
-        refused = await api.request_raw("POST", "/api/sessions", json={"agent": agent})
-        assert (refused.status_code, refused.json()["error"]) == (
+        assert await refusal_of(api, "POST", "/api/sessions", json={"agent": agent}) == (
             429,
             f"you have {used + 1} open sessions; the limit is {used + 1}. Close one to open another.",
         )
@@ -139,7 +129,7 @@ async def test_an_input_past_the_deadline_is_refused_and_one_queued_before_it_is
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    agent = await _template(api, uniq, kind_settings={"hold": True})
+    agent = await template(api, uniq, kind_settings={"hold": True})
     await root.put(f"/api/limits/{_MEMBER}", json={**_CLEARED, "max_lifetime_seconds": _QUEUEING_LIFETIME_SECONDS})
     try:
         session_id = await opened(api, agent)
@@ -149,9 +139,9 @@ async def test_an_input_past_the_deadline_is_refused_and_one_queued_before_it_is
         assert queued["turn"] is None
         await state(api, session_id, "expired", deadline=_EXPIRY_DEADLINE)
 
-        late = await api.request_raw("POST", f"/api/sessions/{session_id}/input", json={"text": "late"})
-        assert late.status_code == 409
-        assert late.json()["error"].startswith(f"session {session_id} expired at ")
+        status, error = await refusal_of(api, "POST", f"/api/sessions/{session_id}/input", json={"text": "late"})
+        assert status == 409
+        assert error.startswith(f"session {session_id} expired at ")
         # The stop reaches the holder, whose deadline check expires the session before it runs anything; where the
         # walk (every minute here) expired it first, the stop finds no turn and the walk's expire is the same act.
         stopped = await api.request_raw("POST", f"/api/sessions/{session_id}/stop", json={})

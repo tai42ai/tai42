@@ -89,7 +89,8 @@ class _FakeCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Any = ()) -> None:
+    async def execute(self, sql: str, params: Any = ()) -> _FakeCursor:
+        """Run ``sql`` on the fake's rows; the cursor itself, as psycopg's ``execute`` returns it."""
         norm = " ".join(sql.split())
         pg = self._pg
         pg.executed.append(norm)
@@ -206,6 +207,7 @@ class _FakeCursor:
             pg.rows = keep
         else:
             raise AssertionError(f"unhandled SQL in fake: {norm!r}")
+        return self
 
     async def fetchall(self) -> list:
         return self._all

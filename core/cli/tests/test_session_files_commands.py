@@ -48,7 +48,9 @@ def test_put_sends_a_folder_as_a_tar_rooted_at_its_content(monkeypatch: pytest.M
     assert seen == {"type": "application/x-tar", "names": ["a.md"]}
 
 
-def test_get_writes_the_file_and_a_directory_unpacks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_get_writes_a_file_and_unpacks_a_directory_by_the_answer_s_content_type(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         info = tarfile.TarInfo("b.md")
@@ -56,14 +58,15 @@ def test_get_writes_the_file_and_a_directory_unpacks(monkeypatch: pytest.MonkeyP
         archive.addfile(info, io.BytesIO(b"b"))
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.headers["accept"] == "application/x-tar":
-            return httpx.Response(200, content=buffer.getvalue())
-        return httpx.Response(200, content=b"report")
+        assert request.headers["accept"] == "application/octet-stream, application/x-tar"
+        if request.url.path.endswith("/dir"):
+            return httpx.Response(200, content=buffer.getvalue(), headers={"content-type": "application/x-tar"})
+        return httpx.Response(200, content=b"report", headers={"content-type": "application/octet-stream"})
 
     result = run_cli(monkeypatch, handler, ["session", "files", "get", _ID, "report.md", str(tmp_path / "r.md")])
     assert result.exit_code == 0, result.output
     assert (tmp_path / "r.md").read_bytes() == b"report"
-    result = run_cli(monkeypatch, handler, ["session", "files", "get", _ID, "dir", str(tmp_path / "d"), "--dir"])
+    result = run_cli(monkeypatch, handler, ["session", "files", "get", _ID, "dir", str(tmp_path / "d")])
     assert result.exit_code == 0, result.output
     assert (tmp_path / "d" / "b.md").read_bytes() == b"b"
 
@@ -78,3 +81,15 @@ def test_list_asks_for_the_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(monkeypatch, handler, ["session", "files", "list", _ID])
     assert result.exit_code == 0, result.output
     assert "AGENTS.md" in result.output
+
+
+def test_get_without_a_local_path_writes_the_workspace_file_s_name_here(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"report")
+
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(monkeypatch, handler, ["session", "files", "get", _ID, "out/report.md"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "report.md").read_bytes() == b"report"

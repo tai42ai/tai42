@@ -10698,7 +10698,16 @@
       },
       "MediaUpload": {
         "description": "The media door's body: a multipart form with one file part.",
-        "properties": {},
+        "properties": {
+          "file": {
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
         "title": "MediaUpload",
         "type": "object"
       },
@@ -25932,7 +25941,7 @@
     },
     "/api/agents/{name}": {
       "delete": {
-        "description": "Delete the agent template ``name``; its version history is kept. A template with open sessions stays.",
+        "description": "Delete the agent template ``name``; its version history is kept. A template with open sessions is not deleted.",
         "operationId": "delete_api_agents_name",
         "parameters": [
           {
@@ -26131,7 +26140,7 @@
     },
     "/api/agents/{name}/rename": {
       "post": {
-        "description": "Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it.",
+        "description": "Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it.\n\nA template with open sessions is not renamed.",
         "operationId": "post_api_agents_name_rename",
         "parameters": [
           {
@@ -40670,7 +40679,7 @@
         "operationId": "post_api_media",
         "requestBody": {
           "content": {
-            "application/json": {
+            "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/MediaUpload"
               }
@@ -43775,7 +43784,7 @@
     },
     "/api/runs/prune": {
       "post": {
-        "description": "Delete runs-index rows older than the configured retention window; return the window and count pruned.\n\nA no-op (nothing deleted) when the store is OFF or ``TAI_RUNS_INDEX_RETENTION_DAYS``\nis unset — each reported in ``skipped``, mirroring the checkpoint-retention sweep's\ndisabled-retention posture (unset = rows kept forever).",
+        "description": "Delete runs-index rows older than the configured retention window; return the window and count pruned.\n\nA row of a session that exists lives with the session.\n\nA no-op (nothing deleted) when the store is OFF or ``TAI_RUNS_INDEX_RETENTION_DAYS``\nis unset — each reported in ``skipped``, mirroring the checkpoint-retention sweep's\ndisabled-retention posture (unset = rows kept forever).",
         "operationId": "post_api_runs_prune",
         "responses": {
           "200": {
@@ -45026,7 +45035,7 @@
     },
     "/api/sessions/{session_id}/files/{path}": {
       "get": {
-        "description": "The workspace ``path``: one file's bytes, a directory as tar (``Accept: application/x-tar``), or its listing.",
+        "description": "The workspace ``path``: a file's bytes, a directory as tar, or with ``Accept: application/json`` its listing.",
         "operationId": "get_api_sessions_session_id_files_path",
         "parameters": [
           {
@@ -45160,7 +45169,12 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/FileBody"
+              }
+            },
+            "application/x-tar": {
               "schema": {
                 "$ref": "#/components/schemas/FileBody"
               }

@@ -105,7 +105,7 @@ async def _seed_inbound(inbound, media_id, *, kind, mime, filename, pending=Fals
         pending=pending,
         owner_channel_id="web",
         owner_participant_identity="sess-1",
-        message_id=None if pending else "msg-1",
+        bound_record_id=None if pending else "msg-1",
         expiry_at=now + 1000,
     )
     inbound.provider.blobs[f"inbound-media/{media_id}"] = blob

@@ -7,7 +7,6 @@ compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kin
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -24,6 +23,24 @@ if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
 
 
+class HoldEndedError(RuntimeError):
+    """A write or an act through a hold that has ended: the holder writes and acts on nothing more of the session."""
+
+    def __init__(self, session_id: str) -> None:
+        """Name the session whose hold has ended."""
+        super().__init__(f"the hold on session {session_id} has ended")
+        self.session_id = session_id
+
+
+class WorkerStoppedError(Exception):
+    """The holder read its worker's stop: it ends its hold as a fence that changed no row ends it."""
+
+    def __init__(self, session_id: str) -> None:
+        """Name the session whose holder read the stop."""
+        super().__init__(f"the worker holding session {session_id} stops")
+        self.session_id = session_id
+
+
 @dataclass(frozen=True, slots=True)
 class TurnBind:
     """What a turn's acts run under: its door, its bound identity and the tool reach that identity has."""
@@ -35,7 +52,12 @@ class TurnBind:
 
 @dataclass
 class RunningTurn:
-    """The turn the holder runs: its number, its input (``None`` for an engine's), its row, its task."""
+    """The turn the holder runs: its number, its input (``None`` for an engine's), its row, its task.
+
+    ``task`` reads an input's events and ends the turn; an engine's turn has none, and neither has an
+    input's whose attachments failed before its task, both ended on the caller's stack. ``failure`` is
+    what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
+    """
 
     number: int
     command_id: int
@@ -47,21 +69,49 @@ class RunningTurn:
     started_at: datetime
     task: asyncio.Task[None] | None = None
     stopped: bool = False
-    bridge_calls: dict[str, InFlightCall] = field(default_factory=dict)
     usage: TokenUsage | None = None
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    failure: BaseException | None = None
+
+    async def until_ended(self) -> None:
+        """Return once the turn is settled; raise its ``failure``."""
+        if self.task is not None:
+            await self.task
+        else:
+            await self.ended.wait()
+        if self.failure is not None:
+            raise self.failure
+
+
+@dataclass
+class Hold:
+    """One holder's hold on what it holds: who holds, and whether the hold has ended.
+
+    It ends when released, stopped by a fence that changed no row, by its worker's stop, or on a failure of the hold's
+    work. ``stop_told`` is set when the worker stops; the holder reads it where it reads the queue. A fork-opened
+    session's view shares its source's hold while the fork runs.
+    """
+
+    token: str
+    ended: bool = False
+    stop_told: bool = False
 
 
 @dataclass
 class HeldSession:
     """One session as its holder holds it.
 
+    ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``.
     ``partner_ids`` names the session a fork of this one opens while the fork runs; ``held_under``
     names, on that fork-opened session, the source whose hold this one is a part of. ``engine_epoch``
-    moves at every start or end of the engine and every wake of the compute by this holder.
+    moves at every start or end of the engine and every wake of the compute by this holder. ``hold`` is
+    the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
+    by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
+    drain once it ended that compute.
     """
 
     session_id: str
-    token: str
+    hold: Hold
     kind: AgentKind
     template: AgentTemplate
     record: SessionRecord
@@ -69,14 +119,19 @@ class HeldSession:
     _engine_up: bool = False
     engine_epoch: int = 0
     turn: RunningTurn | None = None
+    bridge_calls: dict[str, InFlightCall] = field(default_factory=dict)
     partner_ids: tuple[str, ...] = ()
     held_under: str | None = None
     credentials: dict[str, Any] = field(default_factory=dict)
     credential_record: list[dict[str, Any]] = field(default_factory=list)
     credentials_due: datetime | None = None
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)
-    step_ending: Callable[[SessionWrite], Awaitable[None]] | None = None
-    failed_by_kind: bool = False
+    compute_to_end: bool = False
+
+    @property
+    def token(self) -> str:
+        """The token of the hold this session is held under."""
+        return self.hold.token
 
     @property
     def engine_up(self) -> bool:
@@ -100,20 +155,59 @@ class HeldSession:
             return (self.held_under, self.session_id)
         return (self.session_id, *self.partner_ids)
 
+    def require_hold(self) -> None:
+        """Refuse an act once the hold has ended.
+
+        The hold is the fork's source's where this session is held as a part of it.
+        """
+        if self.hold.ended:
+            raise HoldEndedError(self.session_id)
+
+    def read_stop(self) -> None:
+        """Raise ``WorkerStoppedError`` where the worker holding this session was told to stop."""
+        if self.hold.stop_told:
+            raise WorkerStoppedError(self.session_id)
+
     def fenced(self) -> Any:
-        """A write fenced by this holder's lease on the session, and on the other session of a fork it runs."""
+        """A write fenced by this holder's lease on the session, and on the other session of a fork it runs.
+
+        Refused once the hold has ended, so a stopped holder writes and renews nothing through either view.
+        """
+        self.require_hold()
         return fenced_write(self.token, self.fence_ids)
+
+    async def lease_is_lost(self) -> bool:
+        """Whether the lease on the session is no longer this holder's, read from the store and nothing written.
+
+        The record's ``holder`` is the one fact "who holds": a row gone or held by another is lost, and a lease lapsed
+        but not taken is still this holder's, as it is to the fence.
+        """
+        record = await read_record(self.session_id)
+        return record is None or record.holder != self.token
 
     async def reread(self, write: SessionWrite | None = None) -> SessionRecord:
         """Read the record again, in ``write``'s transaction where one is given."""
         if write is not None:
             self.record = await write.record(self.session_id)
             return self.record
-        record = await read_record(self.session_id)
-        if record is None:
-            raise LookupError(f"session {self.session_id} does not exist")
-        self.record = record
-        return record
+        self.record = await read_held_record(self.session_id)
+        return self.record
 
 
-__all__ = ["HeldSession", "RunningTurn", "TurnBind"]
+async def read_held_record(session_id: str) -> SessionRecord:
+    """Read the record of a session this holder holds, outside the fence; a row gone raises ``LookupError``."""
+    record = await read_record(session_id)
+    if record is None:
+        raise LookupError(f"session {session_id} does not exist")
+    return record
+
+
+__all__ = [
+    "HeldSession",
+    "Hold",
+    "HoldEndedError",
+    "RunningTurn",
+    "TurnBind",
+    "WorkerStoppedError",
+    "read_held_record",
+]

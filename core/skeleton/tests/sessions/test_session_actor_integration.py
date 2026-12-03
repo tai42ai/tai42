@@ -7,29 +7,58 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import json
-import os
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from tai42_contract.agent_kinds import BackgroundFinishedEvent, SessionRuntime, WorkFinished
+from tai42_contract.sessions import SessionRecord
+from tai42_kit.sandbox import ManagedSandboxSession
 
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions import (
     close_session,
     delete_agent,
+    get_agent,
     get_session,
     list_sessions,
     open_session,
+    rename_agent,
     rewind_session,
+    session_open,
     stop_session,
 )
 from tai42_skeleton.sessions import writes
-from tai42_skeleton.sessions.actor import started_turns
+from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.holder import Holder
+from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.store import sessions_transaction
 from tai42_skeleton.sessions.streams import wake_holder
 
-from .conftest import DESTROY_FAILURE, SessionWorld
+from .conftest import (
+    DESTROY_FAILURE,
+    LISTENER_LOST,
+    SessionWorld,
+    attached_frames,
+    before_the_release,
+    call_held_between,
+    commands_taken_and_done,
+    commands_taken_by,
+    holder_failures,
+    holder_lost,
+    listener_fails,
+    moment_past,
+    notifications_on_the_real_redis,
+    owner_notices,
+    pending_fails,
+    raised_after_failure,
+    release_outcomes,
+    taken_by_the_next_holder,
+    walked,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -51,7 +80,7 @@ async def test_an_input_runs_one_turn_and_its_row_carries_the_kind_usage(world: 
     accepted = await world.send(session_id, "hi")
     assert accepted["turn"] == 1
     await world.until_event(session_id, "turn.ended")
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert names[names.index("turn.started") :] == ["turn.started", "message.final", "usage", "turn.ended"]
     assert "message.delta" not in names
     detail = await get_session(session_id)
@@ -69,9 +98,51 @@ async def test_an_input_while_a_turn_runs_queues_and_runs_after_it(world: Sessio
     assert (first["turn"], second["turn"]) == (1, None)
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended", count=2)
-    started = [event for event in await world.events(session_id) if event.event == "turn.started"]
+    started = await world.events_named(session_id, "turn.started")
     assert [event.turn for event in started] == [1, 2]
-    assert [event.event for event in await world.events(session_id)].count("input.queued") == 1
+    assert (await world.event_names(session_id)).count("input.queued") == 1
+
+
+async def test_an_input_written_while_the_engine_goes_down_after_a_turn_is_answered_queued_and_starts_after_it(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened()
+    world.kind.hold_shutdown.clear()
+    await world.send(session_id, "one")
+    await world.until_kind_called("shutdown")
+    holder, _ = _HOLDERS[session_id]
+    second = await asyncio.wait_for(world.send(session_id, "two"), timeout=5)
+    assert second["turn"] is None
+    (queued,) = await world.until_event(session_id, "input.queued")
+    assert queued.data["input_id"] == second["input_id"]
+    with pytest.raises(AssertionError):
+        await world.until_kind_called("turn two", timeout=1.0)
+    assert (holder.held.turn, holder.held.engine_up) == (None, True)
+    world.kind.hold_shutdown.set()
+    await world.until_event(session_id, "turn.ended", count=2)
+    started = await world.events_named(session_id, "turn.started")
+    assert (started[-1].turn, started[-1].data["input_id"]) == (2, second["input_id"])
+    await world.released(session_id)
+    calls = world.kind.calls
+    assert calls[calls.index("turn one") :] == ["turn one", "shutdown", "start", "place", "turn two", "shutdown"]
+    assert holder.held.engine_up is False
+
+
+async def test_the_last_open_work_s_end_with_no_turn_running_brings_the_engine_down_before_the_release(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened()
+    world.kind.start_work = "w1"
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "turn.ended")
+    holder, _ = _HOLDERS[session_id]
+    assert "shutdown" not in world.kind.calls
+    assert holder.held.engine_up is True
+    finished = BackgroundFinishedEvent(frame_id="fw1", data=WorkFinished(work_id="w1", ok=True, result="done"))
+    await world.runtime.work("w1").emit(finished)
+    await world.released(session_id)
+    assert world.kind.calls.count("shutdown") == 1
+    assert holder.held.engine_up is False
 
 
 async def test_a_stop_ends_the_running_turn_stopped(world: SessionWorld) -> None:
@@ -103,10 +174,36 @@ async def test_a_close_removes_the_disks_runs_the_kind_remove_and_refuses_later_
         await world.send(session_id, "late")
 
 
-async def test_a_template_with_open_sessions_is_not_deleted(world: SessionWorld) -> None:
-    await world.opened()
-    with pytest.raises(ConflictError, match=f"agent {world.agent} has 1 open sessions"):
+async def test_a_template_with_open_sessions_is_neither_renamed_nor_deleted(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    renamed = f"{world.agent}-renamed"
+    with pytest.raises(ConflictError, match=f"^agent {world.agent} has 1 open sessions$"):
+        await rename_agent(world.agent, renamed)
+    with pytest.raises(ConflictError, match=f"^agent {world.agent} has 1 open sessions$"):
         await delete_agent(world.agent)
+    assert (await get_agent(world.agent))["name"] == world.agent
+    await close_session(session_id)
+    await world.until_event(session_id, "session.closed")
+    assert (await rename_agent(world.agent, renamed))["name"] == renamed
+    assert await delete_agent(renamed) == {"name": renamed}
+
+
+async def test_a_delete_meeting_an_open_between_its_template_read_and_its_insert_counts_the_new_session(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reading = asyncio.Event()
+    read_released = asyncio.Event()
+    held_limits = call_held_between(reading, read_released, session_open.effective_limits)
+    monkeypatch.setattr(session_open, "effective_limits", held_limits)
+    opener = asyncio.create_task(open_session(agent=world.agent))
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    deleter = asyncio.create_task(delete_agent(world.agent))
+    await asyncio.wait({deleter}, timeout=2)
+    read_released.set()
+    view = await asyncio.wait_for(opener, timeout=10)
+    with pytest.raises(ConflictError, match=f"agent {world.agent} has 1 open sessions"):
+        await asyncio.wait_for(deleter, timeout=10)
+    await world.until_event(view["id"], "session.opened")
 
 
 async def test_a_session_past_its_deadline_reads_expired_and_refuses_an_input(world: SessionWorld) -> None:
@@ -132,6 +229,359 @@ async def test_a_rewind_names_a_turn_the_session_ran(world: SessionWorld) -> Non
     assert rewound.data == {"turn": 1, "files_restored": True}
 
 
+async def test_a_kind_s_failure_in_its_rewind_fails_the_session_and_leaves_the_rewind_done_unapplied(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened_with_a_turn()
+    world.kind.rewind_fails = ("engine_state_lost", "x")
+    await rewind_session(session_id, turn=1)
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == {"code": "engine_state_lost", "message": "x"}
+    await world.until_destroyed(session_id)
+    await world.released(session_id)
+    assert "rewind fail written" in world.kind.calls
+    names = await world.event_names(session_id)
+    assert "session.rewound" not in names
+    assert "error" not in names
+    assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]
+    assert await world.state(session_id) == "failed"
+
+
+async def test_a_kind_s_failure_at_an_input_s_start_whose_destroy_fails_drops_the_input_once_and_runs_no_turn(
+    world: SessionWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.start_fails = ("engine_auth", "x")
+    world.sandbox.failing_destroys = 1
+    await world.send(session_id, "hello")
+    await world.until_holder_failed(caplog, session_id)
+    (failure,) = holder_failures(caplog, session_id)
+    assert str(failure) == DESTROY_FAILURE
+    assert world.sandbox.failing_destroys == 0
+    events = await world.events(session_id)
+    assert [event.data for event in events if event.event == "session.failed"] == [
+        {"code": "engine_auth", "message": "x"}
+    ]
+    assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["failed"]
+    assert "turn.started" not in [event.event for event in events]
+    assert await world.state(session_id) == "failed"
+
+
+async def test_a_kind_that_fails_its_start_and_then_raises_is_one_failure_and_drops_the_input_once(
+    world: SessionWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.start_fails = ("engine_auth", "x")
+    world.kind.start_raises_after_fail = "after its failure"
+    await world.send(session_id, "hello")
+    await world.until_event(session_id, "session.failed")
+    await world.until_destroyed(session_id)
+    await world.released(session_id)
+    events = await world.events(session_id)
+    assert [event.data for event in events if event.event == "session.failed"] == [
+        {"code": "engine_auth", "message": "x"}
+    ]
+    assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["failed"]
+    assert "turn.started" not in [event.event for event in events]
+    assert "error" not in [event.event for event in events]
+    (raised,) = raised_after_failure(caplog, session_id)
+    assert "after its failure" in raised
+
+
+async def test_a_kind_that_fails_its_rewind_and_then_raises_is_one_failure_and_no_refusal(
+    world: SessionWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened_with_a_turn()
+    world.kind.rewind_fails = ("engine_state_lost", "x")
+    world.kind.rewind_raises_after_fail = "after its failure"
+    await rewind_session(session_id, turn=1)
+    await world.until_event(session_id, "session.failed")
+    await world.until_destroyed(session_id)
+    await world.released(session_id)
+    events = await world.events(session_id)
+    assert [event.data for event in events if event.event == "session.failed"] == [
+        {"code": "engine_state_lost", "message": "x"}
+    ]
+    names = [event.event for event in events]
+    assert "session.rewound" not in names
+    assert "error" not in names
+    assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]
+    (raised,) = raised_after_failure(caplog, session_id)
+    assert "after its failure" in raised
+
+
+def _log_at_each_destroy(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, session_id: str) -> list[list[str]]:
+    """The session's logged event names as each destroy of its compute begins, one list per destroy."""
+    seen: list[list[str]] = []
+    destroy = world.sandbox._destroy_session_resources
+
+    async def destroy_after_reading(session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+        seen.append(await world.event_names(session_id))
+        await destroy(session, remove_workspace=remove_workspace)
+
+    monkeypatch.setattr(world.sandbox, "_destroy_session_resources", destroy_after_reading)
+    return seen
+
+
+async def test_a_kind_s_failure_at_its_start_is_on_the_record_before_its_compute_is_ended(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.start_fails = ("engine_auth", "x")
+    seen: list[tuple[int, int]] = []
+    start = world.kind.start
+
+    async def start_then_read(rt: SessionRuntime) -> None:
+        await start(rt)
+        failures = (await world.event_names(session_id)).count("session.failed")
+        seen.append((len(world.sandbox.destroyed), failures))
+
+    monkeypatch.setattr(world.kind, "start", start_then_read)
+    at_destroy = _log_at_each_destroy(world, monkeypatch, session_id)
+    await world.send(session_id, "hello")
+    await world.until_destroyed(session_id)
+    await world.released(session_id)
+    assert seen == [(0, 0)]
+    assert [names.count("session.failed") for names in at_destroy] == [1]
+    assert world.sandbox.destroyed == [(session_id, False)]
+
+
+async def test_a_kind_s_failure_with_no_step_in_flight_ends_the_compute_once_and_the_hold_releases(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    holder = held_here(session_id)
+    assert holder is not None
+    await listener_fails(world)
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == LISTENER_LOST
+    await world.released(session_id)
+    assert world.sandbox.destroyed == [(session_id, False)]
+    assert holder.held.compute_to_end is False
+    assert await world.state(session_id) == "failed"
+
+
+def _a_kind_s_failure_written_at_the_release(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, *, written_first: str | None = None
+) -> tuple[list[asyncio.Task[None]], list[asyncio.Task[dict[str, Any]]]]:
+    """The first release of the hold has the kind's ``fail`` written from a task of its own, then runs; that task.
+
+    ``written_first`` is an input sent before the ``fail`` is written; its send.
+    """
+    failing: list[asyncio.Task[None]] = []
+    sending: list[asyncio.Task[dict[str, Any]]] = []
+    senders = contextvars.copy_context()
+
+    async def a_fail_before_the_release(released_id: str) -> None:
+        if written_first is not None:
+            sending.append(asyncio.create_task(world.send(released_id, written_first), context=senders))
+            await world.until_input_pending(released_id)
+        failing.append(asyncio.create_task(world.runtime.fail("engine_lost", "the listener lost the engine")))
+        await asyncio.wait(failing)
+
+    before_the_release(monkeypatch, a_fail_before_the_release)
+    return failing, sending
+
+
+async def test_a_kind_s_failure_written_while_the_hold_releases_keeps_the_hold_and_is_executed_by_it(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    failing, _ = _a_kind_s_failure_written_at_the_release(world, monkeypatch)
+    await world.send(session_id, "hi")
+    holder = held_here(session_id)
+    assert holder is not None
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == {"code": "engine_lost", "message": "the listener lost the engine"}
+    await world.released(session_id)
+    (fail,) = failing
+    assert fail.exception() is None
+    assert held_here(session_id) is None
+    names = await world.event_names(session_id)
+    assert names[-2:] == ["turn.ended", "session.failed"]
+    assert await world.state(session_id) == "failed"
+    assert world.sandbox.destroyed == [(session_id, False)]
+    assert await pending_fails(session_id) == []
+
+
+async def test_a_kind_s_failure_written_while_a_release_keeps_the_hold_is_executed_before_the_next_input_s_turn(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    failing, sending = _a_kind_s_failure_written_at_the_release(world, monkeypatch, written_first="again")
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended", count=2)
+    await world.released(session_id)
+    (fail,), (send,) = failing, sending
+    assert fail.done()
+    assert fail.exception() is None
+    again = await asyncio.wait_for(send, 10)
+    assert again["turn"] is None
+    events = await world.events(session_id)
+    ends = [(event.event, event.turn) for event in events if event.event in {"turn.ended", "session.failed"}]
+    assert ends == [("turn.ended", 1), ("session.failed", 0), ("turn.ended", 2)]
+    (queued,) = [event.data for event in events if event.event == "input.queued"]
+    assert queued["input_id"] == again["input_id"]
+    (failed,) = [event.data for event in events if event.event == "session.failed"]
+    assert failed == {"code": "engine_lost", "message": "the listener lost the engine"}
+    second = [event.event for event in events].index("session.failed")
+    assert [event.turn for event in events[second:] if event.event == "turn.started"] == [2]
+    assert await world.state(session_id) == "idle"
+    assert world.sandbox.destroyed == [(session_id, False)]
+
+
+async def test_a_kind_s_failure_written_while_the_compute_of_its_first_is_ended_is_executed_before_the_release(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    runtime = world.runtime
+    destroy = world.sandbox._destroy_session_resources
+    destroys: list[str] = []
+
+    async def destroy_seen_by_the_listener(session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+        if not destroys:
+            destroys.append(session_id)
+            await runtime.fail("engine_lost", "the engine died under the destroy")
+        await destroy(session, remove_workspace=remove_workspace)
+
+    monkeypatch.setattr(world.sandbox, "_destroy_session_resources", destroy_seen_by_the_listener)
+    await asyncio.create_task(runtime.fail("engine_lost", "first"))
+    await world.released(session_id)
+    assert [event.data for event in await world.events_named(session_id, "session.failed")] == [
+        {"code": "engine_lost", "message": "first"},
+        {"code": "engine_lost", "message": "the engine died under the destroy"},
+    ]
+    assert await world.state(session_id) == "failed"
+    assert world.sandbox.destroyed == [(session_id, False)]
+    assert await pending_fails(session_id) == []
+
+
+async def _failed_from_a_start_listener(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, *, before_start_returns: bool
+) -> tuple[str, list[list[str]]]:
+    """An input whose engine start has the kind's listener fail the session: the session's id, the log at each destroy.
+
+    The hold has released and the session's held view ends with no compute's end still owed.
+    """
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.start_fails_from_a_listener = LISTENER_LOST
+    world.kind.listener_runs_before_the_call_returns = before_start_returns
+    holders: list[Holder | None] = []
+    start = world.kind.start
+
+    async def start_seen_by_its_holder(rt: SessionRuntime) -> None:
+        holders.append(held_here(session_id))
+        await start(rt)
+
+    monkeypatch.setattr(world.kind, "start", start_seen_by_its_holder)
+    at_destroy = _log_at_each_destroy(world, monkeypatch, session_id)
+    await world.send(session_id, "hello")
+    await world.until_event(session_id, "session.failed")
+    await world.released(session_id)
+    await asyncio.gather(*world.kind.listeners)
+    (holder,) = holders
+    assert holder is not None
+    assert holder.held.compute_to_end is False
+    return session_id, at_destroy
+
+
+async def _failed_once_with_its_input_dropped_and_no_turn(world: SessionWorld, session_id: str) -> None:
+    events = await world.events(session_id)
+    assert [event.data for event in events if event.event == "session.failed"] == [LISTENER_LOST]
+    assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["failed"]
+    assert "turn.started" not in [event.event for event in events]
+    assert not [call for call in world.kind.calls if call.startswith("turn ")]
+    assert world.sandbox.destroyed == [(session_id, False)]
+    assert await world.state(session_id) == "failed"
+
+
+async def test_a_kind_s_failure_its_listener_writes_while_its_start_runs_drops_the_input_and_runs_no_turn(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id, at_destroy = await _failed_from_a_start_listener(world, monkeypatch, before_start_returns=True)
+    await _failed_once_with_its_input_dropped_and_no_turn(world, session_id)
+    assert "place" not in world.kind.calls
+    assert [names.count("session.failed") for names in at_destroy] == [1]
+
+
+async def test_a_kind_s_failure_its_listener_writes_after_its_start_returned_drops_the_input_and_runs_no_turn(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = turns.resolve_credentials
+
+    async def resolve_reading_its_store(held: HeldSession, identity: Any) -> None:
+        await asyncio.sleep(0)
+        await resolve(held, identity)
+
+    monkeypatch.setattr(turns, "resolve_credentials", resolve_reading_its_store)
+    session_id, at_destroy = await _failed_from_a_start_listener(world, monkeypatch, before_start_returns=False)
+    await _failed_once_with_its_input_dropped_and_no_turn(world, session_id)
+    assert [names.count("session.failed") for names in at_destroy] == [1]
+
+
+async def test_a_kind_s_failure_written_while_a_turn_runs_is_executed_after_the_turn_s_end_and_then_ends_the_compute(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    at_destroy = _log_at_each_destroy(world, monkeypatch, session_id)
+    await world.turn_held(session_id, "hello")
+    await listener_fails(world)
+
+    async def failed_written() -> bool:
+        return "session.failed" in await world.event_names(session_id)
+
+    with pytest.raises(AssertionError):
+        await world.until(failed_written, timeout=1.0)
+    assert world.sandbox.destroyed == []
+    assert await world.state(session_id) == "running"
+    world.kind.hold_turn.set()
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == LISTENER_LOST
+    await world.released(session_id)
+    names = await world.event_names(session_id)
+    assert names[names.index("turn.started") :] == [
+        "turn.started",
+        "message.final",
+        "usage",
+        "turn.ended",
+        "session.failed",
+    ]
+    assert world.sandbox.destroyed == [(session_id, False)]
+    (destroyed_after,) = at_destroy
+    assert destroyed_after[-2:] == ["turn.ended", "session.failed"]
+    assert await world.state(session_id) == "failed"
+
+
+async def test_the_owner_s_close_of_a_failed_session_whose_destroy_keeps_failing_is_taken_and_left_closing(
+    world: SessionWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.start_fails = ("engine_auth", "x")
+    world.sandbox.failing_destroys = 1_000
+    await world.send(session_id, "hello")
+    await world.until_holder_failed(caplog, session_id)
+    await close_session(session_id)
+    await taken_by_the_next_holder(session_id)
+    (refused,) = await world.until_event(session_id, "error")
+    assert refused.data == {"code": "close_failed", "message": DESTROY_FAILURE}
+    await world.released(session_id)
+    assert await world.state(session_id) == "closing"
+    (failure,) = holder_failures(caplog, session_id)
+    assert str(failure) == DESTROY_FAILURE
+    assert await commands_taken_and_done(session_id, "close") == [(True, False)]
+
+
 async def test_an_input_whose_turn_ran_before_its_wake_was_published_answers_its_turn_and_never_reads_queued(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,23 +601,34 @@ async def test_an_input_whose_turn_ran_before_its_wake_was_published_answers_its
     wake_released.set()
     accepted = await asyncio.wait_for(sent, timeout=10)
     assert accepted["turn"] == 1
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert "input.queued" not in names
 
 
-async def test_an_input_whose_wake_fails_raises_and_leaves_no_answer_expected(
+async def test_an_input_whose_own_command_the_holder_already_runs_waits_through_it_and_answers_its_turn(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session_id = await world.opened()
-    await world.released(session_id)
+    session_id = await world.opened(keep_running=True)
+    assert held_here(session_id) is not None
+    reading = asyncio.Event()
+    read_released = asyncio.Event()
+    held_read = call_held_between(reading, read_released, turns.read_input)
 
-    async def failed_wake(woken: str, command_id: int) -> None:
-        raise ConnectionError("the wake stream is down")
+    async def wake_then_wait_for_the_input_s_act(woken: str, command_id: int) -> None:
+        await wake_holder(woken, command_id)
+        await asyncio.wait_for(reading.wait(), timeout=10)
 
-    monkeypatch.setattr(writes, "wake_holder", failed_wake)
-    with pytest.raises(ConnectionError, match=r"^the wake stream is down$"):
-        await world.send(session_id, "hi")
-    assert started_turns._EXPECTED == {}
+    monkeypatch.setattr(turns, "read_input", held_read)
+    monkeypatch.setattr(writes, "wake_holder", wake_then_wait_for_the_input_s_act)
+    sent = asyncio.create_task(world.send(session_id, "hi"))
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.sleep(0.5)
+    assert not sent.done()
+    read_released.set()
+    accepted = await asyncio.wait_for(sent, timeout=10)
+    assert accepted["turn"] == 1
+    await world.until_event(session_id, "turn.ended")
+    assert "input.queued" not in await world.event_names(session_id)
 
 
 async def test_the_holder_releases_when_the_queue_is_empty(world: SessionWorld) -> None:
@@ -176,38 +637,17 @@ async def test_the_holder_releases_when_the_queue_is_empty(world: SessionWorld) 
     await world.released(session_id)
 
 
-class _Reader:
-    """A reader that leaves after its first live read."""
-
-    def __init__(self) -> None:
-        self.reads = 0
-
-    async def is_disconnected(self) -> bool:
-        self.reads += 1
-        return self.reads > 1
-
-
-async def _attached(session_id: str, after: int = 0) -> list[dict]:
-    from tai42_skeleton.sessions.attach import attach_frames
-    from tai42_skeleton.sessions.store import read_record
-
-    record = await read_record(session_id)
-    assert record is not None
-    frames = [frame async for frame in attach_frames(_Reader(), record, after)]  # type: ignore[arg-type]
-    return [json.loads(frame.split("data: ", 1)[1]) for frame in frames if "data: " in frame]
-
-
 async def test_an_attach_replays_the_log_then_reads_the_live_stream(world: SessionWorld) -> None:
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
-    frames = await _attached(session_id)
+    frames = await attached_frames(session_id)
     names = [frame["event"] for frame in frames]
     assert names[0] == "session.opened"
     assert names.index("turn.started") < names.index("message.final") < names.index("turn.ended")
     seqs = [frame["seq"] for frame in frames]
     assert seqs == sorted(seqs)
-    later = await _attached(session_id, after=seqs[2])
+    later = await attached_frames(session_id, after=seqs[2])
     assert [frame["seq"] for frame in later] == seqs[3:]
 
 
@@ -215,7 +655,7 @@ async def test_a_closed_session_s_attach_replays_and_ends(world: SessionWorld) -
     session_id = await world.opened()
     await close_session(session_id)
     await world.until_event(session_id, "session.closed")
-    frames = await _attached(session_id)
+    frames = await attached_frames(session_id)
     assert frames[-1]["event"] == "session.closed"
 
 
@@ -231,55 +671,30 @@ async def test_a_resume_point_the_log_does_not_hold_is_refused(world: SessionWor
         await parse_last_event_id(session_id, "999")
 
 
-async def _past(session_id: str, column: str) -> None:
-    sql = {
-        "expires_at": "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = %s",
-        "removal_at": "UPDATE sessions SET removal_at = now() - interval '1 second' WHERE id = %s",
-        "idle": "UPDATE sessions SET last_turn_at = now() - interval '1 day', opened_at = now() - interval '1 day' "
-        "WHERE id = %s",
-    }[column]
-    async with sessions_transaction() as conn:
-        await conn.execute(sql, (session_id,))
-
-
 async def test_the_walk_expires_a_session_past_its_deadline_then_removes_it(world: SessionWorld) -> None:
-    from tai42_skeleton.sessions.reaper import walk_session
-    from tai42_skeleton.sessions.store import read_record
 
     session_id = await world.opened()
     await world.released(session_id)
-    await _past(session_id, "expires_at")
-    record = await read_record(session_id)
-    assert record is not None
-    await walk_session(record, datetime.now(UTC))
+    await moment_past(session_id, "expires_at")
+    await walked(session_id)
     (expired,) = await world.until_event(session_id, "session.expired")
     assert expired.data["cause"] == "lifetime"
     assert await world.state(session_id) == "expired"
     assert "shutdown" in world.kind.calls
     await world.released(session_id)
-    await _past(session_id, "removal_at")
-    await _past(session_id, "idle")
-    record = await read_record(session_id)
-    assert record is not None
-    await walk_session(record, datetime.now(UTC))
-
-    async def removed() -> bool:
-        return await read_record(session_id) is None
-
-    await world.until(removed)
+    await moment_past(session_id, "removal_at")
+    await moment_past(session_id, "idle")
+    await walked(session_id)
+    await world.until_removed(session_id)
     assert world.kind.removed == [session_id]
 
 
 async def test_the_walk_sleeps_an_idle_session_and_an_input_wakes_it(world: SessionWorld) -> None:
-    from tai42_skeleton.sessions.reaper import walk_session
-    from tai42_skeleton.sessions.store import read_record
 
     session_id = await world.opened()
     await world.released(session_id)
-    await _past(session_id, "idle")
-    record = await read_record(session_id)
-    assert record is not None
-    await walk_session(record, datetime.now(UTC))
+    await moment_past(session_id, "idle")
+    await walked(session_id)
     await world.until_event(session_id, "session.asleep")
     assert (await get_session(session_id))["compute"] == "asleep"
     await world.released(session_id)
@@ -288,11 +703,71 @@ async def test_the_walk_sleeps_an_idle_session_and_an_input_wakes_it(world: Sess
     await world.until_event(session_id, "turn.ended")
 
 
+async def _listed_while_held(session_id: str) -> SessionRecord:
+    """The session as a walk listed it while a holder held it, that holder released since."""
+    from tai42_skeleton.sessions.store import read_record
+
+    record = await read_record(session_id)
+    assert record is not None
+    assert record.holder is None
+    return record.model_copy(
+        update={"holder": "a-holder-released-since", "lease_until": datetime.now(UTC) + timedelta(seconds=30)}
+    )
+
+
+async def test_the_walk_whose_listing_saw_a_holder_takes_the_released_session_to_execute_its_expire(
+    world: SessionWorld,
+) -> None:
+    from tai42_skeleton.sessions.reaper import walk_session
+
+    session_id = await world.opened()
+    await world.released(session_id)
+    await moment_past(session_id, "expires_at")
+    await walk_session(await _listed_while_held(session_id), datetime.now(UTC))
+    (expired,) = await world.until_event(session_id, "session.expired")
+    assert expired.data["cause"] == "lifetime"
+    await world.released(session_id)
+    assert await pending_commands(session_id) == []
+
+
+async def test_the_walk_whose_listing_saw_a_holder_takes_the_released_session_to_execute_its_sleep(
+    world: SessionWorld,
+) -> None:
+    from tai42_skeleton.sessions.reaper import walk_session
+
+    session_id = await world.opened()
+    await world.released(session_id)
+    await moment_past(session_id, "idle")
+    await walk_session(await _listed_while_held(session_id), datetime.now(UTC))
+    await world.until_event(session_id, "session.asleep")
+    assert (await get_session(session_id))["compute"] == "asleep"
+    await world.released(session_id)
+    assert await pending_commands(session_id) == []
+
+
+async def test_the_walk_whose_listing_saw_a_holder_takes_the_released_session_to_execute_its_remove(
+    world: SessionWorld,
+) -> None:
+    from tai42_skeleton.sessions.reaper import walk_session
+
+    session_id = await world.opened()
+    await world.released(session_id)
+    await moment_past(session_id, "expires_at")
+    await walked(session_id)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    await moment_past(session_id, "removal_at")
+    await moment_past(session_id, "idle")
+    await walk_session(await _listed_while_held(session_id), datetime.now(UTC))
+    await world.until_removed(session_id)
+    assert world.kind.removed == [session_id]
+
+
 async def test_a_version_move_rebuilds_on_the_new_version(world: SessionWorld) -> None:
     from tai42_contract.sessions import AgentTemplateBody
 
     from tai42_skeleton.operations.sessions import move_session_version
-    from tai42_skeleton.operations.sessions.template_store import agent_template_store
+    from tai42_skeleton.sessions.template_store import agent_template_store
 
     session_id = await world.opened()
     await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
@@ -319,7 +794,7 @@ async def test_a_failing_start_drops_the_input_and_fails_the_session(world: Sess
     assert failed.data == {"code": "start_failed", "message": "engine down"}
     (dropped,) = await world.until_event(session_id, "input.dropped")
     assert dropped.data["cause"] == "failed"
-    assert "turn.started" not in [event.event for event in await world.events(session_id)]
+    assert "turn.started" not in await world.event_names(session_id)
 
 
 async def test_a_forced_close_stops_the_running_turn(world: SessionWorld) -> None:
@@ -338,19 +813,15 @@ async def test_an_expire_whose_notification_write_fails_is_ended_by_the_next_wal
 ) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.channels.notifications_sink import read_notifications
-    from tai42_skeleton.sessions.reaper import walk_session
     from tai42_skeleton.sessions.store import read_record
 
     async def walk() -> None:
-        record = await read_record(session_id)
-        assert record is not None
-        await walk_session(record, datetime.now(UTC))
+        await walked(session_id)
 
     world.kind.shutdown_failure = "the engine did not stop"
     session_id = await world.opened()
     await world.released(session_id)
-    await _past(session_id, "expires_at")
+    await moment_past(session_id, "expires_at")
     # The feed's Redis refuses the connection: the notification's write fails on the real write path.
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://127.0.0.1:1/0")
     reset_all_settings()
@@ -358,40 +829,32 @@ async def test_an_expire_whose_notification_write_fails_is_ended_by_the_next_wal
     (refused,) = await world.until_event(session_id, "error")
     assert (refused.turn, refused.data["code"]) == (0, "expire_failed")
     await world.released(session_id)
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert "kind.shutdown_failed" not in names
     assert "session.expired" not in names
 
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ["TAI42_SKELETON_REAL_REDIS_URL"])
-    reset_all_settings()
+    notifications_on_the_real_redis(monkeypatch)
     await walk()
     await world.until_event(session_id, "session.expired")
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert names.count("kind.shutdown_failed") == 1
     assert names.index("kind.shutdown_failed") < names.index("session.expired")
     assert names.count("error") == 1
     record = await read_record(session_id)
     assert record is not None
-    feed = await read_notifications(record.owner, deployment_wide=False)
-    (notice,) = [stored for stored in feed if session_id in stored["message"]]
-    assert notice["message"].startswith(f"Your session {session_id} ({record.agent}) has ended;")
+    (notice,) = await owner_notices(session_id)
+    assert notice.startswith(f"Your session {session_id} ({record.agent}) has ended;")
 
 
 async def test_an_expire_whose_holder_was_lost_after_the_sleep_is_ended_by_the_next_walk_with_no_shutdown(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.channels.notifications_sink import read_notifications
     from tai42_skeleton.sessions.actor.compute import compute_state
-    from tai42_skeleton.sessions.actor.workers import stop_holders
-    from tai42_skeleton.sessions.reaper import walk_session
     from tai42_skeleton.sessions.store import read_record
 
     async def walk() -> None:
-        record = await read_record(session_id)
-        assert record is not None
-        await walk_session(record, datetime.now(UTC))
+        await walked(session_id)
 
     slept = world.sandbox.sleep_session
     asleep = asyncio.Event()
@@ -403,29 +866,26 @@ async def test_an_expire_whose_holder_was_lost_after_the_sleep_is_ended_by_the_n
             await asyncio.Event().wait()
 
     monkeypatch.setattr(world.sandbox, "sleep_session", sleep_then_wait_to_be_lost)
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ["TAI42_SKELETON_REAL_REDIS_URL"])
-    reset_all_settings()
+    notifications_on_the_real_redis(monkeypatch)
     world.kind.shutdown_failure = "the engine did not stop"
     session_id = await world.opened()
     await world.released(session_id)
     shutdowns = world.kind.calls.count("shutdown")
-    await _past(session_id, "expires_at")
+    await moment_past(session_id, "expires_at")
     await walk()
     await asyncio.wait_for(asleep.wait(), timeout=10)
     # The holder is lost once the kit's sleep returned, before its write: its task ended, its lease lapsed.
-    await stop_holders()
-    async with sessions_transaction() as conn:
-        await conn.execute("UPDATE sessions SET lease_until = now() - interval '1 second' WHERE id = %s", (session_id,))
+    await holder_lost(session_id)
     record = await read_record(session_id)
     assert record is not None
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert (names.count("kind.shutdown_failed"), "session.expired" in names) == (1, False)
     assert await compute_state(record.sandbox_session_id) == "asleep"
     assert world.kind.calls.count("shutdown") == shutdowns + 1
 
     await walk()
     await world.until_event(session_id, "session.expired")
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert (names.count("kind.shutdown_failed"), names.count("session.expired")) == (1, 1)
     assert names.index("kind.shutdown_failed") < names.index("session.expired")
     assert world.kind.calls.count("shutdown") == shutdowns + 1
@@ -433,21 +893,15 @@ async def test_an_expire_whose_holder_was_lost_after_the_sleep_is_ended_by_the_n
     assert record is not None
     assert record.state == "expired"
     assert await compute_state(record.sandbox_session_id) == "asleep"
-    feed = await read_notifications(record.owner, deployment_wide=False)
-    (notice,) = [stored for stored in feed if session_id in stored["message"]]
-    assert notice["message"].startswith(f"Your session {session_id} ({record.agent}) has ended;")
+    (notice,) = await owner_notices(session_id)
+    assert notice.startswith(f"Your session {session_id} ({record.agent}) has ended;")
 
 
 async def test_a_close_whose_destroy_failed_is_left_to_the_next_walk_and_never_run_again_on_its_hold(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.sessions.reaper import walk_session
-    from tai42_skeleton.sessions.store import read_record
-
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ["TAI42_SKELETON_REAL_REDIS_URL"])
-    reset_all_settings()
+    notifications_on_the_real_redis(monkeypatch)
     world.kind.shutdown_failure = "the engine did not stop"
     world.sandbox.failing_destroys = 1_000
     session_id = await world.opened()
@@ -457,18 +911,16 @@ async def test_a_close_whose_destroy_failed_is_left_to_the_next_walk_and_never_r
     (refused,) = await world.until_event(session_id, "error")
     assert refused.data == {"code": "close_failed", "message": DESTROY_FAILURE}
     await world.released(session_id)
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert (names.count("kind.shutdown_failed"), names.count("error"), "session.closed" in names) == (1, 1, False)
     assert world.kind.calls.count("shutdown") == shutdowns + 1
     assert await world.state(session_id) == "closing"
 
     # The next walk's holder runs the taken close again: the compute still up at the ledger, the shutdown called again.
-    record = await read_record(session_id)
-    assert record is not None
-    await walk_session(record, datetime.now(UTC))
+    await walked(session_id)
     await world.until_event(session_id, "error", count=2)
     await world.released(session_id)
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert (names.count("kind.shutdown_failed"), names.count("error")) == (1, 2)
     assert world.kind.calls.count("shutdown") == shutdowns + 2
 
@@ -476,14 +928,8 @@ async def test_a_close_whose_destroy_failed_is_left_to_the_next_walk_and_never_r
 async def test_a_close_whose_destroy_failed_after_the_compute_went_down_is_completed_by_the_walk_with_no_shutdown(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.channels.notifications_sink import read_notifications
-    from tai42_skeleton.sessions.reaper import walk_session
-    from tai42_skeleton.sessions.store import read_record
-
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ["TAI42_SKELETON_REAL_REDIS_URL"])
-    reset_all_settings()
+    notifications_on_the_real_redis(monkeypatch)
     world.kind.shutdown_failure = "the engine did not stop"
     world.sandbox.failing_destroys = 1
     session_id = await world.opened()
@@ -499,53 +945,45 @@ async def test_a_close_whose_destroy_failed_after_the_compute_went_down_is_compl
     await world.sandbox.recover_orphans()
     detail = await get_session(session_id)
     assert (detail["state"], detail["compute"], detail["compute_cause"]) == ("closing", "asleep", "recovered")
-    record = await read_record(session_id)
-    assert record is not None
-    await walk_session(record, datetime.now(UTC))
+    await walked(session_id)
     await world.until_event(session_id, "session.closed")
     await world.released(session_id)
 
     assert world.kind.calls.count("shutdown") == shutdowns + 1
-    names = [event.event for event in await world.events(session_id)]
+    names = await world.event_names(session_id)
     assert (names.count("kind.shutdown_failed"), names.count("error"), names.count("session.closed")) == (1, 1, 1)
     assert names.index("kind.shutdown_failed") < names.index("error") < names.index("session.closed")
     assert await world.state(session_id) == "closed"
     assert session_id not in world.sandbox.disks
-    feed = await read_notifications(record.owner, deployment_wide=False)
-    (notice,) = [stored for stored in feed if session_id in stored["message"]]
-    assert notice["message"].startswith(f"Your session {session_id} ({record.agent}) was closed;")
+    (notice,) = await owner_notices(session_id)
+    assert notice.startswith(f"Your session {session_id} ({world.agent}) was closed;")
 
 
 async def test_a_command_written_as_the_holder_releases_is_executed_by_that_holder_without_the_walk(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.sessions.actor import holder as holder_module
-    from tai42_skeleton.sessions.queue import pending_commands
-
     session_id = await world.opened()
     await world.released(session_id)
-    release_hold = holder_module.release_hold
-    sending: list[asyncio.Task[dict]] = []
+    sending: list[asyncio.Task[dict[str, Any]]] = []
+    releasing: list[Holder] = []
     # The sender acts as the test's identity, never the holder's own context.
     senders = contextvars.copy_context()
 
-    async def a_send_before_the_release(released_id: str, token: str) -> bool:
-        if not sending:
-            # An input is written between the holder's read of an empty queue and its release statement.
-            sending.append(asyncio.create_task(world.send(released_id, "as it released"), context=senders))
+    async def a_send_before_the_release(released_id: str) -> None:
+        holder = held_here(released_id)
+        assert holder is not None
+        releasing.append(holder)
+        sending.append(asyncio.create_task(world.send(released_id, "as it released"), context=senders))
+        await world.until_input_pending(released_id)
 
-            async def written() -> bool:
-                return any(command.kind == "input" for command in await pending_commands(released_id))
-
-            await world.until(written)
-        return await release_hold(released_id, token)
-
-    monkeypatch.setattr(holder_module, "release_hold", a_send_before_the_release)
+    before_the_release(monkeypatch, a_send_before_the_release)
+    released = release_outcomes(monkeypatch)
     await world.send(session_id, "first")
     await world.until_event(session_id, "turn.ended", count=2)
     assert sending
     await sending[0]
-    events = await world.events(session_id)
-    texts = [event.data["text"] for event in events if event.event == "message.final"]
-    assert texts == ["echo: first", "echo: as it released"]
+    assert await world.final_texts(session_id) == ["echo: first", "echo: as it released"]
+    (holder,) = releasing
+    assert released[0] is False
+    assert await commands_taken_by(session_id, "input") == [holder.held.token, holder.held.token]
     await world.released(session_id)

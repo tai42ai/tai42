@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, events, opened, person, state, template
+from tai42_e2e.session_driving import close, event, event_names, opened, person, refusal_of, state, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import (
     HOSTLESS_KIND,
@@ -39,8 +39,7 @@ async def test_a_kind_whose_engine_hosts_raise_is_refused_at_the_open_s_route(
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=HOSTLESS_KIND)
-    refused = await api.request_raw("POST", "/api/sessions", json={"agent": agent})
-    assert (refused.status_code, refused.json()["error"]) == (
+    assert await refusal_of(api, "POST", "/api/sessions", json={"agent": agent}) == (
         503,
         f"agent kind {HOSTLESS_KIND} declares no valid engine hosts: the engine's hosts are unknown",
     )
@@ -53,13 +52,15 @@ async def test_engine_hosts_that_raise_at_the_holder_s_read_fail_the_open_create
     agent = await template(api, uniq, kind=LATE_HOSTS_KIND)
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
     message = f"agent kind {LATE_HOSTS_KIND} declares no valid engine hosts: the engine's hosts went away"
-    waiting = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x")
-    assert (waiting.status_code, waiting.json()["error"]) == (409, f"session {session_id} failed to open: {message}")
+    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
+        409,
+        f"session {session_id} failed to open: {message}",
+    )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "create_refused", "message": message}
     detail = await state(api, session_id, "failed")
     assert (detail["sandbox_session_id"], detail["compute"]) == (None, "none")
-    assert "session.opened" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "session.opened" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -68,8 +69,7 @@ async def test_a_kind_declaring_a_zero_state_lifetime_is_refused_at_the_open(
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=ZERO_STATE_KIND)
-    refused = await api.request_raw("POST", "/api/sessions", json={"agent": agent})
-    assert (refused.status_code, refused.json()["error"]) == (
+    assert await refusal_of(api, "POST", "/api/sessions", json={"agent": agent}) == (
         503,
         f"agent kind {ZERO_STATE_KIND} declares no valid state lifetime: 0",
     )
@@ -97,16 +97,16 @@ async def test_a_state_lifetime_shorter_than_the_limit_expires_the_session_at_it
 
     expired = await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     assert expired["data"]["cause"] == "kind_state"
-    late = await api.request_raw("POST", f"/api/sessions/{session_id}/input", json={"text": "late"})
-    assert late.status_code == 409
-    assert late.json()["error"].startswith(f"session {session_id} expired at ")
+    status, error = await refusal_of(api, "POST", f"/api/sessions/{session_id}/input", json={"text": "late"})
+    assert status == 409
+    assert error.startswith(f"session {session_id} expired at ")
     assert (await api.get(f"/api/sessions/{session_id}"))["state"] == "expired"
-    refused = await api.request_raw("POST", f"/api/sessions/{session_id}/fork", json={})
-    assert refused.status_code == 409
+    status, error = await refusal_of(api, "POST", f"/api/sessions/{session_id}/fork", json={})
+    assert status == 409
     prefix = f"session {session_id} cannot be forked: its kind's state of it ended at "
-    assert refused.json()["error"].startswith(prefix)
-    assert _at(refused.json()["error"][len(prefix) :]) == until
-    assert "turn.started" not in [frame["event"] for frame in await events(api, session_id)]
+    assert error.startswith(prefix)
+    assert _at(error[len(prefix) :]) == until
+    assert "turn.started" not in await event_names(api, session_id)
     await close(api, session_id)
 
 

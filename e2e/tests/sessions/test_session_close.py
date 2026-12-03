@@ -17,6 +17,7 @@ from tai42_e2e.session_driving import (
     events,
     opened,
     person,
+    refusal_of,
     respawn_after_the_engine_ended_it,
     state,
     template,
@@ -47,8 +48,10 @@ async def test_a_forced_close_drops_the_input_queued_behind_the_turn_it_stops(
     assert names.count("turn.started") == 1
     assert names.index("input.dropped") < names.index("session.closed")
 
-    moved = await api.request_raw("POST", f"/api/sessions/{session_id}/agent-version", json={})
-    assert (moved.status_code, moved.json()["error"]) == (409, f"session {session_id} is closed")
+    assert await refusal_of(api, "POST", f"/api/sessions/{session_id}/agent-version", json={}) == (
+        409,
+        f"session {session_id} is closed",
+    )
 
 
 async def test_a_close_whose_holder_was_lost_inside_it_is_completed_by_the_next_holder(

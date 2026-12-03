@@ -15,20 +15,28 @@ from typing import TYPE_CHECKING
 from tai42_contract.sessions import SESSION_KIND
 
 from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
-from tai42_skeleton.operations.sessions.media_binding import release_input_media
 from tai42_skeleton.sessions.actor.compute import end_compute, running_handle, sleep_compute
 from tai42_skeleton.sessions.actor.engine import shutdown_engine
-from tai42_skeleton.sessions.actor.failure import close_open_work, command_done, fail_session
-from tai42_skeleton.sessions.actor.turns import execute_stop
+from tai42_skeleton.sessions.actor.failure import (
+    close_open_work,
+    command_done,
+    fail_session,
+    leave_unapplied,
+    write_error,
+)
+from tai42_skeleton.sessions.actor.turns import stop_turn
 from tai42_skeleton.sessions.ended import ENDED_STATES, state_read
 from tai42_skeleton.sessions.idle import is_idle
-from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input
+from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input, release_input_media
 from tai42_skeleton.sessions.log import newest_event
+from tai42_skeleton.sessions.open_work import open_work_refusal
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.settings import sessions_settings
+from tai42_skeleton.sessions.streams import delete_session_streams
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.held import HeldSession
     from tai42_skeleton.sessions.actor.holder import Holder
 
 #: The namespace of a session end's notification id: one record per session, end and addressee.
@@ -76,49 +84,33 @@ async def _shutdown_at_end(holder: Holder, end: str, *, taken_at: datetime | Non
         await _owner_notified(holder, end, failure)
 
 
-async def _command_error(holder: Holder, command: Command, code: str, message: str) -> None:
-    async with holder.held.fenced() as write:
-        await write.append(holder.held.session_id, 0, "error", {"code": code, "message": message})
-        await write.done(command.id)
-
-
 async def _drop_queued_inputs(holder: Holder, write: SessionWrite, cause: str) -> None:
     for queued in await pending_commands(holder.held.session_id):
         if queued.kind == "input" and queued.taken_at is None:
             row = await read_input(queued.payload["input_id"])
             await write.take(queued.id, holder.held.token)
-            data = {
-                "input_id": row.input_id,
-                "text": row.text,
-                "attachments": row.attachments,
-                "door": row.door,
-                "cause": cause,
-            }
-            await write.append(holder.held.session_id, 0, "input.dropped", data)
+            await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
             await write.done(queued.id)
 
 
 async def _stop_running_turn(holder: Holder) -> None:
+    """Stop the running turn as ``stop`` does, unless a ``stop`` already did or it settled, and wait for its end."""
     turn = holder.held.turn
-    if turn is None or turn.task is None or turn.task.done():
+    if turn is None:
         return
-    await execute_stop(holder, _stop_command(holder, turn.number))
-    await turn.task
+    if not turn.stopped and not (turn.task is not None and turn.task.done()):
+        await stop_turn(holder, turn)
+    await turn.until_ended()
 
 
-def _stop_command(holder: Holder, turn: int) -> Command:
-    return Command(0, holder.held.session_id, "stop", {"turn": turn}, _now(), None, None)
-
-
-async def expire(holder: Holder, command: Command | None) -> None:
+async def execute_expire(holder: Holder, command: Command) -> None:
     """End the session at its deadline: the turn stopped, queued inputs dropped, work lost, the compute slept."""
     held = holder.held
     record = await held.reread()
     if record.state in ENDED_STATES:
-        if command is not None:
-            async with held.fenced() as write:
-                await write.take(command.id, held.token)
-                await write.done(command.id)
+        async with held.fenced() as write:
+            await write.take(command.id, held.token)
+            await write.done(command.id)
         return
     await _stop_running_turn(holder)
     try:
@@ -126,13 +118,11 @@ async def expire(holder: Holder, command: Command | None) -> None:
         if await running_handle(held):
             await sleep_compute(held)
     except Exception as exc:
-        if command is not None:
-            await _command_error(holder, command, "expire_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "expire_failed", str(exc) or type(exc).__name__)
         return
     async with held.fenced() as write:
         record = await held.reread(write)
-        if command is not None:
-            await write.take(command.id, held.token)
+        await write.take(command.id, held.token)
         await _drop_queued_inputs(holder, write, "expired")
         await close_open_work(held, write, "expired")
         removal_at = record.expires_at + timedelta(seconds=sessions_settings().retention_seconds)
@@ -143,14 +133,8 @@ async def expire(holder: Holder, command: Command | None) -> None:
             {"expires_at": record.expires_at.isoformat(), "cause": record.expiry_cause},
         )
         await write.set(held.session_id, state="expired", removal_at=removal_at)
-        if command is not None:
-            await write.done(command.id)
+        await write.done(command.id)
     await held.reread()
-
-
-async def execute_expire(holder: Holder, command: Command) -> None:
-    """The ``expire`` command, whoever wrote it."""
-    await expire(holder, command)
 
 
 async def execute_close(holder: Holder, command: Command) -> None:
@@ -163,13 +147,9 @@ async def execute_close(holder: Holder, command: Command) -> None:
             await write.take(command.id, held.token)
             await write.done(command.id)
         return
-    if record.open_work and not force:
-        await _command_error(
-            holder,
-            command,
-            "close_refused",
-            f"the session has {len(record.open_work)} open work items; close with force to end them",
-        )
+    refusal = None if force else open_work_refusal(record, closing=True)
+    if refusal is not None:
+        await leave_unapplied(held, command, "close_refused", refusal)
         return
     async with held.fenced() as write:
         await write.take(command.id, held.token)
@@ -185,10 +165,7 @@ async def execute_close(holder: Holder, command: Command) -> None:
             await held.kind.remove(held.record)
         await end_compute(held, remove_disks=True)
     except Exception as exc:
-        async with held.fenced() as write:
-            await write.append(
-                held.session_id, 0, "error", {"code": "close_failed", "message": str(exc) or type(exc).__name__}
-            )
+        await write_error(held, 0, "close_failed", str(exc) or type(exc).__name__)
         return
     async with held.fenced() as write:
         now = await write.now()
@@ -224,7 +201,7 @@ async def execute_sleep(holder: Holder, command: Command) -> None:
             await _owner_notified(holder, "expired", failure)
         await sleep_compute(held)
     except Exception as exc:
-        await _command_error(holder, command, "sleep_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "sleep_failed", str(exc) or type(exc).__name__)
         return
     async with held.fenced() as write:
         await write.append(held.session_id, 0, "session.asleep", {})
@@ -232,8 +209,30 @@ async def execute_sleep(holder: Holder, command: Command) -> None:
     await held.reread()
 
 
+async def delete_held_session_streams(held: HeldSession) -> None:
+    """Delete both streams of the held session; refused once its hold has ended.
+
+    Run before the write that ends the holder's lease — a closed session's release, the remove — so a failure before
+    that write leaves the record, and the next holder deletes them again.
+    """
+    held.require_hold()
+    await delete_session_streams(held.session_id)
+
+
+async def _delete_record(write: SessionWrite, session_id: str) -> bool:
+    """Delete the session's record, its log and queue with it: the write that ends the lease, always.
+
+    The fence's renewal ahead of it in the same transaction holds the row.
+    """
+    await write.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+    return True
+
+
 async def execute_remove(holder: Holder, command: Command) -> None:
-    """Remove the session past its ``removal_at``: the kind's remove, the kept disks, its inputs' media, the record."""
+    """Remove the session past its ``removal_at``: the kind's remove, the disks, its inputs' media, streams, record.
+
+    The record's delete, its last act, ends the hold with the lease.
+    """
     held = holder.held
     async with held.fenced() as write:
         record = await held.reread(write)
@@ -251,12 +250,12 @@ async def execute_remove(holder: Holder, command: Command) -> None:
         if record.state == "expired":
             await end_compute(held, remove_disks=True)
     except Exception as exc:
-        await _command_error(holder, command, "remove_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "remove_failed", str(exc) or type(exc).__name__)
         return
     for input_id, media_ids in await inputs_with_attachments(held.session_id):
         await release_input_media(input_id, media_ids)
-    async with held.fenced() as write:
-        await write.execute("DELETE FROM sessions WHERE id = %s", (held.session_id,))
+    await delete_held_session_streams(held)
+    await holder.run_lease_ending_write(lambda write: _delete_record(write, held.session_id))
 
 
-__all__ = ["execute_close", "execute_expire", "execute_remove", "execute_sleep", "expire"]
+__all__ = ["delete_held_session_streams", "execute_close", "execute_expire", "execute_remove", "execute_sleep"]

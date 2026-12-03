@@ -8,6 +8,8 @@ write but the create is the owner's act, made under the owner's standing read.
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from pydantic import ValidationError
@@ -41,11 +43,7 @@ from tai42_skeleton.operations.response_models.agent_templates import (
     AgentTemplateVersionTags,
     AgentTemplateView,
 )
-from tai42_skeleton.operations.sessions.template_ownership import (
-    count_owned_templates,
-    reached_template,
-    template_owner_write,
-)
+from tai42_skeleton.operations.sessions.template_ownership import count_owned_templates, template_owner_write
 from tai42_skeleton.operations.sessions.template_reads import template_view, version_number
 from tai42_skeleton.operations.sessions.template_requests import (
     AgentTemplateCreate,
@@ -53,11 +51,13 @@ from tai42_skeleton.operations.sessions.template_requests import (
     AgentTemplateRollback,
     AgentTemplateTags,
 )
-from tai42_skeleton.operations.sessions.template_store import agent_template_store
 from tai42_skeleton.operations.sessions.template_validation import refuse_template, validation_errors_text
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
+from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent
+from tai42_skeleton.sessions.template_reach import reached_template
+from tai42_skeleton.sessions.template_store import agent_template_store
 
 _TEMPLATE_WRITE_ERRORS = (BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError, *OWNER_ACT_ERRORS)
 
@@ -67,6 +67,16 @@ _TEMPLATE_NAME_RE: Final = re.compile(PRESET_NAME_PATTERN)
 def _refuse_name(name: str) -> None:
     if _TEMPLATE_NAME_RE.fullmatch(name) is None:
         raise BadRequestError(f"invalid agent name {name!r}: must match {PRESET_NAME_PATTERN}")
+
+
+@asynccontextmanager
+async def _template_without_open_sessions(name: str) -> AsyncIterator[None]:
+    """Run the body under template ``name``'s sessions lock, refused while the template has an open session."""
+    async with agent_sessions_lock(name):
+        open_sessions = await count_open_sessions_of_agent(name)
+        if open_sessions:
+            raise ConflictError(f"agent {name} has {open_sessions} open sessions")
+        yield
 
 
 def _body(
@@ -220,11 +230,14 @@ async def rollback_agent(name: str, version: int) -> dict[str, Any]:
     response_model=AgentTemplateView,
 )
 async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
-    """Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it."""
+    """Re-key the agent template ``name`` to ``new_name``, its versions, tags and ownership moving with it.
+
+    A template with open sessions is not renamed.
+    """
     _refuse_name(new_name)
     require_versioned_store()
     ownership = await reached_template(name, OwnershipAct.EDIT)
-    async with template_owner_write(ownership):
+    async with _template_without_open_sessions(name), template_owner_write(ownership):
         try:
             await agent_template_store().rename(name, new_name)
         except DocumentNotFoundError as exc:
@@ -242,13 +255,10 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
     destructive=True,
 )
 async def delete_agent(name: str) -> dict[str, Any]:
-    """Delete the agent template ``name``; its version history is kept. A template with open sessions stays."""
+    """Delete the agent template ``name``; its version history is kept. A template with open sessions is not deleted."""
     require_versioned_store()
     ownership = await reached_template(name, OwnershipAct.DELETE)
-    open_sessions = await count_open_sessions_of_agent(name)
-    if open_sessions:
-        raise ConflictError(f"agent {name} has {open_sessions} open sessions")
-    async with template_owner_write(ownership):
+    async with _template_without_open_sessions(name), template_owner_write(ownership):
         try:
             await agent_template_store().soft_delete(name)
         except DocumentNotFoundError as exc:

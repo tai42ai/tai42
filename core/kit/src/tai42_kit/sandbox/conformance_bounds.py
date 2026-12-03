@@ -13,7 +13,7 @@ import io
 import posixpath
 import tarfile
 import time
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
@@ -32,6 +32,7 @@ from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
     expect_file_as_put,
     held_runtime,
+    make_symbolic_link,
     overridden_settings,
 )
 
@@ -135,7 +136,10 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
 
 
 async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A file verb's path resolving outside the workspace is refused, an absolute one included."""
+    """A file verb's path resolving outside the workspace is refused, an absolute one included.
+
+    So is one a symbolic link on it resolves outside the workspace, on a get, a put and a listing.
+    """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-contain"))
     try:
         for path in ("/etc/passwd", "../escape.txt", f"{session.workspace_path}/../escape.txt"):
@@ -144,6 +148,19 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
             except SandboxPathOutsideWorkspaceError:
                 continue
             raise AssertionError(f"a file path outside the workspace was not refused: {path!r}")
+        await make_symbolic_link(session, "/", "outside")
+        through: dict[str, Callable[[], Awaitable[object]]] = {
+            "get_file": lambda: session.get_file("outside/x"),
+            "put_file": lambda: session.put_file("outside/x", b"escape"),
+        }
+        if "list_dir" not in config.refused_verbs:
+            through["list_dir"] = lambda: session.list_dir("outside")
+        for verb, call in through.items():
+            try:
+                await call()
+            except SandboxPathOutsideWorkspaceError:
+                continue
+            raise AssertionError(f"{verb} through a symbolic link leaving the workspace was not refused")
         await session.put_file(f"{session.workspace_path}/inside.txt", b"inside")
         await expect_file_as_put(
             session, "inside.txt", b"inside", "an absolute path inside the workspace did not resolve there"
@@ -153,7 +170,13 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
 
 
 async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """The platform's marker is in no listing and no directory get; a put or a get at its path is refused."""
+    """The platform's marker is in no listing and no directory get; a put or a get at its path is refused.
+
+    A get through a symbolic link to the marker, and a get or a put through a symbolic link on the path
+    that resolves it to the marker, is refused as a get or a put at its path. Through a symbolic link to
+    the workspace root, a listing and a directory get carry no marker and a directory put with an entry
+    landing at it, however the entry's path reaches it, is refused, as at the root itself.
+    """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-marker"))
     try:
         await held_runtime(session).put_file(
@@ -163,24 +186,93 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
         for at in (SESSION_MARKER_NAME, f"./{SESSION_MARKER_NAME}"):
             await _expect_platform_s(session.get_file(at), at)
             await _expect_platform_s(session.put_file(at, b"forged"), at)
-        if "list_dir" not in config.refused_verbs:
-            names = {entry.name for entry in await session.list_dir(".")}
-            if SESSION_MARKER_NAME in names or "seen.txt" not in names:
-                raise AssertionError(f"list_dir of the workspace root showed the marker or hid a file: {names}")
-        if "directory_transfer" in config.refused_verbs:
-            return
-        with tarfile.open(fileobj=io.BytesIO(await session.get_file(".", directory=True))) as archive:
-            names = {member.name.removeprefix("./") for member in archive.getmembers()}
-        if SESSION_MARKER_NAME in names or "seen.txt" not in names:
-            raise AssertionError(f"a directory get of the workspace root carried the marker or lost a file: {names}")
-        forged = io.BytesIO()
-        with tarfile.open(fileobj=forged, mode="w") as archive:
-            entry = tarfile.TarInfo(SESSION_MARKER_NAME)
-            entry.size = 6
-            archive.addfile(entry, io.BytesIO(b"forged"))
-        await _expect_platform_s(session.put_file(".", forged.getvalue(), directory=True), SESSION_MARKER_NAME)
+        await make_symbolic_link(session, SESSION_MARKER_NAME, "mark")
+        await _expect_platform_s(session.get_file("mark"), "mark")
+        await make_symbolic_link(session, ".", "rootlink")
+        through = f"rootlink/{SESSION_MARKER_NAME}"
+        await _expect_platform_s(session.get_file(through), through)
+        await _expect_platform_s(session.put_file(through, b"forged"), through)
+        for root in (".", "rootlink"):
+            if "list_dir" not in config.refused_verbs:
+                names = {entry.name for entry in await session.list_dir(root)}
+                if SESSION_MARKER_NAME in names or "seen.txt" not in names:
+                    raise AssertionError(f"list_dir of the root as {root!r} showed the marker or hid a file: {names}")
+            if "directory_transfer" not in config.refused_verbs:
+                await _expect_no_marker_in_the_directory_transfer(session, root)
     finally:
         await session.destroy()
+
+
+# Tars whose one forged entry lands at the marker when put at the workspace root: by its name, by an
+# absolute name, through the workspace's link to the root, through a link an earlier entry made, as a
+# file written through an earlier entry's link to the marker, as a file written through a hard link to it,
+# as a symbolic link named with a trailing slash, the extraction stripping it, by itself and through the
+# workspace's link to the root.
+_FORGED_TARS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "by name": (("file", SESSION_MARKER_NAME, "forged"),),
+    "by an absolute name": (("file", f"/{SESSION_MARKER_NAME}", "forged"),),
+    "through the workspace's link": (("file", f"rootlink/{SESSION_MARKER_NAME}", "forged"),),
+    "through the tar's link": (("sym", "x", "."), ("file", f"x/{SESSION_MARKER_NAME}", "forged")),
+    "through the tar's link to it": (("sym", "m", SESSION_MARKER_NAME), ("file", "m", "forged")),
+    "through the tar's hard link to it": (("hard", "h", SESSION_MARKER_NAME), ("file", "h", "forged")),
+    "by a name with a trailing slash": (("sym", f"{SESSION_MARKER_NAME}/", "seen.txt"),),
+    "through the workspace's link, with a trailing slash": (("sym", f"rootlink/{SESSION_MARKER_NAME}/", "seen.txt"),),
+}
+
+
+def _tar_of(entries: tuple[tuple[str, str, str], ...]) -> bytes:
+    """A tar of ``(kind, name, value)`` entries.
+
+    A ``file`` entry holds ``value`` as its text; a ``sym`` or a ``hard`` entry links to ``value``.
+    """
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for kind, name, value in entries:
+            entry = tarfile.TarInfo(name)
+            if kind == "file":
+                entry.size = len(value)
+                archive.addfile(entry, io.BytesIO(value.encode()))
+                continue
+            entry.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
+            entry.linkname = value
+            archive.addfile(entry)
+    return stream.getvalue()
+
+
+async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, root: str) -> None:
+    """A directory transfer at the workspace root as ``root`` neither carries nor writes the marker.
+
+    A directory get carries no marker; a tar put with an entry landing at the marker is refused and leaves
+    it as it was; a tar landing beside it lands. A directory get put back where it was taken lands, the
+    workspace's link to the marker among it; a symbolic-link entry replacing that link lands and leaves
+    the marker as it was.
+    """
+    got = await session.get_file(root, directory=True)
+    with tarfile.open(fileobj=io.BytesIO(got)) as archive:
+        names = {member.name.removeprefix("./") for member in archive.getmembers()}
+    if SESSION_MARKER_NAME in names or "seen.txt" not in names:
+        raise AssertionError(f"a directory get of the root as {root!r} carried the marker or lost a file: {names}")
+    marker = posixpath.join(session.workspace_path, SESSION_MARKER_NAME)
+    kept = await held_runtime(session).get_file(marker)
+    for shape, entries in _FORGED_TARS.items():
+        try:
+            await _expect_platform_s(session.put_file(root, _tar_of(entries), directory=True), root)
+        except AssertionError as failed:
+            raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape}: {failed}") from failed
+        if await held_runtime(session).get_file(marker) != kept:
+            raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape} wrote the marker")
+    await session.put_file(root, _tar_of((("file", "rootlink/other.txt", root),)), directory=True)
+    if await session.get_file("other.txt") != root.encode():
+        raise AssertionError(f"a tar put at the root as {root!r} landing beside the marker did not land")
+    await session.put_file(root, got, directory=True)
+    if await held_runtime(session).get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
+        raise AssertionError(f"a directory get of the root as {root!r} put back wrote the marker or lost a file")
+    await _expect_platform_s(session.get_file("mark"), "mark")
+    await session.put_file(root, _tar_of((("sym", "mark", "seen.txt"),)), directory=True)
+    if await session.get_file("mark") != b"seen" or await held_runtime(session).get_file(marker) != kept:
+        raise AssertionError(f"a link replacing the link to the marker, put at the root as {root!r}, did not land")
+    await session.put_file(root, _tar_of((("sym", "mark", SESSION_MARKER_NAME),)), directory=True)
+    await _expect_platform_s(session.get_file("mark"), "mark")
 
 
 async def _expect_platform_s(call: Awaitable[object], path: str) -> None:

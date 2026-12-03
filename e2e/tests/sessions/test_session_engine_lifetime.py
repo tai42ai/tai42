@@ -9,10 +9,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import SESSION_DEADLINE, close, event, opened, person, template
+from tai42_e2e.session_driving import SESSION_DEADLINE, close, engine_acts, event, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_kinds.engine_state import ENGINE_ACTS_FILE
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -24,8 +23,7 @@ async def _acts_after_two_turns(api: ApiClient, session_id: str, count: int) -> 
         await event(api, session_id, "turn.ended", count=turn)
 
     async def written() -> list[str] | None:
-        acts = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ENGINE_ACTS_FILE}")
-        listed = acts.content.decode().split() if acts.status_code == 200 else []
+        listed = await engine_acts(api, session_id)
         return listed if len(listed) >= count else None
 
     return await wait_for_async(written, deadline=SESSION_DEADLINE, message="the engine's acts were never written")

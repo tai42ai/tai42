@@ -8,12 +8,12 @@ is refused here only above the deployment ceiling; ``kind_settings`` is the kind
 from __future__ import annotations
 
 from pydantic import ValidationError
-from tai42_contract.sandbox.policy import network_openness
 from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.sessions.kind_registry import installed_kind
+from tai42_skeleton.sessions.kind_registry import installed_kind
+from tai42_skeleton.sessions.network_tier import ceiling_refusal
 
 
 def validation_errors_text(exc: ValidationError) -> str:
@@ -33,10 +33,9 @@ async def refuse_template(body: AgentTemplateBody) -> None:
         for entry in body.tools:
             if not is_tool_pattern(entry) and not await instance.app.tools.has_tool(entry):
                 raise BadRequestError(f"unknown tool {entry}")
-    if body.network is not None:
-        ceiling = instance.app.sandboxes.sandbox_policy().egress
-        if network_openness(body.network) > network_openness(ceiling):
-            raise BadRequestError(f"network {body.network} is above the deployment ceiling {ceiling}")
+    refusal = None if body.network is None else ceiling_refusal(body.network)
+    if refusal is not None:
+        raise BadRequestError(refusal)
     try:
         installed.kind.kind_settings_schema.model_validate(body.kind_settings)
     except ValidationError as exc:

@@ -157,6 +157,8 @@ class RouteRegistry:
             success_status = 200
             additional_success_statuses: tuple[int, ...] = ()
             max_body_bytes: int | None = None
+            max_body_refusal: str | None = None
+            request_media_types: tuple[str, ...] | None = None
             rate_limit_family: str | None = None
             rate_limit_budget: RateLimitBudget | None = None
         else:
@@ -170,6 +172,8 @@ class RouteRegistry:
             success_status = declared.success_status
             additional_success_statuses = declared.additional_success_statuses
             max_body_bytes = declared.max_body_bytes
+            max_body_refusal = declared.max_body_refusal
+            request_media_types = declared.request_media_types
             rate_limit_family = declared.rate_limit_family
             rate_limit_budget = declared.rate_limit_budget
             if rate_limit_budget is not None:
@@ -205,6 +209,8 @@ class RouteRegistry:
             no_body_reason=no_body_reason,
             enveloped=enveloped,
             max_body_bytes=max_body_bytes,
+            max_body_refusal=max_body_refusal,
+            request_media_types=request_media_types,
             rate_limit_family=rate_limit_family,
             rate_limit_budget=rate_limit_budget,
         )

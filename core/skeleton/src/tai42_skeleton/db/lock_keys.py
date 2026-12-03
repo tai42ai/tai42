@@ -3,9 +3,9 @@
 Session- and transaction-scoped advisory locks share one key space per database, and
 every skeleton store binds the skeleton component's database, so each single-bigint key
 here differs from every other one, the kit's migration-runner key included.
-``PRESET_LOCK_NAMESPACE`` and ``PERSON_LIMIT_LOCK_NAMESPACE`` are each the int32 first half of a two-key lock
-(:func:`tai42_skeleton.db.locks.advisory_name_lock`), a key space PostgreSQL keeps apart
-from the single-bigint one. A plugin declares its own keys.
+``PRESET_LOCK_NAMESPACE``, ``PERSON_LIMIT_LOCK_NAMESPACE`` and ``AGENT_SESSIONS_LOCK_NAMESPACE`` are each the
+int32 first half of a two-key lock (:func:`tai42_skeleton.db.locks.advisory_name_lock`), a key space PostgreSQL keeps
+apart from the single-bigint one. A plugin declares its own keys.
 """
 
 from __future__ import annotations
@@ -27,7 +27,11 @@ PRESET_LOCK_NAMESPACE: Final = 0x70736574  # "pset"
 # The namespace a person's counted-limit seams lock the person in (``advisory_name_lock``).
 PERSON_LIMIT_LOCK_NAMESPACE: Final = 0x7072736E  # "prsn"
 
+# The namespace a template's open-sessions count and a session's insert of it lock the template in.
+AGENT_SESSIONS_LOCK_NAMESPACE: Final = 0x61676E74  # "agnt"
+
 __all__ = [
+    "AGENT_SESSIONS_LOCK_NAMESPACE",
     "FIRST_PRINCIPAL_LOCK_KEY",
     "MARKETPLACE_LOCK_KEY",
     "MIGRATION_LOCK_KEY",

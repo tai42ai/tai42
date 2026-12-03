@@ -21,7 +21,7 @@ async def test_a_reach_change_is_written_at_the_next_turn_s_start_across_holds(
     await world.send(session_id, "first")
     await world.until_event(session_id, "turn.ended")
     assert world.kind.listed == [[]]
-    assert "tools.changed" not in [event.event for event in await world.events(session_id)]
+    assert "tools.changed" not in await world.event_names(session_id)
 
     @tai42_app.tools.tool(force=True)
     async def reach_probe_one() -> str:

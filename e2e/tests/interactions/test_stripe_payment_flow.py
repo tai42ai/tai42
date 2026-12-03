@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tai42_e2e.hook_runs_index import listed
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stripe_stub import FakeStripe
@@ -418,11 +419,9 @@ async def test_stripe_payment_webhook_loop(
             )
             assert "callback door refused the answer: HTTP 400" in logged
             # The run is held as failed after the hook started the tool, for an operator.
-            failed_runs = (await api.get("/api/hook-runs?status=failed&limit=200"))["items"]
+            failed_runs = await listed(api, topic, status="failed")
             [forged_run] = [
-                run
-                for run in failed_runs
-                if run["topic"] == topic and "callback door refused the answer: HTTP 400" in run["last_error"]
+                run for run in failed_runs if "callback door refused the answer: HTTP 400" in run["last_error"]
             ]
             assert forged_run["acted"] == "start"
             # THEN: the ask survived the rejection, its ticket unconsumed.

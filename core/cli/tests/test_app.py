@@ -170,6 +170,21 @@ def test_api_error_renders_as_clean_cli_error(monkeypatch: pytest.MonkeyPatch) -
     assert "server refused the request" in result.output
 
 
+def test_unreachable_server_renders_as_clean_cli_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    group = _slim(monkeypatch)
+
+    @click.command("boom")
+    def boom() -> None:
+        raise httpx.ConnectError("[Errno 111] Connection refused")
+
+    group.add_command(boom, "boom")
+    result = CliRunner().invoke(group, ["boom"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "Error: [Errno 111] Connection refused\n"
+    assert not isinstance(result.exception, httpx.TransportError)
+
+
 def test_entry_point_discovery_mounts_a_registered_command(monkeypatch: pytest.MonkeyPatch) -> None:
     def register(group: click.Group) -> None:
         @click.command("probe-ext")

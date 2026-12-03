@@ -1,7 +1,8 @@
 """The sessions' stacks: the sessions family mounted beside the fake kinds, over the fake sandbox provider.
 
 The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
-retried close are reached within a case; the take-over stack lets a holder's lease lapse within one;
+retried close are reached within a case; the take-over stack lets a holder's lease lapse within one, and bounds a
+worker's stop of its holders within seconds;
 the retention stack removes an ended session within seconds of its end.
 """
 
@@ -56,6 +57,9 @@ SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS = 1
 #: The lease a holder keeps and the walk's interval on the clock and take-over stacks.
 SESSIONS_SHORT_LEASE_SECONDS = 3
 SESSIONS_FAST_WALK_SECONDS = 1
+
+#: How long a worker's stop on the take-over stack waits for its holders before it ends their tasks.
+SESSIONS_SHORT_STOP_SECONDS = 3.0
 
 
 def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -117,12 +121,14 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
 
 
 def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack whose holders' leases lapse and whose walk takes them over within seconds."""
+    """The sessions stack whose holders' leases lapse and whose walk takes them over within seconds, a worker's stop
+    waiting ``SESSIONS_SHORT_STOP_SECONDS`` for its holders."""
     base = build_sessions_stack(res, variants)
     env = {
         **base.env,
         "TAI_SESSIONS_LEASE_SECONDS": str(SESSIONS_SHORT_LEASE_SECONDS),
         "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
+        "TAI_SESSIONS_STOP_SECONDS": str(SESSIONS_SHORT_STOP_SECONDS),
     }
     return replace(base, name="sessions-takeover", env=env)
 
@@ -166,6 +172,7 @@ __all__ = [
     "SESSIONS_PUT_FILE_MAX_BYTES",
     "SESSIONS_SHORT_LEASE_SECONDS",
     "SESSIONS_SHORT_RETENTION_SECONDS",
+    "SESSIONS_SHORT_STOP_SECONDS",
     "UNDECLARED_DOOR_INPUT_MODULE",
     "build_sessions_clock_stack",
     "build_sessions_retention_stack",

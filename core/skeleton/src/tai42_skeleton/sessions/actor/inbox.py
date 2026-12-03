@@ -14,14 +14,29 @@ from tai42_skeleton.sessions.actor.held import HeldSession
 INBOX = ".inbox"
 
 
+def _unique_name(name: str, taken: set[str]) -> str:
+    unique = name
+    pure = PurePosixPath(name)
+    number = 1
+    while unique in taken:
+        number += 1
+        unique = f"{pure.stem}-{number}{pure.suffix}"
+    taken.add(unique)
+    return unique
+
+
 async def resolve_attachments(held: HeldSession, turn: int, body: SessionInput) -> ResolvedInput:
-    """The input as ``turn`` receives it: each attachment's bytes written into the inbox, with its media type."""
+    """The input as ``turn`` receives it: each attachment's bytes written into the inbox, with its media type.
+
+    Each attachment is its own file: one whose name an earlier one of the turn took is numbered.
+    """
     if held.sandbox is None:
         raise RuntimeError(f"session {held.session_id} has no compute up for turn {turn}")
     attachments: list[ResolvedAttachment] = []
+    taken: set[str] = set()
     for media_id in body.attachments:
         media = await load_served_media(media_id, max_bytes=None)
-        name = PurePosixPath(media.filename or media_id).name or media_id
+        name = _unique_name(PurePosixPath(media.filename or media_id).name or media_id, taken)
         path = f"{INBOX}/{turn}/{name}"
         await held.sandbox.put_file(path, media.data)
         attachments.append(ResolvedAttachment(path=path, media_type=media.mime))

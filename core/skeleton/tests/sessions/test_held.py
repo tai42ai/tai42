@@ -1,0 +1,145 @@
+"""A running turn's end as its waiter reads it, and a held session's write and act doors once its hold has ended."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+
+import pytest
+
+from tai42_skeleton.sessions.actor import held as held_module
+from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
+
+from .conftest import held_session
+
+
+def _engine_turn() -> RunningTurn:
+    return _turn(input_id=None, door="engine")
+
+
+def _input_turn(failure: BaseException | None) -> RunningTurn:
+    """An input's turn whose task settles it with ``failure``."""
+    turn = _turn(input_id="in-1", door="api:sessions")
+
+    async def run() -> None:
+        turn.failure = failure
+        turn.ended.set()
+
+    turn.task = asyncio.create_task(run())
+    return turn
+
+
+async def test_an_input_turn_settled_returns_its_waiter_after_its_task() -> None:
+    turn = _input_turn(None)
+    await turn.until_ended()
+    assert turn.task is not None
+    assert turn.task.done()
+
+
+async def test_an_input_turn_whose_run_failed_raises_the_failure_to_its_waiter_after_its_task() -> None:
+    failure = RuntimeError("the end's write failed")
+    turn = _input_turn(failure)
+    with pytest.raises(RuntimeError) as raised:
+        await turn.until_ended()
+    assert raised.value is failure
+    assert turn.task is not None
+    assert turn.task.done()
+
+
+def _turn(*, input_id: str | None, door: str) -> RunningTurn:
+    return RunningTurn(
+        number=1,
+        command_id=1,
+        input_id=input_id,
+        door=door,
+        principal="p-1",
+        key=None,
+        run_id="turn-s-1",
+        started_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+
+async def test_an_engine_turn_ended_returns_its_waiter() -> None:
+    turn = _engine_turn()
+    turn.ended.set()
+    await turn.until_ended()
+
+
+async def test_an_engine_turn_whose_end_failed_raises_the_failure_to_its_waiter() -> None:
+    turn = _engine_turn()
+    failure = RuntimeError("the end's write failed")
+    turn.failure = failure
+    turn.ended.set()
+    with pytest.raises(RuntimeError) as raised:
+        await turn.until_ended()
+    assert raised.value is failure
+
+
+def _opened_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[object, list[tuple[str, tuple[str, ...]]]]:
+    """The write ``fenced_write`` opens, and each ``(token, fence_ids)`` it was opened with."""
+    write = object()
+    opened: list[tuple[str, tuple[str, ...]]] = []
+
+    def fenced_write(token: str, fence_ids: tuple[str, ...]) -> object:
+        opened.append((token, fence_ids))
+        return write
+
+    monkeypatch.setattr(held_module, "fenced_write", fenced_write)
+    return write, opened
+
+
+def test_a_held_session_whose_hold_ended_refuses_a_write_before_any_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, opened = _opened_writes(monkeypatch)
+    with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
+        held_session(Hold("t-1", ended=True)).fenced()
+    assert opened == []
+
+
+def test_a_held_session_whose_hold_goes_on_opens_its_write_fenced_by_its_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    write, opened = _opened_writes(monkeypatch)
+    held = held_session(Hold("t-1"))
+    assert held.token == "t-1"
+    assert held.fenced() is write
+    assert opened == [("t-1", ("s-1",))]
+
+
+def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, opened = _opened_writes(monkeypatch)
+    source = held_session(Hold("t-1"), session_id="src")
+    forked = held_session(source.hold, session_id="frk", held_under="src")
+    source.hold.ended = True
+    with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
+        forked.fenced()
+    assert opened == []
+
+
+def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_its_source_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write, opened = _opened_writes(monkeypatch)
+    source = held_session(Hold("t-1"), session_id="src")
+    forked = held_session(source.hold, session_id="frk", held_under="src")
+    forked.held_under = None
+    forked.hold = Hold(forked.token)
+    source.hold.ended = True
+    assert forked.fenced() is write
+    assert opened == [("t-1", ("frk",))]
+
+
+def test_a_held_session_whose_hold_ended_refuses_an_act() -> None:
+    with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
+        held_session(Hold("t-1", ended=True)).require_hold()
+
+
+def test_a_held_session_whose_hold_goes_on_allows_an_act() -> None:
+    held_session(Hold("t-1")).require_hold()
+
+
+def test_a_fork_opened_session_s_view_refuses_an_act_once_its_source_s_hold_ended() -> None:
+    source = held_session(Hold("t-1"), session_id="src")
+    forked = held_session(source.hold, session_id="frk", held_under="src")
+    source.hold.ended = True
+    with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
+        forked.require_hold()

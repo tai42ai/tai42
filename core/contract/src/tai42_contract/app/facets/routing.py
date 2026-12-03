@@ -54,6 +54,12 @@ class DeclaredRouteMetadata:
     #: the global default. ``None`` = the global default applies. A door that streams a large payload
     #: under its own bound (a media upload capped per-kind by the ingestion seam) declares it here.
     max_body_bytes: int | None = None
+    #: The media types the route's request body is read as, each published with its ``request_model``.
+    #: ``None`` = ``application/json``.
+    request_media_types: tuple[str, ...] | None = None
+    #: The ``413`` text the app's request-body limit answers past this route's ``max_body_bytes``.
+    #: ``None`` = the limit's own text naming the bound.
+    max_body_refusal: str | None = None
     #: A per-route override of the rate-limit family a public route charges. ``None`` = the family is
     #: derived from the path. A route whose cost class differs from its path-siblings
     #: (an upload route sized separately from a message route) names its own family here, so its counter
@@ -198,7 +204,9 @@ class AppHttp(Protocol):
           defaults for a route outside the spec surface, whose behavioral metadata
           is never emitted. A route MAY also declare its own ``max_body_bytes`` (a
           per-route request body cap the app's request-body limit honours; default
-          ``None`` defers to the app cap), its own ``rate_limit_family`` (the
+          ``None`` defers to the app cap) and the ``max_body_refusal`` text answered
+          past it, its ``request_media_types`` (the types its body is read as; default
+          ``None`` is JSON), its own ``rate_limit_family`` (the
           rate-limit family the door charges; default ``None`` defers to the
           path-derived family) and its family's ``rate_limit_budget`` (a
           :class:`RateLimitBudget`; default ``None`` defers to the app-wide default).

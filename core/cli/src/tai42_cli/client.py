@@ -17,6 +17,7 @@ The wire contract:
 
 import json
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -284,7 +285,8 @@ class ApiClient:
         """Send an auth'd DELETE and return the unwrapped ``data`` payload."""
         return self.request("DELETE", path, params=params)
 
-    def stream(
+    @contextmanager
+    def open_stream(
         self,
         method: str,
         path: str,
@@ -292,15 +294,17 @@ class ApiClient:
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
-    ) -> Iterator[tuple[str | None, str]]:
-        """Yield each SSE frame as ``(event, data)`` from a streaming run, incrementally.
+    ) -> Iterator[Iterator[tuple[str | None, str]]]:
+        """Open a streaming run's response, then give its SSE frames as ``(event, data)``.
 
-        The response body is consumed frame by frame — a run's output reaches
-        the caller as it arrives, never after the whole run completes. ``event``
-        is the frame's out-of-band ``event:`` type when the server sends one (the
-        interactions stream) and ``None`` otherwise (the runs stream, whose type
-        rides inside the JSON ``data``). A failure status raises the typed error
-        before any frame is yielded. ``headers`` are sent beside the stream's ``accept``.
+        Entering opens the connection and checks the status: a connection that
+        cannot be made raises on entry, a failure status raises the typed error
+        on entry, so the caller tells a stream never opened from one that opened
+        and then dropped while its frames are read. The frames are read frame by
+        frame as they arrive. ``event`` is the frame's out-of-band ``event:`` type
+        when the server sends one (the interactions stream) and ``None`` otherwise
+        (the runs stream, whose type rides inside the JSON ``data``). ``headers``
+        are sent beside the stream's ``accept``.
         """
         with self._client.stream(
             method,
@@ -312,4 +316,17 @@ class ApiClient:
             if response.status_code >= 400:
                 response.read()
                 raise _error_from_response(response)
-            yield from iter_sse_data(response.iter_lines())
+            yield iter_sse_data(response.iter_lines())
+
+    def stream(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any | None = None,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Iterator[tuple[str | None, str]]:
+        """Yield each SSE frame of :meth:`open_stream` as ``(event, data)``, incrementally."""
+        with self.open_stream(method, path, json=json, params=params, headers=headers) as frames:
+            yield from frames

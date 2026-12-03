@@ -21,6 +21,7 @@ import pytest
 from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, TOOL_CONNECTOR, WIDGETS_CONNECTOR
+from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -64,8 +65,7 @@ async def _refused(stack: TaiStack, tool: str, arguments: dict[str, Any] | None 
 
 async def _connections_on_runs(api: ApiClient) -> list[dict[str, Any]]:
     """Every entry of the ``connections`` the recent runs' rows record."""
-    page = await api.get("/api/runs?pageSize=200")
-    return [entry for row in page["items"] for entry in row.get("connections") or []]
+    return [entry for row in await listed(api) for entry in row.get("connections") or []]
 
 
 async def _status(api: ApiClient, method: str, path: str, body: dict[str, Any]) -> tuple[int, str]:

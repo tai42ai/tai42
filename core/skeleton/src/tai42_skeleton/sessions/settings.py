@@ -33,6 +33,14 @@ class SessionsSettings(TaiBaseSettings):
         default=5, gt=0, description="The longest one read of a session's stream blocks, in seconds."
     )
     lease_seconds: int = Field(default=120, gt=0, description="The length of a holder's lease on a session.")
+    stop_seconds: float = Field(
+        default=10,
+        gt=0,
+        description=(
+            "How long a worker's stop waits for its holders to end their current acts before it ends their tasks, "
+            "in seconds."
+        ),
+    )
     reap_interval_seconds: int = Field(default=60, gt=0, description="The interval of the sessions' walk.")
     retention_seconds: int = Field(
         default=2592000, gt=0, description="How long an ended session stays before it is removed, in seconds."

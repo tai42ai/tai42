@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Any
 
 from tai42_contract.connectors.models import ResolvedConnection
 
@@ -26,6 +27,11 @@ def noting_connections(note: Callable[[ResolvedConnection], None]) -> Iterator[N
         _NOTE.reset(token)
 
 
+def connection_used_record(connection: ResolvedConnection) -> dict[str, Any]:
+    """The stored record of a connection a dispatch or a turn acted as: its id and whether it is the shared one."""
+    return {"connection_id": connection.id, "shared": connection.shared}
+
+
 def note_connection_used(connection: ResolvedConnection) -> None:
     """Record ``connection`` as used by the outermost running dispatch; a no-op outside any dispatch."""
     note = _NOTE.get()
@@ -33,4 +39,4 @@ def note_connection_used(connection: ResolvedConnection) -> None:
         note(connection)
 
 
-__all__ = ["note_connection_used", "noting_connections"]
+__all__ = ["connection_used_record", "note_connection_used", "noting_connections"]

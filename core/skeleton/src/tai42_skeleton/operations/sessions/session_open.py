@@ -16,12 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import UnavailableError
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.sandbox.models import SandboxNetwork
-from tai42_contract.sandbox.policy import network_openness
 from tai42_contract.sessions import AgentTemplate, ExpiryCause, ForkedFrom
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.access_control.user import acting_key
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
 from tai42_skeleton.operations.limits import (
     EffectiveLimits,
@@ -31,14 +29,16 @@ from tai42_skeleton.operations.limits import (
 )
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
-from tai42_skeleton.operations.sessions.kind_registry import installed_kind
-from tai42_skeleton.operations.sessions.pinned_template import template_at
-from tai42_skeleton.operations.sessions.session_holds import try_hold
-from tai42_skeleton.operations.sessions.session_views import caller, session_view
-from tai42_skeleton.operations.sessions.template_ownership import reached_build_sources, reached_template
-from tai42_skeleton.operations.sessions.template_store import agent_template_store
+from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
+from tai42_skeleton.sessions.kind_registry import installed_kind
+from tai42_skeleton.sessions.network_tier import network_refusal, opened_network
+from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import count_open_sessions, read_record
+from tai42_skeleton.sessions.template_reach import reached_build_sources, reached_template
+from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import session_write
 
 register_usage_count("max_open_sessions", count_open_sessions)
@@ -64,16 +64,11 @@ class SessionOpen(BaseModel):
 
 def network_tier(template: AgentTemplate, reach: str) -> SandboxNetwork:
     """The tier a session of ``template`` opens on under the opener's ``reach``; a tier neither allows is refused."""
-    ceiling = instance.app.sandboxes.sandbox_policy().egress
-    if template.network is not None and network_openness(template.network) > network_openness(ceiling):
-        raise BadRequestError(f"network {template.network} is above the deployment ceiling {ceiling}")
-    if reach == "tools-only":
-        if template.network is not None and template.network != "none":
-            raise BadRequestError(
-                f"your network reach is platform tools only; agent {template.name} asks for network {template.network}"
-            )
-        return "none"
-    return template.network if template.network is not None else ceiling
+    network = opened_network(template, reach)
+    refusal = network_refusal(template.name, network, reach)
+    if refusal is not None:
+        raise BadRequestError(refusal)
+    return network
 
 
 async def opened_template(name: str, version: int | None) -> AgentTemplate:
@@ -173,21 +168,22 @@ async def open_session(
     agent: str, agent_version: int | None = None, keep_running: bool | None = None
 ) -> dict[str, Any]:
     """Open a session of the agent ``agent``: the record in ``opening``, its open run by its holder."""
-    template = await opened_template(agent, agent_version)
-    lifetime = kind_declarations(template)
-    limits = await effective_limits(caller())
-    network = network_tier(template, limits.values.network_reach)
-    session_id = await insert_counted(
-        limits=limits,
-        template=template,
-        keep_running=template.keep_running if keep_running is None else keep_running,
-        network=network,
-        state_lifetime=lifetime,
-    )
-    await try_hold(session_id)
+    async with agent_sessions_lock(agent):
+        template = await opened_template(agent, agent_version)
+        lifetime = kind_declarations(template)
+        limits = await effective_limits(caller())
+        network = network_tier(template, limits.values.network_reach)
+        session_id = await insert_counted(
+            limits=limits,
+            template=template,
+            keep_running=template.keep_running if keep_running is None else keep_running,
+            network=network,
+            state_lifetime=lifetime,
+        )
+    await hold_and_serve(session_id)
     record = await read_record(session_id)
     if record is None:
-        raise NotFoundError(f"session {session_id} is not yours or does not exist")
+        raise not_yours(session_id)
     return await session_view(record)
 
 

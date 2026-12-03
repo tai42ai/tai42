@@ -29,7 +29,7 @@ from tai42_contract.tools import (
 
 from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run
-from tai42_skeleton.runs.connections_used import noting_connections
+from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.tools.attribution import stamp_preset_attribution, stamp_run_attribution
@@ -102,7 +102,7 @@ class DispatchScope:
     def note_connection(self, connection: ResolvedConnection) -> None:
         """Record a connection the dispatch used on the run's row; a no-op where no row was opened."""
         if self._run is not None:
-            self._run.note_connection({"connection_id": connection.id, "shared": connection.shared})
+            self._run.note_connection(connection_used_record(connection))
 
     def observe_park(self, interaction_id: str, *, output: object) -> None:
         """Record a park recognized from the MCP wire ``interaction_id`` — never a clean success.

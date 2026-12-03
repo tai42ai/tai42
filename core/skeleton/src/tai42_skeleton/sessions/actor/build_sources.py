@@ -11,9 +11,9 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.sessions import AgentTemplate
 
 from tai42_skeleton.authz.execution import execution_identity_scope, rebuild_execution_identity
-from tai42_skeleton.operations.sessions.template_ownership import reached_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.template_reach import reached_build_sources
 
 
 async def check_build_sources(held: HeldSession, template: AgentTemplate) -> None:

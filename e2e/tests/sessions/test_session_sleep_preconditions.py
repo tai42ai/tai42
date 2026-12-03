@@ -17,7 +17,17 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, template, written_commands
+from tai42_e2e.session_driving import (
+    close,
+    event,
+    event_names,
+    final_text,
+    opened,
+    person,
+    session_file,
+    template,
+    written_commands,
+)
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -56,7 +66,7 @@ async def test_a_sleep_written_before_an_input_is_not_executed_after_it(
     await event(api, session_id, "turn.ended")
     assert await final_text(api, session_id, 1) == "echo: behind the sleep"
     await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert names.count("session.asleep") == 1
     assert names.index("turn.ended") < names.index("session.asleep")
     # The first sleep met the queued input and was not executed; a later walk's sleep slept the compute.
@@ -68,12 +78,11 @@ async def test_a_get_on_a_running_compute_at_the_idle_boundary_is_never_slept_un
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
     api, session_id = await _sleep_written_and_held(sessions_clock_stack, uniq, tmp_path)
-    got = await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
-    assert (got.status_code, got.content) == (200, b"Answer in one line.")
+    assert await session_file(api, session_id, "AGENTS.md") == b"Answer in one line."
     release_held_call(tmp_path)
 
     await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert (names.count("session.asleep"), "session.woke" in names) == (1, False)
     # The get's clock write reached the first sleep's idle read, which left it unexecuted.
     assert written_commands(sessions_clock_stack, session_id) == ["open", "sleep", "sleep"]

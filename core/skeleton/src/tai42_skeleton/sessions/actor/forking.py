@@ -5,8 +5,10 @@ fork by both leases. The open runs on from the new record's facts — a ledger r
 happened, ``built_version`` unset that the copy runs again, ``session.opened`` unwritten that
 ``kind.fork`` and the engine's start run again — so a re-run after a lost holder finishes it. Every
 end — ``session.opened`` here with ``session.forked`` on the source, or ``session.failed`` here with
-the source's ``error`` under one code — is one write with the command done. Then this worker holds
-the new session as an open's first holder does.
+the source's ``error`` under one code — is one write with the command done. The new session's view
+shares the source's hold until the fork ends. Then this worker holds the new session as an open's
+first holder does. A kind's ``fail`` on the new session is executed at the fork's kind-call exits with the fork's
+end, else by the new session's holder once the fork ended, or by the source's next holder re-running the fork.
 """
 
 from __future__ import annotations
@@ -17,18 +19,26 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import SandboxPutFileBoundError
 
-from tai42_skeleton.operations.sessions.pinned_template import template_at
+from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
-from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
-from tai42_skeleton.sessions.actor.held import HeldSession
-from tai42_skeleton.sessions.actor.opening import build_workspace, open_reach
+from tai42_skeleton.sessions.actor.failure import (
+    command_done,
+    fail_session,
+    fails_under,
+    kind_step,
+    nothing_more,
+)
+from tai42_skeleton.sessions.actor.held import HeldSession, Hold, read_held_record
+from tai42_skeleton.sessions.actor.opening import open_reach
+from tai42_skeleton.sessions.actor.running_holders import serve
+from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import fork_refusal, state_read
-from tai42_skeleton.sessions.log import read_events_after
+from tai42_skeleton.sessions.network_tier import network_refusal
+from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command, take_forked_hold
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.tool_reach import keep_tool_reach
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
 
@@ -52,13 +62,11 @@ async def _take_forked(source: Holder, forked_id: str) -> HeldSession:
         if taken:
             break
         await asyncio.sleep(sessions_settings().stream_block_seconds)
-    record = await read_record(forked_id)
-    if record is None:
-        raise LookupError(f"session {forked_id} does not exist")
+    record = await read_held_record(forked_id)
     held.partner_ids = (forked_id,)
     return HeldSession(
         session_id=forked_id,
-        token=held.token,
+        hold=held.hold,
         kind=held.kind,
         template=await template_at(record.agent, record.agent_version),
         record=record,
@@ -72,7 +80,7 @@ async def _not_applied(source: Holder, turn: int | None) -> str | None:
     refusal = fork_refusal(record, _now())
     if refusal is not None or turn is None:
         return refusal
-    point = turn_point_refusal(await read_events_after(record.id, 0, limit=1_000_000), record.id, turn)
+    point = await turn_point_refusal(record.id, turn)
     return None if point is None else point.text
 
 
@@ -100,12 +108,24 @@ async def _copy_workspace(source: HeldSession, forked: HeldSession) -> None:
         raise StepFailedError("fork_failed", str(exc) or type(exc).__name__) from exc
 
 
+async def _refuse_network(held: HeldSession) -> None:
+    """Refuse the fork whose tier the deployment ceiling or its opener's network reach no longer allows."""
+    try:
+        limits = await effective_limits(held.record.owner)
+    except PersonNotFoundError as exc:
+        raise StepFailedError("fork_refused", str(exc)) from exc
+    refusal = network_refusal(held.record.agent, held.record.network, limits.values.network_reach)
+    if refusal is not None:
+        raise StepFailedError("fork_refused", refusal)
+
+
 async def _open_forked(source: Holder, forked: Holder, turn: int | None) -> None:
     """The fork's open steps, each run where the new record's facts say it has not happened."""
     held = forked.held
     await _source_up(source)
     if not await running_handle(held):
         await check_build_sources(held, held.template)
+        await _refuse_network(held)
         sandbox_session_id = await bring_compute_up(held, failure_code="fork_failed")
         async with held.fenced() as write:
             await write.set(held.session_id, sandbox_session_id=sandbox_session_id)
@@ -113,27 +133,23 @@ async def _open_forked(source: Holder, forked: Holder, turn: int | None) -> None
     if held.record.built_version is None:
         await _copy_workspace(source.held, held)
     await build_workspace(forked, failure_code="fork_failed", previous_version=source.held.record.built_version)
-    if source.held.sandbox is None:
-        raise StepFailedError("fork_failed", f"session {source.held.session_id} has no compute up")
-    try:
-        await held.kind.fork(forked.runtime, source.held.sandbox, turn)
-    except Exception as exc:
-        raise StepFailedError("fork_failed", str(exc) or type(exc).__name__) from exc
 
 
 async def execute_fork(source: Holder, command: Command) -> None:
     """Open the session the command names from its point of this one, then hold it here."""
-    from tai42_skeleton.sessions.actor.workers import forked_holder, serve_continued
-
     forked_id = str(command.payload["session"])
     turn = command.payload.get("turn")
-    forked = forked_holder(await _take_forked(source, forked_id))
+    forked = source.continue_hold(await _take_forked(source, forked_id))
     try:
         await _run_fork(source, forked, command, turn if isinstance(turn, int) else None)
     finally:
         source.held.partner_ids = ()
         forked.held.held_under = None
-    serve_continued(forked)
+    # From the fork's end the new session's hold is its own: released as any, its lease lapsing on its own. Every
+    # normal return of `_run_fork` follows a fenced write that landed; a fork that raised leaves its view on the
+    # source's ended hold.
+    forked.held.hold = Hold(forked.held.token)
+    serve(forked)
 
 
 async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int | None) -> None:
@@ -147,6 +163,12 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
         await _open_forked(source, forked, turn)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, done)
+        return
+    if source.held.sandbox is None:
+        await fail_session(held, "fork_failed", f"session {source.held.session_id} has no compute up", done)
+        return
+    fork = held.kind.fork(forked.runtime, source.held.sandbox, turn)
+    if not await kind_step(held, done, fork, fails_under(held, "fork_failed", done)):
         return
     reach = await open_reach(held)
     if reach is None:

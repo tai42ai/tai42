@@ -9,16 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import logging
 import os
 import tarfile
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import pytest
+from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
@@ -31,14 +36,29 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.sessions.kind_registry import register_agent_kind, reset_kind_registry
-from tai42_skeleton.operations.sessions.template_store import agent_template_store
+from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
+from tai42_skeleton.runs.models import RunRow
+from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
-from tai42_skeleton.sessions.actor.workers import held_here, stop_holders
+from tai42_skeleton.sessions.actor import held as held_module
+from tai42_skeleton.sessions.actor import holder as holder_module
+from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor.bridge import BridgeEndWriter, BridgeEventWriter, CallEnd
+from tai42_skeleton.sessions.actor.held import HeldSession, Hold
+from tai42_skeleton.sessions.actor.holder import Holder
+from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.attach import attach_frames
+from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kind_registry
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
+from tai42_skeleton.sessions.queue import pending_commands
+from tai42_skeleton.sessions.reaper import walk_session
 from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.template_store import agent_template_store
+from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
 from ..operations.sessions._kinds import kind_item
@@ -85,13 +105,14 @@ DESTROY_FAILURE = "the provider failed the destroy after its compute ended"
 
 
 class PreparingSandbox(InMemorySandbox):
-    """The in-memory provider with prepared environments, a sleep that keeps the disks, their removal, and destroys
-    that fail after the compute ended where a test sets them."""
+    """The in-memory provider with prepared environments, a sleep that keeps the disks recorded in ``slept``, their
+    removal, and destroys that fail after the compute ended where a test sets them."""
 
     def __init__(self) -> None:
         super().__init__()
         self.prepared: list[str] = []
         self.failing_destroys = 0
+        self.slept: list[str] = []
 
     async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         self.prepared.append(environment.cache_key)
@@ -101,6 +122,7 @@ class PreparingSandbox(InMemorySandbox):
         return None
 
     async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
+        self.slept.append(row.workspace_key)
         self.objects.pop(row.workspace_key, None)
 
     async def _remove_workspace_disks(self, workspace_key: str) -> None:
@@ -127,7 +149,7 @@ class PreparingSandbox(InMemorySandbox):
 
 
 #: The door every input of these tests enters through.
-SESSIONS_DOOR = StateContext(door="api:sessions", candidates=None, thread=None)
+SESSIONS_DOOR = StateContext(door=API_SESSIONS_DOOR.name, candidates=None, thread=None)
 
 _PG_OPT_IN = "TAI42_SKELETON_REAL_PG"
 _REDIS_OPT_IN = "TAI42_SKELETON_REAL_REDIS_URL"
@@ -141,8 +163,19 @@ class SessionWorld:
     sandbox: PreparingSandbox
     agent: str
 
+    @property
+    def runtime(self) -> SessionRuntime:
+        """The runtime the actor handed the kind at its start; the kind has started."""
+        runtime = self.kind.runtime
+        assert runtime is not None
+        return runtime
+
     async def events(self, session_id: str) -> list[LoggedEvent]:
         return await read_events_after(session_id, 0, limit=100000)
+
+    async def events_named(self, session_id: str, name: str) -> list[LoggedEvent]:
+        """Each event of ``session_id``'s log named ``name``, in order."""
+        return [event for event in await self.events(session_id) if event.event == name]
 
     async def until(self, predicate: Callable[[], Any], *, timeout: float = 10.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
@@ -155,10 +188,10 @@ class SessionWorld:
 
     async def until_event(self, session_id: str, name: str, *, count: int = 1) -> list[LoggedEvent]:
         async def seen() -> bool:
-            return sum(1 for event in await self.events(session_id) if event.event == name) >= count
+            return len(await self.events_named(session_id, name)) >= count
 
         await self.until(seen)
-        return [event for event in await self.events(session_id) if event.event == name]
+        return await self.events_named(session_id, name)
 
     async def state(self, session_id: str) -> str:
         record = await read_record(session_id)
@@ -197,6 +230,543 @@ class SessionWorld:
 
         await self.until(idle)
 
+    async def until_destroyed(self, session_id: str) -> None:
+        """Wait for ``session_id``'s sandbox to be destroyed with its workspace not kept."""
+
+        async def destroyed() -> bool:
+            return (session_id, False) in self.sandbox.destroyed
+
+        await self.until(destroyed)
+
+    async def until_holder_failed(self, caplog: pytest.LogCaptureFixture, session_id: str) -> None:
+        """Wait for the holder of ``session_id`` to have ended with a failure, as its task's end logged it."""
+
+        async def failed() -> bool:
+            return bool(holder_failures(caplog, session_id))
+
+        await self.until(failed)
+
+    async def until_hold_ended(self, holder: Holder) -> None:
+        """Wait for ``holder``'s hold to have ended."""
+
+        async def ended() -> bool:
+            return holder.held.hold.ended
+
+        await self.until(ended)
+
+    async def until_kind_called(self, call: str, *, timeout: float = 10.0) -> None:
+        """Wait for the kind to have been called with ``call``."""
+
+        async def called() -> bool:
+            return call in self.kind.calls
+
+        await self.until(called, timeout=timeout)
+
+    async def until_removed(self, session_id: str) -> None:
+        """Wait for ``session_id``'s record to be gone."""
+
+        async def removed() -> bool:
+            return await read_record(session_id) is None
+
+        await self.until(removed)
+
+    async def until_input_pending(self, session_id: str) -> None:
+        """Wait for an ``input`` command of ``session_id`` to be pending."""
+
+        async def pending() -> bool:
+            return await input_pending(session_id)
+
+        await self.until(pending)
+
+    async def event_names(self, session_id: str) -> list[str]:
+        """The name of each event of ``session_id``'s log, in order."""
+        return [event.event for event in await self.events(session_id)]
+
+    async def final_texts(self, session_id: str) -> list[str]:
+        """The text of each ``message.final`` of ``session_id``'s log, in order."""
+        return [event.data["text"] for event in await self.events_named(session_id, "message.final")]
+
+    async def opened_with_a_turn(self) -> str:
+        """A session opened, its first input's turn ended and its record back to ``idle``."""
+        session_id = await self.opened()
+        await self.send(session_id, "hi")
+        await self.until_event(session_id, "turn.ended")
+        await self.idle(session_id)
+        return session_id
+
+    async def opened_with_an_engine_turn(self) -> tuple[str, TurnRuntime]:
+        """A session held running with an engine-originated turn open on frame ``fe1``: its id and the turn."""
+        session_id = await self.opened(keep_running=True)
+        return session_id, await self.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+
+    async def turn_held(self, session_id: str, text: str, *, turn: int = 1) -> None:
+        """Send ``text`` with the kind holding its turns: the session's ``turn``-th turn has started and runs until
+        ``kind.hold_turn`` is set."""
+        self.kind.hold_turn.clear()
+        await self.send(session_id, text)
+        await self.until_event(session_id, "turn.started", count=turn)
+
+
+def held_session(
+    hold: Hold,
+    *,
+    session_id: str = "s-1",
+    kind: Any = None,
+    record: Any = None,
+    sandbox: Any = None,
+    held_under: str | None = None,
+) -> HeldSession:
+    """A held view of ``session_id`` under ``hold``, with no template, its kind, record and compute those given."""
+    return HeldSession(
+        session_id=session_id,
+        hold=hold,
+        kind=cast(Any, kind),
+        template=cast(Any, None),
+        record=cast(Any, record),
+        sandbox=cast(Any, sandbox),
+        held_under=held_under,
+    )
+
+
+async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[str, Holder, asyncio.Task[None]]:
+    """A session opened with ``body`` whose input ``text`` has its turn held running; its holder and the holder's
+    task."""
+    session_id = await world.opened(**body)
+    await world.turn_held(session_id, text)
+    holder, task = _HOLDERS[session_id]
+    return session_id, holder, task
+
+
+async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
+    """What a holder's task ended with, once it ended within ten seconds: its failure, or ``None``."""
+    await asyncio.wait({task}, timeout=10)
+    assert task.done()
+    return task.exception()
+
+
+def holder_failures(caplog: pytest.LogCaptureFixture, session_id: str) -> list[BaseException]:
+    """The failures the holder of ``session_id`` ended with, as its task's end logged them."""
+    return [
+        record.exc_info[1]
+        for record in caplog.records
+        if record.getMessage() == f"session {session_id}: its holder failed"
+        and record.exc_info is not None
+        and record.exc_info[1] is not None
+    ]
+
+
+def raised_after_failure(caplog: pytest.LogCaptureFixture, session_id: str) -> list[str]:
+    """The warnings of ``session_id``'s kind calls that raised beside the kind's failure executed at their exit."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+        and record.getMessage().startswith(f"session {session_id}: the kind raised beside its failure")
+    ]
+
+
+def resolved_connection(*, shared: bool, expires_at: datetime | None = None) -> ResolvedConnection:
+    """The connection ``conn-1`` of the ``acme`` connector as a resolver hands it: ``shared`` or the owner's own, its
+    token expiring at ``expires_at``."""
+    return ResolvedConnection(
+        id="conn-1",
+        connector_id="acme",
+        shared=shared,
+        way="oauth",
+        enabled_sub_services=[],
+        expires_at=expires_at,
+        credential=ConnectionCredential(),
+    )
+
+
+#: The kind's failure its listener writes outside a turn.
+LISTENER_LOST = {"code": "engine_lost", "message": "listener lost"}
+
+#: The origin of an engine-originated turn the scripted kind opens.
+ENGINE_ORIGIN = EngineOrigin(kind="scheduled-wakeup")
+
+
+async def listener_fails(world: SessionWorld) -> None:
+    """The kind's listener fails the session from a task of its own; its ``fail`` returned."""
+    await asyncio.create_task(world.runtime.fail(**LISTENER_LOST))
+
+
+async def lease_lapsed(*session_ids: str) -> None:
+    """Lapse the lease on each of ``session_ids``: its holder lost, the session the next holder's to take."""
+    async with sessions_transaction() as conn:
+        await conn.execute(
+            "UPDATE sessions SET lease_until = now() - interval '1 second' WHERE id = ANY(%s)", (list(session_ids),)
+        )
+
+
+async def engine_turn_left_by_a_lost_holder(world: SessionWorld) -> str:
+    """A session whose holder opened an engine turn and was lost with it open, its lease lapsed; its id."""
+    session_id, _ = await world.opened_with_an_engine_turn()
+    await holder_lost(session_id)
+    return session_id
+
+
+async def holder_lost(session_id: str) -> None:
+    """This worker's holders stop and the lease on ``session_id`` lapses, as when its worker is lost."""
+    await stop_holders()
+    await lease_lapsed(session_id)
+
+
+async def taken_by_the_next_holder(session_id: str, *also_lapsed: str) -> Holder:
+    """Once the leases on ``session_id`` and ``also_lapsed`` lapsed, the holder this worker takes of ``session_id``; it
+    was taken."""
+    await lease_lapsed(session_id, *also_lapsed)
+    holder = await hold_and_serve(session_id)
+    assert holder is not None
+    return holder
+
+
+async def taken_by_another_worker(session_id: str) -> None:
+    """Another worker takes the hold on ``session_id``: the row's holder is no longer this worker's."""
+    async with sessions_transaction() as conn:
+        await conn.execute("UPDATE sessions SET holder = 'another-worker' WHERE id = %s", (session_id,))
+
+
+#: The write that puts each of a session's moments in the past: a deadline a second ago, its activity a day ago.
+_PAST_MOMENTS: dict[str, LiteralString] = {
+    "expires_at": "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = %s",
+    "removal_at": "UPDATE sessions SET removal_at = now() - interval '1 second' WHERE id = %s",
+    "opened_at": "UPDATE sessions SET opened_at = now() - interval '1 day' WHERE id = %s",
+    "idle": "UPDATE sessions SET last_turn_at = now() - interval '1 day', opened_at = now() - interval '1 day' "
+    "WHERE id = %s",
+}
+
+
+async def moment_past(session_id: str, moment: str) -> None:
+    """Put ``session_id``'s ``moment`` in the past: ``expires_at``, ``removal_at``, ``opened_at``, or ``idle`` — its
+    last turn and its open."""
+    async with sessions_transaction() as conn:
+        await conn.execute(_PAST_MOMENTS[moment], (session_id,))
+
+
+async def walked(session_id: str) -> None:
+    """Walk ``session_id`` now, its record as the store holds it."""
+    record = await read_record(session_id)
+    assert record is not None
+    await walk_session(record, datetime.now(UTC))
+
+
+async def input_pending(session_id: str) -> bool:
+    """Whether an ``input`` command of ``session_id`` is still pending."""
+    return any(command.kind == "input" for command in await pending_commands(session_id))
+
+
+def notifications_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the owner's notifications feed write to the live Redis of these tests."""
+    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
+    reset_all_settings()
+
+
+async def owner_notices(session_id: str) -> list[str]:
+    """The messages of the owner's notifications feed that name ``session_id``."""
+    record = await read_record(session_id)
+    assert record is not None
+    feed = await read_notifications(record.owner, deployment_wide=False)
+    return [stored["message"] for stored in feed if session_id in stored["message"]]
+
+
+async def lease_until(session_id: str) -> datetime | None:
+    """The end of the lease on ``session_id`` as the store holds it."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute("SELECT lease_until FROM sessions WHERE id = %s", (session_id,))
+        (until,) = await cursor.fetchone()
+    return until
+
+
+async def pending_fails(session_id: str) -> list[dict[str, Any]]:
+    """The payloads of ``session_id``'s ``fail`` commands not done, in the order they were written."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT payload FROM session_commands WHERE session_id = %s AND kind = 'fail' AND done_at IS NULL "
+            "ORDER BY id",
+            (session_id,),
+        )
+        return [dict(payload) for (payload,) in await cursor.fetchall()]
+
+
+async def next_holder_executes_the_fail(world: SessionWorld, session_id: str, *, served: str | None = None) -> None:
+    """The listener's ``fail`` left pending on ``session_id``, unexecuted; once its lease and that of ``served`` lapse,
+    the holder taken of ``served`` (``session_id`` by default) executes it: one ``session.failed``."""
+    assert await pending_fails(session_id) == [LISTENER_LOST]
+    assert "session.failed" not in await world.event_names(session_id)
+    await taken_by_the_next_holder(served or session_id, session_id)
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == LISTENER_LOST
+    assert await pending_fails(session_id) == []
+
+
+async def a_statement_waits_on_a_row_lock() -> bool:
+    """Whether a statement of the store waits on a lock another transaction holds."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+        )
+        (waiting,) = await cursor.fetchone()
+    return bool(waiting)
+
+
+async def commands_taken_by(session_id: str, kind: str) -> list[str | None]:
+    """The token each ``kind`` command of ``session_id`` was taken by, in the order they were written."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT taken_by FROM session_commands WHERE session_id = %s AND kind = %s ORDER BY id", (session_id, kind)
+        )
+        return [taken_by for (taken_by,) in await cursor.fetchall()]
+
+
+async def commands_taken_and_done(session_id: str, kind: str) -> list[tuple[bool, bool]]:
+    """Each ``kind`` command of ``session_id`` as ``(taken, done)``, in the order they were written."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT taken_at IS NOT NULL, done_at IS NOT NULL FROM session_commands"
+            " WHERE session_id = %s AND kind = %s ORDER BY id",
+            (session_id, kind),
+        )
+        return [(bool(taken), bool(done)) for taken, done in await cursor.fetchall()]
+
+
+async def turn_row(session_id: str, number: int) -> RunRow:
+    """Turn ``number``'s row of ``session_id`` in the runs index; the row is written."""
+    row = await get_run_index_store().get(turns.turn_run_id(session_id, number))
+    assert row is not None
+    return row
+
+
+class LeavingReader:
+    """An attach's reader that leaves after its first live read."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def is_disconnected(self) -> bool:
+        self.reads += 1
+        return self.reads > 1
+
+
+async def attached_frames(session_id: str, after: int = 0) -> list[dict[str, Any]]:
+    """The frames an attach to ``session_id`` after ``after`` reads, decoded, its reader leaving after one live read."""
+    record = await read_record(session_id)
+    assert record is not None
+    frames = [frame async for frame in attach_frames(LeavingReader(), record, after)]  # type: ignore[arg-type]
+    return [json.loads(frame.split("data: ", 1)[1]) for frame in frames if "data: " in frame]
+
+
+#: Writes one bridge event in a test's place: the holder, the turn's own writer, the event and its data.
+BridgeWriteThrough = Callable[[Holder, BridgeEventWriter, str, dict[str, Any]], Awaitable[None]]
+
+
+def bridge_writes_through(monkeypatch: pytest.MonkeyPatch, through: BridgeWriteThrough) -> None:
+    """Have every bridge write a turn makes go through ``through``, handed the turn's own writer of it: each event, and
+    each call's end as its ``bridge.result``, whose writer writes the end whole."""
+    event_writer = turns.bridge_event_writer
+    end_writer = turns.bridge_end_writer
+
+    def writer(holder: Holder, number: int) -> BridgeEventWriter:
+        write = event_writer(holder, number)
+
+        async def write_event(event: str, data: dict[str, Any]) -> None:
+            await through(holder, write, event, data)
+
+        return write_event
+
+    def ender(holder: Holder, number: int) -> BridgeEndWriter:
+        write_end = end_writer(holder, number)
+
+        async def end(data: dict[str, Any], entry: dict[str, Any]) -> None:
+            async def write(event: str, written: dict[str, Any]) -> None:
+                await write_end(written, entry)
+
+            await through(holder, write, "bridge.result", data)
+
+        return end
+
+    monkeypatch.setattr(turns, "bridge_event_writer", writer)
+    monkeypatch.setattr(turns, "bridge_end_writer", ender)
+
+
+def holding_the_bridge_event(monkeypatch: pytest.MonkeyPatch, held_event: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold each bridge write of ``held_event``, once begun, until the second event returned is set; the first is set
+    as it begins."""
+    writing, written = asyncio.Event(), asyncio.Event()
+
+    async def held(holder: Holder, write: BridgeEventWriter, event: str, data: dict[str, Any]) -> None:
+        if event == held_event:
+            writing.set()
+            await written.wait()
+        await write(event, data)
+
+    bridge_writes_through(monkeypatch, held)
+    return writing, written
+
+
+def holding_the_bridge_call(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold each ``bridge.call`` write as ``holding_the_bridge_event`` does."""
+    return holding_the_bridge_event(monkeypatch, "bridge.call")
+
+
+def call_held_between[**P, R](
+    entered: asyncio.Event, released: asyncio.Event, call: Callable[P, Awaitable[R]]
+) -> Callable[P, Awaitable[R]]:
+    """``call`` held as it is entered: ``entered`` set, then ``released`` waited for before ``call`` runs."""
+
+    async def held(*args: P.args, **kwargs: P.kwargs) -> R:
+        entered.set()
+        await released.wait()
+        return await call(*args, **kwargs)
+
+    return held
+
+
+def bridge_call_ended(holder: Holder, call_id: str, end: CallEnd) -> Callable[[], Awaitable[bool]]:
+    """The wait's predicate: ``holder``'s bridge call ``call_id`` is held and has ended with ``end``."""
+
+    async def ended() -> bool:
+        call = holder.held.bridge_calls.get(call_id)
+        return call is not None and call.ended_with == end
+
+    return ended
+
+
+def wrap_the_run_index_store[W](monkeypatch: pytest.MonkeyPatch, module: Any, wrapper: Callable[[Any], W]) -> W:
+    """The runs index ``module`` reads, wrapped by ``wrapper`` and installed where ``module`` reads it: the wrap."""
+    wrapped = wrapper(get_run_index_store())
+    monkeypatch.setattr(module, "get_run_index_store", lambda: wrapped)
+    return wrapped
+
+
+def the_commands_stream_breaks(monkeypatch: pytest.MonkeyPatch) -> tuple[RuntimeError, Callable[[], None]]:
+    """Have every holder listener's read of its commands stream raise from now on: the failure it raises, and the call
+    that mends the read."""
+    read = holder_module.read_stream
+    broken = RuntimeError("the commands stream broke")
+
+    async def read_broken(*args: Any) -> Any:
+        raise broken
+
+    def mended() -> None:
+        monkeypatch.setattr(holder_module, "read_stream", read)
+
+    monkeypatch.setattr(holder_module, "read_stream", read_broken)
+    return broken, mended
+
+
+def the_first_append_of_fails(monkeypatch: pytest.MonkeyPatch, named: str) -> RuntimeError:
+    """Have the first event ``named`` the session's write appends raise a connection reset, every other append writing:
+    the failure it raises."""
+    append = SessionWrite.append
+    gone = RuntimeError("database connection reset")
+    failed: list[str] = []
+
+    async def failing_once(
+        self: SessionWrite, session_id: str, turn: int, event: str, data: Any, frame_id: str | None = None
+    ) -> Any:
+        if event == named and not failed:
+            failed.append(event)
+            raise gone
+        return await append(self, session_id, turn, event, data, frame_id)
+
+    monkeypatch.setattr(SessionWrite, "append", failing_once)
+    return gone
+
+
+def fenced_writes_fail(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> None:
+    """Have every fenced write of any hold raise ``failure`` as it opens."""
+
+    @asynccontextmanager
+    async def failing(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[None]:
+        raise failure
+        yield
+
+    monkeypatch.setattr(held_module, "fenced_write", failing)
+
+
+def the_drain_s_next_read_sticks(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Have the next read of any holder's queue by its drain wait for good: the event set as that read begins."""
+    read = holder_module.pending_commands
+    stuck = asyncio.Event()
+
+    async def read_stuck_once(read_id: str) -> Any:
+        if not stuck.is_set():
+            stuck.set()
+            await asyncio.Event().wait()
+        return await read(read_id)
+
+    monkeypatch.setattr(holder_module, "pending_commands", read_stuck_once)
+    return stuck
+
+
+def before_the_release(monkeypatch: pytest.MonkeyPatch, act: Callable[[str], Awaitable[None]]) -> None:
+    """Run ``act`` with the session's id once, as the first write that ends any hold's lease begins — a release's,
+    after its drain read an empty queue and its streams' delete — before that write."""
+    run_lease_ending_write = Holder.run_lease_ending_write
+    acted: list[str] = []
+
+    async def written_after_the_act(holder: Holder, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
+        if not acted:
+            acted.append(holder.held.session_id)
+            await act(holder.held.session_id)
+        return await run_lease_ending_write(holder, ends_lease)
+
+    monkeypatch.setattr(Holder, "run_lease_ending_write", written_after_the_act)
+
+
+def release_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """What each release of any hold returned, in order: ``True`` released, ``False`` kept."""
+    release = holder_module.release_hold
+    outcomes: list[bool] = []
+
+    async def noted(write: SessionWrite, session_id: str, token: str) -> bool:
+        released = await release(write, session_id, token)
+        outcomes.append(released)
+        return released
+
+    monkeypatch.setattr(holder_module, "release_hold", noted)
+    return outcomes
+
+
+def worker_stop_lines(caplog: pytest.LogCaptureFixture, session_id: str) -> list[tuple[int, str]]:
+    """The lines of ``session_id``'s holder on its worker's stop: the stop read, and the task ended past the bound."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.getMessage().startswith(f"session {session_id}: its worker stops")
+        or record.getMessage().startswith(f"session {session_id}: its holder still held past")
+    ]
+
+
+def log_lines_naming(caplog: pytest.LogCaptureFixture, text: str) -> list[tuple[int, str]]:
+    """Every line naming ``text``, with its level."""
+    return [(record.levelno, record.getMessage()) for record in caplog.records if text in record.getMessage()]
+
+
+def lease_lost_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """Every line naming a lease that is no longer this holder's, with its level."""
+    return log_lines_naming(caplog, "is no longer this holder's")
+
+
+def later_failure_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Every line naming a failure met after the hold had already ended on another."""
+    return [message for _, message in log_lines_naming(caplog, "a later failure")]
+
+
+def tai42_log_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """Every line a ``tai42`` logger wrote, with its level."""
+    return [(record.levelno, record.getMessage()) for record in caplog.records if record.name.startswith("tai42")]
+
+
+def cancelled_while_ending(caplog: pytest.LogCaptureFixture, session_id: str) -> list[logging.LogRecord]:
+    """The error records of ``session_id``'s holder naming the failure a cancel kept ``run`` from raising."""
+    return [
+        record
+        for record in caplog.records
+        if record.getMessage() == f"session {session_id}: its holder was cancelled while ending on its failure"
+    ]
+
 
 @pytest.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
@@ -208,6 +778,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
+    monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "2")
     reset_all_settings()
     from tai42_kit.db import apply_migrations
 
@@ -238,4 +809,48 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
     await release_loop_bound_resources()
 
 
-__all__ = ["DESTROY_FAILURE", "SESSIONS_DOOR", "SKELETON_COMPONENT", "SessionWorld"]
+__all__ = [
+    "DESTROY_FAILURE",
+    "ENGINE_ORIGIN",
+    "LISTENER_LOST",
+    "SESSIONS_DOOR",
+    "SKELETON_COMPONENT",
+    "BridgeWriteThrough",
+    "SessionWorld",
+    "a_statement_waits_on_a_row_lock",
+    "attached_frames",
+    "before_the_release",
+    "bridge_writes_through",
+    "cancelled_while_ending",
+    "commands_taken_and_done",
+    "commands_taken_by",
+    "engine_turn_left_by_a_lost_holder",
+    "fenced_writes_fail",
+    "held_session",
+    "hold_ended",
+    "holder_failures",
+    "holder_lost",
+    "holding_the_bridge_call",
+    "holding_the_bridge_event",
+    "input_pending",
+    "lease_lapsed",
+    "lease_lost_lines",
+    "lease_until",
+    "listener_fails",
+    "moment_past",
+    "next_holder_executes_the_fail",
+    "notifications_on_the_real_redis",
+    "owner_notices",
+    "pending_fails",
+    "raised_after_failure",
+    "release_outcomes",
+    "resolved_connection",
+    "taken_by_another_worker",
+    "taken_by_the_next_holder",
+    "the_commands_stream_breaks",
+    "the_drain_s_next_read_sticks",
+    "turn_held_open",
+    "turn_row",
+    "walked",
+    "worker_stop_lines",
+]

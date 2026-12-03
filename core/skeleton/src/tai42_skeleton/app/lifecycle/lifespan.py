@@ -425,8 +425,8 @@ class LifespanMixin(LifecycleState):
 
     @staticmethod
     async def _stop_session_holders() -> None:
-        """Stop this worker's session holders; each lease lapses and the next taker reattaches."""
-        from tai42_skeleton.sessions.actor.workers import stop_holders
+        """Stop this worker's session holders within ``TAI_SESSIONS_STOP_SECONDS``; each lease lapses."""
+        from tai42_skeleton.sessions.actor.running_holders import stop_holders
 
         await stop_holders()
 

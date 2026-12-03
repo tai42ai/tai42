@@ -274,6 +274,8 @@ def test_declared_route_metadata_body_and_family_default_none():
 
     meta = DeclaredRouteMetadata(reload_gated=False, reads_body=False, error_statuses=(), success_status=200)
     assert meta.max_body_bytes is None
+    assert meta.max_body_refusal is None
+    assert meta.request_media_types is None
     assert meta.rate_limit_family is None
     assert meta.rate_limit_budget is None
 
@@ -287,10 +289,14 @@ def test_declared_route_metadata_carries_body_and_family_overrides():
         error_statuses=(),
         success_status=200,
         max_body_bytes=26214400,
+        max_body_refusal="the upload exceeds 26214400 bytes",
+        request_media_types=("multipart/form-data",),
         rate_limit_family="synthetic_uploads",
         rate_limit_budget=RateLimitBudget(limit=20, burst=5),
     )
     assert meta.max_body_bytes == 26214400
+    assert meta.max_body_refusal == "the upload exceeds 26214400 bytes"
+    assert meta.request_media_types == ("multipart/form-data",)
     assert meta.rate_limit_family == "synthetic_uploads"
     assert meta.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
 

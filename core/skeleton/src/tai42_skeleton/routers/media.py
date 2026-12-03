@@ -16,6 +16,7 @@ from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.interactions import MediaSourceReadError, MediaStoreUnavailableError
+from tai42_kit.interactions import media_ingest_cap_settings
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -26,9 +27,24 @@ from tai42_skeleton.operations.sessions.session_views import caller
 #: Bytes read per chunk of the uploaded file streamed into the chokepoint.
 _READ_CHUNK_BYTES = 64 * 1024
 
+#: The multipart framing around the file part: its boundary lines and part headers.
+_MULTIPART_FRAMING_BYTES = 16 * 1024
+
+#: The door's body bound declared to the body-limit middleware: the largest media read bound and its framing, read at
+#: the router's import, which every epoch build repeats after its settings reset. The ingest bounds the file by the
+#: read bound of the kind it sniffs.
+_MEDIA_READ_BOUND = media_ingest_cap_settings().max_cap
+_UPLOAD_MAX_BODY_BYTES = _MEDIA_READ_BOUND + _MULTIPART_FRAMING_BYTES
+
+
+def _over_bound(cap: int) -> str:
+    return f"the file exceeds the media read bound ({cap} bytes)"
+
 
 class MediaUpload(BaseModel):
     """The media door's body: a multipart form with one file part."""
+
+    file: bytes
 
 
 class MediaAccepted(BaseModel):
@@ -57,7 +73,13 @@ async def _chunks(upload: UploadFile) -> AsyncIterator[bytes]:
     request_model=MediaUpload,
     response_model=MediaAccepted,
     declared=DeclaredRouteMetadata(
-        reload_gated=False, reads_body=True, error_statuses=(400, 401, 413, 415, 503), success_status=200
+        reload_gated=False,
+        reads_body=True,
+        error_statuses=(400, 401, 413, 415, 503),
+        success_status=200,
+        max_body_bytes=_UPLOAD_MAX_BODY_BYTES,
+        max_body_refusal=_over_bound(_MEDIA_READ_BOUND),
+        request_media_types=("multipart/form-data",),
     ),
     action="write",
 )
@@ -81,7 +103,7 @@ async def upload_media(request: Request) -> Response:
             principal=principal,
         )
     except MediaOverCapError as exc:
-        return _error(f"the file exceeds the media read bound ({exc.cap} bytes)", 413)
+        return _error(_over_bound(exc.cap), 413)
     except MediaTypeRefusedError as exc:
         return _error(f"{exc.mime} is not an accepted media type", 415)
     except MediaStoreUnavailableError as exc:

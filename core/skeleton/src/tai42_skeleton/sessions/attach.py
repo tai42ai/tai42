@@ -5,7 +5,7 @@ The stream's position is taken first, then the log replayed from the start or af
 the last one sent. Every read blocks for at most ``TAI_SESSIONS_STREAM_BLOCK_SECONDS``; one that
 brought nothing reads the log after the last ``seq`` sent and sends the ``: keepalive`` comment. A
 position the trim passed replays the log again. An attach to a ``closed`` session replays and ends.
-A restricted key reads the events of the turns its own inputs started, its inputs' echoes and the
+A restricted key reads the events of the turns whose row's ``key`` it is, its inputs' echoes and the
 session's own events.
 """
 
@@ -19,6 +19,7 @@ from starlette.requests import Request
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.access_control.user import restricted_identity
+from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.log import LoggedEvent, log_holds, read_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import read_record, sessions_read
@@ -27,7 +28,7 @@ from tai42_skeleton.sessions.streams import events_key, read_stream, stream_move
 #: The comment frame an empty stream block sends: no event and no ``id``.
 KEEPALIVE_FRAME: Final = ": keepalive\n\n"
 
-_KEY_INPUTS_SQL: Final = "SELECT input_id, turn FROM session_inputs WHERE session_id = %s AND key = %s"
+_KEY_INPUTS_SQL: Final = "SELECT input_id FROM session_inputs WHERE session_id = %s AND key = %s"
 
 
 class AttachRefusedError(Exception):
@@ -63,33 +64,46 @@ def _frame(event: LoggedEvent | dict[str, Any]) -> str:
 
 
 class _KeyReach:
-    """What a restricted key reads of a session: its inputs' echoes, its turns, the session's own events."""
+    """What a restricted key reads of a session: its inputs' echoes, its turns, the session's own events.
+
+    The key's turns are the turn rows whose ``key`` it is, and its inputs the input records whose
+    ``key`` it is. A turn's row and an input's record are written in the write that logs its first
+    event, so one read after a frame names an unknown turn or input decides it for good: what that
+    read does not find the key's is another's.
+    """
 
     def __init__(self, session_id: str, key: str) -> None:
-        """Carry the refusal's status and its text."""
+        """Read ``session_id`` as the restricted key ``key``, nothing of it decided yet."""
         self._session_id = session_id
         self._key = key
         self._inputs: set[str] = set()
         self._turns: set[int] = set()
+        self._foreign_inputs: set[str] = set()
+        self._foreign_turns: set[int] = set()
 
-    async def refresh(self) -> None:
+    async def _refresh(self) -> None:
         async with sessions_read() as conn:
             cursor = await conn.execute(_KEY_INPUTS_SQL, (self._session_id, self._key))
-            for input_id, turn in await cursor.fetchall():
-                self._inputs.add(input_id)
-                if turn is not None:
-                    self._turns.add(int(turn))
+            self._inputs.update(input_id for (input_id,) in await cursor.fetchall())
+        self._turns = await get_run_index_store().session_turns_of_key(self._session_id, self._key)
 
     async def reads(self, frame: dict[str, Any]) -> bool:
+        """Whether the key reads ``frame``."""
         if frame["event"].startswith("input."):
-            if frame["data"].get("input_id") not in self._inputs:
-                await self.refresh()
-            return frame["data"].get("input_id") in self._inputs
-        if frame["turn"] == 0:
+            input_id = frame["data"].get("input_id")
+            if input_id not in self._inputs and input_id not in self._foreign_inputs:
+                await self._refresh()
+                if input_id not in self._inputs:
+                    self._foreign_inputs.add(input_id)
+            return input_id in self._inputs
+        turn = frame["turn"]
+        if turn == 0:
             return True
-        if frame["turn"] not in self._turns:
-            await self.refresh()
-        return frame["turn"] in self._turns
+        if turn not in self._turns and turn not in self._foreign_turns:
+            await self._refresh()
+            if turn not in self._turns:
+                self._foreign_turns.add(turn)
+        return turn in self._turns
 
 
 class _Attach:

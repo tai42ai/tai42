@@ -30,12 +30,13 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits import EffectiveLimits, LimitValues, Person
 from tai42_skeleton.operations.limits.usage import usage_of
 from tai42_skeleton.operations.projection import _make_tool
-from tai42_skeleton.operations.sessions import kind_registry, template_reads, template_writes
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops
+from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
-from tai42_skeleton.operations.sessions.template_store import agent_template_store
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
+from tai42_skeleton.sessions import kind_registry
+from tai42_skeleton.sessions.template_store import agent_template_store
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
@@ -177,7 +178,7 @@ def test_tags_relabel_a_version_and_leave_its_body() -> None:
     _in_app(body)
 
 
-def test_rename_moves_the_template_and_refuses_a_taken_name() -> None:
+def test_rename_moves_the_template_and_refuses_a_taken_name(open_sessions: dict[str, int]) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
         await _create("alice", "other")
@@ -201,10 +202,14 @@ def open_sessions(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     return counts
 
 
-def test_a_template_with_open_sessions_is_versioned_but_not_deleted(open_sessions: dict[str, int]) -> None:
+def test_a_template_with_open_sessions_is_versioned_but_neither_renamed_nor_deleted(
+    open_sessions: dict[str, int],
+) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
         open_sessions["assistant"] = 2
+        with pytest.raises(ConflictError, match=r"^agent assistant has 2 open sessions$"):
+            await _as("alice", lambda: template_writes.rename_agent("assistant", "helper"))
         with pytest.raises(ConflictError, match=r"^agent assistant has 2 open sessions$"):
             await _as("alice", lambda: template_writes.delete_agent("assistant"))
         assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["name"] == "assistant"

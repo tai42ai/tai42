@@ -54,6 +54,7 @@ from tai42_skeleton.middleware.rate_limit import check_rate_limit_families
 from tai42_skeleton.plugins.registry import rebuild_studio_plugin_registry
 from tai42_skeleton.plugins.settings import check_hosted_ui_settings
 from tai42_skeleton.routers import tool_runs_settings
+from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.settings import rate_limit
 from tai42_skeleton.states import db as states_readiness
 from tai42_skeleton.sub_mcp import service as sub_mcp_service
@@ -109,6 +110,8 @@ def _declare_platform_readiness_and_drain(app: TaiMCP) -> None:
     # are part of the drain a leaving worker announces.
     app.exit_drain.declare_shutdown("tool_runs", _tool_runs_shutdown_drain_seconds)
     app.exit_drain.declare_shutdown("credential_refresh", lambda: refresh_owner.ACLOSE_TIMEOUT_SECONDS)
+    # The session holders' stop waits for their current acts up to its bound, then ends their tasks.
+    app.exit_drain.declare_shutdown("session_holders", lambda: sessions_settings().stop_seconds)
 
 
 def _tool_runs_shutdown_drain_seconds() -> float:

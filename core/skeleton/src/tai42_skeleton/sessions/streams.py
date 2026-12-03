@@ -115,7 +115,7 @@ async def read_stream(key: str, position: str, block_seconds: float) -> list[tup
 
 
 async def delete_session_streams(session_id: str) -> None:
-    """Delete both streams of a session."""
+    """Delete both streams of a session; deleting streams already gone is no error."""
     async with _redis() as redis:
         await redis.delete(events_key(session_id), commands_key(session_id))
 

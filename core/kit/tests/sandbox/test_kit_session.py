@@ -12,6 +12,7 @@ from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     ExecResult,
     SandboxError,
+    SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
@@ -85,9 +86,9 @@ async def test_a_put_and_a_get_at_the_marker_are_refused_with_the_one_text(path:
 
 async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_lands_nothing() -> None:
     _, session = await _session("marker-tar")
-    with pytest.raises(SandboxPlatformPathError, match=f"path {SESSION_MARKER_NAME} is the platform's"):
+    with pytest.raises(SandboxPlatformPathError, match=r"^path \. is the platform's$"):
         await session.put_file(".", _tar("kept.txt", SESSION_MARKER_NAME), directory=True)
-    with pytest.raises(SandboxPlatformPathError):
+    with pytest.raises(SandboxPlatformPathError, match=r"^path sub is the platform's$"):
         await session.put_file("sub", _tar(f"../{SESSION_MARKER_NAME}"), directory=True)
     names = {entry.name for entry in await session.list_dir(".")}
     assert "kept.txt" not in names
@@ -104,6 +105,37 @@ async def test_the_marker_is_in_no_listing_and_no_directory_get_of_the_root() ->
         assert sorted(member.name for member in archive.getmembers()) == ["seen.txt", "sub/inner.txt"]
     with tarfile.open(fileobj=io.BytesIO(await session.get_file("sub", directory=True))) as archive:
         assert [member.name for member in archive.getmembers()] == ["inner.txt"]
+
+
+async def test_through_a_link_to_the_root_the_marker_is_in_no_listing_no_directory_get_and_no_directory_put() -> None:
+    _, session = await _session("marker-link")
+    await _plant_marker(session)
+    await session.put_file("seen.txt", b"seen")
+    await session.exec(["ln", "-s", ".", "rootlink"], timeout_seconds=5)
+
+    assert {entry.name for entry in await session.list_dir("rootlink")} == {"seen.txt"}
+    with tarfile.open(fileobj=io.BytesIO(await session.get_file("rootlink", directory=True))) as archive:
+        assert [member.name for member in archive.getmembers()] == ["seen.txt"]
+    with pytest.raises(SandboxPlatformPathError, match=r"^path rootlink is the platform's$"):
+        await session.put_file("rootlink", _tar("kept.txt", SESSION_MARKER_NAME), directory=True)
+    assert "kept.txt" not in {entry.name for entry in await session.list_dir(".")}
+
+
+async def test_a_directory_read_as_a_file_is_refused_naming_the_caller_s_path() -> None:
+    _, session = await _session("a-directory")
+    await session.put_file("sub/inner.txt", b"inner")
+    with pytest.raises(SandboxIsADirectoryError, match=r"^path 'sub' is a directory$") as refused:
+        await session.get_file("sub")
+    assert refused.value.path == "sub"
+
+
+async def test_a_refusal_the_runtime_reads_through_a_link_names_the_caller_s_path() -> None:
+    _, session = await _session("a-link")
+    await _plant_marker(session)
+    await session.exec(["ln", "-s", SESSION_MARKER_NAME, "mark"], timeout_seconds=5)
+    with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$") as refused:
+        await session.get_file("mark")
+    assert refused.value.path == "mark"
 
 
 async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:

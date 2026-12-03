@@ -17,10 +17,13 @@ the engine call and never placed in a repr, log, or error message.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
+import io
 import posixpath
+import tarfile
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
@@ -31,6 +34,7 @@ from tai42_contract.sandbox import (
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
     SandboxStreamChunk,
 )
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding, resolve_workspace_path
@@ -41,6 +45,13 @@ from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
 from tai42_sandbox_docker.exec_control import kill_exec_group, wrap_command
 from tai42_sandbox_docker.exec_status import EngineErrorMapper, read_exit_code
+from tai42_sandbox_docker.path_resolution import (
+    PATH_STAT_HEADER,
+    NotADirectoryOnPath,
+    PathStat,
+    changed_under,
+    resolve_path,
+)
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandbox
@@ -49,8 +60,9 @@ if TYPE_CHECKING:
     from tai42_sandbox_docker.provider import DockerSandbox
 
 # The absolute container path the session workspace mounts at. A workspace-RELATIVE
-# ``cwd`` / ``path`` resolves under here; an absolute value is passed to the engine
-# as given (the caller's own responsibility, per the contract path rule).
+# ``cwd`` / ``path`` resolves under here; an absolute ``cwd`` is passed to the engine
+# as given (the caller's own responsibility, per the contract path rule), an absolute
+# file ``path`` is contained in it.
 WORKSPACE_PATH = "/workspace"
 
 # How long the engine keeps the stream of an exited exec open, at most, before it closes it.
@@ -303,40 +315,96 @@ class DockerSandboxSession(ManagedSandboxSession):
         )
 
     async def put_file(self, path: str, data: bytes) -> None:
-        """Write ``data`` to ``path`` in the workspace, creating intermediate directories."""
-        target = resolve_workspace_path(path, root=WORKSPACE_PATH)
-        # docker's put_archive extracts a tar at ``base`` and requires that dir to
-        # exist. For a workspace path we extract at the workspace ROOT with the member
-        # path RELATIVE to it, and the tar carries its parent-dir entries, so a nested
-        # ``sub/nested.txt`` creates ``sub/`` instead of 404-ing on the missing dir.
-        if target == WORKSPACE_PATH or target.startswith(WORKSPACE_PATH + "/"):
-            base = WORKSPACE_PATH
-            member = target[len(WORKSPACE_PATH) :].lstrip("/")
-        else:
-            # An absolute path outside the workspace: its parent is the caller's own
-            # responsibility (the contract path rule).
-            base, member = posixpath.split(target)
-            base = base or "/"
-        archive = _tar_single_member(member, data)
+        """Write ``data`` to the workspace ``path``, creating its missing directories; a link's target is written.
+
+        The archive is extracted at the deepest directory the path resolves through, carrying entries for the
+        directories still missing, so no link on the path is replaced. A directory at the path, and a path under a
+        file, are refused.
+        """
+        target = resolve_workspace_path(path, root=WORKSPACE_PATH, contain_absolute=True)
+        resolved = await resolve_path(target, path, self._stat, root=WORKSPACE_PATH)
+        if resolved.base is None:
+            raise SandboxError(f"sandbox path {path!r} lies under a file")
+        if resolved.stat is not None and resolved.stat.is_directory:
+            raise SandboxError(f"sandbox path {path!r} is a directory")
+        archive = _tar_single_member(posixpath.relpath(resolved.path, resolved.base), data)
         try:
-            await self._container.put_archive(base, archive)
+            await self._container.put_archive(resolved.base, archive)
         except DockerError as exc:
             raise self._sandbox._engine_error(exc) from exc
 
     async def get_file(self, path: str) -> bytes:
-        """Read and return the bytes of ``path`` in the workspace; a missing file is a loud :class:`SandboxError`."""
-        target = resolve_workspace_path(path, root=WORKSPACE_PATH)
-        try:
-            tar = await self._container.get_archive(target)
-        except DockerError as exc:
-            if exc.status == 404:
-                raise SandboxFileNotFoundError(path) from exc
-            raise self._sandbox._engine_error(exc) from exc
-        member = posixpath.basename(target)
-        extracted = tar.extractfile(member)
-        if extracted is None:
-            raise SandboxError(f"sandbox path {path!r} is not a readable file")
-        return extracted.read()
+        """Read and return the bytes of the workspace ``path``; a miss and a directory are refused by their class.
+
+        A path under a file names nothing, so it is a miss.
+        """
+        target = resolve_workspace_path(path, root=WORKSPACE_PATH, contain_absolute=True)
+        resolved = await resolve_path(target, path, self._stat, root=WORKSPACE_PATH)
+        if resolved.stat is None:
+            raise SandboxFileNotFoundError(path)
+        if resolved.stat.is_directory:
+            raise SandboxIsADirectoryError(path)
+        archive = await self._read_archive(resolved.path, path)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            extracted = tar.extractfile(tar.getmember(posixpath.basename(resolved.path)))
+            if extracted is None:
+                raise SandboxError(f"sandbox path {path!r} is not a readable file")
+            return extracted.read()
+
+    @contextlib.asynccontextmanager
+    async def _archive(self, target: str) -> AsyncIterator[tuple[PathStat, Any] | NotADirectoryOnPath | None]:
+        """The engine's archive GET of ``target``: its stat with the open response, ``None`` where it is missing.
+
+        :class:`NotADirectoryOnPath` where a non-directory lies on ``target`` or on the target of a link at it.
+        """
+        async with contextlib.AsyncExitStack() as stack:
+            no_archive: NotADirectoryOnPath | None = None
+            try:
+                response = await stack.enter_async_context(
+                    self._container.docker._query(
+                        f"containers/{self._container.id}/archive", method="GET", params={"path": target}
+                    )
+                )
+            except DockerError as exc:
+                if exc.status == 500 and exc.message.endswith(": not a directory"):
+                    # The engine's lstat error for a link whose target walks through a non-directory, or for a path
+                    # under one: it reports the fact by its message alone.
+                    no_archive = NotADirectoryOnPath()
+                elif exc.status != 404:
+                    raise self._sandbox._engine_error(exc) from exc
+                response = None
+            if response is None:
+                yield no_archive
+                return
+            await stack.enter_async_context(response)
+            yield PathStat.of_header(response.headers[PATH_STAT_HEADER]), response
+
+    async def _stat(self, target: str) -> PathStat | NotADirectoryOnPath | None:
+        """The engine's stat of ``target``'s last component, its archive closed unread; ``None`` where it is missing."""
+        async with self._archive(target) as archive:
+            if archive is None or isinstance(archive, NotADirectoryOnPath):
+                return archive
+            stat, response = archive
+            response.close()
+            return stat
+
+    async def _read_archive(self, target: str, path: str) -> bytes:
+        """The archive of the file at the resolved ``target``; every refusal names the caller's ``path``.
+
+        A directory or a link found there now is a workspace changed since the resolution, refused unread; nothing
+        there now, a non-directory on it included, is a miss.
+        """
+        async with self._archive(target) as archive:
+            if archive is None or isinstance(archive, NotADirectoryOnPath):
+                raise SandboxFileNotFoundError(path)
+            stat, response = archive
+            if stat.is_directory:
+                response.close()
+                raise SandboxIsADirectoryError(path)
+            if stat.is_symbolic_link:
+                response.close()
+                raise changed_under(path, target)
+            return await response.read()
 
     async def _make_exec(
         self,
@@ -404,9 +472,6 @@ async def _feed_stdin(attachment: ExecAttachment, data: bytes) -> None:
 
 
 def _tar_single_member(name: str, data: bytes) -> bytes:
-    import io
-    import tarfile
-
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         # Parent-directory entries first, so extracting a nested member creates its

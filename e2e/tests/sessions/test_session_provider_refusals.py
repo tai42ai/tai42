@@ -24,9 +24,23 @@ import pytest
 from tai42_contract.sandbox import SandboxDiskLostError
 from tai42_kit.sandbox.settings import SandboxSettings
 
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import SESSION_DEADLINE, account, close, event, events, opened, person, state, template
+from tai42_e2e.notifications_feed import messages_naming
+from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
+    account,
+    close,
+    event,
+    event_names,
+    events,
+    file_put,
+    opened,
+    person,
+    session_compute,
+    state,
+    switch_image,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
@@ -53,25 +67,12 @@ KEPT_FILE = "kept.txt"
 KEPT_BYTES = b"kept before the wake"
 
 
-def _image(uniq: Callable[[str], str], switch: str) -> str:
-    return f"fake-switch/{switch}:{uniq('env').replace('_', '-')}"
-
-
 def _refused(act: str, image: str) -> str:
     return f"the fake provider refuses to {act} {image}"
 
 
 def _failed(act: str, image: str) -> str:
     return f"the fake provider failed to {act} {image}"
-
-
-async def _names(api: ApiClient, session_id: str) -> list[str]:
-    return [frame["event"] for frame in await events(api, session_id)]
-
-
-async def _put_kept(api: ApiClient, session_id: str) -> None:
-    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/{KEPT_FILE}", content=KEPT_BYTES)
-    assert put.status_code == 200, put.text
 
 
 def _kept_on_disk(stack: TaiStack, session_id: str) -> bytes:
@@ -92,7 +93,7 @@ async def test_an_open_fails_under_the_refused_act_s_code_or_its_own(
     sessions_stack: TaiStack, uniq: Callable[[str], str], switch: str, code: str, act: str, refusal: bool
 ) -> None:
     api = person(sessions_stack, uniq)
-    image = _image(uniq, switch)
+    image = switch_image(uniq, switch)
     agent = await template(api, uniq, kind_settings={"image": image})
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
     failed = await event(api, session_id, "session.failed")
@@ -100,7 +101,7 @@ async def test_an_open_fails_under_the_refused_act_s_code_or_its_own(
     assert failed["data"] == {"code": code, "message": message}
     detail = await state(api, session_id, "failed")
     assert (detail["sandbox_session_id"], detail["compute"]) == (None, "none")
-    assert "session.opened" not in await _names(api, session_id)
+    assert "session.opened" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -114,7 +115,7 @@ async def test_a_prepare_that_raised_after_its_claim_removed_the_claim_so_the_ne
     # A claim left behind would hold the next prepare of the environment for the claim's timeout, far past the wait.
     assert PREPARE_CLAIM_SECONDS > SESSION_DEADLINE
     api = person(sessions_stack, uniq)
-    image = _image(uniq, switch)
+    image = switch_image(uniq, switch)
     agent = await template(api, uniq, kind_settings={"image": image})
     message = _refused("prepare", image) if refusal else _failed("prepare", image)
     for _ in range(2):
@@ -131,14 +132,14 @@ async def test_a_fork_s_open_fails_on_both_logs_under_one_code(
     sessions_stack: TaiStack, uniq: Callable[[str], str], switch: str, code: str, refusal: bool
 ) -> None:
     api = person(sessions_stack, uniq)
-    image = _image(uniq, f"{switch}-after-1")
+    image = switch_image(uniq, f"{switch}-after-1")
     source = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     forked = (await api.post(f"/api/sessions/{source}/fork", json={}))["id"]
     failed = await event(api, forked, "session.failed")
     refused = await event(api, source, "error")
     message = _refused("create", image) if refusal else _failed("create", image)
     assert failed["data"] == refused["data"] == {"code": code, "message": message}
-    assert "session.forked" not in await _names(api, source)
+    assert "session.forked" not in await event_names(api, source)
     assert (await api.get(f"/api/sessions/{source}"))["state"] == "idle"
     await close(api, source)
     await close(api, forked)
@@ -150,7 +151,7 @@ async def test_a_version_move_onto_an_environment_the_provider_refuses_fails_pre
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq)
     session_id = await opened(api, agent)
-    image = _image(uniq, "prepare-refused")
+    image = switch_image(uniq, "prepare-refused")
     body = {"kind": "e2e-fake-kind", "instructions": "v2", "kind_settings": {"image": image}}
     await api.post(f"/api/agents/{agent}/versions", json=body)
     await api.post(f"/api/sessions/{session_id}/agent-version", json={})
@@ -166,14 +167,14 @@ async def test_a_wake_fails_under_the_refused_act_s_code_or_its_own(
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str], switch: str, code: str, refusal: bool
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = _image(uniq, f"{switch}-after-1")
+    image = switch_image(uniq, f"{switch}-after-1")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await event(api, session_id, "session.asleep")
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "wake"})
     failed = await event(api, session_id, "session.failed")
     message = _refused("create", image) if refusal else _failed("create", image)
     assert failed["data"] == {"code": code, "message": message}
-    assert "turn.started" not in await _names(api, session_id)
+    assert "turn.started" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -181,14 +182,14 @@ async def test_a_wake_of_an_expired_session_refused_writes_the_error_alone(
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = _image(uniq, "create-refused-after-1")
+    image = switch_image(uniq, "create-refused-after-1")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
     refused = await event(api, session_id, "error")
     assert refused["data"] == {"code": "create_refused", "message": _refused("create", image)}
     assert (await api.get(f"/api/sessions/{session_id}"))["state"] == "expired"
-    assert "session.failed" not in await _names(api, session_id)
+    assert "session.failed" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -197,15 +198,15 @@ async def test_a_wake_over_a_lost_workspace_fails_create_refused_and_the_next_in
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = _image(uniq, "create-lost-after-1")
+    image = switch_image(uniq, "create-lost-after-1")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    await _put_kept(api, session_id)
+    await file_put(api, session_id, KEPT_FILE, KEPT_BYTES)
     await event(api, session_id, "session.asleep")
     for count in (1, 2):
         await api.post(f"/api/sessions/{session_id}/input", json={"text": "wake"})
         failed = await event(api, session_id, "session.failed", count=count)
         assert failed["data"] == {"code": "create_refused", "message": WORKSPACE_LOST}
-    assert "turn.started" not in await _names(api, session_id)
+    assert "turn.started" not in await event_names(api, session_id)
     assert _kept_on_disk(sessions_clock_stack, session_id) == KEPT_BYTES
     await close(api, session_id)
 
@@ -215,15 +216,15 @@ async def test_a_wake_of_an_expired_session_over_a_lost_workspace_writes_the_err
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = _image(uniq, "create-lost-after-1")
+    image = switch_image(uniq, "create-lost-after-1")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    await _put_kept(api, session_id)
+    await file_put(api, session_id, KEPT_FILE, KEPT_BYTES)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     await api.request_raw("GET", f"/api/sessions/{session_id}/files/{KEPT_FILE}")
     refused = await event(api, session_id, "error")
     assert refused["data"] == {"code": "create_refused", "message": WORKSPACE_LOST}
     assert (await api.get(f"/api/sessions/{session_id}"))["state"] == "expired"
-    assert "session.failed" not in await _names(api, session_id)
+    assert "session.failed" not in await event_names(api, session_id)
     assert _kept_on_disk(sessions_clock_stack, session_id) == KEPT_BYTES
     await close(api, session_id)
 
@@ -232,14 +233,14 @@ async def test_a_sleep_the_provider_fails_leaves_the_compute_up_under_sleep_fail
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = _image(uniq, "sleep-failed")
+    image = switch_image(uniq, "sleep-failed")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     failed = await event(api, session_id, "error", deadline=SLEEP_DEADLINE)
     assert failed["data"]["code"] == "sleep_failed"
     assert _failed("sleep", image) in failed["data"]["message"]
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["state"], detail["compute"]) == ("idle", "running")
-    names = await _names(api, session_id)
+    names = await event_names(api, session_id)
     assert ("session.failed" in names, "session.asleep" in names) == (False, False)
     await close(api, session_id)
     await state(api, session_id, "closed")
@@ -259,7 +260,7 @@ async def test_an_expire_whose_sleep_the_provider_fails_is_written_again_at_ever
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     _, api = await account(sessions_clock_stack, uniq)
-    image = _image(uniq, "sleep-failed")
+    image = switch_image(uniq, "sleep-failed")
     script = {"image": image, "hold": True, "fail_at": "shutdown", "fail_text": SHUTDOWN_FAILURE}
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
@@ -279,9 +280,8 @@ async def test_an_expire_whose_sleep_the_provider_fails_is_written_again_at_ever
         if code == "expire_failed":
             assert codes[at - 1] == "kind.shutdown_failed"
     assert "session.expired" not in [frame["event"] for frame in logged]
-    assert (await api.get(f"/api/sessions/{session_id}"))["compute"] == "running"
-    feed = (await api.get("/api/notifications"))["notifications"]
-    assert len([record for record in feed if session_id in record["message"]]) == 1
+    assert await session_compute(api, session_id) == "running"
+    assert len(await messages_naming(api, session_id)) == 1
     await close(api, session_id)
     await state(api, session_id, "closed")
 
@@ -291,7 +291,7 @@ async def test_an_expire_whose_sleep_failed_is_ended_by_the_walk_after_the_provi
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     _, api = await account(sessions_clock_stack, uniq)
-    image = _image(uniq, "sleep-failed-for-2")
+    image = switch_image(uniq, "sleep-failed-for-2")
     script = {"image": image, "hold": True, "fail_at": "shutdown", "fail_text": SHUTDOWN_FAILURE}
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
@@ -307,8 +307,7 @@ async def test_an_expire_whose_sleep_failed_is_ended_by_the_walk_after_the_provi
     assert names.count("session.expired") == 1
     last_failure = max(at for at, name in enumerate(names) if name == "kind.shutdown_failed")
     assert last_failure < names.index("session.expired")
-    assert (await api.get(f"/api/sessions/{session_id}"))["compute"] == "asleep"
-    feed = (await api.get("/api/notifications"))["notifications"]
-    assert len([record for record in feed if session_id in record["message"]]) == 1
+    assert await session_compute(api, session_id) == "asleep"
+    assert len(await messages_naming(api, session_id)) == 1
     await close(api, session_id)
     await state(api, session_id, "closed")

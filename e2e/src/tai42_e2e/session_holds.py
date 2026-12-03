@@ -18,7 +18,7 @@ from typing import Any
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
-from tai42_e2e_fixtures.sandbox_switches import act_held, release_held
+from tai42_e2e_fixtures.sandbox_switches import act_held, release_held, switch_image
 from tai42_e2e_kinds.host_signals import CALL_RELEASE_FILE, HELD_CALL_FILE
 
 #: How long a hold's mark is waited for.
@@ -28,13 +28,13 @@ HOLD_DEADLINE = 60.0
 def held_create_image(uniq: Callable[[str], str], *, after: int) -> tuple[str, str]:
     """An image whose creates after the first ``after`` are held until released; the image and its tag."""
     tag = uniq("held").replace("_", "-")
-    return f"fake-switch/create-held-after-{after}:{tag}", tag
+    return switch_image(f"create-held-after-{after}", tag), tag
 
 
 def held_read_image(uniq: Callable[[str], str]) -> tuple[str, str]:
     """An image whose first read of ``HELD_TRANSFER_FILE`` is held until released; the image and its tag."""
     tag = uniq("held").replace("_", "-")
-    return f"fake-switch/get-held-to-release:{tag}", tag
+    return switch_image("get-held-to-release", tag), tag
 
 
 def _root(stack: TaiStack) -> str:

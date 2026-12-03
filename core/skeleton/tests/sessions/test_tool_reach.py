@@ -45,7 +45,7 @@ async def test_the_reach_is_what_the_gate_s_listing_admits(monkeypatch: pytest.M
         return {name for name in names if name != "secret_admin"}
 
     monkeypatch.setattr(tool_reach, "tai42_app", type("App", (), {"tools": _Tools()})())
-    monkeypatch.setattr("tai42_skeleton.tools.dispatch_gate.tools_in_reach", gate)
+    monkeypatch.setattr(tool_reach, "tools_in_reach", gate)
     reach = await tool_reach.compute_tool_reach("all-readable", DEPLOYMENT_IDENTITY)
     assert reach == ["files_read", "files_write", "notes"]
     assert seen["names"] == _NAMES

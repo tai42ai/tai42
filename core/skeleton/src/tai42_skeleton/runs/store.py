@@ -178,6 +178,16 @@ class PostgresRunIndexStore:
             turns, input_tokens, output_tokens, cost = await cur.fetchone()
         return int(turns), int(input_tokens), int(output_tokens), float(cost)
 
+    async def session_turns_of_key(self, session_id: str, key: str) -> set[int]:
+        """The numbers of a session's turns whose row the key ``key`` acted as."""
+        async with self._cursor() as cur:
+            await cur.execute(
+                "SELECT turn FROM run_index WHERE session_id = %s AND kind = 'turn' AND key = %s",
+                (session_id, key),
+            )
+            rows = await cur.fetchall()
+        return {int(turn) for (turn,) in rows}
+
     async def update_outcome(
         self,
         run_id: str,
@@ -191,7 +201,36 @@ class PostgresRunIndexStore:
         connections: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
-        """Terminally update a run: outcome, ``ended_at``, BACKFILLED ``trace_id``, ids, attempts, connections, usage.
+        """Terminally update a run (``update_outcome_in``) on a pooled connection of its own."""
+        async with self._cursor() as cur:
+            await self.update_outcome_in(
+                cur,
+                run_id,
+                outcome,
+                ended_at,
+                trace_id=trace_id,
+                interaction_id=interaction_id,
+                resumed_interactions=resumed_interactions,
+                attempts=attempts,
+                connections=connections,
+                usage=usage,
+            )
+
+    async def update_outcome_in(
+        self,
+        conn: Any,
+        run_id: str,
+        outcome: RunOutcome,
+        ended_at: str,
+        *,
+        trace_id: str | None = None,
+        interaction_id: str | None = None,
+        resumed_interactions: list[str] | None = None,
+        attempts: list[dict[str, Any]] | None = None,
+        connections: list[dict[str, Any]] | None = None,
+        usage: TokenUsage | None = None,
+    ) -> None:
+        """Terminally update a run in ``conn``'s transaction: outcome, ``ended_at``, ids, attempts, connections, usage.
 
         ``trace_id`` is backfilled when one is now available. ``COALESCE(%s, trace_id)``
         keeps a trace id captured at START and only fills a NULL — a later NULL sample
@@ -212,40 +251,38 @@ class PostgresRunIndexStore:
         recorded_attempts = Json(attempts) if attempts is not None else None
         recorded_connections = Json(connections) if connections is not None else None
         figures = usage if usage is not None else TokenUsage()
-        async with self._cursor() as cur:
-            await cur.execute(
-                "UPDATE run_index SET outcome = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "
-                "interaction_id = COALESCE(interaction_id, %s), "
-                "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
-                "attempts = COALESCE(%s::jsonb, attempts), "
-                "connections = COALESCE(%s::jsonb, connections), "
-                "cost_usd = %s, input_tokens = %s, output_tokens = %s WHERE run_id = %s",
-                (
-                    outcome,
-                    ended_at,
-                    trace_id,
-                    interaction_id,
-                    resumed,
-                    recorded_attempts,
-                    recorded_connections,
-                    figures.cost_usd,
-                    figures.input_tokens,
-                    figures.output_tokens,
-                    run_id,
-                ),
-            )
-            _refuse_missing_run(cur, run_id)
+        cur = await conn.execute(
+            "UPDATE run_index SET outcome = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "
+            "interaction_id = COALESCE(interaction_id, %s), "
+            "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
+            "attempts = COALESCE(%s::jsonb, attempts), "
+            "connections = COALESCE(%s::jsonb, connections), "
+            "cost_usd = %s, input_tokens = %s, output_tokens = %s WHERE run_id = %s",
+            (
+                outcome,
+                ended_at,
+                trace_id,
+                interaction_id,
+                resumed,
+                recorded_attempts,
+                recorded_connections,
+                figures.cost_usd,
+                figures.input_tokens,
+                figures.output_tokens,
+                run_id,
+            ),
+        )
+        _refuse_missing_run(cur, run_id)
 
-    async def append_call(self, run_id: str, entry: dict[str, Any]) -> None:
-        """Append one nested call entry to run ``run_id``'s ``calls``, before or after its terminal write.
+    async def append_call_in(self, conn: Any, run_id: str, entry: dict[str, Any]) -> None:
+        """Append one nested call entry to run ``run_id``'s ``calls`` in ``conn``'s transaction.
 
-        A run the index does not hold is refused: the entry would be lost.
+        Before or after the run's terminal write. A run the index does not hold is refused: the entry would be lost.
         """
-        async with self._cursor() as cur:
-            await cur.execute(
-                "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json([entry]), run_id)
-            )
-            _refuse_missing_run(cur, run_id)
+        cur = await conn.execute(
+            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json([entry]), run_id)
+        )
+        _refuse_missing_run(cur, run_id)
 
     async def list(
         self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, offset: int = 0
@@ -286,12 +323,16 @@ class PostgresRunIndexStore:
             return await cur.fetchone() is not None
 
     async def prune(self, cutoff: datetime) -> int:
-        """Delete every run whose ``started_at`` is strictly before ``cutoff``.
+        """Delete every run whose ``started_at`` is strictly before ``cutoff``, but a row of a session that exists.
 
-        Returns the number deleted.
+        A row of a session that exists lives with the session. Returns the number deleted.
         """
         async with self._cursor() as cur:
-            await cur.execute("DELETE FROM run_index WHERE started_at < %s", (cutoff,))
+            await cur.execute(
+                "DELETE FROM run_index WHERE started_at < %s AND (session_id IS NULL"
+                " OR NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = run_index.session_id))",
+                (cutoff,),
+            )
             return cur.rowcount
 
 

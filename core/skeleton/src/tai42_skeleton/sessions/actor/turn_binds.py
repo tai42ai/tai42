@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.authz.execution import rebuild_execution_identity
-from tai42_skeleton.operations.sessions.doors import ENGINE_DOOR
 from tai42_skeleton.sessions.actor.held import TurnBind
+from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach
 

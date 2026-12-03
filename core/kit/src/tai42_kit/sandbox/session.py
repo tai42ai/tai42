@@ -78,17 +78,33 @@ class ManagedSandboxSession(ABC):
     async def get_file(self, path: str) -> bytes:
         """Read ``path``, an absolute path inside the workspace.
 
-        Raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when ``path`` does not exist.
+        Raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when ``path`` does not exist,
+        and :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when it is a directory.
         """
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Unpack ``tar_stream`` into the directory ``path``; refused until the provider implements it."""
+        """Unpack ``tar_stream`` into the directory ``path``; refused until the provider implements it.
+
+        ``path`` resolved as the runtime resolves it, every link followed and contained. An entry whose write
+        would land at the platform's marker — through a link the workspace holds or one an earlier entry of
+        the same tar made, or as a hard link to it — raises
+        :class:`~tai42_contract.sandbox.SandboxPlatformPathError` and the marker's bytes stay as they were;
+        where the workspace as it stands routes an entry there, nothing of the tar lands.
+        """
         raise SandboxVerbNotSupportedError("put_file(directory=True)", type(self._sandbox).__name__)
 
     async def get_directory(self, path: str) -> bytes:
-        """The directory ``path`` as a tar stream; refused until the provider implements it."""
+        """The directory ``path`` as a tar stream; refused until the provider implements it.
+
+        ``path`` resolved as the runtime resolves it, every link followed and contained; the tar carries no
+        platform's marker (:func:`~tai42_kit.sandbox.session_marker.without_marker` on the resolved path).
+        """
         raise SandboxVerbNotSupportedError("get_file(directory=True)", type(self._sandbox).__name__)
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
-        """The entries of the directory ``path``; refused until the provider implements it."""
+        """The entries of the directory ``path``; refused until the provider implements it.
+
+        ``path`` resolved as the runtime resolves it, every link followed and contained; the platform's marker is
+        never among them (:func:`~tai42_kit.sandbox.session_marker.entries_without_marker` on the resolved path).
+        """
         raise SandboxVerbNotSupportedError("list_dir", type(self._sandbox).__name__)

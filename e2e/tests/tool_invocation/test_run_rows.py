@@ -12,9 +12,10 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
+from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
 
-from ._runs_scope_support import USAGE, USAGE_PROBE, assert_recorded, provision_person, row_of, run_tool, submit_tool
+from ._runs_scope_support import USAGE, USAGE_PROBE, assert_recorded, provision_person, run_tool, submit_tool
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

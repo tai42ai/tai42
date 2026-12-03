@@ -18,7 +18,7 @@ from tai42_kit.sandbox.settings import sandbox_settings
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.errors import NotFoundError, PayloadTooLargeError
+from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.response_models.sessions import FilePut
 from tai42_skeleton.operations.sessions import close_session as _close_session_op
 from tai42_skeleton.operations.sessions import fork_session as _fork_session_op
@@ -133,6 +133,10 @@ async def attach_session(request: Request) -> Response:
 
 _TAR = "application/x-tar"
 
+#: The files put's body bound, the one bound of a transfer, declared to the body-limit middleware; read at the
+#: router's import, which every epoch build repeats after its settings reset.
+_PUT_FILE_MAX_BYTES = sandbox_settings().put_file_max_bytes
+
 
 class FileBody(RootModel[bytes]):
     """A files put's body: the file's raw bytes, or a tar stream rooted at the directory's content."""
@@ -140,17 +144,6 @@ class FileBody(RootModel[bytes]):
 
 def _error(message: str, status_code: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status_code)
-
-
-async def _bounded_body(request: Request) -> bytes:
-    """The request body, refused before it grows past the put-file bound."""
-    limit = sandbox_settings().put_file_max_bytes
-    body = bytearray()
-    async for chunk in request.stream():
-        body.extend(chunk)
-        if len(body) > limit:
-            raise PayloadTooLargeError(f"the transfer exceeds TAI_SANDBOX_PUT_FILE_MAX_BYTES ({limit})")
-    return bytes(body)
 
 
 @http_surface().custom_route(
@@ -162,7 +155,13 @@ async def _bounded_body(request: Request) -> bytes:
     request_model=FileBody,
     response_model=FilePut,
     declared=DeclaredRouteMetadata(
-        reload_gated=False, reads_body=True, error_statuses=(400, 401, 404, 409, 413, 503), success_status=200
+        reload_gated=False,
+        reads_body=True,
+        error_statuses=(400, 401, 404, 409, 413, 503),
+        success_status=200,
+        max_body_bytes=_PUT_FILE_MAX_BYTES,
+        max_body_refusal=files.transfer_over_bound(_PUT_FILE_MAX_BYTES),
+        request_media_types=("application/octet-stream", _TAR),
     ),
     action="write",
 )
@@ -173,7 +172,7 @@ async def put_session_file(request: Request) -> Response:
     directory = request.headers.get("content-type", "").split(";", 1)[0].strip() == _TAR
     try:
         await reached_session(session_id)
-        data = await _bounded_body(request)
+        data = await request.body()
         written = await files.put_session_file(session_id, path, data, directory=directory)
     except OperationError as exc:
         return _error(exc.message, exc.status)
@@ -195,20 +194,18 @@ async def put_session_file(request: Request) -> Response:
     action="read",
 )
 async def get_session_file(request: Request) -> Response:
-    """The workspace ``path``: one file's bytes, a directory as tar (``Accept: application/x-tar``), or its listing."""
+    """The workspace ``path``: a file's bytes, a directory as tar, or with ``Accept: application/json`` its listing."""
     session_id = request.path_params["session_id"]
     path = request.path_params["path"]
-    accept = request.headers.get("accept", "")
     try:
-        if "application/json" in accept:
+        if "application/json" in request.headers.get("accept", ""):
             entries = await files.list_session_files(session_id, path)
             listing = [entry.model_dump(mode="json") for entry in entries]
             return JSONResponse({"data": {"entries": listing}})
-        directory = _TAR in accept
-        content = await files.get_session_file(session_id, path, directory=directory)
+        read = await files.get_session_file(session_id, path)
     except OperationError as exc:
         return _error(exc.message, exc.status)
-    return Response(content=content, media_type=_TAR if directory else "application/octet-stream")
+    return Response(content=read.content, media_type=_TAR if read.directory else "application/octet-stream")
 
 
 __all__ = [

@@ -5,6 +5,7 @@ marks there that it holds and calls ``open_turn`` once the test lets it there. T
 event's ``open_turn`` asked for its turn, holds the kind call it raised the event in until the test releases it
 there, and writes there what each ``open_turn`` call answered. Where the script holds a kind call, the first such call
 marks there that it holds and goes on once the test releases it there; a later call, after or beside it, is not held.
+A held turn whose hold ended writes there what each act the engine tried after that end raised.
 None of it goes through the workspace, so a case that loses or ends the compute in the window still reads and
 releases it.
 """
@@ -37,6 +38,9 @@ HELD_CALL_FILE = "held-call"
 #: The file whose creation releases the held kind call.
 CALL_RELEASE_FILE = "release-call"
 
+#: The file the engine writes what each act it tried after its turn's hold ended raised to.
+AFTER_HOLD_FILE = "after-hold.json"
+
 #: How often a held call looks for the test's signal, in seconds.
 RELEASE_POLL_SECONDS = 0.2
 
@@ -55,6 +59,14 @@ class TurnsOpened(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     calls: list[TurnOpened]
+
+
+class ActsAfterHold(BaseModel):
+    """What each act the engine tried after its turn's hold ended raised, by the act's name; ``None`` where none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raised: dict[str, str | None]
 
 
 def mark_holding(signal_dir: str) -> None:
@@ -99,6 +111,18 @@ def read_opened(signal_dir: str) -> list[TurnOpened]:
     return TurnsOpened.model_validate_json(path.read_text(encoding="utf-8")).calls
 
 
+def write_after_hold(signal_dir: str, raised: dict[str, str | None]) -> None:
+    Path(signal_dir, AFTER_HOLD_FILE).write_text(ActsAfterHold(raised=raised).model_dump_json(), encoding="utf-8")
+
+
+def read_after_hold(signal_dir: str) -> dict[str, str | None] | None:
+    """What each act after the hold's end raised; ``None`` before the engine wrote it."""
+    path = Path(signal_dir, AFTER_HOLD_FILE)
+    if not path.is_file():
+        return None
+    return ActsAfterHold.model_validate_json(path.read_text(encoding="utf-8")).raised
+
+
 async def hold_call(signal_dir: str, call: str) -> None:
     """Hold the kind call ``call`` until the test releases it, where no call held here before it; else return."""
     held = Path(signal_dir, HELD_CALL_FILE)
@@ -109,6 +133,7 @@ async def hold_call(signal_dir: str, call: str) -> None:
 
 
 __all__ = [
+    "AFTER_HOLD_FILE",
     "ASKED_FILE",
     "CALL_RELEASE_FILE",
     "HELD_CALL_FILE",
@@ -117,14 +142,17 @@ __all__ = [
     "OPEN_FILE",
     "RELEASE_FILE",
     "RELEASE_POLL_SECONDS",
+    "ActsAfterHold",
     "TurnOpened",
     "TurnsOpened",
     "hold_call",
     "mark_asked",
     "mark_holding",
+    "read_after_hold",
     "read_opened",
     "released",
     "wait_for_open",
     "wait_for_release",
+    "write_after_hold",
     "write_opened",
 ]

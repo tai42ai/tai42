@@ -167,6 +167,12 @@ class RouteMetadata:
     # matched route — both the up-front Content-Length reject and the running-total guard — instead of
     # the global default; ``None`` = the global default applies.
     max_body_bytes: int | None = None
+    # The media types the request body is published under, mirrored from the route's
+    # :attr:`DeclaredRouteMetadata.request_media_types`; ``None`` = ``application/json``.
+    request_media_types: tuple[str, ...] | None = None
+    # The ``413`` text ``BodyLimitMiddleware`` answers past ``max_body_bytes``, mirrored from the route's
+    # :attr:`DeclaredRouteMetadata.max_body_refusal`; ``None`` = the middleware's own text.
+    max_body_refusal: str | None = None
     # A per-route override of the rate-limit family the door charges, mirrored from the route's
     # :attr:`DeclaredRouteMetadata.rate_limit_family`. ``RateLimitMiddleware`` charges it over the
     # path-derived family, so a door whose cost class differs from its path-siblings keeps a disjoint

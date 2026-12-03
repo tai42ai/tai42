@@ -4,18 +4,26 @@ session property it certifies.
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
 non-conformant fakes: one that lets an ephemeral workspace outlive its session or starts a
 persistent one fresh, keeps a reaped session resolvable, answers a missing file, alters a stored
-one or fails its read, accepts a spec it should reject, runs two sessions in one workspace, drops
-its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, or fails a command,
-its ``pwd`` among them.
+one or fails its read, answers a path under a file as a fault, makes no symbolic link, reads or
+writes a path not as its links resolve it, reads a directory as a file, accepts a spec it should
+reject, runs two sessions in one workspace, drops its sessions' expiry, lists, gets or puts a
+directory wrongly, reaps nothing, or fails a command, its ``pwd`` among them.
 """
 
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from typing import ClassVar
 
 import pytest
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxSessionSpec
+from pydantic import SecretStr
+from tai42_contract.sandbox import (
+    ExecResult,
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxSessionSpec,
+)
 
 from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession
 from tai42_kit.sandbox.conformance_session import (
@@ -51,6 +59,100 @@ def _capped_spec() -> SandboxSessionSpec:
     )
 
 
+class _FileOnlySession(FakeSandboxSession):
+    async def get_file(self, path: str) -> bytes:
+        if any(name.startswith(f"{path}/") for name in self._files):
+            raise SandboxError(f"{path} is not a readable file")  # a directory that should be refused by its class
+        return await super().get_file(path)
+
+
+class _FileOnlySandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _FileOnlySession
+
+
+class _UnderAFileFaultSession(FakeSandboxSession):
+    async def get_file(self, path: str) -> bytes:
+        if path.endswith("afile/inner.txt"):
+            raise SandboxError(f"get_file failed for {path!r}: Not a directory")  # a miss that should be not-found
+        return await super().get_file(path)
+
+
+class _UnderAFileFaultSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _UnderAFileFaultSession
+
+
+class _UnlinkableSession(FakeSandboxSession):
+    async def exec(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, SecretStr] | None = None,
+        stdin: bytes | None = None,
+        timeout_seconds: float,
+        output_max_bytes: int,
+    ) -> ExecResult:
+        if list(argv[:2]) == ["ln", "-s"]:
+            return ExecResult(exit_code=1, stdout="", stderr="ln: refused")  # no symbolic link can be made
+        return await super().exec(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+            timeout_seconds=timeout_seconds,
+            output_max_bytes=output_max_bytes,
+        )
+
+
+class _UnlinkableSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _UnlinkableSession
+
+
+class _LinkReadAsItselfSession(FakeSandboxSession):
+    async def get_file(self, path: str) -> bytes:
+        if path.endswith("/link.txt"):
+            return b"link.txt"  # the link's own text, not what it resolves to
+        return await super().get_file(path)
+
+
+class _LinkReadAsItselfSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _LinkReadAsItselfSession
+
+
+class _LinkOnThePathNotFollowedOnGetSession(FakeSandboxSession):
+    async def get_file(self, path: str) -> bytes:
+        if path.endswith("/heldlink/b.txt"):
+            return b""  # a get through a link on the path that reads nothing of its target
+        return await super().get_file(path)
+
+
+class _LinkOnThePathNotFollowedOnGetSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _LinkOnThePathNotFollowedOnGetSession
+
+
+class _LinkOnThePathNotFollowedOnPutSession(FakeSandboxSession):
+    async def put_file(self, path: str, data: bytes) -> None:
+        if path.endswith("/heldlink/c.txt"):
+            await super().put_file(path, b"")  # a put through a link on the path that writes nothing of its data
+            return
+        await super().put_file(path, data)
+
+
+class _LinkOnThePathNotFollowedOnPutSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _LinkOnThePathNotFollowedOnPutSession
+
+
+class _DirectoryReadAsAFileSession(FakeSandboxSession):
+    async def get_file(self, path: str) -> bytes:
+        if path.endswith("/held"):
+            return b""  # a directory read as an empty file
+        return await super().get_file(path)
+
+
+class _DirectoryReadAsAFileSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _DirectoryReadAsAFileSession
+
+
 class _ClingySandbox(FakeSandbox):
     """A provider that fails to forget a reaped session — get_session still
     resolves it."""
@@ -71,6 +173,45 @@ class _ClingySandbox(FakeSandbox):
 async def test_a_missing_file_that_does_not_raise_is_caught() -> None:
     with pytest.raises(AssertionError, match="get_file on a miss"):
         await check_file_transfer(with_permissive_policy(PhantomFileSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_directory_read_as_a_file_not_refused_by_its_class_is_caught() -> None:
+    with pytest.raises(AssertionError, match="get_file of a directory raised SandboxError"):
+        await check_file_transfer(with_permissive_policy(_FileOnlySandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_path_under_a_file_not_refused_as_a_miss_is_caught() -> None:
+    with pytest.raises(AssertionError, match="get_file of a path under a file raised SandboxError"):
+        await check_file_transfer(with_permissive_policy(_UnderAFileFaultSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_symbolic_link_that_cannot_be_made_is_caught() -> None:
+    with pytest.raises(
+        AssertionError, match=r"^the symbolic link 'link\.txt' could not be made \(exit 1\): ln: refused$"
+    ):
+        await check_file_transfer(with_permissive_policy(_UnlinkableSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("sandbox_cls", "failure"),
+    [
+        (_LinkReadAsItselfSandbox, r"^get_file of a symbolic link did not read what it resolves to$"),
+        (
+            _LinkOnThePathNotFollowedOnGetSandbox,
+            r"^get_file through a symbolic link on the path did not read what it resolves to$",
+        ),
+        (
+            _LinkOnThePathNotFollowedOnPutSandbox,
+            r"^put_file through a symbolic link on the path did not write what it resolves to$",
+        ),
+        (_DirectoryReadAsAFileSandbox, r"^get_file of a directory did not raise SandboxIsADirectoryError$"),
+    ],
+)
+async def test_a_file_read_or_written_not_as_its_path_resolves_is_caught(
+    sandbox_cls: type[FakeSandbox], failure: str
+) -> None:
+    with pytest.raises(AssertionError, match=failure):
+        await check_file_transfer(with_permissive_policy(sandbox_cls()), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_an_ephemeral_workspace_that_outlives_its_session_is_caught() -> None:

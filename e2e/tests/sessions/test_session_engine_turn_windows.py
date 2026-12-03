@@ -23,19 +23,23 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
     close,
+    engine_acts,
+    engine_turn_refused,
+    engine_turns,
     event,
+    event_names,
     events,
-    final_text,
+    input_reply,
     opened,
     person,
     sandbox_probe,
     state,
     template,
+    wakes_written,
     written_commands,
 )
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
-from tai42_e2e_kinds.engine_state import ENGINE_ACTS_FILE
 from tai42_e2e_kinds.host_signals import ASKED_FILE, HOLDING_FILE, OPEN_FILE, RELEASE_FILE, read_opened
 from tai42_e2e_kinds.names import FAKE_KIND
 
@@ -59,28 +63,6 @@ def _release(signal_dir: Path) -> None:
     (signal_dir / RELEASE_FILE).write_text("release", encoding="utf-8")
 
 
-async def _refused(api: ApiClient, session_id: str, message: str, signal_dir: Path) -> None:
-    """The engine turn's command refused at turn ``0`` with ``message``, its call raising it, no ``turn.started``."""
-    refused = await event(api, session_id, "error")
-    assert (refused["turn"], refused["data"]) == (0, {"code": "engine_turn_refused", "message": message})
-    (opened_turn,) = wait_for(lambda: read_opened(str(signal_dir)), deadline=30.0, message="open_turn never answered")
-    assert opened_turn.raised is not None
-    assert message in opened_turn.raised
-    engine_turns = [
-        frame
-        for frame in await events(api, session_id)
-        if frame["event"] == "turn.started" and frame["data"].get("origin", {}).get("source") == "engine"
-    ]
-    assert engine_turns == []
-
-
-async def _runs_the_next_input(api: ApiClient, session_id: str, reply: str) -> None:
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "next"})
-    started = await event(api, session_id, "turn.started", count=2)
-    await event(api, session_id, "turn.ended", count=2)
-    assert await final_text(api, session_id, started["turn"]) == reply
-
-
 async def _rewound_into_the_window(api: ApiClient, session_id: str, signal_dir: Path) -> None:
     """Run one turn, then rewind to it: the holder held in ``kind.rewind`` with the engine's command written."""
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
@@ -98,11 +80,11 @@ async def test_an_engine_turn_whose_engine_failed_the_session_in_its_window_is_r
     await _rewound_into_the_window(api, session_id, tmp_path)
     _release(tmp_path)
 
-    await _refused(api, session_id, "session failed (engine_crashed)", tmp_path)
+    await engine_turn_refused(api, session_id, "session failed (engine_crashed)", tmp_path)
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "engine_crashed", "message": "it crashed"}
-    assert (await state(api, session_id, "failed"))["compute"] == "none"
-    await _runs_the_next_input(api, session_id, "echo: next")
+    await state(api, session_id, "failed", compute="none")
+    assert await input_reply(api, session_id, "next") == "echo: next"
     await close(api, session_id)
 
 
@@ -121,13 +103,10 @@ async def test_an_engine_turn_asked_for_while_a_version_move_shuts_its_engine_do
     _release(tmp_path)
 
     await event(api, session_id, "session.agent_version")
-    await _refused(api, session_id, ENGINE_ENDED, tmp_path)
+    await engine_turn_refused(api, session_id, ENGINE_ENDED, tmp_path)
     detail = await state(api, session_id, "idle")
     assert (detail["agent_version"], detail["compute"]) == (2, "running")
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "next"})
-    started = await event(api, session_id, "turn.started")
-    await event(api, session_id, "turn.ended")
-    assert await final_text(api, session_id, started["turn"]) == "v2: next"
+    assert await input_reply(api, session_id, "next") == "v2: next"
     await close(api, session_id)
 
 
@@ -144,20 +123,13 @@ async def test_an_engine_turn_whose_compute_the_recovery_slept_in_its_window_is_
     await sandbox_probe(sessions_stack, "recover")
     _release(tmp_path)
 
-    await _refused(api, session_id, ENGINE_ENDED, tmp_path)
+    await engine_turn_refused(api, session_id, ENGINE_ENDED, tmp_path)
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["compute"], detail["compute_cause"]) == ("asleep", "recovered"), detail
-    await _runs_the_next_input(api, session_id, "echo: next")
-    acts = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ENGINE_ACTS_FILE}")
+    assert await input_reply(api, session_id, "next") == "echo: next"
     # The engine the recovery ended is never shut down; the woken engine's acts follow.
-    assert "shutdown" not in acts.content.decode().split()
+    assert "shutdown" not in await engine_acts(api, session_id)
     await close(api, session_id)
-
-
-async def _engine_acts(api: ApiClient, session_id: str) -> list[str]:
-    acts = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ENGINE_ACTS_FILE}")
-    assert acts.status_code == 200, acts.text
-    return acts.content.decode().split()
 
 
 @pytest.mark.needs("probe-tools", "store:postgres")
@@ -169,7 +141,7 @@ async def test_an_engine_turn_written_behind_a_files_act_s_wake_in_the_recovery_
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
     await event(api, session_id, "turn.ended")
-    starts = (await _engine_acts(api, session_id)).count("start")
+    starts = (await engine_acts(api, session_id)).count("start")
     await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": 1})
     holding = tmp_path / HOLDING_FILE
     wait_for(lambda: holding.is_file() or None, deadline=30.0, message="the engine never held its event")
@@ -181,10 +153,7 @@ async def test_an_engine_turn_written_behind_a_files_act_s_wake_in_the_recovery_
         api.request_raw("PUT", f"/api/sessions/{session_id}/files/after.txt", content=b"after the wake")
     )
 
-    async def wake_written() -> bool:
-        return "wake" in written_commands(sessions_stack, session_id)
-
-    await wait_for_async(wake_written, deadline=30.0, message="the files act never wrote its wake")
+    await wakes_written(sessions_stack, session_id)
     (tmp_path / OPEN_FILE).write_text("open", encoding="utf-8")
 
     async def asked() -> bool:
@@ -195,15 +164,15 @@ async def test_an_engine_turn_written_behind_a_files_act_s_wake_in_the_recovery_
 
     served = await put
     assert served.status_code == 200, served.text
-    await _refused(api, session_id, ENGINE_ENDED, tmp_path)
+    await engine_turn_refused(api, session_id, ENGINE_ENDED, tmp_path)
     commands = written_commands(sessions_stack, session_id)
     assert commands.index("wake") < commands.index("engine_turn"), commands
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert names.count("session.woke") == 1
     detail = await state(api, session_id, "idle")
     assert detail["compute"] == "running", detail
-    await _runs_the_next_input(api, session_id, "echo: next")
-    assert (await _engine_acts(api, session_id)).count("start") == starts + 1
+    assert await input_reply(api, session_id, "next") == "echo: next"
+    assert (await engine_acts(api, session_id)).count("start") == starts + 1
     await close(api, session_id)
 
 
@@ -225,12 +194,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_its_sec
         deadline=30.0,
         message="the engine's two open_turn calls never both answered",
     )
-    engine_turns = [
-        frame
-        for frame in await events(api, source)
-        if frame["event"] == "turn.started" and frame["data"].get("origin", {}).get("source") == "engine"
-    ]
-    (opened_turn,) = engine_turns
+    (opened_turn,) = engine_turns(await events(api, source))
     number = opened_turn["turn"]
     assert [call.raised for call in answered] == [None, f"turn {number} ended"]
     logged = await events(api, source)

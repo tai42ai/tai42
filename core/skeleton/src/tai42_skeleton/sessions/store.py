@@ -35,6 +35,10 @@ _LIST_SQL: Final = (
     "ORDER BY opened_at DESC, id DESC"
 )
 
+# The mode a holder's renewal takes: a writer of the row waits behind it and it behind them, while a foreign-key
+# insert under the row (an input's, a command's) goes through.
+_LOCK_SQL: Final = "SELECT 1 FROM sessions WHERE id = %s FOR NO KEY UPDATE"
+
 _NEWEST_SEQ_SQL: Final = "SELECT event_seq FROM sessions WHERE id = %s"
 
 _FILES_CLOCK_SQL: Final = "UPDATE sessions SET last_files_at = now() WHERE id = %s"
@@ -70,12 +74,16 @@ async def sessions_read() -> AsyncIterator[Any]:
         yield conn
 
 
-async def read_record_on(conn: Any, session_id: str, *, for_update: bool = False) -> SessionRecord | None:
-    """The record of ``session_id`` read on ``conn``, its row locked where ``for_update``; ``None`` where none is."""
-    sql = f"{_GET_SQL} FOR UPDATE" if for_update else _GET_SQL
-    cursor = await conn.execute(sql, (session_id,))
+async def read_record_on(conn: Any, session_id: str) -> SessionRecord | None:
+    """The record of ``session_id`` read on ``conn``; ``None`` where none is."""
+    cursor = await conn.execute(_GET_SQL, (session_id,))
     row = await cursor.fetchone()
     return None if row is None else record_of(row)
+
+
+async def lock_record_on(conn: Any, session_id: str) -> None:
+    """Lock the row of ``session_id`` in ``conn``'s transaction ``FOR NO KEY UPDATE``."""
+    await conn.execute(_LOCK_SQL, (session_id,))
 
 
 async def read_record(session_id: str) -> SessionRecord | None:
@@ -129,6 +137,7 @@ __all__ = [
     "count_open_sessions",
     "count_open_sessions_of_agent",
     "list_records",
+    "lock_record_on",
     "mark_files_act",
     "newest_event_seq",
     "read_record",

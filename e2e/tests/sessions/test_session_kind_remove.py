@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import event, events, opened, person, state, template
+from tai42_e2e.session_driving import event, event_names, opened, person, state, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import REMOVING_KIND
 
@@ -25,7 +25,7 @@ async def test_a_kind_declaring_no_remove_closes_at_once(
     session_id = await opened(api, await template(api, uniq))
     await api.post(f"/api/sessions/{session_id}/close", json={})
     await state(api, session_id, "closed")
-    assert "error" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "error" not in await event_names(api, session_id)
 
 
 async def test_a_remove_that_raises_leaves_the_session_closing_until_the_walk_completes_it(
@@ -39,7 +39,7 @@ async def test_a_remove_that_raises_leaves_the_session_closing_until_the_walk_co
     closed = await event(api, session_id, "session.closed")
     detail = await state(api, session_id, "closed")
     assert detail["removal_at"] is not None
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert (names.count("error"), names.count("session.closed")) == (1, 1)
     assert names.index("error") < names.index("session.closed")
     assert closed["turn"] == 0

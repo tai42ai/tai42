@@ -14,7 +14,13 @@ from typing import Any
 import fakeredis
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import ExecResult, SandboxExecHandle, SandboxFileNotFoundError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    ExecResult,
+    SandboxExecHandle,
+    SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxSessionSpec,
+)
 from tai42_kit.sandbox import LabelledObject, ManagedSandbox, ManagedSandboxSession, SandboxDispatchSettings
 
 
@@ -79,6 +85,8 @@ class InMemorySession(ManagedSandboxSession):
 
     async def get_file(self, path: str) -> bytes:
         if path not in self.files:
+            if any(name.startswith(f"{path.rstrip('/')}/") for name in self.files):
+                raise SandboxIsADirectoryError(path)
             raise SandboxFileNotFoundError(path)
         return self.files[path]
 

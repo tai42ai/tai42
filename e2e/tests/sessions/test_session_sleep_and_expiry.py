@@ -12,7 +12,19 @@ from datetime import datetime
 import pytest
 
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template
+from tai42_e2e.session_driving import (
+    close,
+    event,
+    event_names,
+    input_reply,
+    listed_row,
+    opened,
+    person,
+    refusal_of,
+    session_file,
+    state,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -39,10 +51,8 @@ async def test_an_idle_session_sleeps_and_an_input_wakes_it_once(
         None,
     )
 
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
-    await event(api, session_id, "turn.ended", count=2)
-    assert await final_text(api, session_id, 2) == "echo: two"
-    names = [frame["event"] for frame in await events(api, session_id)]
+    assert await input_reply(api, session_id, "two") == "echo: two"
+    names = await event_names(api, session_id)
     assert names.count("session.woke") == 1
     woke = names.index("session.woke")
     assert names.index("session.asleep") < woke < names.index("turn.started", woke)
@@ -58,21 +68,19 @@ async def test_a_session_past_its_lifetime_expires_asleep_serves_reads_and_close
     assert expired["data"]["cause"] == "lifetime"
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["state"], detail["compute"]) == ("expired", "asleep")
-    (listed,) = [row for row in (await api.get("/api/sessions"))["items"] if row["id"] == session_id]
+    listed = await listed_row(api, session_id)
     assert (listed["state"], listed["compute"]) == ("expired", "asleep")
 
-    built = await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
-    assert built.content == b"Answer in one line."
-    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/late.txt", content=b"late")
+    assert await session_file(api, session_id, "AGENTS.md") == b"Answer in one line."
+    status, error = await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/late.txt", content=b"late")
     prefix = f"session {session_id} expired at "
-    assert put.status_code == 409
-    assert put.json()["error"].startswith(prefix)
-    assert datetime.fromisoformat(put.json()["error"][len(prefix) :]) == datetime.fromisoformat(detail["expires_at"])
-    moved = await api.request_raw("POST", f"/api/sessions/{session_id}/agent-version", json={})
-    assert (moved.status_code, moved.json()["error"]) == (409, put.json()["error"])
+    assert status == 409
+    assert error.startswith(prefix)
+    assert datetime.fromisoformat(error[len(prefix) :]) == datetime.fromisoformat(detail["expires_at"])
+    assert await refusal_of(api, "POST", f"/api/sessions/{session_id}/agent-version", json={}) == (409, error)
 
     await api.post(f"/api/sessions/{session_id}/close", json={})
     await state(api, session_id, "closed")
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert names.count("session.expired") == 1
     assert names[-1] == "session.closed"

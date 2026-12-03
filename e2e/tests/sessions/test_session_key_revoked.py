@@ -12,7 +12,16 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.keys import mint_owned
-from tai42_e2e.session_driving import account, close, event, events, final_text, opened, state, template
+from tai42_e2e.session_driving import (
+    account,
+    close,
+    event,
+    event_names,
+    input_reply,
+    opened,
+    state,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "kind:accounts", "setting:agent-kind:e2e-fake-kind")
@@ -35,11 +44,9 @@ async def test_an_input_whose_key_was_revoked_is_dropped_and_the_session_goes_on
     dropped = await event(owner, session_id, "input.dropped")
     assert (dropped["data"]["input_id"], dropped["data"]["cause"]) == (sent["input_id"], "key revoked")
     await state(owner, session_id, "idle")
-    names = [frame["event"] for frame in await events(owner, session_id)]
+    names = await event_names(owner, session_id)
     assert names.count("turn.started") == 1
     assert "session.failed" not in names
 
-    await owner.post(f"/api/sessions/{session_id}/input", json={"text": "after"})
-    await event(owner, session_id, "turn.ended", count=2)
-    assert await final_text(owner, session_id, 2) == "echo: after"
+    assert await input_reply(owner, session_id, "after") == "echo: after"
     await close(owner, session_id)

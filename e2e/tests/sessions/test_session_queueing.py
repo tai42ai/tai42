@@ -10,7 +10,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_driving import close, event, events, opened, person, state, template
+from tai42_e2e.session_driving import close, event, events, events_named, opened, person, state, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -91,9 +91,8 @@ async def test_a_stop_written_as_its_turn_ended_does_not_stop_the_next_turn(
     second = await event(api, session_id, "turn.started", count=2)
     assert second["turn"] == 2
     await state(api, session_id, "running")
-    log = await events(api, session_id)
-    ended = [(frame["turn"], frame["data"]["stopped"]) for frame in log if frame["event"] == "turn.ended"]
-    assert ended == [(1, True)]
+    ended = await events_named(api, session_id, "turn.ended")
+    assert [(frame["turn"], frame["data"]["stopped"]) for frame in ended] == [(1, True)]
 
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": 2}
     last = await event(api, session_id, "turn.ended", count=2)

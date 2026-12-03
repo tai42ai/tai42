@@ -8,6 +8,9 @@ I/O) and register via ``@tai42_app.sandboxes.register_sandbox``. The contract ca
 PATH CONTRACT: the ``path`` of ``put_file`` / ``get_file`` / ``list_dir`` is
 WORKSPACE-RELATIVE and CONTAINED on every provider: a value resolving outside the
 workspace — an absolute one included — is refused, and the home disk is never served.
+A path resolves as the runtime's filesystem resolves it, every symbolic link at or on it
+followed; each verb acts on the resolved path, its containment and marker refusals read
+against it.
 The ``cwd`` of ``exec`` / ``exec_start`` is WORKSPACE-RELATIVE by default (resolved
 against ``workspace_path`` with containment; unset defaults to ``workspace_path``); an
 absolute ``cwd`` is the caller's own responsibility.
@@ -151,7 +154,8 @@ class SessionSandbox(ABC):
         Refused before the transfer starts: past the put-file bound with
         :class:`SandboxPutFileBoundError`, a path outside the workspace with
         :class:`SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
-        as a tar entry — with :class:`SandboxPlatformPathError`.
+        as a tar entry — with :class:`SandboxPlatformPathError`. A put at a symbolic link writes
+        what it resolves to.
         """
 
     @abstractmethod
@@ -159,9 +163,11 @@ class SessionSandbox(ABC):
         """Read the workspace ``path``; with ``directory``, the directory as a tar stream.
 
         Raise :class:`~tai42_contract.sandbox.SandboxFileNotFoundError` when ``path`` does not
-        exist; any other read failure raises the base :class:`SandboxError` with the real message.
-        The containment and marker refusals are :meth:`put_file`'s; a directory's tar never
-        carries the marker.
+        exist, and :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when, without
+        ``directory``, ``path`` is a directory; any other read failure raises the base
+        :class:`SandboxError` with the real message. A symbolic link at or on ``path`` is read as
+        what it resolves to. The containment and marker refusals are :meth:`put_file`'s; a
+        directory's tar never carries the marker.
         """
 
     @abstractmethod

@@ -19,7 +19,6 @@ from tai42_skeleton.operations.limits import effective_limits
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
 from tai42_skeleton.operations.sessions.session_acts import refuse_busy, refuse_turn_point
-from tai42_skeleton.operations.sessions.session_holds import try_hold
 from tai42_skeleton.operations.sessions.session_open import (
     insert_counted,
     kind_declarations,
@@ -27,6 +26,8 @@ from tai42_skeleton.operations.sessions.session_open import (
     opened_template,
 )
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, reached_session, session_view
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.ended import fork_refusal
 from tai42_skeleton.sessions.store import read_record
 
@@ -55,18 +56,19 @@ async def fork_session(session_id: str, turn: int | None = None) -> dict[str, An
     refuse_busy(source)
     if turn is not None:
         await refuse_turn_point(session_id, turn)
-    template = await opened_template(source.agent, source.agent_version)
-    lifetime = kind_declarations(template)
-    limits = await effective_limits(caller())
-    forked_id = await insert_counted(
-        limits=limits,
-        template=template,
-        keep_running=source.keep_running,
-        network=network_tier(template, limits.values.network_reach),
-        state_lifetime=lifetime,
-        forked_from=ForkedFrom(session=session_id, turn=turn),
-    )
-    await try_hold(session_id)
+    async with agent_sessions_lock(source.agent):
+        template = await opened_template(source.agent, source.agent_version)
+        lifetime = kind_declarations(template)
+        limits = await effective_limits(caller())
+        forked_id = await insert_counted(
+            limits=limits,
+            template=template,
+            keep_running=source.keep_running,
+            network=network_tier(template, limits.values.network_reach),
+            state_lifetime=lifetime,
+            forked_from=ForkedFrom(session=session_id, turn=turn),
+        )
+    await hold_and_serve(session_id)
     record = await read_record(forked_id)
     if record is None:
         raise not_yours(forked_id)

@@ -24,14 +24,4 @@ API_SESSIONS_DOOR = DoorDeclaration(
     owner=__name__,
 )
 
-#: An engine-originated event inside a session, for which the kind opens a turn: the session's own identity.
-ENGINE_DOOR = DoorDeclaration(
-    name="engine",
-    identity="record",
-    thread="session",
-    may_start=(),
-    studio_page="sessions",
-    owner=__name__,
-)
-
-__all__ = ["API_AGENTS_DOOR", "API_SESSIONS_DOOR", "ENGINE_DOOR"]
+__all__ = ["API_AGENTS_DOOR", "API_SESSIONS_DOOR"]

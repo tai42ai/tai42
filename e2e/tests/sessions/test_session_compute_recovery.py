@@ -12,7 +12,18 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, sandbox_probe, template
+from tai42_e2e.session_driving import (
+    close,
+    event_names,
+    file_put,
+    input_reply,
+    listed_row,
+    opened,
+    person,
+    sandbox_probe,
+    session_file,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "probe-tools")
@@ -23,8 +34,7 @@ async def test_a_compute_the_recovery_put_to_sleep_reads_recovered_with_its_find
 ) -> None:
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq))
-    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/kept.txt", content=b"kept")
-    assert put.status_code == 200, put.text
+    await file_put(api, session_id, "kept.txt", b"kept")
     lost = (await api.get(f"/api/sessions/{session_id}"))["sandbox_session_id"]
 
     await sandbox_probe(sessions_stack, "end_compute", session_id=lost)
@@ -35,17 +45,14 @@ async def test_a_compute_the_recovery_put_to_sleep_reads_recovered_with_its_find
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["state"], detail["compute"], detail["compute_cause"]) == ("idle", "asleep", "recovered"), detail
     assert detail["compute_detail"].startswith(finding), detail
-    (listed,) = [row for row in (await api.get("/api/sessions"))["items"] if row["id"] == session_id]
+    listed = await listed_row(api, session_id)
     assert (listed["compute"], listed["compute_cause"], listed["compute_detail"]) == (
         "asleep",
         "recovered",
         detail["compute_detail"],
     )
 
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "after"})
-    await event(api, session_id, "turn.ended")
-    assert await final_text(api, session_id, 1) == "echo: after"
-    assert [frame["event"] for frame in await events(api, session_id)].count("session.woke") == 1
-    kept = await api.request_raw("GET", f"/api/sessions/{session_id}/files/kept.txt")
-    assert kept.content == b"kept"
+    assert await input_reply(api, session_id, "after") == "echo: after"
+    assert (await event_names(api, session_id)).count("session.woke") == 1
+    assert await session_file(api, session_id, "kept.txt") == b"kept"
     await close(api, session_id)

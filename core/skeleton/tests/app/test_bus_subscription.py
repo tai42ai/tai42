@@ -24,7 +24,7 @@ import contextlib
 import logging
 import mimetypes
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -555,6 +555,16 @@ async def test_a_failed_leaving_announce_runs_every_stop_step_and_is_raised_once
     await probe.aclose()
 
 
+def _noting_the_step(steps: list[str], step: str, call: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+    """``call``, with ``step`` noted in ``steps`` as it is entered."""
+
+    async def noted() -> None:
+        steps.append(step)
+        await call()
+
+    return noted
+
+
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")
 async def test_a_failed_census_leave_runs_the_teardown_and_is_raised_once_the_stop_ends(
     monkeypatch: pytest.MonkeyPatch, fake_bus_server: fakeredis.FakeServer
@@ -572,17 +582,8 @@ async def test_a_failed_census_leave_runs_the_teardown_and_is_raised_once_the_st
         steps.append("leave_census")
         raise ReadOnlyError("You can't write against a read only replica.")
 
-    teardown_resources = app._teardown_resources
-    clear_epoch = epoch_module.clear_epoch
-
-    async def recorded_teardown() -> None:
-        steps.append("teardown_resources")
-        await teardown_resources()
-
-    async def recorded_clear_epoch() -> None:
-        steps.append("clear_epoch")
-        await clear_epoch()
-
+    recorded_teardown = _noting_the_step(steps, "teardown_resources", app._teardown_resources)
+    recorded_clear_epoch = _noting_the_step(steps, "clear_epoch", epoch_module.clear_epoch)
     monkeypatch.setattr(bus, "_release_claim", a_release_the_replica_refuses)
     monkeypatch.setattr(app, "_teardown_resources", recorded_teardown)
     monkeypatch.setattr(epoch_module, "clear_epoch", recorded_clear_epoch)
@@ -612,16 +613,12 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
     bus = WorkerBus(settings, kind=WorkerKind.serve, exit_drain=app.exit_drain.seconds)
     monkeypatch.setattr(app, "_bus", bus)
     steps: list[str] = []
-    clear_epoch = epoch_module.clear_epoch
+    recorded_clear_epoch = _noting_the_step(steps, "clear_epoch", epoch_module.clear_epoch)
     build_serving_core = app._build_serving_core
 
     async def a_teardown_whose_pool_close_fails() -> None:
         steps.append("teardown_resources")
         raise ExceptionGroup("shutdown teardown failed", [OSError("pool close failed")])
-
-    async def recorded_clear_epoch() -> None:
-        steps.append("clear_epoch")
-        await clear_epoch()
 
     def recorded_build_serving_core() -> Any:
         steps.append("build_serving_core")
@@ -677,12 +674,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             await wound_down.wait()
             raise
 
-    teardown_resources = app._teardown_resources
-
-    async def recorded_teardown() -> None:
-        steps.append("teardown_resources")
-        await teardown_resources()
-
+    recorded_teardown = _noting_the_step(steps, "teardown_resources", app._teardown_resources)
     monkeypatch.setattr(app, "_reprobe_failed_mcps_loop", a_reprobe_loop_slow_to_end)
     monkeypatch.setattr(app, "_teardown_resources", recorded_teardown)
 
@@ -1004,17 +996,31 @@ def _reload_returns(m: _Mixin, result: dict[str, Any]) -> list[str]:
     return reloads
 
 
-@pytest.fixture
-def applied_sibling_key(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A stored copy of ``_SIBLING_KEY`` applied by this process, as its boot apply left it."""
+@contextlib.contextmanager
+def _stored_copy_applied(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: str, *, settings_reset: bool = False
+) -> Iterator[None]:
+    """A stored copy of ``key`` set to ``value`` applied by this process, for the block; the settings re-read on entry
+    and on exit where ``settings_reset``."""
     from tai42_skeleton.app import applied_env
 
     loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv(_SIBLING_KEY, "stored-copy")
-    applied_env._loaded_env_keys = {*loaded_before, _SIBLING_KEY}
+    monkeypatch.setenv(key, value)
+    applied_env._loaded_env_keys = {*loaded_before, key}
+    if settings_reset:
+        reset_all_settings()
     yield
-    os.environ.pop(_SIBLING_KEY, None)
+    os.environ.pop(key, None)
     applied_env._loaded_env_keys = loaded_before
+    if settings_reset:
+        reset_all_settings()
+
+
+@pytest.fixture
+def applied_sibling_key(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A stored copy of ``_SIBLING_KEY`` applied by this process, as its boot apply left it."""
+    with _stored_copy_applied(monkeypatch, _SIBLING_KEY, "stored-copy"):
+        yield
 
 
 @pytest.mark.usefixtures("applied_sibling_key")
@@ -1236,16 +1242,8 @@ class _MemberBus(FakeBus):
 @pytest.fixture
 def applied_stored_bus_url(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored copy of the bus URL applied by this process at boot, the bus it is a member of built under it."""
-    from tai42_skeleton.app import applied_env
-
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", _BUS_URL)
-    applied_env._loaded_env_keys = {*loaded_before, "TAI_BUS_REDIS_URL"}
-    reset_all_settings()
-    yield
-    os.environ.pop("TAI_BUS_REDIS_URL", None)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+    with _stored_copy_applied(monkeypatch, "TAI_BUS_REDIS_URL", _BUS_URL, settings_reset=True):
+        yield
 
 
 def _refusal_errors(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -1328,16 +1326,8 @@ _MEMBER_NAMESPACE = "member"
 def pending_stored_namespace(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored ``TAI_BUS_NAMESPACE`` applied by a reload after this process joined its bus under
     the namespace ``_MEMBER_NAMESPACE``: the process stays a member of that bus until a respawn."""
-    from tai42_skeleton.app import applied_env
-
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv("TAI_BUS_NAMESPACE", "pending")
-    applied_env._loaded_env_keys = {*loaded_before, "TAI_BUS_NAMESPACE"}
-    reset_all_settings()
-    yield
-    os.environ.pop("TAI_BUS_NAMESPACE", None)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+    with _stored_copy_applied(monkeypatch, "TAI_BUS_NAMESPACE", "pending", settings_reset=True):
+        yield
 
 
 @pytest.mark.usefixtures("applied_sibling_key", "pending_stored_namespace")
@@ -1910,15 +1900,9 @@ _RECYCLE_KEY = "BUS_SUBSCRIPTION_TEST_POOL"
 @pytest.fixture
 def applied_lower_case_recycle_key(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored copy of the recycle-class key, applied under a lower-case spelling of its name."""
-    from tai42_skeleton.app import applied_env
-
     spelling = _RECYCLE_KEY.lower()
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv(spelling, "stored-copy")
-    applied_env._loaded_env_keys = {*loaded_before, spelling}
-    yield spelling
-    os.environ.pop(spelling, None)
-    applied_env._loaded_env_keys = loaded_before
+    with _stored_copy_applied(monkeypatch, spelling, "stored-copy"):
+        yield spelling
 
 
 async def test_a_join_notice_receiver_reports_a_recycle_key_withdrawn_under_another_spelling(

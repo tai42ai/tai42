@@ -7,9 +7,11 @@ report its credentials — each under its name, with a connection's way —, sta
 finishes first — its result past the runtime's bound written whole to a workspace file —, await a tool of its own to
 its end, record each start, placement, fork and shutdown of its engine, report the template version it runs, or emit an
 event the platform refuses; it makes a step raise or fail on the kind's own terms — at every call of that step, or
-at the calls it numbers —, a shutdown report its failure or raise it, an interrupt take its time, and the first
-``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
-(``host_signals``); and it makes the engine open a turn of its own once it is up — at its start, or while the holder
+at the calls it numbers, its ``rt.fail`` called from a task of the engine's own where the script says —, a shutdown
+report its failure or raise it, an interrupt take its time, and the first ``attach``, ``start`` or ``fork`` it names
+hold until the test releases it through a host directory (``host_signals``) — a ``start`` failed before its hold where
+the script says —, and a held turn ended with its hold call ``fail`` and ``open_turn``, writing what each raised to
+that directory; and it makes the engine open a turn of its own once it is up — at its start, or while the holder
 waits on its rewind, its shutdown or a fork of the session, held there until the test releases it, the event itself
 held before its ``open_turn`` until the test lets it there and presented twice where the script says, the engine
 failing the session in that window where the script says —, and act through that turn after its end, writing what
@@ -82,6 +84,7 @@ from tai42_e2e_kinds.host_signals import (
     released,
     wait_for_open,
     wait_for_release,
+    write_after_hold,
     write_opened,
 )
 
@@ -111,6 +114,9 @@ UNLISTED_EVENT = "engine.thought"
 #: What a malformed turn emits in place of its message: an event outside the vocabulary, or a message
 #: carrying no frame id.
 Malformed = Literal["unlisted", "frameless"]
+
+#: How long the kind waits for the holder to execute the ``fail`` it wrote before it ends its worker there.
+_FAILED_WRITE_SECONDS = 60.0
 
 #: The steps the script can make fail: raised, or failed through ``rt.fail`` with ``fail_code``.
 FailingStep = Literal["build", "start", "place", "fork", "rewind", "shutdown"]
@@ -145,6 +151,8 @@ class ScriptSettings(BaseModel):
     fail_calls: list[int] | None = None
     fail_text: str = "scripted failure"
     fail_code: str | None = None
+    fail_from_task: bool = False
+    fail_before_hold: bool = False
     shutdown_raises: bool = False
     interrupt_seconds: float = 0.0
     engine_event: str | None = None
@@ -155,6 +163,7 @@ class ScriptSettings(BaseModel):
     present_twice: bool = False
     hold_call: HeldCall | None = None
     act_after_end: bool = False
+    act_after_hold: bool = False
     lose_worker_at: LossPoint | None = None
     malformed: Malformed | None = None
     image: str = SCRIPTED_IMAGE
@@ -230,9 +239,26 @@ class ScriptedKind:
             return True
         if script.fail_code is None:
             raise RuntimeError(script.fail_text)
-        await rt.fail(script.fail_code, script.fail_text)
-        await self._lose_worker_at(rt, "failed")
+        failing = rt.fail(script.fail_code, script.fail_text)
+        await (asyncio.ensure_future(failing) if script.fail_from_task else failing)
+        await self._lose_worker_at(rt, "fail_written")
+        if script.lose_worker_at == "failed":
+            self._spawn(self._lose_worker_once_failed(rt))
         return False
+
+    async def _lose_worker_once_failed(self, rt: SessionRuntime) -> None:
+        """End the worker as soon as the holder executed the ``fail`` the kind wrote: its held record reads ``failed``.
+
+        Where the engine lost a worker already, nothing; a record not ``failed`` within the bound raises."""
+        state = await read_engine_state(rt.sandbox)
+        if state.worker_lost:
+            return
+        deadline = asyncio.get_running_loop().time() + _FAILED_WRITE_SECONDS
+        while rt.session.state != "failed":
+            if asyncio.get_running_loop().time() > deadline:
+                raise RuntimeError(f"session {rt.session.id} did not read failed within {_FAILED_WRITE_SECONDS}s")
+            await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the worker ends at the turn the holder's write lands
+        await lose_worker(rt.sandbox, state)
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
         script = ScriptSettings.model_validate(template.kind_settings)
@@ -262,9 +288,12 @@ class ScriptedKind:
     async def start(self, rt: SessionRuntime) -> None:
         script = self._script(rt)
         self._runtimes[rt.session.id] = rt
+        started = await self._step(rt, "start") if script.fail_before_hold else None
         await self._hold(rt, "start")
         await self._record(rt, "start")
-        if await self._step(rt, "start") and script.engine_event is not None and script.engine_event_at == "start":
+        if started is None:
+            started = await self._step(rt, "start")
+        if started and script.engine_event is not None and script.engine_event_at == "start":
             self._spawn(self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event)))
 
     async def _engine_event(self, rt: SessionRuntime, event: EngineEvent) -> None:
@@ -347,15 +376,18 @@ class ScriptedKind:
             "bridge.call": lambda: turn.bridge.call(self._frame(rt), ENGINE_TOOL, {}),
             "open_turn": lambda: rt.open_turn(EngineOrigin(kind=event.kind), event.frame_id),
         }
-        raised: dict[str, str | None] = {}
-        for name, act in acts.items():
-            try:
-                await act()
-            except Exception as exc:
-                raised[name] = str(exc)
-            else:
-                raised[name] = None
+        raised = await _raised_by(acts)
         await rt.sandbox.put_file(ENDED_TURN_ACTS_FILE, json.dumps(raised).encode())
+
+    async def _act_after_hold(self, rt: SessionRuntime, script: ScriptSettings) -> None:
+        """Call ``fail`` and ``open_turn`` once the hold the turn ran under ended; what each raised to the host."""
+        if script.signal_dir is None:
+            raise RuntimeError("the script acts after its hold with no signal_dir")
+        acts: dict[str, Callable[[], Awaitable[object]]] = {
+            "fail": lambda: rt.fail("engine_lost", "the engine acts after its hold"),
+            "open_turn": lambda: rt.open_turn(EngineOrigin(kind="after-hold"), self._frame(rt)),
+        }
+        write_after_hold(script.signal_dir, await _raised_by(acts))
 
     async def place_credentials(self, rt: SessionRuntime) -> None:
         await self._record(rt, "place")
@@ -484,7 +516,12 @@ class ScriptedKind:
                 async for event in self._present(rt, state, frames):
                     yield event
                 frames = []
-                await interrupted.wait()
+                try:
+                    await interrupted.wait()
+                except asyncio.CancelledError:
+                    if script.act_after_hold:
+                        await self._act_after_hold(rt, script)
+                    raise
             frames += await self._answer_frames(rt, script, turn_input)
             await self._keep(rt, state, frames)
         async for event in self._present(rt, state, frames):
@@ -537,6 +574,19 @@ class ScriptedKind:
         if script.shutdown_raises:
             raise RuntimeError(script.fail_text)
         return ShutdownResult(failure=script.fail_text)
+
+
+async def _raised_by(acts: dict[str, Callable[[], Awaitable[object]]]) -> dict[str, str | None]:
+    """Run each act in order; the text each raised, ``None`` where it returned."""
+    raised: dict[str, str | None] = {}
+    for name, act in acts.items():
+        try:
+            await act()
+        except Exception as exc:
+            raised[name] = str(exc)
+        else:
+            raised[name] = None
+    return raised
 
 
 def _answered(signal_dir: str, call: asyncio.Future[TurnRuntime]) -> TurnRuntime | None:

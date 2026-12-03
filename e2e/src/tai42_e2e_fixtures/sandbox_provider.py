@@ -85,7 +85,10 @@ from tai42_kit.sandbox import (
     resolve_workspace_path,
     run_host_process,
 )
+from tai42_kit.sandbox.host_files import read_host_file, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
+from tai42_kit.sandbox.session_marker import entries_without_marker, marker_refusing_filter, without_marker
+from tai42_kit.sandbox.workspace_paths import resolve_host_transfer_path
 
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
@@ -300,12 +303,7 @@ class FakeSandboxSession(ManagedSandboxSession):
     # -- files ------------------------------------------------------------------------------
 
     async def put_file(self, path: str, data: bytes) -> None:
-        target = Path(path)
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        except OSError as exc:
-            raise SandboxError(f"sandbox put_file failed for {path!r}: {exc}") from exc
+        await write_host_file(path, data, root=self._workspace_path)
 
     async def get_file(self, path: str) -> bytes:
         hold = read_hold(self._image, path)
@@ -315,18 +313,14 @@ class FakeSandboxSession(ManagedSandboxSession):
             await asyncio.sleep(HELD_TRANSFER_SECONDS)  # noqa: TID251 — the transfer held open under test
         if (hold is not None or holds_read(self._image, path)) and not os.path.isdir(self.id):
             raise SandboxError(f"the compute {self.id} ended under the transfer of {path!r}")
-        try:
-            return Path(path).read_bytes()
-        except FileNotFoundError as exc:
-            raise SandboxFileNotFoundError(path) from exc
-        except OSError as exc:
-            raise SandboxError(f"sandbox get_file failed for {path!r}: {exc}") from exc
+        return await read_host_file(path, root=self._workspace_path)
 
     async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
         try:
-            with os.scandir(path) as scan:
+            with os.scandir(resolved) as scan:
                 entries = sorted(scan, key=lambda entry: entry.name)
-                return [
+                listed = [
                     SandboxDirEntry(
                         name=entry.name,
                         kind=_entry_kind(entry),
@@ -339,30 +333,40 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxFileNotFoundError(path) from exc
         except OSError as exc:
             raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
+        return entries_without_marker(listed, target=resolved, root=self._workspace_path)
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Unpack ``tar_stream`` into ``path``; an entry the tar ``data`` filter refuses (one that
-        would land outside ``path``, a device, a link out of it) fails the whole put."""
-        _make_dir(path)
+        """Unpack ``tar_stream`` into ``path``, its entries landing through the kit's marker-refusing filter.
+
+        An entry the ``data`` filter refuses (one that would land outside ``path``, a device, a link out
+        of it) or that lands at the platform's marker fails the put: refused before anything lands where
+        the workspace as it stands shows it, as it is reached where a link an earlier entry made does.
+        """
+        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
+        refuse = marker_refusing_filter(self._workspace_path)
         try:
             with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
-                archive.extractall(path, filter="data")
+                for member in archive.getmembers():
+                    refuse(member, resolved)
+                _make_dir(resolved)
+                archive.extractall(resolved, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
         except (tarfile.TarError, OSError) as exc:
             raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
 
     async def get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream rooted at its content."""
-        if not os.path.exists(path):
+        resolved = resolve_host_transfer_path(path, root=self._workspace_path)
+        if not os.path.exists(resolved):
             raise SandboxFileNotFoundError(path)
-        if not os.path.isdir(path):
+        if not os.path.isdir(resolved):
             raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: not a directory")
         buffer = io.BytesIO()
         try:
             with tarfile.open(fileobj=buffer, mode="w") as archive:
-                archive.add(path, arcname=".")
+                archive.add(resolved, arcname=".")
         except OSError as exc:
             raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
-        return buffer.getvalue()
+        return without_marker(buffer.getvalue(), target=resolved, root=self._workspace_path)
 
     # -- teardown ---------------------------------------------------------------------------
 

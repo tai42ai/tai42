@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
 
 from ._doors_support import (
@@ -39,21 +39,10 @@ async def _observed(stack: TaiStack, record_key: str) -> dict[str, Any]:
     return (await wait_probe_records(stack, f"door_context_model_call:{record_key}"))[0]
 
 
-async def _row_of_run(api: ApiClient, run_id: str) -> dict[str, Any]:
-    """The runs-index row ``run_id`` names, once the list serves it."""
-
-    async def listed() -> dict[str, Any] | None:
-        page = await api.get("/api/runs?pageSize=200")
-        rows = [row for row in page["items"] if row.get("runId") == run_id]
-        return rows[0] if rows else None
-
-    return await wait_for_async(listed, deadline=30.0, message=f"the runs index never listed run {run_id!r}")
-
-
 async def _assert_a_model_call_under(stack: TaiStack, observed: dict[str, Any], door: str) -> dict[str, Any]:
     assert observed["door"] == door, observed
     assert observed["run"] is not None, observed
-    row = await _row_of_run(stack.api(), observed["run"])
+    row = await row_of(stack.api(), observed["run"])
     assert (row["kind"], row["door"]) == ("model-call", door), row
     return row
 

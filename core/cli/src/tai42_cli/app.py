@@ -29,6 +29,7 @@ from importlib.metadata import entry_points
 from typing import Annotated, Any, cast
 
 import click
+import httpx
 import typer
 from dotenv import find_dotenv
 from tai42_contract.config.manager import CONFIG_MODE_ENV, CONFIG_MODE_PATTERN, FILE_CONFIG_MODE
@@ -92,18 +93,22 @@ class TaiCLIGroup(TyperGroup):
     Typer bundles its own vendored copy of click, so Typer's runner only
     recognises its vendored exception types. Contributed launcher commands (and
     the native command modules) raise standard-``click`` exceptions, and remote
-    commands raise :class:`ApiError`. This override translates all of those into
-    Typer's own control-flow exceptions so they render cleanly — a usage message,
-    or a server message with its HTTP status, on stderr and a non-zero exit —
-    instead of a traceback.
+    commands raise :class:`ApiError`, or ``httpx.TransportError`` when the server
+    cannot be reached. This override translates all of those into Typer's own
+    control-flow exceptions so they render cleanly — a usage message, a server
+    message with its HTTP status, or the transport's error text, on stderr and a
+    non-zero exit — instead of a traceback.
     """
 
     def invoke(self, ctx: Any) -> Any:
-        """Run the command, translating click and API exceptions into Typer's own."""
+        """Run the command, translating click, API and transport exceptions into Typer's own."""
         try:
             return super().invoke(ctx)
         except ApiError as exc:
             typer.echo(f"Error (HTTP {exc.status_code}): {exc}", err=True)
+            raise typer.Exit(1) from exc
+        except httpx.TransportError as exc:
+            typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(1) from exc
         except click.exceptions.Exit as exc:
             raise typer.Exit(exc.exit_code) from exc

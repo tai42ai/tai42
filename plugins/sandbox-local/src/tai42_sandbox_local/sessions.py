@@ -15,7 +15,8 @@ SECURITY INVARIANTS held here:
   ``SecretStr`` value is unwrapped ONLY at the spawn call, never into a repr/log/error.
 - REALPATH CONTAINMENT — a workspace-relative ``cwd`` / ``put_file`` / ``get_file``
   path resolves against ``workspace_path`` and a resolved path escaping the workspace
-  root raises loudly, so a ``..`` component cannot walk out of the workspace.
+  root raises loudly, so neither a ``..`` component nor a symbolic link can walk out of
+  the workspace, and a file transfer through a link to the platform's marker is refused.
 - LOUD failure — every host error surfaces as a typed
   :class:`~tai42_contract.sandbox.SandboxError`; the only swallowed case is the
   contract's idempotent no-op on destroy (an already-gone directory). A kill reaches a
@@ -27,7 +28,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
@@ -36,9 +36,10 @@ from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxError,
     SandboxExecHandle,
-    SandboxFileNotFoundError,
 )
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, ManagedSandboxSession, run_host_process
+from tai42_kit.sandbox.host_files import read_host_file, write_host_file
+from tai42_kit.sandbox.workspace_paths import resolve_host_workspace_path
 
 if TYPE_CHECKING:
     from tai42_sandbox_local.provider import LocalSandbox
@@ -115,18 +116,7 @@ class LocalSandboxSession(ManagedSandboxSession):
             return self._workspace_path
         if os.path.isabs(cwd):
             return cwd
-        return self._contained_path(cwd)
-
-    def _contained_path(self, path: str) -> str:
-        """Resolve a workspace-relative ``path`` against the workspace root, rejecting an escape.
-
-        A resolved path that escapes the root is refused (realpath containment).
-        """
-        root = self._workspace_path
-        resolved = os.path.realpath(os.path.join(root, path))
-        if resolved != root and not resolved.startswith(root + os.sep):
-            raise SandboxError(f"path {path!r} escapes the sandbox workspace")
-        return resolved
+        return resolve_host_workspace_path(cwd, root=self._workspace_path)
 
     # -- exec ---------------------------------------------------------------------
 
@@ -212,12 +202,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         is refused loudly because on a host provider it would be a real host write (a
         permitted tightening — see the contract path invariant).
         """
-        target = Path(self._contained_path(path))
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        except OSError as exc:
-            raise SandboxError(f"sandbox put_file failed for {path!r}: {exc}") from exc
+        await write_host_file(path, data, root=self._workspace_path)
 
     async def get_file(self, path: str) -> bytes:
         """Read ``path`` from the workspace, with realpath containment enforced.
@@ -227,13 +212,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         ``workspace_path`` passes while one resolving OUTSIDE the workspace is refused
         loudly.
         """
-        target = Path(self._contained_path(path))
-        try:
-            return target.read_bytes()
-        except FileNotFoundError as exc:
-            raise SandboxFileNotFoundError(path) from exc
-        except OSError as exc:
-            raise SandboxError(f"sandbox get_file failed for {path!r}: {exc}") from exc
+        return await read_host_file(path, root=self._workspace_path)
 
     # -- teardown -----------------------------------------------------------------
 

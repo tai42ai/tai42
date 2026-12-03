@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from tai42_contract.doors import MissingDoorContextError, UndeclaredDoorError
 from tai42_contract.errors import OperationError
@@ -21,14 +21,16 @@ from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
-from tai42_skeleton.operations.sessions.media_binding import bind_input_media, release_input_media
-from tai42_skeleton.operations.sessions.session_holds import try_hold
+from tai42_skeleton.operations.sessions.media_binding import bind_input_media
 from tai42_skeleton.operations.sessions.session_views import reached_session
 from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_started
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
-from tai42_skeleton.sessions.inputs import insert_input
+from tai42_skeleton.sessions.inputs import insert_input, unbind_input_media
 from tai42_skeleton.sessions.writes import session_write
 from tai42_skeleton.states.context import current_state_context
+
+_WAITING_SQL: Final = "SELECT 1 FROM session_commands WHERE id = %s AND taken_at IS NULL AND done_at IS NULL"
 
 
 class InputDoorNotHeldError(OperationError):
@@ -75,18 +77,11 @@ async def _write_input(
                 key=acting_key(),
                 reply_to=reply_to,
             )
-            echo: dict[str, Any] = {
-                "input_id": input_id,
-                "text": row.text,
-                "attachments": row.attachments,
-                "door": door,
-            }
-            if reply_to is not None:
-                echo["reply_to"] = reply_to
+            echo = row.echo()
             await write.append(session_id, 0, "input.received", echo)
             command_id = await write.write_command(session_id, "input", {"input_id": input_id})
             # Expected before the commit makes the command visible: whichever holder of this worker runs it answers.
-            started = expect_started(command_id)
+            started = expect_started(session_id, command_id)
     except BaseException:
         if command_id is not None:
             forget_started(command_id)
@@ -97,12 +92,25 @@ async def _write_input(
 async def _turn_started_here(session_id: str, command_id: int, started: asyncio.Future[int | None]) -> int | None:
     """The turn a holder of this worker started for the command, else ``None``: the input is queued."""
     try:
-        holder = await try_hold(session_id)
+        holder = await hold_and_serve(session_id)
         if holder is not None:
-            await holder.until_answered(started)
+            await holder.until_answered(command_id, started)
         return started.result() if started.done() else None
     finally:
         forget_started(command_id)
+
+
+async def _log_queued(session_id: str, command_id: int, echo: dict[str, Any]) -> None:
+    """Log ``input.queued`` where the input's command still waits untaken.
+
+    The record's row is locked first in the mode a holder's fenced write renews it in, so the take of a holder of any
+    worker is either seen here or ordered after this event, while another sender's insert under the row goes through.
+    """
+    async with session_write() as write:
+        await write.lock_record(session_id)
+        cursor = await write.execute(_WAITING_SQL, (command_id,))
+        if await cursor.fetchone() is not None:
+            await write.append(session_id, 0, "input.queued", echo)
 
 
 async def deliver_input(
@@ -117,16 +125,15 @@ async def deliver_input(
     if detail is not None:
         raise ended_refusal(detail)
     input_id = str(uuid.uuid4())
-    await bind_input_media(record, input_id, body.attachments, route_delivered=reply_to is not None)
     try:
+        await bind_input_media(record, input_id, body.attachments, route_delivered=reply_to is not None)
         command_id, echo, started = await _write_input(session_id, input_id, body, door, reply_to)
     except BaseException:
-        await release_input_media(input_id, body.attachments)
+        await unbind_input_media(input_id, body.attachments)
         raise
     turn = await _turn_started_here(session_id, command_id, started)
     if turn is None:
-        async with session_write() as write:
-            await write.append(session_id, 0, "input.queued", echo)
+        await _log_queued(session_id, command_id, echo)
     return {"input_id": input_id, "turn": turn}
 
 

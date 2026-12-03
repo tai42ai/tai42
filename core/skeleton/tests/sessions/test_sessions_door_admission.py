@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorMayNotStartError
-from tai42_contract.states import StateContext
 from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.app.instance import app
@@ -18,6 +17,8 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.dispatch_scope import nested_in_open_run
+
+from .conftest import SESSIONS_DOOR
 
 tai42_app.bind(app)
 
@@ -32,14 +33,10 @@ def _run(coro_factory: Any) -> Any:
     return asyncio.run(run())
 
 
-def _through_sessions() -> StateContext:
-    return StateContext(door=API_SESSIONS_DOOR.name, candidates=None, thread=None)
-
-
 def test_an_outermost_model_call_under_the_sessions_door_is_refused_with_the_seam_words() -> None:
     async def dispatch() -> str:
         assert lookup_door(API_SESSIONS_DOOR.name) == API_SESSIONS_DOOR
-        with state_context(_through_sessions()), pytest.raises(DoorMayNotStartError) as caught:
+        with state_context(SESSIONS_DOOR), pytest.raises(DoorMayNotStartError) as caught:
             await app.tools.run_tool("model_job", {"q": "x"})
         return str(caught.value)
 
@@ -48,7 +45,7 @@ def test_an_outermost_model_call_under_the_sessions_door_is_refused_with_the_sea
 
 def test_a_model_call_nested_in_an_open_run_under_the_sessions_door_meets_no_door_check() -> None:
     async def dispatch() -> Any:
-        with state_context(_through_sessions()), nested_in_open_run():
+        with state_context(SESSIONS_DOOR), nested_in_open_run():
             return await app.tools.run_tool("model_job", {"q": "x"})
 
     assert _run(dispatch) == "x"

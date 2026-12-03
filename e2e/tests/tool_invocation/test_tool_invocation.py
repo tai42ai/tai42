@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
 
 from ._runs_scope_support import USAGE, USAGE_PROBE, assert_recorded
@@ -76,16 +76,11 @@ async def test_seam_populated_over_backend_dispatch(seams_stack: TaiStack) -> No
 # -- the four call paths reach the one seam ----------------------------------
 
 
-async def _rows_of_run(api: ApiClient, run_id: str) -> list[dict]:
-    page = await api.get("/api/runs?pageSize=200")
-    return [row for row in page["items"] if row.get("runId") == run_id]
-
-
 async def test_an_mcp_tools_call_is_one_row_under_the_mcp_door(seams_stack: TaiStack) -> None:
     async with seams_stack.mcp() as mcp:
         run = _data(await mcp.call_tool("e2e_run_probe"))["run"]
     assert run is not None
-    [row] = await _rows_of_run(seams_stack.api(), run)
+    row = await row_of(seams_stack.api(), run)
     assert (row["kind"], row["door"], row["outcome"]) == ("tool", "mcp", "success")
 
 
@@ -93,7 +88,7 @@ async def test_a_plain_run_tool_call_is_one_row_under_the_tools_door(seams_stack
     api = seams_stack.api()
     answer = await api.post("/api/run-tool", json={"tool_name": "e2e_run_probe", "arguments": {}})
     run = answer["result"]["run"]
-    [row] = await _rows_of_run(api, run)
+    row = await row_of(api, run)
     assert (row["kind"], row["door"], row["outcome"]) == ("tool", "api:tools", "success")
 
 
@@ -101,7 +96,7 @@ async def test_a_client_tool_call_is_nested_in_its_caller_and_recorded_one_level
     async with seams_stack.mcp() as mcp:
         nested = _data(await mcp.call_tool("e2e_client_tool_call", {"target": USAGE_PROBE, "arguments": USAGE}))
     # The handle's call reads the run of the dispatch around it: no row of its own, its usage on that row.
-    [row] = await _rows_of_run(seams_stack.api(), nested["run"])
+    row = await row_of(seams_stack.api(), nested["run"])
     assert_recorded(row, door="mcp", principal=DEPLOYMENT_PRINCIPAL, key=None)
 
 
@@ -115,7 +110,7 @@ async def test_a_sub_mcp_call_is_one_row_under_the_sub_mcp_door(
     try:
         async with seams_stack.mcp(path=f"/app/{slug}") as mcp:
             run = _data(await mcp.call_tool(USAGE_PROBE, USAGE))["run"]
-        [row] = await _rows_of_run(api, run)
+        row = await row_of(api, run)
         assert_recorded(row, door="sub-mcp", principal=DEPLOYMENT_PRINCIPAL, key=None)
     finally:
         await api.delete(f"/api/sub-mcp/{slug}")

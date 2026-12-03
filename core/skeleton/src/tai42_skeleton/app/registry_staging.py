@@ -26,8 +26,8 @@ from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.operations.registry import operation_registry
-from tai42_skeleton.operations.sessions import kind_registry
 from tai42_skeleton.plugins import registry as studio_registry
+from tai42_skeleton.sessions import kind_registry
 
 
 def begin_staging_all() -> None:

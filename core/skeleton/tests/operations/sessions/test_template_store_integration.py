@@ -19,7 +19,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
-from tai42_skeleton.operations.sessions.template_store import AgentTemplateStore, agent_template_store
+from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 
 pytestmark = pytest.mark.integration
 

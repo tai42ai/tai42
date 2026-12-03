@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from tai42_contract.sessions import AgentTemplate
 
-from tai42_skeleton.operations.sessions.template_store import agent_template_store, stored_template_body
+from tai42_skeleton.sessions.template_store import agent_template_store, stored_template_body
 
 
 async def template_at(name: str, version: int) -> AgentTemplate:

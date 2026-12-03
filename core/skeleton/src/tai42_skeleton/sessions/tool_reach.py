@@ -17,8 +17,10 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sessions import TemplateTools
 from tai42_kit.sessions import agent_template_defaults
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.sessions.writes import SessionWrite
+from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
 
 def selected_names(tools: TemplateTools | None, names: Iterable[str]) -> list[str]:
@@ -35,9 +37,6 @@ def selected_names(tools: TemplateTools | None, names: Iterable[str]) -> list[st
 
 async def compute_tool_reach(tools: TemplateTools | None, identity: Any) -> list[str]:
     """The sorted names of the reach a template's ``tools`` gives ``identity``."""
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
-
     selected = selected_names(tools, await tai42_app.tools.get_tools())
     with execution_identity_scope(identity):
         return sorted(await tools_in_reach(instance.app, selected))

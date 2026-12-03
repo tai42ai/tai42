@@ -348,6 +348,7 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxError,
         SandboxExecTimeoutError,
         SandboxFileNotFoundError,
+        SandboxIsADirectoryError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
@@ -364,6 +365,7 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
     refusals = (
         SandboxSessionNotFoundError,
         SandboxFileNotFoundError,
+        SandboxIsADirectoryError,
         SandboxSpecRejectedError,
         SandboxVerbNotSupportedError,
         SandboxWorkspaceHeldError,
@@ -405,6 +407,7 @@ def test_several_failed_acts_of_a_verb_are_one_failure_of_the_verb_through_every
 def test_the_refusal_texts_are_the_contract_s_words():
     from tai42_contract.sandbox import (
         SandboxDiskLostError,
+        SandboxIsADirectoryError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
@@ -426,6 +429,8 @@ def test_the_refusal_texts_are_the_contract_s_words():
     assert str(outside) == "path '../x' escapes the workspace root '/workspace'"
     assert (outside.path, outside.root) == ("../x", "/workspace")
     assert str(SandboxPlatformPathError(".tai42-session")) == "path .tai42-session is the platform's"
+    a_directory = SandboxIsADirectoryError("skills")
+    assert (str(a_directory), a_directory.path) == ("path 'skills' is a directory", "skills")
     bound = SandboxPutFileBoundError(2, 1)
     assert str(bound) == "put_file of 2 bytes is refused: the put-file bound is 1 bytes"
     assert (bound.size, bound.limit) == (2, 1)

@@ -14,21 +14,17 @@ from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import EngineOrigin
 
 from tai42_skeleton.operations.sessions import get_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor import turns
-from tai42_skeleton.sessions.actor.turns import turn_run_id
-from tai42_skeleton.sessions.actor.workers import hold_and_serve, stop_holders
-from tai42_skeleton.sessions.store import sessions_transaction
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
 
-from .conftest import SessionWorld
+from .conftest import ENGINE_ORIGIN, SessionWorld, holder_lost, turn_row, wrap_the_run_index_store
 
 pytestmark = pytest.mark.integration
 
-_ORIGIN = EngineOrigin(kind="scheduled-wakeup")
 
 # The runs index's writes of a start row: pooled, and in the caller's transaction.
 _START_ROW_WRITES = ("insert_start", "insert_start_in")
@@ -57,9 +53,7 @@ class _HeldStartRow:
 
 @pytest.fixture
 def held_start_row(monkeypatch: pytest.MonkeyPatch) -> _HeldStartRow:
-    held = _HeldStartRow(get_run_index_store())
-    monkeypatch.setattr(turns, "get_run_index_store", lambda: held)
-    return held
+    return wrap_the_run_index_store(monkeypatch, turns, _HeldStartRow)
 
 
 async def _lost_inside_the_start_row(world: SessionWorld, held: _HeldStartRow, session_id: str) -> None:
@@ -69,9 +63,7 @@ async def _lost_inside_the_start_row(world: SessionWorld, held: _HeldStartRow, s
         return held.entered.is_set()
 
     await world.until(entered)
-    await stop_holders()
-    async with sessions_transaction() as conn:
-        await conn.execute("UPDATE sessions SET lease_until = now() - interval '1 second' WHERE id = %s", (session_id,))
+    await holder_lost(session_id)
 
 
 async def _cancelled(call: asyncio.Task[Any]) -> None:
@@ -86,7 +78,7 @@ async def _turn_rows(session_id: str) -> list[RunRow]:
 
 
 async def _started_turns(world: SessionWorld, session_id: str) -> list[int]:
-    return [event.turn for event in await world.events(session_id) if event.event == "turn.started"]
+    return [event.turn for event in await world.events_named(session_id, "turn.started")]
 
 
 async def test_a_holder_lost_while_an_input_s_turn_opens_leaves_no_turn_without_its_row(
@@ -100,8 +92,7 @@ async def test_a_holder_lost_while_an_input_s_turn_opens_leaves_no_turn_without_
     await world.until_event(session_id, "turn.ended")
     await world.released(session_id)
     assert await _started_turns(world, session_id) == [1]
-    row = await get_run_index_store().get(turn_run_id(session_id, 1))
-    assert row is not None
+    row = await turn_row(session_id, 1)
     assert (row.kind, row.session_id, row.turn, row.outcome) == ("turn", session_id, 1, "success")
     assert [row.turn for row in await _turn_rows(session_id)] == [1]
     assert (await get_session(session_id))["usage"]["turns"] == 1
@@ -112,19 +103,14 @@ async def test_a_holder_lost_while_an_engine_turn_opens_leaves_no_turn_without_i
     world: SessionWorld, held_start_row: _HeldStartRow
 ) -> None:
     session_id = await world.opened(keep_running=True)
-    runtime = world.kind.runtime
-    assert runtime is not None
-    opening: asyncio.Task[Any] = asyncio.create_task(runtime.open_turn(_ORIGIN, "fe1"))
+    opening: asyncio.Task[Any] = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
     await _lost_inside_the_start_row(world, held_start_row, session_id)
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(ToolError, match=r"^engine turn fe1 was lost with its worker$"):
         await opening
     assert await hold_and_serve(session_id) is not None
 
-    async def refused() -> bool:
-        return any(event.event == "error" for event in await world.events(session_id))
-
-    await world.until(refused)
+    await world.until_event(session_id, "error")
     assert await _started_turns(world, session_id) == []
     assert await _turn_rows(session_id) == []
-    (error,) = [event for event in await world.events(session_id) if event.event == "error"]
+    (error,) = await world.events_named(session_id, "error")
     assert error.data == {"code": "engine_turn_refused", "message": "engine turn fe1 was lost with its worker"}

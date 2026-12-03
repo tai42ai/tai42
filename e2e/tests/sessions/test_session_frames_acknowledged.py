@@ -9,16 +9,16 @@ after it.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
+    attach_acknowledged,
     close,
+    engine_turns,
     event,
     events,
     final_text,
@@ -29,22 +29,12 @@ from tai42_e2e.session_driving import (
     template,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e_kinds.engine_state import ATTACHED_FILE
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
 
-async def _attached(api: ApiClient, session_id: str) -> dict[str, Any]:
-    """What the next holder's ``attach`` handed the fake kind."""
-    return json.loads((await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ATTACHED_FILE}")).content)
-
-
 def _named(logged: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
     return [frame for frame in logged if frame["event"] == name]
-
-
-def _engine_turns(logged: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [frame for frame in _named(logged, "turn.started") if frame["data"]["origin"]["source"] == "engine"]
 
 
 @pytest.mark.parametrize("loss", ["message.final", "usage"])
@@ -64,7 +54,7 @@ async def test_a_turn_s_frame_written_before_the_holder_was_lost_is_presented_on
     assert await final_text(api, session_id, 1) == "echo: hello"
     assert detail["usage"] == {"turns": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0}
     (lost_after,) = _named(logged, loss)
-    assert await _attached(api, session_id) == {
+    assert await attach_acknowledged(api, session_id) == {
         "frame_id": lost_after["frame_id"],
         "turn": {"turn": 1, "frame_id": None},
         "asks": [],
@@ -91,7 +81,7 @@ async def test_a_work_s_frame_written_before_the_holder_was_lost_is_presented_on
     assert [frame["turn"] for frame in _named(logged, "usage")] == [1, 2]
     assert await final_text(api, session_id, 2) == "echo: two"
     assert detail["usage"] == {"turns": 2, "input_tokens": 2, "output_tokens": 2, "cost_usd": 0.0}
-    attached = await _attached(api, session_id)
+    attached = await attach_acknowledged(api, session_id)
     assert (attached["frame_id"], attached["turn"]) == (finished["frame_id"], {"turn": 2, "frame_id": None})
     await close(api, session_id)
 
@@ -108,11 +98,11 @@ async def test_an_engine_turn_opened_before_the_holder_was_lost_is_taken_up_by_i
     assert ended["data"]["stopped"] is False
     await state(api, session_id, "idle")
     logged = await events(api, session_id)
-    (started,) = _engine_turns(logged)
+    (started,) = engine_turns(logged)
     names = [frame["event"] for frame in logged]
     assert (names.count("turn.started"), names.count("turn.ended"), names.count("message.final")) == (1, 1, 1)
     assert await final_text(api, session_id, started["turn"]) == "engine: noticed"
-    attached = await _attached(api, session_id)
+    attached = await attach_acknowledged(api, session_id)
     assert (attached["frame_id"], attached["turn"]) == (
         started["frame_id"],
         {"turn": started["turn"], "frame_id": started["frame_id"]},
@@ -133,7 +123,7 @@ async def test_an_engine_turn_command_the_lost_holder_never_took_is_refused_and_
     await event(api, session_id, "turn.ended", count=2, deadline=TAKE_OVER_DEADLINE)
     await state(api, session_id, "idle")
     logged = await events(api, session_id)
-    (started,) = _engine_turns(logged)
+    (started,) = engine_turns(logged)
     (refused,) = _named(logged, "error")
     assert refused["turn"] == 0
     assert refused["data"] == {
@@ -142,5 +132,5 @@ async def test_an_engine_turn_command_the_lost_holder_never_took_is_refused_and_
     }
     assert refused["seq"] < started["seq"]
     assert len(_named(logged, "session.rewound")) == 1
-    assert (await _attached(api, session_id))["turn"] is None
+    assert (await attach_acknowledged(api, session_id))["turn"] is None
     await close(api, session_id)

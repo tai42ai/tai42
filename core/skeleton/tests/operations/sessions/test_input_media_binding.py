@@ -62,7 +62,7 @@ async def test_the_caller_s_pending_media_is_bound_to_the_input(world: dict[str,
 
 @pytest.mark.parametrize(
     "meta",
-    [None, _meta("m1", owner_principal="bob"), _meta("m1", pending=False, owner_principal=None, message_id="msg")],
+    [None, _meta("m1", owner_principal="bob"), _meta("m1", pending=False, owner_principal=None, bound_record_id="msg")],
 )
 async def test_a_media_not_the_caller_s_pending_one_is_refused(world: dict[str, Any], meta: Any) -> None:
     if meta is not None:
@@ -73,7 +73,7 @@ async def test_a_media_not_the_caller_s_pending_one_is_refused(world: dict[str, 
 
 
 async def test_a_route_delivered_input_keeps_its_message_s_media(world: dict[str, Any]) -> None:
-    world["metas"]["m1"] = _meta("m1", pending=False, owner_principal=None, message_id="msg")
+    world["metas"]["m1"] = _meta("m1", pending=False, owner_principal=None, bound_record_id="msg")
     await media_binding.bind_input_media(_RECORD, "in-1", ["m1"], route_delivered=True)
     assert world["bound"] == []
 

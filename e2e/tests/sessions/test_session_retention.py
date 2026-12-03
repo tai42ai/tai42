@@ -22,11 +22,15 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS, SESSIONS_SHORT_RETENTION_SECONDS
 from tai42_e2e.session_driving import (
     event,
-    events,
+    event_names,
+    file_put,
     media_upload,
     opened,
     person,
+    refusal_of,
+    session_file,
     state,
+    switch_image,
     template,
     written_commands,
 )
@@ -78,10 +82,12 @@ async def test_a_closed_session_is_removed_past_its_removal_at_with_no_second_re
     await api.post(f"/api/sessions/{session_id}/close", json={})
     detail = await state(api, session_id, "closed")
     assert _retained(detail["closed_at"], detail["removal_at"]) == timedelta(seconds=SESSIONS_SHORT_RETENTION_SECONDS)
-    assert "error" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "error" not in await event_names(api, session_id)
     await _removed(api, session_id)
-    files = await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
-    assert (files.status_code, files.json()["error"]) == (404, f"session {session_id} is not yours or does not exist")
+    assert await refusal_of(api, "GET", f"/api/sessions/{session_id}/files/AGENTS.md") == (
+        404,
+        f"session {session_id} is not yours or does not exist",
+    )
 
 
 async def test_the_owner_s_close_of_an_expired_session_moves_its_removal_at_to_the_close_s(
@@ -108,7 +114,7 @@ async def test_an_expired_session_nobody_closed_is_removed_with_one_remove(
     session_id = await opened(api, await template(api, uniq, kind=ONCE_REMOVING_KIND))
     detail = await state(api, session_id, "expired", deadline=EXPIRY_DEADLINE)
     assert _retained(detail["expires_at"], detail["removal_at"]) == timedelta(seconds=SESSIONS_SHORT_RETENTION_SECONDS)
-    assert "error" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "error" not in await event_names(api, session_id)
     await _removed(api, session_id)
 
 
@@ -144,15 +150,13 @@ async def test_an_expired_session_is_not_removed_under_a_files_act_in_flight_and
     sessions_retention_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_retention_stack, uniq)
-    image = f"fake-switch/get-held:{uniq('env').replace('_', '-')}"
+    image = switch_image(uniq, "get-held")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/{HELD_TRANSFER_FILE}", content=b"held")
-    assert put.status_code == 200, put.text
+    await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
     expired = await state(api, session_id, "expired", deadline=EXPIRY_DEADLINE)
 
     # The read is held open past ``removal_at``: the walks' ``remove`` waits for it.
-    got = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{HELD_TRANSFER_FILE}")
-    assert (got.status_code, got.content) == (200, b"held")
+    assert await session_file(api, session_id, HELD_TRANSFER_FILE) == b"held"
     assert datetime.now(UTC) > datetime.fromisoformat(expired["removal_at"])
     still = await api.request_raw("GET", f"/api/sessions/{session_id}")
     assert still.status_code == 200, still.text

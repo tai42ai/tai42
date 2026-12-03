@@ -17,11 +17,13 @@ from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     close,
     event,
+    event_names,
     events,
-    final_text,
+    input_reply,
     lose_the_holder,
     opened,
     person,
+    refusal_of,
     state,
     template,
 )
@@ -38,16 +40,14 @@ async def test_a_start_that_raises_at_a_keep_running_open_fails_it_and_answers_t
     script = {"fail_at": "start", "fail_text": "the engine would not start"}
     agent = await template(api, uniq, keep_running=True, kind_settings=script)
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
-    waiting = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x")
-    assert (waiting.status_code, waiting.json()["error"]) == (
+    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
         409,
         f"session {session_id} failed to open: the engine would not start",
     )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "start_failed", "message": "the engine would not start"}
-    detail = await state(api, session_id, "failed")
-    assert detail["compute"] == "none"
-    assert "session.opened" not in [frame["event"] for frame in await events(api, session_id)]
+    await state(api, session_id, "failed", compute="none")
+    assert "session.opened" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -71,9 +71,9 @@ async def test_a_start_failed_through_the_kind_at_a_keep_running_open_fails_it_o
     )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "engine_refused", "message": "the engine refused to start"}
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert (names.count("session.failed"), "session.opened" in names, "error" in names) == (1, False, False)
-    assert (await state(api, session_id, "failed"))["compute"] == "none"
+    await state(api, session_id, "failed", compute="none")
     await close(api, session_id)
 
 
@@ -88,7 +88,7 @@ async def test_a_placement_that_raises_drops_the_input_under_placement_failed(
     assert failed["data"] == {"code": "placement_failed", "message": "the token did not land"}
     dropped = await event(api, session_id, "input.dropped")
     assert (dropped["data"]["input_id"], dropped["data"]["cause"]) == (sent["input_id"], "failed")
-    assert "turn.started" not in [frame["event"] for frame in await events(api, session_id)]
+    assert "turn.started" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -102,7 +102,7 @@ async def test_a_start_failing_on_its_own_terms_before_a_turn_takes_its_code_onc
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "engine_license", "message": "the engine's license lapsed"}
     await state(api, session_id, "failed")
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert names.count("session.failed") == 1
     assert "turn.started" not in names
     await close(api, session_id)
@@ -116,12 +116,9 @@ async def test_a_start_that_failed_once_leaves_the_next_input_to_wake_the_sessio
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     first = await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
     await event(api, session_id, "session.failed")
-    assert (await state(api, session_id, "failed"))["compute"] == "none"
+    await state(api, session_id, "failed", compute="none")
 
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
-    started = await event(api, session_id, "turn.started")
-    await event(api, session_id, "turn.ended")
-    assert await final_text(api, session_id, started["turn"]) == "echo: two"
+    assert await input_reply(api, session_id, "two") == "echo: two"
     logged = await events(api, session_id)
     (dropped,) = [frame for frame in logged if frame["event"] == "input.dropped"]
     assert (dropped["data"]["input_id"], dropped["data"]["cause"]) == (first["input_id"], "failed")
@@ -166,10 +163,8 @@ async def test_a_start_failing_at_a_take_over_that_finds_the_engine_gone_fails_t
 
     failed = await event(api, session_id, "session.failed", deadline=TAKE_OVER_DEADLINE)
     assert failed["data"] == {"code": "start_failed", "message": "the engine would not restart"}
-    assert (await state(api, session_id, "failed"))["compute"] == "none"
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "back"})
-    await event(api, session_id, "turn.ended")
-    assert await final_text(api, session_id, 1) == "echo: back"
-    names = [frame["event"] for frame in await events(api, session_id)]
+    await state(api, session_id, "failed", compute="none")
+    assert await input_reply(api, session_id, "back") == "echo: back"
+    names = await event_names(api, session_id)
     assert (names.count("session.failed"), names.count("turn.started")) == (1, 1)
     await close(api, session_id)

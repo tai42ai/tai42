@@ -10,9 +10,21 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_EVENT_RESULT_MAX_BYTES
-from tai42_e2e.session_driving import SESSION_DEADLINE, close, event, events, opened, person, state, template
+from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
+    close,
+    event,
+    event_names,
+    events,
+    opened,
+    person,
+    refusal_of,
+    session_compute,
+    session_file,
+    state,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENGINE_TOOL
@@ -20,10 +32,6 @@ from tai42_e2e_kinds.engine import ENGINE_TOOL
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
 _WHOLE_RESULT_BYTES = SESSIONS_EVENT_RESULT_MAX_BYTES + 1000
-
-
-async def _compute(api: ApiClient, session_id: str) -> str:
-    return str((await api.get(f"/api/sessions/{session_id}"))["compute"])
 
 
 async def test_a_background_work_outlives_its_turn_holds_the_compute_up_and_reports_its_whole_result(
@@ -41,23 +49,24 @@ async def test_a_background_work_outlives_its_turn_holds_the_compute_up_and_repo
     await state(api, working, "idle")
     detail = await api.get(f"/api/sessions/{working}")
     assert detail["open_work"] == {started["data"]["work_id"]: 1}
-    moving = await api.request_raw("POST", f"/api/sessions/{working}/agent-version", json={})
-    assert (moving.status_code, moving.json()["error"]) == (409, "the session has 1 open work items")
+    assert await refusal_of(api, "POST", f"/api/sessions/{working}/agent-version", json={}) == (
+        409,
+        "the session has 1 open work items",
+    )
 
     async def rested() -> bool:
-        return await _compute(api, resting) == "asleep"
+        return await session_compute(api, resting) == "asleep"
 
     await wait_for_async(rested, deadline=SESSION_DEADLINE, message="the idle session was never slept")
-    assert await _compute(api, working) != "asleep"
-    assert "session.asleep" not in [frame["event"] for frame in await events(api, working)]
+    assert await session_compute(api, working) != "asleep"
+    assert "session.asleep" not in await event_names(api, working)
 
     await api.post(f"/api/sessions/{working}/input", json={"text": "finish"})
     finished = await event(api, working, "background.finished")
     assert finished["data"]["work_id"] == started["data"]["work_id"]
     assert finished["data"]["result"] == "r" * SESSIONS_EVENT_RESULT_MAX_BYTES
     path = finished["data"]["result_path"]
-    whole = await api.request_raw("GET", f"/api/sessions/{working}/files/{path}")
-    assert whole.content == b"r" * _WHOLE_RESULT_BYTES
+    assert await session_file(api, working, path) == b"r" * _WHOLE_RESULT_BYTES
     await state(api, working, "idle")
     assert started["data"]["work_id"] not in (await api.get(f"/api/sessions/{working}"))["open_work"]
     await close(api, working)

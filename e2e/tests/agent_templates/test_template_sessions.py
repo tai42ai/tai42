@@ -1,6 +1,6 @@
-"""The template family's session cases: a delete refused while sessions are open, the deployment default ``tools`` a
-template without its own takes on the next turn, the default agent file's two lines in the built workspace, and a kind
-no plugin registers refused.
+"""The template family's session cases: a rename and a delete refused while sessions are open, the deployment default
+``tools`` a template without its own takes on the next turn, the default agent file's two lines in the built workspace,
+and a kind no plugin registers refused.
 """
 
 from __future__ import annotations
@@ -10,23 +10,26 @@ from fnmatch import fnmatchcase
 
 import pytest
 
-from tai42_e2e.session_driving import close, final_text, opened, person, state, template
+from tai42_e2e.session_driving import close, final_text, opened, person, refusal_of, session_file, state, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
 
-async def test_a_template_with_an_open_session_is_not_deleted(
+async def test_a_template_with_an_open_session_is_neither_renamed_nor_deleted(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq)
+    renamed = uniq("assistant-renamed").replace("_", "-")
     session_id = await opened(api, agent)
-    refused = await api.request_raw("DELETE", f"/api/agents/{agent}")
-    assert (refused.status_code, refused.json()["error"]) == (409, f"agent {agent} has 1 open sessions")
+    refusal = (409, f"agent {agent} has 1 open sessions")
+    assert await refusal_of(api, "POST", f"/api/agents/{agent}/rename", json={"new_name": renamed}) == refusal
+    assert await refusal_of(api, "DELETE", f"/api/agents/{agent}") == refusal
     await close(api, session_id)
     await state(api, session_id, "closed")
-    await api.request("DELETE", f"/api/agents/{agent}")
+    await api.post(f"/api/agents/{agent}/rename", json={"new_name": renamed})
+    await api.request("DELETE", f"/api/agents/{renamed}")
 
 
 async def test_a_template_without_tools_reaches_the_deployment_default_on_its_turn(
@@ -48,8 +51,7 @@ async def test_the_default_agent_file_s_two_lines_are_in_the_built_workspace(
     api = person(sessions_stack, uniq)
     instructions = (await api.get("/api/agent-defaults"))["instructions"]
     session_id = await opened(api, await template(api, uniq, instructions=instructions))
-    built = await api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md")
-    first, second = built.text.splitlines()[:2]
+    first, second = (await session_file(api, session_id, "AGENTS.md")).decode().splitlines()[:2]
     assert first.startswith("Never write a secret into the workspace")
     assert second.startswith("When you need to know how this platform works")
     await close(api, session_id)
@@ -59,14 +61,9 @@ async def test_a_kind_no_plugin_registers_is_refused_at_create_and_at_a_new_vers
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    created = await api.request_raw(
-        "POST",
-        "/api/agents",
-        json={"name": uniq("absent").replace("_", "-"), "kind": "absent-kind", "instructions": "x"},
-    )
-    assert (created.status_code, created.json()["error"]) == (400, "kind absent-kind is not registered")
+    absent = {"name": uniq("absent").replace("_", "-"), "kind": "absent-kind", "instructions": "x"}
+    assert await refusal_of(api, "POST", "/api/agents", json=absent) == (400, "kind absent-kind is not registered")
     agent = await template(api, uniq)
-    versioned = await api.request_raw(
-        "POST", f"/api/agents/{agent}/versions", json={"kind": "absent-kind", "instructions": "v2"}
-    )
-    assert (versioned.status_code, versioned.json()["error"]) == (400, "kind absent-kind is not registered")
+    assert await refusal_of(
+        api, "POST", f"/api/agents/{agent}/versions", json={"kind": "absent-kind", "instructions": "v2"}
+    ) == (400, "kind absent-kind is not registered")

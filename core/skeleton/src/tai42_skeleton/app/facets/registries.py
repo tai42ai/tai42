@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.extensions.registry import extension_name
+from tai42_skeleton.sessions.kind_registry import installed_kind, kind_item, register_agent_kind
 from tai42_skeleton.template.reads import template_reads
 
 from .base import _Facet
@@ -61,14 +62,10 @@ class AgentKindsFacet(_Facet):
 
     def register(self, kind: AgentKind) -> None:
         """Register ``kind`` with the item packaged beside its class; a refused declaration raises."""
-        from tai42_skeleton.operations.sessions.kind_registry import kind_item, register_agent_kind
-
         register_agent_kind(kind, kind_item(kind))
 
     def get(self, name: str) -> AgentKind | None:
         """The installed kind ``name``, or ``None``."""
-        from tai42_skeleton.operations.sessions.kind_registry import installed_kind
-
         installed = installed_kind(name)
         return None if installed is None else installed.kind
 

@@ -249,3 +249,9 @@ def test_run_index_kind_check_pins_the_run_kinds() -> None:
     match = re.search(r"CHECK\s*\(kind IN \(([^)]*)\)\)", block)
     assert match is not None, "run_index must CHECK-constrain kind"
     assert {v.strip().strip("'") for v in match.group(1).split(",")} == {"tool", "model-call", "turn"}
+
+
+def test_session_events_ship_the_per_event_index() -> None:
+    """The log's reads of one named event, newest by ``seq``, read the ``(session_id, event, seq)`` index."""
+    ddl = _baseline_sql()
+    assert "CREATE INDEX IF NOT EXISTS session_events_event_idx ON session_events (session_id, event, seq)" in ddl

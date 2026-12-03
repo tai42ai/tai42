@@ -8,6 +8,7 @@ attempt made, with what the record then shows.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,19 +27,21 @@ from tai42_skeleton.operations.response_models.sessions import (
     StopAccepted,
 )
 from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError, deliver_input, ended_refusal
-from tai42_skeleton.operations.sessions.pinned_template import template_at
-from tai42_skeleton.operations.sessions.session_holds import try_hold
 from tai42_skeleton.operations.sessions.session_views import (
     caller,
+    not_yours,
     reached_session,
     session_usage,
     session_view,
 )
-from tai42_skeleton.operations.sessions.template_ownership import reached_build_sources, reached_template
-from tai42_skeleton.operations.sessions.template_store import agent_template_store
+from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
-from tai42_skeleton.sessions.log import read_events_after
+from tai42_skeleton.sessions.log import open_turn_started
+from tai42_skeleton.sessions.open_work import open_work_refusal
+from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import list_records, read_record
+from tai42_skeleton.sessions.template_reach import reached_build_sources, reached_template
+from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
 from tai42_skeleton.sessions.writes import session_write
 
@@ -92,14 +95,15 @@ def refuse_busy(record: SessionRecord, *, text: str = "a turn is running") -> No
         raise ConflictError(text)
 
 
-def _refuse_open_work(record: SessionRecord, *, suffix: str = "") -> None:
-    if record.open_work:
-        raise ConflictError(f"the session has {len(record.open_work)} open work items{suffix}")
+def _refuse_open_work(record: SessionRecord, *, closing: bool = False) -> None:
+    refusal = open_work_refusal(record, closing=closing)
+    if refusal is not None:
+        raise ConflictError(refusal)
 
 
 async def refuse_turn_point(session_id: str, turn: int) -> None:
     """Refuse a point before ``turn`` the conversation does not hold: ``404`` never run, ``409`` dropped."""
-    refusal = turn_point_refusal(await read_events_after(session_id, 0, limit=1_000_000), session_id, turn)
+    refusal = await turn_point_refusal(session_id, turn)
     if refusal is not None:
         raise NotFoundError(refusal.text) if refusal.missing else ConflictError(refusal.text)
 
@@ -107,10 +111,10 @@ async def refuse_turn_point(session_id: str, turn: int) -> None:
 async def _command(session_id: str, kind: str, payload: dict[str, Any]) -> SessionRecord:
     async with session_write() as write:
         await write.write_command(session_id, kind, payload)
-    await try_hold(session_id)
+    await hold_and_serve(session_id)
     record = await read_record(session_id)
     if record is None:
-        raise NotFoundError(f"session {session_id} is not yours or does not exist")
+        raise not_yours(session_id)
     return record
 
 
@@ -118,7 +122,7 @@ async def _command(session_id: str, kind: str, payload: dict[str, Any]) -> Sessi
 async def list_sessions(state: SessionState | None = None, agent: str | None = None) -> dict[str, Any]:
     """The caller's sessions, newest first; a restricted key's are the ones it opened."""
     records = await list_records(caller(), key=restricted_identity(), state=state, agent=agent)
-    items = [await session_view(record) for record in records]
+    items = list(await asyncio.gather(*(session_view(record) for record in records)))
     return {"items": items, "total": len(items)}
 
 
@@ -143,13 +147,8 @@ async def send_session_input(session_id: str, text: str | None = None, attachmen
 
 async def running_turn(session_id: str) -> int | None:
     """The turn the log holds open: the newest ``turn.started`` with no ``turn.ended`` after it."""
-    open_turn: int | None = None
-    for event in await read_events_after(session_id, 0, limit=1_000_000):
-        if event.event == "turn.started":
-            open_turn = event.turn
-        elif event.event == "turn.ended" and event.turn == open_turn:
-            open_turn = None
-    return open_turn
+    started = await open_turn_started(session_id)
+    return None if started is None else started.turn
 
 
 @operation(
@@ -181,7 +180,7 @@ async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
     record = await reached_session(session_id)
     if not force:
         refuse_busy(record, text="a turn is running; close with force to stop it")
-        _refuse_open_work(record, suffix="; close with force to end them")
+        _refuse_open_work(record, closing=True)
     return await session_view(await _command(session_id, "close", {"force": force}))
 
 

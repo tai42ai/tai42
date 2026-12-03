@@ -2,9 +2,11 @@
 
 Thin wrappers over the ``/api/sessions*`` routes. ``attach`` is the event stream plus input and stop:
 each typed line is sent as an input, ``Ctrl-C`` once stops the running turn and twice detaches (the
-session goes on); a connection that drops after printing an event reconnects after the last event
-printed (one that drops before any is the command's error), and a refusal of
-that point prints the server's text and ends the command. Every attach replays the log from its start.
+session goes on), and a typed line the server refuses prints its text; a connection that opened and
+dropped once the run printed an event reconnects from the last event printed (one that drops before
+any is the command's error), a connection the command cannot make ends it with the error's text, and
+a refusal of the resume point prints the server's text and ends the command.
+Every attach replays the log from its start.
 """
 
 from __future__ import annotations
@@ -181,17 +183,17 @@ def fork_session(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
     turn: Annotated[
-        int | None, typer.Option("--turn", help="The turn the fork's point is before; none for the conversation now.")
+        int | None, typer.Argument(help="The turn the fork's point is before; none for the conversation now.")
     ] = None,
 ) -> None:
-    """Fork a session into a new one and print the new session's record (its open pending on this one's holder).
+    """Fork a session into a new one and print the new session's id (its open pending on this one's holder).
 
-    Example: ``tai session fork <id> --turn 2``
+    Example: ``tai session fork <id> 2``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.post(f"/api/sessions/{seg(session_id)}/fork", json=compact({"turn": turn}))
-    emit_result(ctx_obj, data)
+    typer.echo(data["id"])
 
 
 def _render(data: str) -> str:
@@ -204,8 +206,12 @@ def _send_lines(ctx: typer.Context, session_id: str) -> None:
     with ctx_obj.client() as client:
         for line in sys.stdin:
             text = line.rstrip("\n")
-            if text:
+            if not text:
+                continue
+            try:
                 client.post(f"/api/sessions/{seg(session_id)}/input", json={"text": text})
+            except (ApiError, httpx.TransportError) as exc:
+                typer.echo(str(exc), err=True)
 
 
 @app.command("attach")
@@ -221,15 +227,21 @@ def attach_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument
     interrupted = False
     while True:
         headers = {} if last_seq is None else {"Last-Event-ID": str(last_seq)}
-        printed = False
         try:
-            with ctx_obj.client() as client:
-                for _event, data in client.stream("GET", f"/api/sessions/{seg(session_id)}/events", headers=headers):
-                    seq = json.loads(data).get("seq")
-                    if seq is not None:
-                        last_seq = int(seq)
-                    typer.echo(_render(data))
-                    printed = True
+            with (
+                ctx_obj.client() as client,
+                client.open_stream("GET", f"/api/sessions/{seg(session_id)}/events", headers=headers) as frames,
+            ):
+                try:
+                    for _event, data in frames:
+                        seq = json.loads(data).get("seq")
+                        if seq is not None:
+                            last_seq = int(seq)
+                        typer.echo(_render(data))
+                except httpx.TransportError:
+                    if last_seq is None:
+                        raise
+                    continue
         except KeyboardInterrupt:
             if interrupted:
                 return
@@ -238,10 +250,6 @@ def attach_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument
         except ConflictError as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(1) from exc
-        except httpx.TransportError:
-            if not printed:
-                raise
-            continue
         else:
             return
 

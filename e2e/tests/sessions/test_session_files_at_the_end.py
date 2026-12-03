@@ -15,9 +15,21 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, events, opened, person, state, template, written_commands
+from tai42_e2e.session_driving import (
+    close,
+    engine_acts,
+    event,
+    event_names,
+    file_put,
+    listed_row,
+    opened,
+    person,
+    state,
+    switch_image,
+    template,
+    wakes_written,
+)
 from tai42_e2e.session_holds import (
     held_create_image,
     held_read_image,
@@ -25,9 +37,7 @@ from tai42_e2e.session_holds import (
     wait_for_held_act,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_switches import HELD_TRANSFER_FILE
-from tai42_e2e_kinds.engine_state import ENGINE_ACTS_FILE
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "files")
 
@@ -36,17 +46,6 @@ EXPIRY_DEADLINE = SESSIONS_CLOCK_LIFETIME_SECONDS + 30.0
 
 #: How long the walk's sleep of an idle session is waited for.
 SLEEP_DEADLINE = SESSIONS_CLOCK_IDLE_SECONDS + 30.0
-
-
-async def _names(api: ApiClient, session_id: str) -> list[str]:
-    return [frame["event"] for frame in await events(api, session_id)]
-
-
-async def _wake_written(stack: TaiStack, session_id: str) -> None:
-    async def written() -> bool:
-        return "wake" in written_commands(stack, session_id)
-
-    await wait_for_async(written, deadline=30.0, message=f"session {session_id} never had a wake written")
 
 
 async def test_a_put_whose_wake_lands_past_the_deadline_is_refused_with_the_expired_text(
@@ -67,7 +66,7 @@ async def test_a_put_whose_wake_lands_past_the_deadline_is_refused_with_the_expi
     assert put.status_code == 409, put.text
     assert put.json()["error"].startswith(f"session {session_id} expired at ")
     await event(api, session_id, "session.expired")
-    names = await _names(api, session_id)
+    names = await event_names(api, session_id)
     assert names.index("session.woke") < names.index("session.expired")
     await close(api, session_id)
 
@@ -84,7 +83,7 @@ async def test_a_wake_read_after_a_close_is_not_applied_and_its_get_answers_the_
     sending = asyncio.ensure_future(api.post(f"/api/sessions/{session_id}/input", json={"text": "before the close"}))
     wait_for_held_act(sessions_clock_stack, tag)
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md"))
-    await _wake_written(sessions_clock_stack, session_id)
+    await wakes_written(sessions_clock_stack, session_id)
     await api.post(f"/api/sessions/{session_id}/close", json={})
     release_held_act(sessions_clock_stack, tag)
 
@@ -96,7 +95,7 @@ async def test_a_wake_read_after_a_close_is_not_applied_and_its_get_answers_the_
         0,
         {"code": "wake_refused", "message": f"session {session_id} is closed"},
     )
-    names = await _names(api, session_id)
+    names = await event_names(api, session_id)
     # The input's wake alone created a compute: none is created on the closed session's key.
     assert names.count("session.woke") == 1
     assert names.index("turn.ended") < names.index("session.closed") < names.index("error")
@@ -108,8 +107,7 @@ async def test_a_transfer_the_expiry_ends_fails_with_503(
     api = person(sessions_clock_stack, uniq)
     image, tag = held_read_image(uniq)
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    put = await api.request_raw("PUT", f"/api/sessions/{session_id}/files/{HELD_TRANSFER_FILE}", content=b"held")
-    assert put.status_code == 200, put.text
+    await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/{HELD_TRANSFER_FILE}"))
     wait_for_held_act(sessions_clock_stack, tag)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
@@ -128,16 +126,15 @@ async def test_an_expired_keep_running_session_is_woken_for_a_read_with_no_engin
     agent = await template(api, uniq, keep_running=True, kind_settings={"record_engine_acts": True})
     session_id = await opened(api, agent)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
-    (listed,) = [row for row in (await api.get("/api/sessions"))["items"] if row["id"] == session_id]
+    listed = await listed_row(api, session_id)
     assert (listed["state"], listed["compute"]) == ("expired", "asleep")
 
-    acts = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ENGINE_ACTS_FILE}")
-    assert acts.status_code == 200, acts.text
+    acts = await engine_acts(api, session_id)
     # The engine started at the open and never again: the wake of an expired session brings up no engine.
-    assert acts.content.decode().split().count("start") == 1
+    assert acts.count("start") == 1
     # Slept before the expiry by the idle rule, then again after the read's wake.
     await event(api, session_id, "session.asleep", count=2, deadline=SLEEP_DEADLINE)
-    names = await _names(api, session_id)
+    names = await event_names(api, session_id)
     slept = [index for index, name in enumerate(names) if name == "session.asleep"]
     assert names.index("session.expired") < names.index("session.woke") < slept[1]
     assert "session.failed" not in names
@@ -149,7 +146,7 @@ async def test_an_expired_keep_running_session_whose_wake_fails_stays_expired_wi
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = f"fake-switch/create-failed-after-1:{uniq('env').replace('_', '-')}"
+    image = switch_image(uniq, "create-failed-after-1")
     agent = await template(api, uniq, keep_running=True, kind_settings={"image": image})
     session_id = await opened(api, agent)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
@@ -159,6 +156,6 @@ async def test_an_expired_keep_running_session_whose_wake_fails_stays_expired_wi
     refused = await event(api, session_id, "error")
     assert (refused["turn"], refused["data"]["code"]) == (0, "wake_failed")
     assert got.json()["error"] == f"session {session_id} failed to wake: {refused['data']['message']}"
-    assert "session.failed" not in await _names(api, session_id)
+    assert "session.failed" not in await event_names(api, session_id)
     assert (await api.get(f"/api/sessions/{session_id}"))["state"] == "expired"
     await close(api, session_id)

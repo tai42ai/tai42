@@ -56,7 +56,7 @@ class HolderActs(Protocol):
         ...
 
     async def fail_from_kind(self, code: str, message: str) -> None:
-        """The kind's failure outside a turn: the session ``failed`` in the holder's one write."""
+        """Write the kind's failure outside a turn as a ``fail`` command for the holder to execute."""
         ...
 
     def work_is_open(self, work_id: str) -> bool:
@@ -168,7 +168,7 @@ class HolderRuntime:
         return _TurnRuntime(turn, self._acts)
 
     async def fail(self, code: str, message: str) -> None:
-        """The kind's failure outside a turn, written by the holder."""
+        """The kind's failure outside a turn: a ``fail`` command on the session's queue, executed by the holder."""
         await self._acts.fail_from_kind(code, message)
 
 

@@ -102,6 +102,8 @@ def list_runs(
 def prune(ctx: typer.Context) -> None:
     """Delete runs-index rows older than the configured retention window.
 
+    A row of a session that exists lives with the session and is kept, whatever its age.
+
     A deployment-wide destructive purge (admin only), mirroring the checkpoint sweep.
 
     Example: ``tai runs prune``

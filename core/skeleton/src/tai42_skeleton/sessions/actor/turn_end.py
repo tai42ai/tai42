@@ -37,7 +37,7 @@ def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
 
 
 async def write_turn_end(held: HeldSession, end: TurnEnd, *, also: Ending | None = None) -> None:
-    """Write the turn's one ``turn.ended``, with ``also`` in its write, then its row's terminal."""
+    """Write the turn's one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record."""
     async with held.fenced() as write:
         record = await held.reread(write)
         await write.append(held.session_id, end.number, "turn.ended", end.ended)
@@ -46,14 +46,15 @@ async def write_turn_end(held: HeldSession, end: TurnEnd, *, also: Ending | None
         if record.state in {"running", "waiting"}:
             await write.set(held.session_id, state="idle", last_turn_at=await write.now())
         await write.done(end.command_id)
+        await get_run_index_store().update_outcome_in(
+            write.conn,
+            end.run_id,
+            end.outcome,
+            datetime.now(UTC).isoformat(),
+            usage=end.usage,
+            connections=end.connections,
+        )
     await held.reread()
-    await get_run_index_store().update_outcome(
-        end.run_id,
-        end.outcome,
-        datetime.now(UTC).isoformat(),
-        usage=end.usage,
-        connections=end.connections,
-    )
 
 
 __all__ = ["TurnEnd", "reported_usage", "write_turn_end"]

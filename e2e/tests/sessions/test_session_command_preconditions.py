@@ -18,7 +18,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, events, opened, person, state, template
+from tai42_e2e.session_driving import close, event, event_names, opened, person, state, template
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
@@ -50,7 +50,7 @@ async def _move_refused(api: ApiClient, session_id: str) -> str:
     """The move left unapplied with its ``error`` at turn ``0``; the error's message."""
     refused = await event(api, session_id, "error")
     assert (refused["turn"], refused["data"]["code"]) == (0, "agent_version_refused")
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert "session.agent_version" not in names
     assert (await api.get(f"/api/sessions/{session_id}"))["agent_version"] == 1
     return str(refused["data"]["message"])
@@ -80,7 +80,7 @@ async def test_a_version_move_written_before_a_close_is_not_applied_at_the_holde
 
     await event(api, session_id, "session.closed")
     assert await _move_refused(api, session_id) == f"session {session_id} is closed"
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert names.index("turn.ended") < names.index("session.closed") < names.index("error")
 
 
@@ -99,7 +99,7 @@ async def test_an_input_whose_turn_would_start_past_the_deadline_is_dropped_and_
     prefix = f"session {session_id} expired at "
     assert message.startswith(prefix)
     assert datetime.fromisoformat(message[len(prefix) :]) == datetime.fromisoformat(expired["expires_at"])
-    names = [frame["event"] for frame in await events(api, session_id)]
+    names = await event_names(api, session_id)
     assert "turn.started" not in names
     assert names.count("session.expired") == 1
     await close(api, session_id)

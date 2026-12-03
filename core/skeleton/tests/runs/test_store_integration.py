@@ -18,7 +18,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import LiteralString
+from typing import Any, LiteralString
 
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
@@ -83,6 +83,7 @@ async def _start(store: PostgresRunIndexStore, token: str, run_id: str, **kw) ->
         trace_id=kw.get("trace_id"),
         interaction_id=kw.get("interaction"),
         started_at=kw.get("started_at", _iso(0)),
+        session_id=kw.get("session_id"),
     )
 
 
@@ -198,6 +199,27 @@ async def test_prune_deletes_strictly_before_cutoff(store: tuple[PostgresRunInde
     assert remaining == [f"{token}-r2", f"{token}-r3"]
 
 
+async def test_prune_keeps_the_rows_of_a_session_that_exists(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    living, removed = f"{token}-living", f"{token}-removed"
+    await _exec(
+        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, network,"
+        " expires_at, expiry_cause, idle_shutdown_seconds)"
+        " VALUES (%s, 'alice', 'assistant', 1, 'chat', 'idle', false, 'none',"
+        " now() + interval '1 day', 'lifetime', 60)",
+        (living,),
+    )
+    try:
+        await _start(s, token, f"{token}-turn-living", kind="turn", session_id=living, started_at=_iso(0))
+        await _start(s, token, f"{token}-turn-removed", kind="turn", session_id=removed, started_at=_iso(0))
+        await _start(s, token, f"{token}-tool", started_at=_iso(0))
+        await s.prune(_BASE + timedelta(seconds=10))
+        remaining = [r.run_id for r in await _rows(s, RunIndexFilter(preset=token))]
+        assert remaining == [f"{token}-turn-living"]
+    finally:
+        await _exec("DELETE FROM sessions WHERE id = %s", (living,))
+
+
 async def test_resumed_interactions_jsonb_round_trips(store: tuple[PostgresRunIndexStore, str]) -> None:
     s, token = store
     run = f"{token}-r1"
@@ -275,20 +297,30 @@ async def test_the_usage_figures_round_trip(store: tuple[PostgresRunIndexStore, 
     assert (row.input_tokens, row.output_tokens, row.cost_usd) == (40, 9, 0.5)
 
 
+async def _appended(s: PostgresRunIndexStore, run_id: str, entry: dict[str, Any]) -> None:
+    """Append ``entry`` to run ``run_id``'s ``calls`` in a transaction of its own."""
+    async with (
+        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+        pool.connection() as conn,
+        conn.transaction(),
+    ):
+        await s.append_call_in(conn, run_id, entry)
+
+
 async def test_a_call_entry_is_appended_before_and_after_the_terminal_write(
     store: tuple[PostgresRunIndexStore, str],
 ) -> None:
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run)
-    await s.append_call(run, {"call_id": "c-1", "ok": True})
+    await _appended(s, run, {"call_id": "c-1", "ok": True})
     await s.update_outcome(run, "success", _iso(1))
-    await s.append_call(run, {"call_id": "c-2", "ok": False})
+    await _appended(s, run, {"call_id": "c-2", "ok": False})
     row = await s.get(run)
     assert row is not None
     assert row.calls == [{"call_id": "c-1", "ok": True}, {"call_id": "c-2", "ok": False}]
     with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
-        await s.append_call(f"{token}-unknown", {"call_id": "c-3"})
+        await _appended(s, f"{token}-unknown", {"call_id": "c-3"})
 
 
 async def test_a_terminal_write_of_a_run_the_index_does_not_hold_is_refused(

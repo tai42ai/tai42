@@ -1,15 +1,15 @@
 """A fork whose source's holder was lost, or stopped by its fence, mid-open, finished by the source's next holder once
 the lease lapses; a fork whose engine fails through the kind at its start; and the new session after the fork's end.
 
-The fake kind ends its worker inside ``kind.fork`` — before it acts, or after it acted — or once its ``rt.fail``
-returned, once per session, and records each ``kind.fork`` it ran in the new session's workspace; it can hold the
-first ``kind.fork`` until the test releases it (``tai42_e2e.session_holds``). The next holder of the source runs the
-fork's open on from the new record's facts: ``kind.fork`` once more, then ``session.opened`` on the new session and
-``session.forked`` on the source in one write, never one without the other. An input written on the new session while
-it opens is queued, its writer taking no hold, and runs once it opened. A failure of the fork's engine start through
-the kind is one write on both sessions; the new session is then ``failed`` and free, woken by its next input. The
-worker is respawned on the take-over stack, whose leases lapse within seconds; a replica stalled past its lease is
-frozen and thawed.
+The fake kind ends its worker inside ``kind.fork`` — before it acts, or after it acted — or once the holder executed
+the ``fail`` its ``rt.fail`` wrote, once per session, and records each ``kind.fork`` it ran in the new session's
+workspace; it can hold the first ``kind.fork`` until the test releases it (``tai42_e2e.session_holds``). The next
+holder of the source runs the fork's open on from the new record's facts: ``kind.fork`` once more, then
+``session.opened`` on the new session and ``session.forked`` on the source in one write, never one without the other.
+An input written on the new session while it opens is queued, its writer taking no hold, and runs once it opened. A
+failure of the fork's engine start through the kind is one write on both sessions; the new session is then ``failed``
+and free, woken by its next input. The worker is respawned on the take-over stack, whose leases lapse within seconds;
+a replica stalled past its lease is frozen and thawed.
 """
 
 from __future__ import annotations
@@ -25,29 +25,26 @@ from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_driving import (
     FIRST_REPLICA,
     TAKE_OVER_DEADLINE,
+    attach_acknowledged,
     close,
+    engine_acts,
     event,
-    events,
-    final_text,
+    event_names,
+    input_reply,
     lose_the_holder,
     opened,
     person,
     respawn_after_the_engine_ended_it,
+    session_file,
     state,
     template,
+    turn_reply,
 )
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_kinds.engine_state import ATTACHED_FILE, ENGINE_ACTS_FILE
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
-
-
-async def _forks_run(api: ApiClient, session_id: str) -> int:
-    """How many ``kind.fork`` calls ran to their act in the session's workspace."""
-    acts = await api.request_raw("GET", f"/api/sessions/{session_id}/files/{ENGINE_ACTS_FILE}")
-    return acts.content.decode().split().count("fork")
 
 
 async def _forked_after_a_lost_holder(
@@ -71,27 +68,22 @@ async def _forked_after_a_lost_holder(
 
 async def _opened_once_and_runs(api: ApiClient, source: str, forked: str) -> None:
     """One ``session.opened`` on the fork and one ``session.forked`` on its source, no failure; both run an input."""
-    forked_names = [frame["event"] for frame in await events(api, forked)]
+    forked_names = await event_names(api, forked)
     assert (forked_names.count("session.opened"), "session.failed" in forked_names) == (1, False)
-    source_names = [frame["event"] for frame in await events(api, source)]
+    source_names = await event_names(api, source)
     assert (source_names.count("session.forked"), "error" in source_names) == (1, False)
     detail = await state(api, forked, "idle")
     assert detail["forked_from"] == {"session": source, "turn": 1}
-    at = await api.request_raw("GET", f"/api/sessions/{forked}/files/.forked-at")
-    assert at.content == b"1"
+    assert await session_file(api, forked, ".forked-at") == b"1"
     for session_id in (forked, source):
-        turns = [frame["event"] for frame in await events(api, session_id)].count("turn.started")
-        await api.post(f"/api/sessions/{session_id}/input", json={"text": "after"})
-        started = await event(api, session_id, "turn.started", count=turns + 1)
-        await event(api, session_id, "turn.ended", count=turns + 1)
-        assert await final_text(api, session_id, started["turn"]) == "echo: after"
+        assert await input_reply(api, session_id, "after") == "echo: after"
 
 
 async def test_a_fork_whose_holder_was_lost_before_kind_fork_acted_is_finished_by_the_source_s_next_holder(
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source, forked = await _forked_after_a_lost_holder(sessions_takeover_stack, uniq, "fork")
-    assert await _forks_run(api, forked) == 1
+    assert (await engine_acts(api, forked)).count("fork") == 1
     await _opened_once_and_runs(api, source, forked)
     await close(api, forked)
     await close(api, source)
@@ -101,7 +93,7 @@ async def test_a_fork_whose_holder_was_lost_after_kind_fork_acted_runs_it_once_m
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source, forked = await _forked_after_a_lost_holder(sessions_takeover_stack, uniq, "forked")
-    assert await _forks_run(api, forked) == 2
+    assert (await engine_acts(api, forked)).count("fork") == 2
     await _opened_once_and_runs(api, source, forked)
     await close(api, forked)
     await close(api, source)
@@ -123,24 +115,14 @@ def _failing_fork_start(**script: Any) -> dict[str, Any]:
     }
 
 
-async def _runs_an_input(api: ApiClient, session_id: str, text: str) -> None:
-    turns = [frame["event"] for frame in await events(api, session_id)].count("turn.started")
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
-    started = await event(api, session_id, "turn.started", count=turns + 1, deadline=TAKE_OVER_DEADLINE)
-    await event(api, session_id, "turn.ended", count=turns + 1, deadline=TAKE_OVER_DEADLINE)
-    assert await final_text(api, session_id, started["turn"]) == f"echo: {text}"
-
-
 async def _failed_in_one_write(api: ApiClient, source: str, forked: str) -> None:
     """The new session ``failed`` with the kind's code and the source's ``error`` the same, neither end written."""
     failed = await event(api, forked, "session.failed", deadline=TAKE_OVER_DEADLINE)
     refused = await event(api, source, "error", deadline=TAKE_OVER_DEADLINE)
     assert failed["data"] == refused["data"] == START_REFUSED
-    forked_names = [frame["event"] for frame in await events(api, forked)]
+    forked_names = await event_names(api, forked)
     assert (forked_names.count("session.failed"), "session.opened" in forked_names) == (1, False)
-    assert "session.forked" not in [frame["event"] for frame in await events(api, source)]
-    detail = await state(api, forked, "failed")
-    assert detail["compute"] == "none"
+    assert "session.forked" not in await event_names(api, source)
 
 
 async def test_a_keep_running_fork_whose_start_fails_through_the_kind_ends_in_one_write_and_wakes_on_an_input(
@@ -150,9 +132,10 @@ async def test_a_keep_running_fork_whose_start_fails_through_the_kind_ends_in_on
     source = await opened(api, await template(api, uniq, keep_running=True, kind_settings=_failing_fork_start()))
     forked = (await api.post(f"/api/sessions/{source}/fork", json={}))["id"]
     await _failed_in_one_write(api, source, forked)
+    await state(api, forked, "failed", compute="none")
 
-    await _runs_an_input(api, forked, "after the failure")
-    names = [frame["event"] for frame in await events(api, forked)]
+    assert await input_reply(api, forked, "after the failure", deadline=TAKE_OVER_DEADLINE) == "echo: after the failure"
+    names = await event_names(api, forked)
     assert names.count("session.woke") == 1
     assert names.index("session.failed") < names.index("session.woke") < names.index("turn.started")
     await close(api, forked)
@@ -168,9 +151,12 @@ async def test_a_fork_whose_holder_was_lost_right_after_its_failure_write_leaves
     forked = (await api.post(f"/api/sessions/{source}/fork", json={}))["id"]
     respawn_after_the_engine_ended_it(sessions_takeover_stack)
     await _failed_in_one_write(api, source, forked)
+    await state(api, forked, "failed")
 
-    await _runs_an_input(api, forked, "on the failed fork")
-    await _runs_an_input(api, source, "on the source")
+    assert (
+        await input_reply(api, forked, "on the failed fork", deadline=TAKE_OVER_DEADLINE) == "echo: on the failed fork"
+    )
+    assert await input_reply(api, source, "on the source", deadline=TAKE_OVER_DEADLINE) == "echo: on the source"
     await close(api, forked)
     await close(api, source)
 
@@ -186,10 +172,8 @@ async def test_an_input_written_on_a_fork_while_it_opens_is_queued_and_run_once_
     assert queued["turn"] is None
     release_held_call(tmp_path)
 
-    started = await event(api, forked, "turn.started")
-    await event(api, forked, "turn.ended")
-    assert await final_text(api, forked, started["turn"]) == "echo: while it opens"
-    names = [frame["event"] for frame in await events(api, forked)]
+    assert await turn_reply(api, forked) == "echo: while it opens"
+    names = await event_names(api, forked)
     assert names.index("session.opened") < names.index("turn.started")
     await close(api, forked)
     await close(api, source)
@@ -209,10 +193,8 @@ async def test_an_input_written_on_a_fork_after_its_holder_was_lost_is_queued_an
     assert queued["turn"] is None
     release_held_call(tmp_path)
 
-    started = await event(api, forked, "turn.started", deadline=TAKE_OVER_DEADLINE)
-    await event(api, forked, "turn.ended")
-    assert await final_text(api, forked, started["turn"]) == "echo: after the loss"
-    names = [frame["event"] for frame in await events(api, forked)]
+    assert await turn_reply(api, forked, deadline=TAKE_OVER_DEADLINE) == "echo: after the loss"
+    names = await event_names(api, forked)
     assert (names.count("session.opened"), names.index("session.opened") < names.index("turn.started")) == (1, True)
     await close(api, forked)
     await close(api, source)
@@ -228,15 +210,11 @@ async def test_a_fork_whose_holder_was_lost_right_after_its_end_is_taken_as_any_
     await event(api, source, "session.forked")
     lose_the_holder(sessions_takeover_stack)
 
-    async def reattached() -> bool:
-        attached = await api.request_raw("GET", f"/api/sessions/{forked}/files/{ATTACHED_FILE}")
-        return attached.status_code == 200
-
     # The walk takes the new session's lapsed lease and reattaches its engine.
-    await wait_for_async(reattached, deadline=TAKE_OVER_DEADLINE, message="the fork's engine was never reattached")
-    await _runs_an_input(api, source, "on the source")
-    await _runs_an_input(api, forked, "on the fork")
-    assert [frame["event"] for frame in await events(api, forked)].count("session.opened") == 1
+    await attach_acknowledged(api, forked)
+    assert await input_reply(api, source, "on the source", deadline=TAKE_OVER_DEADLINE) == "echo: on the source"
+    assert await input_reply(api, forked, "on the fork", deadline=TAKE_OVER_DEADLINE) == "echo: on the fork"
+    assert (await event_names(api, forked)).count("session.opened") == 1
     await close(api, forked)
     await close(api, source)
 
@@ -264,15 +242,15 @@ async def test_a_source_holder_stopped_by_its_fence_writes_nothing_more_on_the_f
     release_held_call(tmp_path)
 
     async def stalled_fork_ran() -> bool:
-        return await _forks_run(other, forked) == 2
+        return (await engine_acts(other, forked)).count("fork") == 2
 
     # The stalled holder's kind.fork goes on once released; its next write meets the fence and it stops.
     await wait_for_async(stalled_fork_ran, deadline=30.0, message="the stalled holder's kind.fork never went on")
-    await _runs_an_input(other, forked, "on the fork")
-    await _runs_an_input(other, source, "on the source")
-    forked_names = [frame["event"] for frame in await events(other, forked)]
+    assert await input_reply(other, forked, "on the fork", deadline=TAKE_OVER_DEADLINE) == "echo: on the fork"
+    assert await input_reply(other, source, "on the source", deadline=TAKE_OVER_DEADLINE) == "echo: on the source"
+    forked_names = await event_names(other, forked)
     assert (forked_names.count("session.opened"), "session.failed" in forked_names) == (1, False)
-    source_names = [frame["event"] for frame in await events(other, source)]
+    source_names = await event_names(other, source)
     assert (source_names.count("session.forked"), "error" in source_names) == (1, False)
     await close(other, forked)
     await close(other, source)

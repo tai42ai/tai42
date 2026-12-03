@@ -16,7 +16,13 @@ import io
 import tarfile
 from datetime import timedelta
 
-from tai42_contract.sandbox import SandboxError, SandboxSessionNotFoundError, SandboxSpecRejectedError
+from tai42_contract.sandbox import (
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxSessionNotFoundError,
+    SandboxSpecRejectedError,
+)
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
@@ -24,20 +30,29 @@ from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
     expect_file_as_put,
     expect_refused,
+    make_symbolic_link,
     moved_clock,
 )
+from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 
 async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """``put_file`` / ``get_file`` round-trip a workspace-relative path.
+    """``put_file`` / ``get_file`` round-trip a workspace-relative path, and a symbolic link to it reads its bytes.
 
-    A miss raises a typed :class:`SandboxError`.
+    A miss raises a typed :class:`SandboxError`, and a path under a file, or at a symbolic link whose
+    target lies under a file, is a miss of the caller's path (:class:`SandboxFileNotFoundError`); a
+    directory read as a file raises :class:`SandboxIsADirectoryError`. Through a symbolic link to a
+    directory on the path, a get reads the directory's file and a put writes into the directory.
     """
     session = await sandbox.create_session(conformance_spec(config))
     try:
         await session.put_file("note.txt", b"conf-bytes")
         await expect_file_as_put(
             session, "note.txt", b"conf-bytes", "a file put into the workspace did not come back as it was put"
+        )
+        await make_symbolic_link(session, "note.txt", "link.txt")
+        await expect_file_as_put(
+            session, "link.txt", b"conf-bytes", "get_file of a symbolic link did not read what it resolves to"
         )
 
         try:
@@ -46,8 +61,41 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
             pass
         else:
             raise AssertionError("get_file on a miss did not raise a typed SandboxError")
+
+        await session.put_file("afile", b"x")
+        await _miss_of_the_caller_s_path(session, "afile/inner.txt", "a path under a file")
+        await make_symbolic_link(session, "afile/inner.txt", "dlink")
+        await _miss_of_the_caller_s_path(session, "dlink", "a link whose target lies under a file")
+
+        await session.put_file("held/b.txt", b"b")
+        await _get_refusal(session, "held", SandboxIsADirectoryError, "a directory")
+
+        await make_symbolic_link(session, "held", "heldlink")
+        if await session.get_file("heldlink/b.txt") != b"b":
+            raise AssertionError("get_file through a symbolic link on the path did not read what it resolves to")
+        await session.put_file("heldlink/c.txt", b"c")
+        if await session.get_file("held/c.txt") != b"c":
+            raise AssertionError("put_file through a symbolic link on the path did not write what it resolves to")
     finally:
         await session.destroy()
+
+
+async def _miss_of_the_caller_s_path(session: KitSandboxSession, path: str, what: str) -> None:
+    """``get_file`` of ``path``, which is ``what``, asserted a miss naming the caller's ``path`` alone."""
+    missed = await _get_refusal(session, path, SandboxFileNotFoundError, what)
+    if missed.path != path or session.workspace_path in str(missed):
+        raise AssertionError(f"get_file of {what} did not name the caller's path alone: {missed}")
+
+
+async def _get_refusal[E: SandboxError](session: KitSandboxSession, path: str, refusal: type[E], what: str) -> E:
+    """The refusal ``get_file`` of ``path``, which is ``what``, raises: asserted to be of the class ``refusal``."""
+    try:
+        await session.get_file(path)
+    except refusal as refused:
+        return refused
+    except SandboxError as exc:
+        raise AssertionError(f"get_file of {what} raised {type(exc).__name__}, not {refusal.__name__}") from exc
+    raise AssertionError(f"get_file of {what} did not raise {refusal.__name__}")
 
 
 async def check_list_dir_and_directory_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

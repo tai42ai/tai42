@@ -8,6 +8,7 @@ commands it wrote their wake entries, only after it commits.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final, LiteralString
@@ -17,8 +18,10 @@ from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import read_record_on, sessions_transaction
+from tai42_skeleton.sessions.store import lock_record_on, read_record_on, sessions_transaction
 from tai42_skeleton.sessions.streams import publish_events, wake_holder
+
+logger = logging.getLogger(__name__)
 
 _RENEW_SQL: Final = "UPDATE sessions SET lease_until = now() + make_interval(secs => %s) WHERE id = %s AND holder = %s"
 
@@ -54,7 +57,7 @@ class LeaseLostError(Exception):
     """The holder's lease on a session is another's or lapsed: the holder stops and writes nothing more."""
 
     def __init__(self, session_id: str) -> None:
-        """Bind the write to its transaction's connection."""
+        """Name the session whose lease the holder lost."""
         super().__init__(f"the lease on session {session_id} is no longer this holder's")
         self.session_id = session_id
 
@@ -80,11 +83,15 @@ class SessionWrite:
         return now
 
     async def record(self, session_id: str) -> SessionRecord:
-        """The record as the transaction reads it, its row locked."""
-        record = await read_record_on(self._conn, session_id, for_update=True)
+        """The record as the transaction reads it; in a fenced write its row is the renewal's already."""
+        record = await read_record_on(self._conn, session_id)
         if record is None:
             raise LookupError(f"session {session_id} does not exist")
         return record
+
+    async def lock_record(self, session_id: str) -> None:
+        """Lock the record's row ``FOR NO KEY UPDATE``, as a holder's renewal locks it."""
+        await lock_record_on(self._conn, session_id)
 
     async def append(
         self, session_id: str, turn: int, event: str, data: dict[str, Any], frame_id: str | None = None
@@ -136,13 +143,27 @@ class SessionWrite:
 
 
 async def _after_commit(write: SessionWrite) -> None:
+    """Fan the committed write out: its events to the live stream, its commands' wake entries.
+
+    A publish that fails is logged and the write stands as committed: every reader of the facts reads
+    Postgres — the attach reads the log after the last ``seq`` it sent, and a holder's drain and the walk
+    read the queue — so a missed entry delays a reader and loses nothing.
+    """
     by_session: dict[str, list[LoggedEvent]] = {}
     for event in write.logged:
         by_session.setdefault(event.session_id, []).append(event)
     for session_id, events in by_session.items():
-        await publish_events(session_id, events)
+        try:
+            await publish_events(session_id, events)
+        except Exception:
+            logger.exception("session %s: the live stream missed %d committed events", session_id, len(events))
     for session_id, command_id in write.commands:
-        await wake_holder(session_id, command_id)
+        try:
+            await wake_holder(session_id, command_id)
+        except Exception:
+            logger.exception(
+                "session %s: the wake entry of committed command %d was not published", session_id, command_id
+            )
 
 
 @asynccontextmanager

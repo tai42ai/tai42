@@ -4,30 +4,39 @@ Each test drives a genuine ``LocalSandbox`` session over a temp workspace root a
 exercises a runtime-I/O behavior of :class:`LocalSandboxSession` /
 :class:`~tai42_kit.sandbox.HostExecHandle` it returns: the per-exec env overlay, the empty-argv guard, the
 interactive reader's stderr path, the interactive-exec timeout (deadline branch and
-process-group kill), the in-flight ``write_stdin`` broken-pipe handler, and the
-non-``FileNotFound`` OSError paths of ``put_file`` / ``get_file``.
+process-group kill), the in-flight ``write_stdin`` broken-pipe handler, the
+non-``FileNotFound`` OSError paths of ``put_file`` / ``get_file``, and a transfer of a FIFO refused at once,
+leaving no thread on it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import signal
+import socket
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
     SandboxSessionSpec,
     SandboxStreamChunk,
     SandboxStreamExit,
 )
 from tai42_kit.sandbox import HostProcess
 from tai42_kit.sandbox.conformance_harness import held_runtime, output_bound_out_of_reach
+from tai42_kit.settings import reset_all_settings
 
 import tai42_sandbox_local
 from tai42_sandbox_local.sessions import LocalSandboxSession
@@ -339,13 +348,12 @@ async def test_put_file_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox) -
         await session.destroy()
 
 
-async def test_get_file_directory_oserror_surfaces_typed(sandbox: LocalSandbox) -> None:
-    """A ``get_file`` on a directory raises a typed error NAMING the path (an
-    ``IsADirectoryError`` is a non-``FileNotFound`` OSError, distinct from a miss)."""
+async def test_get_file_of_a_directory_raises_the_directory_refusal(sandbox: LocalSandbox) -> None:
+    """A ``get_file`` on a directory is refused by its class, naming the path it read."""
     session = await sandbox.create_session(_spec())
     try:
         await session.put_file("adir/inner.txt", b"x")
-        with pytest.raises(SandboxError, match=r"get_file failed for '/\S+/adir'"):
+        with pytest.raises(SandboxIsADirectoryError, match=r"^path 'adir' is a directory$"):
             await session.get_file("adir")
     finally:
         await session.destroy()
@@ -363,14 +371,208 @@ async def test_get_file_miss_raises_typed_not_found(sandbox: LocalSandbox) -> No
         await session.destroy()
 
 
-async def test_get_file_real_error_raises_base_sandbox_error(sandbox: LocalSandbox) -> None:
-    """A real read failure (a directory, not an absent path) stays the base error and is
-    never mistaken for the not-found subclass."""
+async def test_get_file_under_a_file_is_a_miss_of_the_caller_s_path(sandbox: LocalSandbox) -> None:
+    """A path under a regular file names nothing: the miss names the caller's path, never the host's."""
     session = await sandbox.create_session(_spec())
     try:
-        await session.put_file("adir/inner.txt", b"x")
-        with pytest.raises(SandboxError) as excinfo:
-            await session.get_file("adir")
-        assert not isinstance(excinfo.value, SandboxFileNotFoundError)
+        await session.put_file("afile", b"x")
+        with pytest.raises(SandboxFileNotFoundError) as excinfo:
+            await session.get_file("afile/inner.txt")
+        assert excinfo.value.path == "afile/inner.txt"
+        assert str(excinfo.value) == "sandbox file 'afile/inner.txt' not found"
     finally:
         await session.destroy()
+
+
+async def test_get_file_real_error_raises_base_sandbox_error(
+    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real read failure (a socket, an unreadable non-file) stays the base error and is never
+    mistaken for a refusal."""
+    session = await sandbox.create_session(_spec())
+    try:
+        monkeypatch.chdir(session.workspace_path)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind("sock")
+            with pytest.raises(SandboxError, match=r"get_file failed for '/\S+/sock'") as excinfo:
+                await session.get_file("sock")
+        assert not isinstance(excinfo.value, (SandboxFileNotFoundError, SandboxIsADirectoryError))
+    finally:
+        await session.destroy()
+
+
+# -- file transfer of a regular file alone ----------------------------------------------
+
+
+def _no_reader_on(fifo: str) -> bool:
+    """Whether no thread holds ``fifo`` open for reading, or waits to: a non-blocking writer's open then fails."""
+    try:
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    except OSError as exc:
+        if exc.errno == errno.ENXIO:
+            return True
+        raise
+    return False
+
+
+def _no_writer_on(fifo: str) -> bool:
+    """Whether no thread holds ``fifo`` open for writing, or waits to: a non-blocking reader then reads its end."""
+    fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        return os.read(fd, 1) == b""
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+@pytest.fixture
+def one_second_transfers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS", "1")
+    reset_all_settings()
+
+
+@pytest.mark.usefixtures("one_second_transfers")
+async def test_get_file_of_a_fifo_with_no_writer_is_refused_at_once_and_leaves_no_reader(
+    sandbox: LocalSandbox,
+) -> None:
+    session = await sandbox.create_session(_spec())
+    fifo = os.path.join(session.workspace_path, "pipe")
+    os.mkfifo(fifo)
+    try:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        with pytest.raises(SandboxError, match=r"^sandbox path '/\S+/pipe' is not a regular file$"):
+            await session.get_file("pipe")
+        assert loop.time() - start < 1.0
+        assert _no_reader_on(fifo)
+    finally:
+        await session.destroy()
+
+
+@pytest.mark.usefixtures("one_second_transfers")
+async def test_put_file_of_a_fifo_with_no_reader_is_refused_at_once_and_leaves_no_writer(
+    sandbox: LocalSandbox,
+) -> None:
+    session = await sandbox.create_session(_spec())
+    fifo = os.path.join(session.workspace_path, "pipe")
+    os.mkfifo(fifo)
+    try:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        with pytest.raises(SandboxError, match=r"^sandbox path '/\S+/pipe' is not a regular file$"):
+            await session.put_file("pipe", b"bytes")
+        assert loop.time() - start < 1.0
+        assert _no_writer_on(fifo)
+    finally:
+        await session.destroy()
+
+
+@pytest.mark.usefixtures("one_second_transfers")
+async def test_a_fifo_with_a_peer_is_refused_on_get_and_put_and_nothing_moves(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(_spec())
+    fifo = os.path.join(session.workspace_path, "pipe")
+    os.mkfifo(fifo)
+    # Read and write at once: the FIFO has a reader and a writer for the transfers to find.
+    peer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with pytest.raises(SandboxError, match=r"is not a regular file$"):
+            await session.get_file("pipe")
+        with pytest.raises(SandboxError, match=r"is not a regular file$"):
+            await session.put_file("pipe", b"bytes")
+        with pytest.raises(BlockingIOError):
+            os.read(peer, 1)
+    finally:
+        os.close(peer)
+        await session.destroy()
+
+
+def _release_readers_waiting_on(fifo: str) -> None:
+    """Open ``fifo``'s writing end once, so a read blocked on it ends; a FIFO no reader waits on refuses the open."""
+    try:
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    except OSError as exc:
+        if exc.errno != errno.ENXIO:
+            raise
+
+
+@pytest.mark.usefixtures("one_second_transfers")
+async def test_more_fifo_reads_than_the_worker_s_threads_leave_a_regular_file_s_get_served(
+    sandbox: LocalSandbox,
+) -> None:
+    session = await sandbox.create_session(_spec())
+    fifo = os.path.join(session.workspace_path, "pipe")
+    os.mkfifo(fifo)
+    await session.put_file("note.txt", b"note")
+    try:
+        for _ in range(30):
+            with pytest.raises(SandboxError):
+                await session.get_file("pipe")
+        assert await session.get_file("note.txt") == b"note"
+    finally:
+        _release_readers_waiting_on(fifo)
+        await session.destroy()
+
+
+# -- symbolic links: read as what they resolve to ------------------------------------------
+
+
+async def test_get_file_of_a_link_to_a_file_reads_the_target(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(_spec())
+    try:
+        await session.put_file("real.txt", b"real bytes")
+        os.symlink("real.txt", os.path.join(session.workspace_path, "link.txt"))
+        assert await session.get_file("link.txt") == b"real bytes"
+    finally:
+        await session.destroy()
+
+
+async def test_get_file_of_a_link_to_a_directory_is_a_directory(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(_spec())
+    try:
+        await session.put_file("dir/in.txt", b"x")
+        os.symlink("dir", os.path.join(session.workspace_path, "linkdir"))
+        with pytest.raises(SandboxIsADirectoryError, match=r"^path 'linkdir' is a directory$"):
+            await session.get_file("linkdir")
+    finally:
+        await session.destroy()
+
+
+async def test_a_file_transfer_through_a_link_to_the_marker_is_refused(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(_spec())
+    try:
+        os.symlink(SESSION_MARKER_NAME, os.path.join(session.workspace_path, "mark"))
+        with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$"):
+            await session.get_file("mark")
+        with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$"):
+            await session.put_file("mark", b"forged")
+        assert not os.path.lexists(os.path.join(session.workspace_path, SESSION_MARKER_NAME))
+    finally:
+        await session.destroy()
+
+
+async def test_a_file_transfer_through_a_link_leaving_the_workspace_is_refused(
+    sandbox: LocalSandbox, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"host")
+    session = await sandbox.create_session(_spec())
+    try:
+        os.symlink(outside, os.path.join(session.workspace_path, "out"))
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'out' escapes the workspace root"):
+            await session.get_file("out")
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'out' escapes the workspace root"):
+            await session.put_file("out", b"forged")
+        assert outside.read_bytes() == b"host"
+    finally:
+        await session.destroy()
+
+
+async def test_a_relative_cwd_leaving_the_workspace_is_refused_by_its_class(sandbox: LocalSandbox) -> None:
+    kit_session = await sandbox.create_session(_spec())
+    runtime = held_runtime(kit_session)
+    try:
+        with pytest.raises(SandboxPathOutsideWorkspaceError):
+            await runtime.exec(["true"], cwd="../elsewhere", timeout_seconds=30, output_max_bytes=1024)
+    finally:
+        await kit_session.destroy()

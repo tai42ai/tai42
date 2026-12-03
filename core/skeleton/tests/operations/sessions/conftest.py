@@ -9,7 +9,7 @@ import pytest
 from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.versioning.store as store_module
-from tai42_skeleton.operations.sessions.kind_registry import abort_staging, reset_kind_registry
+from tai42_skeleton.sessions.kind_registry import abort_staging, reset_kind_registry
 
 from ...versioning.conftest import FakeVersioningPg
 

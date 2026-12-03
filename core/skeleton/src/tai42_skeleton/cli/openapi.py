@@ -451,13 +451,16 @@ def _operation(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> 
     if parameters:
         operation["parameters"] = parameters
 
-    # A body-reading (write) method takes a JSON ``requestBody`` from its
-    # ``request_model`` in validation mode; a read method documents the model as query
-    # params instead.
+    # A body-reading (write) method takes a ``requestBody`` from its ``request_model`` in
+    # validation mode, under each media type the route reads it as; a read method documents
+    # the model as query params instead.
     if meta.request_model is not None and method_to_action(method) == "write":
+        body_schema = schemas.ref(meta.request_model, _VALIDATION)
         operation["requestBody"] = {
             "required": True,
-            "content": {"application/json": {"schema": schemas.ref(meta.request_model, _VALIDATION)}},
+            "content": {
+                media_type: {"schema": body_schema} for media_type in meta.request_media_types or ("application/json",)
+            },
         }
 
     if meta.authed:
