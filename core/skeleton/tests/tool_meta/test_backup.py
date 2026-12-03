@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.tool_meta.backup as backup_module
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
@@ -162,14 +162,7 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> FakeBackupPg:
     # models a configured deployment, so the default database must be on.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = FakeBackupPg()
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in backup fake: {client_cls!r}")
-        yield _Pool(fake)
-
-    monkeypatch.setattr(backup_module, "client_ctx", _ctx)
+    monkeypatch.setattr(backup_module, "client_ctx", fake_postgres_client_ctx(_Pool(fake)))
     return fake
 
 

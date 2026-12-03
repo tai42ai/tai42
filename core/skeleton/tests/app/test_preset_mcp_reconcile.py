@@ -33,7 +33,7 @@ from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PresetBody
 from tai42_kit.db import ComponentStatus, MigrationScript
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance

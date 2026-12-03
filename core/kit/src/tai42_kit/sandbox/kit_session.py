@@ -39,7 +39,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
-from tai42_kit.sandbox.session_marker import check_not_marker
+from tai42_kit.sandbox.session_marker import check_not_marker, check_tar_stream
 from tai42_kit.sandbox.workspace_paths import resolve_workspace_path
 
 if TYPE_CHECKING:
@@ -188,12 +188,17 @@ class KitSandboxSession(SandboxSession):
             raise SandboxPlatformPathError(path) from platform_s
 
     async def put_file(self, path: str, data: bytes, *, directory: bool = False) -> None:
-        """Write ``data`` to the contained workspace ``path``; refused before it starts past the put-file bound."""
+        """Write ``data`` to the contained workspace ``path``; refused before it starts past the put-file bound.
+
+        With ``directory``, ``data`` that is no tar stream is refused before the runtime unpacks any of it.
+        """
         runtime = self._held_runtime()
         limit = self._sandbox.sandbox_settings().put_file_max_bytes
         if len(data) > limit:
             raise SandboxPutFileBoundError(len(data), limit)
         target = self._contained(runtime, path)
+        if directory:
+            check_tar_stream(data)
         work = runtime.put_directory(target, data) if directory else runtime.put_file(target, data)
         await self._transfer(work, verb="put_file", path=path)
 

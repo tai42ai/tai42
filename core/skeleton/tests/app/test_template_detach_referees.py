@@ -7,16 +7,14 @@ boot so the detach gate consults them by construction. Generic fixtures only (ec
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import template_detach_referees
@@ -90,16 +88,7 @@ async def test_preset_referee_with_no_stored_preset_is_empty(monkeypatch) -> Non
 def versioned_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
     """The in-memory versioned store, recording every statement it executes."""
     fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(
-        client_cls: type, settings: object = None, **_kwargs: object
-    ) -> AsyncIterator[FakeVersioningPg]:
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(versioning_store, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(versioning_store, "client_ctx", fake_postgres_client_ctx(fake))
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     return fake
 

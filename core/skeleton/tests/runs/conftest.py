@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.runs.store as store_module
 

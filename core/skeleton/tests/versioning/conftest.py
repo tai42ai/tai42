@@ -32,7 +32,7 @@ from typing import Any
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from tai42_kit.clients.impl.postgres import Json
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 

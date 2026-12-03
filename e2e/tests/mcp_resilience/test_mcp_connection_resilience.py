@@ -34,8 +34,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from tai42_e2e import Infra, diagnostics
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e import Infra
+from tai42_e2e.booting import boot_seeded_stack, seed_nothing
 from tai42_e2e.managed_mcp import ManagedHttpMcpServer
 from tai42_e2e.manifests import (
     RESILIENCE_MCP_TITLE,
@@ -88,9 +88,7 @@ def resilience_mcp_stack(
     try:
         root = tmp_path_factory.mktemp("mcp-resilience")
         builder = functools.partial(build_resilience_mcp_stack, mcp_url=server.url)
-        resources, config = allocate_and_build(infra, root, builder, None, False)
-        stack = TaiStack(config, infra, resources, root)
-        with stack, diagnostics.track(stack):
+        with boot_seeded_stack(infra, root, builder, seed_nothing) as (stack, _):
             yield stack, server
     finally:
         server.stop()

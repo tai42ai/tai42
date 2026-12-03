@@ -30,12 +30,13 @@ from __future__ import annotations
 
 import copy
 import uuid
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.tool_meta.store as store_module
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
@@ -281,17 +282,9 @@ class FakeToolMetaPg:
         )
 
 
-def make_pg_ctx(pg: FakeToolMetaPg):
-    """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` — asserts the
-    store still asks for a ``PostgresClient``."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield _FakePool(pg)
-
-    return _ctx
+def make_pg_ctx(pg: FakeToolMetaPg) -> Callable[..., AbstractAsyncContextManager[_FakePool]]:
+    """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` for a ``PostgresClient``."""
+    return fake_postgres_client_ctx(_FakePool(pg))
 
 
 @pytest.fixture

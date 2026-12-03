@@ -9,6 +9,8 @@ conftests share the same basename, so a cross-conftest import is ambiguous)."""
 
 from __future__ import annotations
 
+import contextlib
+import functools
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,37 @@ def target_stack(infra: Infra) -> TargetStack:
     return TargetStack(infra.target, boot_timeout=infra.settings.boot_timeout)
 
 
+def seed_nothing(resources: StackResources) -> None:
+    """The seeder of a stack that needs nothing written before it boots."""
+
+
+@contextlib.contextmanager
+def boot_seeded_stack[Seeded: str | tuple[str, str] | None](
+    infra: Infra,
+    root: Path,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    seed: Callable[[StackResources], Seeded],
+    *,
+    resource_kwargs: Mapping[str, Any] | None = None,
+    allocate_checkpoint_db: bool = False,
+) -> Iterator[tuple[TaiStack, Seeded]]:
+    """Allocate and build a stack, run ``seed`` on its resources before it boots, boot it, and yield
+    ``(stack, seeded)``; the stack is torn down at exit, or at once where ``seed`` fails.
+
+    ``seed`` gives the access-control keys it wrote, or ``None``: the stack's own clients carry its one
+    key, or the first of its two, and no key where it gives none."""
+    resources, config = allocate_and_build(infra, root, builder, resource_kwargs, allocate_checkpoint_db)
+    stack = TaiStack(config, infra, resources, root)
+    try:
+        seeded = seed(resources)
+    except BaseException:
+        stack.teardown()
+        raise
+    stack.auth_token = seeded if seeded is None or isinstance(seeded, str) else seeded[0]
+    with stack, diagnostics.track(stack):
+        yield stack, seeded
+
+
 def boot_stack(
     infra: Infra,
     root: Path,
@@ -61,27 +94,15 @@ def boot_stack(
 ) -> Iterator[TaiStack]:
     """Allocate, build, boot, and yield a stack; tear it down at scope end. A
     generator so a fixture ``yield from`` s it. Against a target nothing is allocated
-    or built: the stack yielded addresses the target."""
+    or built: the stack yielded addresses the target. With ``seed_auth`` the auth
+    bootstrap is seeded before boot (readiness probes are denied under access control
+    until the route table pins them public) and the stack carries its root key."""
     if infra.target is not None:
         with target_stack(infra) as stack:
             yield stack
         return
-    resources, config = allocate_and_build(infra, root, builder, resource_kwargs, allocate_checkpoint_db)
-    # Seed the auth bootstrap (Redis identity/context + PG policy/route rows)
-    # BEFORE the stack boots: readiness probes /health and /metrics, which are
-    # denied (403) under access control until the route table pins them public,
-    # so the seed has to land before the processes answer their first request.
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        # The auth seed runs before boot (readiness probes are denied until the
-        # route table pins them public), so a seed failure would otherwise leak
-        # the resources allocated above; reap them on failure.
-        auth_token = seed_bootstrap_key(infra, resources) if seed_auth else None
-    except BaseException:
-        stack.teardown()
-        raise
-    # An access-controlled stack fences its MCP and API surfaces, so the stack's own
-    # clients (``stack.mcp`` / ``stack.api`` with the stack token) carry the seeded root token.
-    stack.auth_token = auth_token
-    with stack, diagnostics.track(stack):
+    seed = functools.partial(seed_bootstrap_key, infra) if seed_auth else seed_nothing
+    with boot_seeded_stack(
+        infra, root, builder, seed, resource_kwargs=resource_kwargs, allocate_checkpoint_db=allocate_checkpoint_db
+    ) as (stack, _):
         yield stack

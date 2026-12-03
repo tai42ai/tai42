@@ -89,8 +89,8 @@ class ManagedSandboxSession(ABC):
         would land at the platform's marker — through a link the workspace holds or one an earlier entry of
         the same tar made, or as a hard link to it — raises
         :class:`~tai42_contract.sandbox.SandboxPlatformPathError` and the marker's bytes stay as they were;
-        where the workspace as it stands routes an entry there, nothing of the tar lands. A stream that is no
-        tar raises :class:`~tai42_contract.sandbox.SandboxError` and nothing of it lands.
+        where the workspace as it stands routes an entry there, nothing of the tar lands. ``tar_stream`` is a
+        tar stream: the kit session refuses one that is not before this runs.
         """
         raise SandboxVerbNotSupportedError("put_file(directory=True)", type(self._sandbox).__name__)
 

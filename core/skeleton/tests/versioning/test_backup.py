@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.clients.impl.postgres import Json
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.backup.registry import BackupRegistry

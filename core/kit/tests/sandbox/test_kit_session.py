@@ -227,12 +227,20 @@ async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_a
         await caller
 
 
-async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_it_lands() -> None:
+async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runtime_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _, session = await _session("not-a-tar")
+    unpacked: list[str] = []
 
-    with pytest.raises(SandboxError, match=r"^put_file\(directory=True\) failed for '/[^']*/dir': "):
+    async def _unpack_anything(path: str, tar_stream: bytes) -> None:
+        unpacked.append(path)
+
+    monkeypatch.setattr(held_runtime(session), "put_directory", _unpack_anything)
+    with pytest.raises(SandboxError, match=r"^put_file: the directory transfer is not a tar stream: ") as refused:
         await session.put_file("dir", b"not a tar stream", directory=True)
-    assert await session.list_dir(".") == []
+    assert isinstance(refused.value.__cause__, tarfile.TarError)
+    assert unpacked == []
     await session.destroy()
 
 

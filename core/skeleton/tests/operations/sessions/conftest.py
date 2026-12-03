@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.sessions.kind_registry import abort_staging, reset_kind_registry

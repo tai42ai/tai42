@@ -31,7 +31,8 @@ import pytest
 from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
@@ -869,18 +870,6 @@ class FakeAccessControlPg:
         return {r["url"] for r in self.routes if r["scope_id"] == scope_id}
 
 
-def make_pg_ctx(fake: FakeAccessControlPg):
-    """A drop-in for ``client_ctx`` yielding ``fake`` for the PostgresClient."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake pg: {client_cls!r}")
-        yield fake
-
-    return _ctx
-
-
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
     """Make ``fake`` the access-control store's Postgres: its skeleton pool and its principal guard's pool."""
     import tai42_skeleton.access_control.store as store_module
@@ -889,7 +878,7 @@ def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessC
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 

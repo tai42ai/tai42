@@ -19,7 +19,6 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import LiteralString
 
 import pytest
 from psycopg import sql
@@ -30,7 +29,7 @@ from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
@@ -48,17 +47,6 @@ async def _drop_table(table: str) -> None:
         pool.connection() as conn,
     ):
         await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(table)))
-
-
-async def _scalar(sql: LiteralString, params: tuple = ()) -> object:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute(sql, params)
-        row = await cur.fetchone()
-    return None if row is None else row[0]
 
 
 @dataclass
@@ -139,14 +127,14 @@ async def plugin() -> AsyncIterator[_Plugin]:
 async def test_run_plugin_migrations_applies_chain_and_is_idempotent(plugin: _Plugin) -> None:
     p = plugin
     # The declared table does not exist before the chain runs.
-    assert await _scalar("SELECT to_regclass(%s)", (p.table,)) is None
+    assert await fetch_store_value("SELECT to_regclass(%s)", (p.table,)) is None
 
     await p.installer._run_plugin_migrations(p.spec)
 
     # The chain landed: the table exists and the history row is recorded under the plugin's
     # own component identity.
-    assert await _scalar("SELECT to_regclass(%s)", (p.table,)) is not None
-    recorded = await _scalar(
+    assert await fetch_store_value("SELECT to_regclass(%s)", (p.table,)) is not None
+    recorded = await fetch_store_value(
         "SELECT count(*) FROM tai_schema_history WHERE component = %s AND version = 1", (p.component,)
     )
     assert recorded == 1
@@ -154,7 +142,7 @@ async def test_run_plugin_migrations_applies_chain_and_is_idempotent(plugin: _Pl
     # A re-run is idempotent — the already-applied file rolls forward, leaving exactly one
     # history row and the one table.
     await p.installer._run_plugin_migrations(p.spec)
-    still = await _scalar("SELECT count(*) FROM tai_schema_history WHERE component = %s", (p.component,))
+    still = await fetch_store_value("SELECT count(*) FROM tai_schema_history WHERE component = %s", (p.component,))
     assert still == 1
 
 
@@ -164,5 +152,5 @@ async def test_plugin_without_chain_is_a_noop(plugin: _Plugin) -> None:
     # A plugin declaring no chain owns no tables — the opt-in step runs the real code path and
     # writes nothing (no table, no history row).
     await p.installer._run_plugin_migrations(chainless)
-    assert await _scalar("SELECT to_regclass(%s)", (p.table,)) is None
-    assert await _scalar("SELECT count(*) FROM tai_schema_history WHERE component = %s", (p.component,)) == 0
+    assert await fetch_store_value("SELECT to_regclass(%s)", (p.table,)) is None
+    assert await fetch_store_value("SELECT count(*) FROM tai_schema_history WHERE component = %s", (p.component,)) == 0

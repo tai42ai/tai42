@@ -25,7 +25,7 @@ import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tool_meta import FolderNameConflictError
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.db.locks as locks_module
 import tai42_skeleton.versioning.store as store_module

@@ -6,7 +6,8 @@ tar, is refused with :class:`~tai42_contract.sandbox.SandboxPlatformPathError`, 
 directory get of the root carries it not. Paths here are contained absolute paths. A directory
 put's rule is read at the extraction's hook on each entry's landing path; a listing's and a
 directory get's on the target the provider's runtime resolved, every symbolic link on it followed,
-the runtime applying them after its resolution.
+the runtime applying them after its resolution. A directory put's stream is read as a tar before
+any runtime unpacks it.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ def check_not_marker_through_link(resolved: str, *, named: str, root: str, path:
         raise SandboxPlatformPathError(path)
 
 
-def _members(tar_stream: bytes) -> list[tarfile.TarInfo]:
+def _members(tar_stream: bytes, *, verb: str) -> list[tarfile.TarInfo]:
     if not tar_stream:
         # An empty stream carries no entry.
         return []
@@ -48,7 +49,12 @@ def _members(tar_stream: bytes) -> list[tarfile.TarInfo]:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             return archive.getmembers()
     except tarfile.TarError as exc:
-        raise SandboxError(f"get_file: the directory transfer is not a tar stream: {exc}") from exc
+        raise SandboxError(f"{verb}: the directory transfer is not a tar stream: {exc}") from exc
+
+
+def check_tar_stream(tar_stream: bytes) -> None:
+    """Refuse, with :class:`~tai42_contract.sandbox.SandboxError`, a directory put's ``tar_stream`` that is no tar."""
+    _members(tar_stream, verb="put_file")
 
 
 def _is_marker_entry(member: tarfile.TarInfo, *, target: str, root: str) -> bool:
@@ -99,7 +105,7 @@ def entries_without_marker(entries: list[SandboxDirEntry], *, target: str, root:
 
 def without_marker(tar_stream: bytes, *, target: str, root: str) -> bytes:
     """A directory get of ``target`` as a tar stream that carries no marker entry."""
-    members = _members(tar_stream)
+    members = _members(tar_stream, verb="get_file")
     if not any(_is_marker_entry(member, target=target, root=root) for member in members):
         return tar_stream
     kept = io.BytesIO()

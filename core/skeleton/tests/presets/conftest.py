@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 from tai42_contract.app import tai42_app
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance

@@ -18,3 +18,15 @@ async def execute_store_sql(sql: LiteralString, params: tuple = (), *, component
         pool.connection() as conn,
     ):
         await conn.execute(sql, params)
+
+
+async def fetch_store_value(sql: LiteralString, params: tuple = (), *, component: str = SKELETON_COMPONENT) -> object:
+    """The first column of the first row ``sql`` with ``params`` reads from ``component``'s database, or ``None``."""
+    async with (
+        client_ctx(PostgresClient, component_store_settings(component)) as pool,
+        pool.connection() as conn,
+        conn.cursor() as cur,
+    ):
+        await cur.execute(sql, params)
+        row = await cur.fetchone()
+    return None if row is None else row[0]

@@ -34,8 +34,8 @@ from pathlib import Path
 import pytest
 from tai42_skeleton.marketplace.environments.layout import BuildInput
 
-from tai42_e2e import Infra, diagnostics
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e import Infra
+from tai42_e2e.booting import allocate_and_build, boot_seeded_stack, seed_nothing
 from tai42_e2e.catalog_seed import assert_zeta_ranges_bracket_running_contract, seed_zeta_listing
 from tai42_e2e.fixture_catalog import ZETA_INCOMPAT_VERSION, ZETA_PACKAGE, ZETA_REF, ZETA_TOOLS_MODULE
 from tai42_e2e.manifests import build_marketplace_quarantine_stack, build_marketplace_stack
@@ -159,12 +159,13 @@ def strand_recovery(
     """The marketplace stack (zeta NOT wired into the manifest) stranded by a core upgrade and
     recovered: zeta's layer and row are forged under the running stack, a fresh serve start
     is attempted, ``tai plugins rebuild`` runs, and serve starts again."""
-    root = tmp_path_factory.mktemp("marketplace-stranded")
-    resources, config = allocate_and_build(
-        infra, root, build_marketplace_stack, _resource_kwargs(marketplace_service, package_index), False
-    )
-    stack = TaiStack(config, infra, resources, root)
-    with stack, diagnostics.track(stack):
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-stranded"),
+        build_marketplace_stack,
+        seed_nothing,
+        resource_kwargs=_resource_kwargs(marketplace_service, package_index),
+    ) as (stack, _):
         _forge_strand(stack, narrow_only_zeta_registry)
         refusal: str | None = None
         try:

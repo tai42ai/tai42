@@ -24,12 +24,11 @@ from typing import Any
 import pytest
 from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.backup import (
@@ -38,7 +37,7 @@ from tai42_skeleton.connectors.store.backup import (
     import_connector_connections,
 )
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 pytestmark = pytest.mark.integration
 
@@ -156,14 +155,9 @@ async def test_category_import_creates_then_skips(fix: _Fixture) -> None:
 
 
 async def _category_display(category_id: str) -> str | None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute("SELECT display_name FROM connector_category WHERE id = %s", (category_id,))
-        row = await cur.fetchone()
-    return None if row is None else row[0]
+    display = await fetch_store_value("SELECT display_name FROM connector_category WHERE id = %s", (category_id,))
+    assert display is None or isinstance(display, str)
+    return display
 
 
 async def test_overwrite_restore_moves_a_warm_cache_to_the_restored_version(fix: _Fixture) -> None:

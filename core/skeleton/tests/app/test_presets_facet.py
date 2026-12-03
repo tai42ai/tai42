@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 from tai42_contract.presets.errors import PresetNotFoundError
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance

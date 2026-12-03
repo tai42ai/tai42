@@ -16,7 +16,7 @@ import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PresetBody
-from tests._fake_postgres_client import fake_postgres_client_ctx
+from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.settings.mcp_settings as mcp_settings_module
 import tai42_skeleton.versioning.store as store_module

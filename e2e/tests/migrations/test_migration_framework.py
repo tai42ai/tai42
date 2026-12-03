@@ -29,7 +29,7 @@ from pydantic import SecretStr
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import ChecksumMismatchError, MigrationEntry, apply_migrations, migration_status
 
-from tai42_e2e.db_schema import connect
+from tai42_e2e.db_schema import connect, public_tables
 from tai42_e2e.pg import _TEMPLATE_DB, PostgresAdmin, product_migration_entries
 from tai42_e2e.settings import HarnessSettings
 
@@ -55,15 +55,7 @@ def _runner_settings(harness: HarnessSettings, dbname: str) -> PostgresConnectio
 def _public_tables(harness: HarnessSettings, dbname: str) -> set[str]:
     """The ``public``-schema table set of ``dbname`` (the migration history table
     excluded, so two databases are compared on their migrated schema alone)."""
-    with (
-        connect(harness, dbname) as conn,
-        conn.cursor() as cur,
-    ):
-        cur.execute(
-            "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
-        )
-        return {row[0] for row in cur.fetchall()} - {"tai_schema_history"}
+    return public_tables(harness, dbname) - {"tai_schema_history"}
 
 
 def _history(harness: HarnessSettings, dbname: str, component: str) -> dict[int, str]:

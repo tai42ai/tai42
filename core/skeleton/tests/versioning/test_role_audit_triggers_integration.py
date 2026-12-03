@@ -28,7 +28,6 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import psycopg
 import pytest
@@ -36,7 +35,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
@@ -47,17 +46,6 @@ pytestmark = pytest.mark.integration
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 _AUDIT_KIND = "role_audit"
-
-
-async def _fetchval(sql: LiteralString, params: tuple | None = None) -> object:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute(sql, params)
-        row = await cur.fetchone()
-    return None if row is None else row[0]
 
 
 async def _cleanup(tag: str) -> None:
@@ -102,7 +90,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
 
 
 async def _audit_doc_id(kind: str, name: str) -> int:
-    doc_id = await _fetchval(
+    doc_id = await fetch_store_value(
         "SELECT id FROM versioned_documents WHERE kind = %s AND name = %s AND is_active",
         (kind, name),
     )
