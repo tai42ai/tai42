@@ -15,6 +15,7 @@ from tai42_e2e.connections import connect_oauth, disconnect_all, set_vendor_app
 from tai42_e2e.manifests import IDP_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 
 pytestmark = pytest.mark.needs(
     "kind:connectors",
@@ -29,13 +30,7 @@ pytestmark = pytest.mark.needs(
 
 
 def _pg(stack: TaiStack) -> psycopg.Connection:
-    return psycopg.connect(
-        host=stack.resources.pg_host,
-        port=stack.resources.pg_port,
-        user=stack.resources.pg_user,
-        password=stack.resources.pg_password,
-        dbname=stack.resources.pg_db,
-    )
+    return connect_stack_postgres(stack.resources)
 
 
 async def _fresh_idp_connection(stack: TaiStack, oauth_idp: OAuthIdp) -> str:

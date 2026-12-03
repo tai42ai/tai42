@@ -19,7 +19,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import LiteralString, cast
+from typing import cast
 
 import pytest
 from tai42_contract.connectors.errors import ConnectorError
@@ -30,6 +30,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
@@ -38,14 +39,6 @@ from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _pg_exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @dataclass
@@ -79,7 +72,7 @@ async def token_store() -> AsyncIterator[_Fixture]:
     # Drop this run's durable rows (scoped by the per-run connector) and every redis cache
     # key it touched (scoped by the unique connection ids), so a shared database + shared
     # redis stay isolated and a re-run starts clean.
-    await _pg_exec("DELETE FROM connector_connections WHERE connector_id = %s", (fix.token,))
+    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (fix.token,))
     if fix.cids:
         async with client_ctx(RedisClient, connector_store_settings().redis) as client:
             for cid in fix.cids:

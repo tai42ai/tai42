@@ -7,19 +7,17 @@ each carries and the bind ownership/expiry/bound-state checks are exercised, not
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ResponseError
 from tai42_contract.interactions.models import MediaKind
 
-from tai42_skeleton.conversations import media_meta as store_module
 from tai42_skeleton.conversations.media_meta import _MEDIA_PUT_LUA, InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.utils.redis_typing import eval_script
 
-from .conftest import put_media_meta
+from .conftest import media_meta_on_fakeredis, put_media_meta
 
 
 @pytest.fixture(autouse=True)
@@ -29,17 +27,8 @@ def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    client = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+    async with media_meta_on_fakeredis(monkeypatch) as client:
         yield client
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    try:
-        yield client
-    finally:
-        await client.aclose()
 
 
 @pytest.fixture

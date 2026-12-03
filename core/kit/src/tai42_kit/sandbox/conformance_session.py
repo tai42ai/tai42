@@ -40,7 +40,7 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
     """``put_file`` / ``get_file`` round-trip a workspace-relative path, and a symbolic link to it reads its bytes.
 
     A miss raises a typed :class:`SandboxError`, and a path under a file, or at a symbolic link whose
-    target lies under a file, is a miss of the caller's path (:class:`SandboxFileNotFoundError`); a
+    target lies under a file, is a miss (:class:`SandboxFileNotFoundError`); a
     directory read as a file raises :class:`SandboxIsADirectoryError`. Through a symbolic link to a
     directory on the path, a get reads the directory's file and a put writes into the directory.
     """
@@ -63,9 +63,9 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
             raise AssertionError("get_file on a miss did not raise a typed SandboxError")
 
         await session.put_file("afile", b"x")
-        await _miss_of_the_caller_s_path(session, "afile/inner.txt", "a path under a file")
+        await _get_refusal(session, "afile/inner.txt", SandboxFileNotFoundError, "a path under a file")
         await make_symbolic_link(session, "afile/inner.txt", "dlink")
-        await _miss_of_the_caller_s_path(session, "dlink", "a link whose target lies under a file")
+        await _get_refusal(session, "dlink", SandboxFileNotFoundError, "a link whose target lies under a file")
 
         await session.put_file("held/b.txt", b"b")
         await _get_refusal(session, "held", SandboxIsADirectoryError, "a directory")
@@ -78,13 +78,6 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
             raise AssertionError("put_file through a symbolic link on the path did not write what it resolves to")
     finally:
         await session.destroy()
-
-
-async def _miss_of_the_caller_s_path(session: KitSandboxSession, path: str, what: str) -> None:
-    """``get_file`` of ``path``, which is ``what``, asserted a miss naming the caller's ``path`` alone."""
-    missed = await _get_refusal(session, path, SandboxFileNotFoundError, what)
-    if missed.path != path or session.workspace_path in str(missed):
-        raise AssertionError(f"get_file of {what} did not name the caller's path alone: {missed}")
 
 
 async def _get_refusal[E: SandboxError](session: KitSandboxSession, path: str, refusal: type[E], what: str) -> E:

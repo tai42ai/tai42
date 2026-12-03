@@ -30,10 +30,10 @@ import textwrap
 from collections.abc import Iterator
 from pathlib import Path
 
-import psycopg
 import pytest
 
 from tai42_e2e.binaries import tai_bin
+from tai42_e2e.db_schema import connect
 from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.settings import HarnessSettings
 
@@ -194,13 +194,7 @@ def _report(result: subprocess.CompletedProcess[str]) -> str:
 
 def _table_exists(harness: HarnessSettings, dbname: str) -> bool:
     with (
-        psycopg.connect(
-            host=harness.pg_host,
-            port=harness.pg_port,
-            user=harness.pg_user,
-            password=harness.pg_password,
-            dbname=dbname,
-        ) as conn,
+        connect(harness, dbname) as conn,
         conn.cursor() as cur,
     ):
         cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{_TABLE}",))

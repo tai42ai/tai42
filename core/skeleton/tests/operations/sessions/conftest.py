@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 
 import pytest
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tests._fake_postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.sessions.kind_registry import abort_staging, reset_kind_registry
@@ -18,13 +17,7 @@ from ...versioning.conftest import FakeVersioningPg
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
     fake = FakeVersioningPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):  # type: ignore[no-untyped-def]
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     return fake
 

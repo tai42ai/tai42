@@ -24,12 +24,12 @@ import secrets
 from collections.abc import Iterator
 from pathlib import Path
 
-import psycopg
 import pytest
 from pydantic import SecretStr
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import ChecksumMismatchError, MigrationEntry, apply_migrations, migration_status
 
+from tai42_e2e.db_schema import connect
 from tai42_e2e.pg import _TEMPLATE_DB, PostgresAdmin, product_migration_entries
 from tai42_e2e.settings import HarnessSettings
 
@@ -56,13 +56,7 @@ def _public_tables(harness: HarnessSettings, dbname: str) -> set[str]:
     """The ``public``-schema table set of ``dbname`` (the migration history table
     excluded, so two databases are compared on their migrated schema alone)."""
     with (
-        psycopg.connect(
-            host=harness.pg_host,
-            port=harness.pg_port,
-            user=harness.pg_user,
-            password=harness.pg_password,
-            dbname=dbname,
-        ) as conn,
+        connect(harness, dbname) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(
@@ -75,13 +69,7 @@ def _public_tables(harness: HarnessSettings, dbname: str) -> set[str]:
 def _history(harness: HarnessSettings, dbname: str, component: str) -> dict[int, str]:
     """The recorded ``version -> checksum`` map for ``component`` in ``dbname``."""
     with (
-        psycopg.connect(
-            host=harness.pg_host,
-            port=harness.pg_port,
-            user=harness.pg_user,
-            password=harness.pg_password,
-            dbname=dbname,
-        ) as conn,
+        connect(harness, dbname) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(
@@ -179,13 +167,7 @@ def test_upgrade_applies_synthetic_0002_and_records_both(
     # Both versions are now recorded, and 0002's effect is live.
     assert set(_history(harness_settings, scratch_db, _UPGRADE_COMPONENT)) == {1, 2}
     with (
-        psycopg.connect(
-            host=harness_settings.pg_host,
-            port=harness_settings.pg_port,
-            user=harness_settings.pg_user,
-            password=harness_settings.pg_password,
-            dbname=scratch_db,
-        ) as conn,
+        connect(harness_settings, scratch_db) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(

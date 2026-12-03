@@ -16,14 +16,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from tai42_contract.states import StateContext
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tests._fake_postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
@@ -156,13 +155,7 @@ async def _run_authored(name: str, body: Any) -> list[dict]:
 def pg(monkeypatch) -> FakeVersioningPg:
     fake = FakeVersioningPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
     # Faking the store transport models a store-configured deployment, so it must
     # also configure the skeleton database the create/list/delete routes gate on —
     # else a versioned author is refused.

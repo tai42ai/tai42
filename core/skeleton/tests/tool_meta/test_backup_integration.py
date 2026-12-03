@@ -16,31 +16,23 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.tool_meta.store as tool_meta_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -65,8 +57,8 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
 async def _wipe(token: str) -> None:
     # Overlay rows (folder_id FK) before folders; folders in one statement so a parent and its
     # child drop together without tripping the self-referential FK.
-    await _exec("DELETE FROM tool_meta WHERE tool_name LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM tool_folders WHERE name LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM tool_meta WHERE tool_name LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM tool_folders WHERE name LIKE %s", (f"%{token}%",))
 
 
 def _scope(payload: dict[str, Any], folder_ids: set[str], token: str) -> dict[str, Any]:

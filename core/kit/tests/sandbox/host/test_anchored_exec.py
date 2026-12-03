@@ -352,6 +352,8 @@ async def test_an_exec_that_fails_with_any_error_raises_and_never_runs_the_comma
 # dispositions, just before the exec.
 _INTERRUPTED_BEFORE_THE_EXEC = """\
 import os, signal
+# SIGINT at its default whatever the test's launcher left it at: one started ignored stays ignored.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 _real_execvpe = os.execvpe
 def _execvpe(file, args, env):
     os.kill(os.getpid(), signal.SIGINT)

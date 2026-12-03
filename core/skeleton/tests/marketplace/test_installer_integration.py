@@ -30,6 +30,7 @@ from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
@@ -37,14 +38,6 @@ from tai42_skeleton.marketplace.installer import Installer
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 async def _drop_table(table: str) -> None:
@@ -139,7 +132,7 @@ async def plugin() -> AsyncIterator[_Plugin]:
         sys.path.remove(str(root))
         shutil.rmtree(root, ignore_errors=True)
         await _drop_table(table)
-        await _exec("DELETE FROM tai_schema_history WHERE component = %s", (dist_name,))
+        await execute_store_sql("DELETE FROM tai_schema_history WHERE component = %s", (dist_name,))
         await release_loop_bound_resources()
 
 

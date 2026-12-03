@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import hashlib
 
-import psycopg
 import pytest
 import redis as redis_lib
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.waiting import wait_for
 
 pytestmark = pytest.mark.needs("kind:identity", "store:redis", "store:postgres", "process")
@@ -36,9 +36,7 @@ def _write_ownerless_record(stack: TaiStack, raw: str, user_id: str) -> None:
         client.close()
     res = stack.resources
     with (
-        psycopg.connect(
-            host=res.pg_host, port=res.pg_port, user=res.pg_user, password=res.pg_password, dbname=res.pg_db
-        ) as conn,
+        connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(

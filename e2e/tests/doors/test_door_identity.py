@@ -23,7 +23,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-import psycopg
 import pytest
 from psycopg.types.json import Json
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
@@ -32,6 +31,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.seeding import SeededKey, remint_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 
 from ._doors_support import (
     SCHEDULE_INTERVAL_SECONDS,
@@ -96,9 +96,7 @@ def _store_unanchored_fingerprint(stack: TaiStack, key: SeededKey) -> None:
     authenticates, but no execution identity rebuilds from that policy."""
     res = stack.resources
     with (
-        psycopg.connect(
-            host=res.pg_host, port=res.pg_port, user=res.pg_user, password=res.pg_password, dbname=res.pg_db
-        ) as conn,
+        connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(

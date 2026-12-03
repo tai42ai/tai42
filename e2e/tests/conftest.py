@@ -14,9 +14,10 @@ import asyncio
 import base64
 import os
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
+from typing import Any, Protocol
 
-import psycopg
 import pytest
 from psycopg import sql
 
@@ -104,6 +105,7 @@ from tai42_e2e.seeding import (
 )
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
@@ -126,19 +128,14 @@ collect_ignore_glob: list[str] = gated_collect_ignore(
 # ---- harness servers ----------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def llm_stub() -> Iterator[LlmStub]:
-    stub = LlmStub()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+class _Startable(Protocol):
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
 
 
-@pytest.fixture(scope="session")
-def target_server() -> Iterator[TargetServer]:
-    server = TargetServer()
+def _started[S: _Startable](server: S) -> Iterator[S]:
+    """Start ``server``, yield it, and stop it at the fixture's end."""
     server.start()
     try:
         yield server
@@ -147,23 +144,23 @@ def target_server() -> Iterator[TargetServer]:
 
 
 @pytest.fixture(scope="session")
+def llm_stub() -> Iterator[LlmStub]:
+    yield from _started(LlmStub())
+
+
+@pytest.fixture(scope="session")
+def target_server() -> Iterator[TargetServer]:
+    yield from _started(TargetServer())
+
+
+@pytest.fixture(scope="session")
 def connect_proxy() -> Iterator[RecordingConnectProxy]:
-    proxy = RecordingConnectProxy()
-    proxy.start()
-    try:
-        yield proxy
-    finally:
-        proxy.stop()
+    yield from _started(RecordingConnectProxy())
 
 
 @pytest.fixture(scope="session")
 def oauth_idp() -> Iterator[OAuthIdp]:
-    idp = OAuthIdp()
-    idp.start()
-    try:
-        yield idp
-    finally:
-        idp.stop()
+    yield from _started(OAuthIdp())
 
 
 @pytest.fixture(scope="session")
@@ -171,45 +168,25 @@ def fake_telegram() -> Iterator[FakeTelegram]:
     """In-process recording stub of the Telegram Bot API (the channel profile's
     ``CHANNEL_TELEGRAM_API_BASE_URL`` target). Session-scoped like the other net
     fixtures; the channel test modules reset it per test and filter by ``uniq``."""
-    stub = FakeTelegram()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from _started(FakeTelegram())
 
 
 @pytest.fixture(scope="session")
 def fake_slack() -> Iterator[FakeSlack]:
     """In-process recording stub of the Slack Web + Events API."""
-    stub = FakeSlack()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from _started(FakeSlack())
 
 
 @pytest.fixture(scope="session")
 def fake_twilio() -> Iterator[FakeTwilio]:
     """In-process recording stub of the Twilio REST Messages API."""
-    stub = FakeTwilio()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from _started(FakeTwilio())
 
 
 @pytest.fixture(scope="session")
 def fake_whatsapp() -> Iterator[FakeWhatsApp]:
     """In-process recording stub of the Meta WhatsApp (Graph) API."""
-    stub = FakeWhatsApp()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from _started(FakeWhatsApp())
 
 
 @pytest.fixture(scope="session")
@@ -217,12 +194,7 @@ def fake_stripe() -> Iterator[FakeStripe]:
     """In-process recording stub of Stripe's Checkout Session REST API (the payments
     stack's ``STRIPE_API_BASE`` target). Session-scoped like the other net fixtures; the
     payment test module resets it between its two tests."""
-    stub = FakeStripe()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from _started(FakeStripe())
 
 
 # ---- resource allocation + stack boot ----------------------------------
@@ -466,6 +438,49 @@ def channel_stack(
     yield from _boot(infra, tmp_path_factory.mktemp("channel"), build_channel_stack, resource_kwargs=resource_kwargs)
 
 
+def _boot_bridge_seeded(
+    infra: Infra,
+    root: Path,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    resource_kwargs: Mapping[str, Any],
+    *,
+    allocate_checkpoint_db: bool = False,
+) -> Iterator[tuple[TaiStack, str]]:
+    """Boot an access-controlled profile seeded before boot with a root ``*`` key and the bridge route
+    table, yielding ``(stack, root_token)``."""
+    resources, config = _allocate_and_build(infra, root, builder, resource_kwargs, allocate_checkpoint_db)
+    stack = TaiStack(config, infra, resources, root)
+    try:
+        root_token = seed_bridge_authz(infra, resources)
+    except BaseException:
+        stack.teardown()
+        raise
+    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
+    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
+    stack.auth_token = root_token
+    with stack, diagnostics.track(stack):
+        yield stack, root_token
+
+
+def _bridge_profile(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    llm_stub: LlmStub,
+    fake_twilio: FakeTwilio,
+    fake_whatsapp: FakeWhatsApp,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    name: str,
+) -> Iterator[tuple[TaiStack, str]]:
+    """Boot one bridge profile ``builder`` renders, its agents on the LLM stub and its twilio + whatsapp
+    outbound on their stubs, seeded as :func:`_boot_bridge_seeded` says; yields ``(stack, root_token)``."""
+    resource_kwargs = {
+        "llm_base_url": llm_stub.base_url,
+        "twilio_api_base_url": fake_twilio.api_base_url,
+        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+    }
+    yield from _boot_bridge_seeded(infra, tmp_path_factory.mktemp(name), builder, resource_kwargs)
+
+
 @pytest.fixture(scope="module")
 def bridge_stack(
     infra: Infra,
@@ -483,59 +498,9 @@ def bridge_stack(
     the scripted LLM stub. Seeded BEFORE boot with a root ``*`` key and a route table that
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp("bridge")
-    resources, config = _allocate_and_build(infra, root, build_bridge_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
-
-
-def _working_signal_profile(
-    infra: Infra,
-    tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
-    fake_twilio: FakeTwilio,
-    fake_whatsapp: FakeWhatsApp,
-    builder: Callable[[StackResources, Variants], StackConfig],
-    name: str,
-) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one working-signal profile, yielding ``(stack, root_token)``.
-
-    Same as ``bridge_stack`` (REPLICAS + backend + metrics, access control ON, the redis
-    conversations backend the bridged turn accepts into) with the counting stub channels added by
-    ``builder``. Seeded before boot with a root ``*`` key and the bridge route table, exactly as
-    ``bridge_stack``."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp(name)
-    resources, config = _allocate_and_build(infra, root, builder, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    yield from _bridge_profile(
+        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge"
+    )
 
 
 @pytest.fixture(scope="module")
@@ -548,7 +513,7 @@ def working_signal_stack(
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile carrying the working-signal counting stub channels, default refresh
     ceiling — the stop-at-first-send, opt-out, and api-door legs."""
-    yield from _working_signal_profile(
+    yield from _bridge_profile(
         infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_working_signal_stack, "working-signal"
     )
 
@@ -562,7 +527,7 @@ def working_signal_capped_stack(
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The working-signal profile with a LOW refresh ceiling — the ceiling-caps-the-count leg."""
-    yield from _working_signal_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
         llm_stub,
@@ -599,19 +564,9 @@ def media_bridge_stack(
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
     }
-    root = tmp_path_factory.mktemp("media-bridge")
-    resources, config = _allocate_and_build(infra, root, build_media_bridge_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    yield from _boot_bridge_seeded(
+        infra, tmp_path_factory.mktemp("media-bridge"), build_media_bridge_stack, resource_kwargs
+    )
 
 
 @pytest.fixture(scope="module")
@@ -636,53 +591,9 @@ def media_bridge_no_store_stack(
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
     }
-    root = tmp_path_factory.mktemp("media-bridge-nostore")
-    resources, config = _allocate_and_build(infra, root, build_media_bridge_no_store_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
-
-
-def _web_media_profile(
-    infra: Infra,
-    tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
-    fake_twilio: FakeTwilio,
-    fake_whatsapp: FakeWhatsApp,
-    builder: Callable[[StackResources, Variants], StackConfig],
-    name: str,
-) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one web-media profile, yielding ``(stack, root_token)``.
-
-    Same as ``bridge_stack`` (REPLICAS + backend + metrics, access control ON, the redis
-    conversations backend the bridged turn accepts into, and the storage-local blob provider the
-    ingest chokepoint writes through — the web channel's public chat + upload routes ARE the medium)
-    with the profile's ``MEDIA_INGEST_*`` bounds pinned by ``builder``. Seeded before boot with a
-    root ``*`` key and the bridge route table, exactly as ``bridge_stack``."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp(name)
-    resources, config = _allocate_and_build(infra, root, builder, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    yield from _boot_bridge_seeded(
+        infra, tmp_path_factory.mktemp("media-bridge-nostore"), build_media_bridge_no_store_stack, resource_kwargs
+    )
 
 
 @pytest.fixture(scope="module")
@@ -695,7 +606,7 @@ def web_media_stack(
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile tuned for the WEB inbound-media suite: the per-kind byte caps pinned
     small; the pending TTL and reaper cadence at the operator defaults."""
-    yield from _web_media_profile(
+    yield from _bridge_profile(
         infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_web_media_stack, "web-media"
     )
 
@@ -711,7 +622,7 @@ def web_media_expiry_stack(
     """The web-media profile with a SHORT pending-upload TTL and a low reaper cadence — the
     unreferenced-upload expiry leg, kept off the shared profile so no upload-then-send leg races
     the reaper."""
-    yield from _web_media_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
         llm_stub,
@@ -733,7 +644,7 @@ def web_media_no_store_stack(
     """The web-media profile with NO blob provider registered, so the ingest chokepoint raises
     ``MediaStoreUnavailableError`` and the upload door answers 503 ``media_store_unavailable`` —
     the upload store-unavailable leg."""
-    yield from _web_media_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
         llm_stub,
@@ -888,19 +799,13 @@ def agent_route_park_stack(
             "`docker compose --profile agents-redis up -d`"
         )
     resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    root = tmp_path_factory.mktemp("agent-route-park")
-    resources, config = _allocate_and_build(infra, root, build_agent_route_park_stack, resource_kwargs, True)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    yield from _boot_bridge_seeded(
+        infra,
+        tmp_path_factory.mktemp("agent-route-park"),
+        build_agent_route_park_stack,
+        resource_kwargs,
+        allocate_checkpoint_db=True,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -923,12 +828,7 @@ def connections_stack(
 @pytest.fixture(scope="module")
 def oauth_mcp_profile_server() -> Iterator[OAuthMcpServer]:
     """The OAuth MCP fixture the discovered-servers profile's fixture items are installed over."""
-    server = OAuthMcpServer()
-    server.start()
-    try:
-        yield server
-    finally:
-        server.stop()
+    yield from _started(OAuthMcpServer())
 
 
 @pytest.fixture(scope="module")
@@ -976,13 +876,7 @@ def _seed_postgres_mcp_probe(resources: StackResources) -> None:
     generated and discovered — the seed row is what the round-trip test reads back."""
     table = sql.Identifier(POSTGRES_MCP_PROBE_SCHEMA, POSTGRES_MCP_PROBE_TABLE)
     with (
-        psycopg.connect(
-            host=resources.pg_host,
-            port=resources.pg_port,
-            user=resources.pg_user,
-            password=resources.pg_password,
-            dbname=resources.pg_db,
-        ) as conn,
+        connect_stack_postgres(resources) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(sql.SQL("CREATE TABLE {} (id bigserial PRIMARY KEY, name text NOT NULL)").format(table))

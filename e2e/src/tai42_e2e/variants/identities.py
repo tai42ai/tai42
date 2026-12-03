@@ -5,9 +5,9 @@ from __future__ import annotations
 import abc
 import json
 
-import psycopg
 import redis
 
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.topology import Infra, StackResources
 
 
@@ -92,13 +92,7 @@ class FixtureIdentity(IdentityVariant):
         # ``ac:key:*`` hash), carrying the owner claim in its ``owner_user_id`` column.
         # The seed runs before boot, so it ensures the table exists (idempotent) before
         # writing — the provider's own healthcheck ensures it too.
-        with psycopg.connect(
-            host=resources.pg_host,
-            port=resources.pg_port,
-            user=resources.pg_user,
-            password=resources.pg_password,
-            dbname=resources.pg_db,
-        ) as conn:
+        with connect_stack_postgres(resources) as conn:
             with conn.cursor() as cur:
                 cur.execute(_FIXTURE_IDENTITY_CREATE_TABLE)
                 cur.execute(

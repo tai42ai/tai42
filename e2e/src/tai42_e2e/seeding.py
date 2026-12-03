@@ -16,11 +16,11 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import psycopg
 from psycopg.types.json import Json
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.topology import Infra, StackResources
 
 
@@ -60,13 +60,7 @@ def seed_owner_and_key(
     infra.variants.identity.seed_identity(infra, resources, user_id=key_id, hashed=hashed, owner_user_id=owner_id)
 
     key_policy_data = {KEY_FINGERPRINT_CLAIM: uuid.uuid4().hex, OWNER_USER_ID_CLAIM: owner_id}
-    with psycopg.connect(
-        host=resources.pg_host,
-        port=resources.pg_port,
-        user=resources.pg_user,
-        password=resources.pg_password,
-        dbname=resources.pg_db,
-    ) as conn:
+    with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "
@@ -90,13 +84,7 @@ def seed_owner_and_key(
 def seed_principal_policy(resources: StackResources, *, user_id: str, scopes: Sequence[str]) -> None:
     """Seed a top-level principal and its condition-free policy — the standing an identity
     provider's own user needs to be admitted (a non-key identity carries no owner claim)."""
-    with psycopg.connect(
-        host=resources.pg_host,
-        port=resources.pg_port,
-        user=resources.pg_user,
-        password=resources.pg_password,
-        dbname=resources.pg_db,
-    ) as conn:
+    with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "
@@ -124,13 +112,7 @@ def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, k
 
     raw = seed_owner_and_key(infra, resources, owner_id=owner_id, key_id=key_id, scopes=["*"])
     condition = TemplatedText(content=editor_jq()).model_dump()
-    with psycopg.connect(
-        host=resources.pg_host,
-        port=resources.pg_port,
-        user=resources.pg_user,
-        password=resources.pg_password,
-        dbname=resources.pg_db,
-    ) as conn:
+    with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE access_control_policies SET condition = %s, policy_data = %s WHERE user_id = %s",
@@ -175,13 +157,7 @@ def seed_route_rows(resources: StackResources, rows: Sequence[tuple[str, str, st
     """Upsert ``(url, scope_id, pattern)`` rows into the Postgres route store the
     access-control verifier reads. ``pattern`` is a regex for a dynamic mapping or
     ``None`` for an exact-path mapping."""
-    with psycopg.connect(
-        host=resources.pg_host,
-        port=resources.pg_port,
-        user=resources.pg_user,
-        password=resources.pg_password,
-        dbname=resources.pg_db,
-    ) as conn:
+    with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO access_control_routes (url, scope_id, pattern) VALUES (%s, %s, %s) "

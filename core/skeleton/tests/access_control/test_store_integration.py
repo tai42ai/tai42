@@ -16,34 +16,25 @@ import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -70,9 +61,11 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Postgres
 async def _wipe(token: str) -> None:
     """Delete every row this run wrote — routes/policies carry the per-run token in their
     url / scope_id / user_id — so a shared database stays isolated and a re-run starts clean."""
-    await _exec("DELETE FROM access_control_routes WHERE url LIKE %s OR scope_id LIKE %s", (f"%{token}%", f"%{token}%"))
-    await _exec("DELETE FROM access_control_policies WHERE user_id LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM access_control_principals WHERE user_id LIKE %s", (f"%{token}%",))
+    await execute_store_sql(
+        "DELETE FROM access_control_routes WHERE url LIKE %s OR scope_id LIKE %s", (f"%{token}%", f"%{token}%")
+    )
+    await execute_store_sql("DELETE FROM access_control_policies WHERE user_id LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id LIKE %s", (f"%{token}%",))
 
 
 async def test_policy_user_id_unique_constraint_is_the_authority(store: tuple[PostgresAccessControlStore, str]) -> None:
@@ -304,7 +297,7 @@ async def test_create_first_principal_inserts_only_when_empty(store: tuple[Postg
     s, token = store
     # The count-then-insert under the advisory lock keys on an EMPTY principals table; this
     # test owns the integration DB, so it clears the table to exercise the first-owner mint.
-    await _exec("DELETE FROM access_control_principals")
+    await execute_store_sql("DELETE FROM access_control_principals")
     owner = f"{token}-owner"
     first = await s.create_first_principal(owner, "human", "Owner")
     assert first is not None
@@ -346,7 +339,7 @@ async def test_guard_set_disabled_unknown_principal_raises(store: tuple[Postgres
 async def _add_principal_with_policy(s: PostgresAccessControlStore, uid: str, *, admin: bool, disabled: bool) -> None:
     """Create a principal and its own policy row: admin ⇒ condition-free ``['*']``."""
     await _create_principal(s, uid, "service", uid, None)
-    await _exec(
+    await execute_store_sql(
         "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) "
         "VALUES (%s, '{*}', '{}', %s::jsonb)",
         (uid, None if admin else '{"content": "true"}'),

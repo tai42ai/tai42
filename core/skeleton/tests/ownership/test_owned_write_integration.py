@@ -14,19 +14,17 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
-from typing import LiteralString
 
 import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_write
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
@@ -44,14 +42,6 @@ HOLD_SECONDS = 0.5
 SMALL_POOL = 3
 # Far under the pool's 30 s lease timeout: a body that waits for a connection a share holds fails it.
 LAND_SECONDS = 5
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -73,12 +63,12 @@ async def principal(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     user_id = f"it_{uuid.uuid4().hex[:12]}"
     await _add_principal(user_id)
     yield user_id
-    await _exec("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
     await release_loop_bound_resources()
 
 
 async def _add_principal(user_id: str) -> None:
-    await _exec(
+    await execute_store_sql(
         "INSERT INTO access_control_principals (user_id, kind, display_name) VALUES (%s, 'human', %s)",
         (user_id, user_id),
     )
@@ -145,7 +135,7 @@ async def owners(small_pool: None, principal: str) -> AsyncIterator[list[str]]:
     for user_id in others:
         await _add_principal(user_id)
     yield [principal, *others]
-    await _exec("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", (others,))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", (others,))
 
 
 async def test_as_many_owned_writes_as_the_pool_holds_each_leasing_it_all_land(owners: list[str]):
@@ -158,7 +148,7 @@ async def test_as_many_owned_writes_as_the_pool_holds_each_leasing_it_all_land(o
             if len(entered) == len(owners):
                 all_entered.set()
             await all_entered.wait()
-            await _exec("SELECT 1")
+            await execute_store_sql("SELECT 1")
 
     await asyncio.wait_for(asyncio.gather(*(_write(owner) for owner in owners)), LAND_SECONDS)
 

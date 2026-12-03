@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -25,10 +25,9 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     WriteOrigin,
 )
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.states.backup import export_states, import_states
@@ -57,26 +56,22 @@ def _module(token: str) -> str:
     return f"mod-{token}"
 
 
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(STATES_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
-
-
 async def _wipe(token: str) -> None:
     """Delete every row this run wrote — the state-columned tables by ``state`` and the two
     global ledgers (``state_templates`` and ``state_applied_ops``, both keyed by names/ids
     carrying the run token) — so a re-run starts clean."""
     state = _state(token)
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_subject_aliases WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_attachments WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM state_templates WHERE name LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_subject_aliases WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_attachments WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%{token}%",), component=STATES_COMPONENT
+    )
+    await execute_store_sql(
+        "DELETE FROM state_templates WHERE name LIKE %s", (f"%{token}%",), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 @pytest.fixture

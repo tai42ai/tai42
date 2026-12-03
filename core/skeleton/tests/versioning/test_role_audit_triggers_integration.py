@@ -36,6 +36,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
@@ -46,18 +47,6 @@ pytestmark = pytest.mark.integration
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 _AUDIT_KIND = "role_audit"
-
-
-async def _exec(sql: LiteralString, params: tuple | None = None) -> None:
-    # ``params=None`` (not an empty tuple) so psycopg skips placeholder parsing —
-    # the full DDL carries literal ``%`` in the trigger RAISE messages, which an
-    # empty-tuple call would misread as an incomplete placeholder (this mirrors the
-    # production apply path in ``cli/native/db.py``, which passes no params).
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 async def _fetchval(sql: LiteralString, params: tuple | None = None) -> object:
@@ -144,7 +133,7 @@ async def test_role_audit_version_update_raises(real_store) -> None:
     doc_id = await _audit_doc_id(_AUDIT_KIND, name)
 
     with pytest.raises(psycopg.errors.RaiseException):
-        await _exec(
+        await execute_store_sql(
             "UPDATE versioned_document_versions SET body = %s WHERE document_id = %s AND version = 1",
             ('{"event": "tampered"}', doc_id),
         )
@@ -161,7 +150,7 @@ async def test_role_audit_version_delete_raises(real_store) -> None:
     doc_id = await _audit_doc_id(_AUDIT_KIND, name)
 
     with pytest.raises(psycopg.errors.RaiseException):
-        await _exec(
+        await execute_store_sql(
             "DELETE FROM versioned_document_versions WHERE document_id = %s AND version = 1",
             (doc_id,),
         )

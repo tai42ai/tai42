@@ -13,30 +13,20 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import pytest
 from psycopg.errors import CheckViolation
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -49,9 +39,9 @@ async def store() -> AsyncIterator[tuple[MarketplaceInstallStore, str]]:
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     token = uuid.uuid4().hex[:12]
-    await _exec("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
     yield MarketplaceInstallStore(), token
-    await _exec("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
     await release_loop_bound_resources()
 
 

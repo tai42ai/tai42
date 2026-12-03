@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -36,6 +36,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
@@ -68,14 +69,6 @@ async def _release_pools() -> AsyncIterator[None]:
     its own connections."""
     yield
     await release_loop_bound_resources()
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(STATES_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 def _template_body(name: str) -> dict[str, Any]:
@@ -136,13 +129,17 @@ def _reconciler_body(name: str) -> dict[str, Any]:
 
 
 async def _cleanup_state(state: str, template: str) -> None:
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_attachments WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",))
-    await _exec("DELETE FROM state_templates WHERE name = %s", (template,))
-    await _exec("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_attachments WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_templates WHERE name = %s", (template,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 @pytest.fixture
@@ -364,11 +361,15 @@ def _plain_decl(state: str) -> StateDeclaration:
 
 
 async def _cleanup_plain(state: str) -> None:
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",))
-    await _exec("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",), component=STATES_COMPONENT
+    )
+    await execute_store_sql(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 @pytest.fixture

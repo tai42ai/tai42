@@ -18,7 +18,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
@@ -28,6 +28,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexFilter, RunScope
@@ -43,14 +44,6 @@ def _iso(offset_seconds: int) -> str:
     return (_BASE + timedelta(seconds=offset_seconds)).isoformat()
 
 
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
-
-
 @pytest.fixture
 async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
     if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
@@ -62,9 +55,9 @@ async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     token = f"it-{uuid.uuid4().hex[:12]}"
-    await _exec("DELETE FROM run_index WHERE preset_name = %s", (token,))
+    await execute_store_sql("DELETE FROM run_index WHERE preset_name = %s", (token,))
     yield PostgresRunIndexStore(), token
-    await _exec("DELETE FROM run_index WHERE preset_name = %s", (token,))
+    await execute_store_sql("DELETE FROM run_index WHERE preset_name = %s", (token,))
     await release_loop_bound_resources()
 
 
@@ -202,7 +195,7 @@ async def test_prune_deletes_strictly_before_cutoff(store: tuple[PostgresRunInde
 async def test_prune_keeps_the_rows_of_a_session_that_exists(store: tuple[PostgresRunIndexStore, str]) -> None:
     s, token = store
     living, removed = f"{token}-living", f"{token}-removed"
-    await _exec(
+    await execute_store_sql(
         "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, network,"
         " expires_at, expiry_cause, idle_shutdown_seconds)"
         " VALUES (%s, 'alice', 'assistant', 1, 'chat', 'idle', false, 'none',"
@@ -217,7 +210,7 @@ async def test_prune_keeps_the_rows_of_a_session_that_exists(store: tuple[Postgr
         remaining = [r.run_id for r in await _rows(s, RunIndexFilter(preset=token))]
         assert remaining == [f"{token}-turn-living"]
     finally:
-        await _exec("DELETE FROM sessions WHERE id = %s", (living,))
+        await execute_store_sql("DELETE FROM sessions WHERE id = %s", (living,))
 
 
 async def test_resumed_interactions_jsonb_round_trips(store: tuple[PostgresRunIndexStore, str]) -> None:

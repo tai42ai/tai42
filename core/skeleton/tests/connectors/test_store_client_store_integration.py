@@ -13,23 +13,21 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import LiteralString
 
 import pytest
 from cryptography.exceptions import InvalidTag
 from psycopg.errors import CheckViolation, UniqueViolation
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.store.backup import export_connector_oauth_clients, import_connector_oauth_clients
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, client_aad, open_row
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 from .conftest import TEST_KEK_B64
 
@@ -39,14 +37,6 @@ _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 ISSUER = "https://as.example.com"
 OTHER = "https://other-as.example.com"
 CALLBACK = "https://app.example.com/oauth-bridge.html"
-
-
-async def _pg_exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -60,7 +50,7 @@ async def connector() -> AsyncIterator[str]:
     await apply_migrations([skeleton_entry()])
     token = f"conn-it-{uuid.uuid4().hex[:12]}"
     yield token
-    await _pg_exec("DELETE FROM connector_oauth_clients WHERE connector_id LIKE %s", (f"{token}%",))
+    await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id LIKE %s", (f"{token}%",))
     await release_loop_bound_resources()
 
 
@@ -136,14 +126,14 @@ async def test_the_table_allows_one_manual_row_per_connector(connector: str) -> 
     store = ConnectorClientStore()
     await store.put_manual(connector, ISSUER, "app-1", "s", "client_secret_post")
     with pytest.raises(UniqueViolation):
-        await _pg_exec(
+        await execute_store_sql(
             "INSERT INTO connector_oauth_clients "
             "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
             "VALUES (%s, %s, %s, 'app-2', 'manual', %s)",
             (uuid.uuid4(), connector, OTHER, b"x"),
         )
     with pytest.raises(CheckViolation):
-        await _pg_exec(
+        await execute_store_sql(
             "INSERT INTO connector_oauth_clients "
             "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
             "VALUES (%s, %s, %s, 'c', 'other', %s)",
@@ -181,7 +171,7 @@ async def test_a_blob_moved_to_another_row_fails_to_decrypt(connector: str) -> N
     second = await store.add_dynamic(connector, ISSUER, _registered("two"))
     first_row = await store.get_row(first.client_row_id)
     assert first_row is not None
-    await _pg_exec(
+    await execute_store_sql(
         "UPDATE connector_oauth_clients SET encrypted_blob = %s WHERE client_row_id = %s",
         (first_row.encrypted_blob, uuid.UUID(second.client_row_id)),
     )

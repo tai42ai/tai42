@@ -24,30 +24,21 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import pytest
 from tai42_contract.versioning.errors import DocumentExistsError
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -71,7 +62,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     finally:
         # The unique per-test kind confines the fixture to its own rows; the FK cascade
         # drops the version rows with the parent.
-        await _exec("DELETE FROM versioned_documents WHERE kind = %s", (kind,))
+        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = %s", (kind,))
 
 
 async def test_concurrent_editor_reads_committed_body_no_spurious_404(real_store):

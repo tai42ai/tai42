@@ -12,11 +12,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
-import psycopg
 import pytest
 import redis as redis_lib
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 
 # The scope the auth bootstrap seeds (a catch-all route resolves every non-public
 # path to it, and the root ``*`` policy satisfies it), so a key minted with it
@@ -54,9 +54,7 @@ def _pg_identity_user_ids(stack: TaiStack) -> list[str]:
     """The user ids in the fixture provider's Postgres table."""
     res = stack.resources
     with (
-        psycopg.connect(
-            host=res.pg_host, port=res.pg_port, user=res.pg_user, password=res.pg_password, dbname=res.pg_db
-        ) as conn,
+        connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
         cur.execute("SELECT user_id FROM fixture_identity_keys")

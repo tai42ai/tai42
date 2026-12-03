@@ -32,8 +32,8 @@ import tai42_kit.db.migrations as kit_migrations
 from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PresetBody
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import ComponentStatus, MigrationScript
+from tests._fake_postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
@@ -85,13 +85,7 @@ def _manifest() -> Manifest:
 def pg(monkeypatch) -> FakeVersioningPg:
     fake = FakeVersioningPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
     # Signal a store-configured deployment (the gate reconcile + rehydrate consult):
     # a versioned preset can only exist when the store is wired up, so faking the
     # store transport must also configure the skeleton database.

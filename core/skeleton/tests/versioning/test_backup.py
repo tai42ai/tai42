@@ -9,12 +9,12 @@ round-trip pins by populating rows across two kinds.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json
+from tests._fake_postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.backup.registry import BackupRegistry
@@ -144,13 +144,7 @@ def pg(monkeypatch) -> _FakeVersioningBackupPg:
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = _FakeVersioningBackupPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(versioning_backup, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(versioning_backup, "client_ctx", fake_postgres_client_ctx(fake))
     return fake
 
 

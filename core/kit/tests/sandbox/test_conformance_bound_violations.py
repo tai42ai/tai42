@@ -103,12 +103,12 @@ async def test_a_read_through_an_absolute_path_that_does_not_give_back_the_bytes
 
 
 async def test_a_listing_of_the_workspace_root_that_hides_a_file_is_caught() -> None:
-    with pytest.raises(AssertionError, match="list_dir of the workspace root showed the marker or hid a file"):
+    with pytest.raises(AssertionError, match=r"list_dir of the root as '\.' showed the marker or hid a file"):
         await check_the_marker_is_the_platform_s(with_permissive_policy(EmptyListingSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_directory_get_of_the_workspace_root_that_loses_a_file_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a directory get of the workspace root carried the marker or lost a file"):
+    with pytest.raises(AssertionError, match=r"a directory get of the root as '\.' carried the marker or lost a file"):
         await check_the_marker_is_the_platform_s(
             with_permissive_policy(EmptyDirectorySandbox()), FAKE_CONFORMANCE_CONFIG
         )

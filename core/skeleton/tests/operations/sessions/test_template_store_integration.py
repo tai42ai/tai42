@@ -8,30 +8,20 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import pytest
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -45,12 +35,12 @@ async def store() -> AsyncIterator[tuple[AgentTemplateStore, str]]:
     await apply_migrations([skeleton_entry()])
     token = uuid.uuid4().hex[:12]
     yield agent_template_store(), token
-    await _exec(
+    await execute_store_sql(
         "DELETE FROM versioned_document_versions WHERE document_id IN "
         "(SELECT id FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s)",
         (f"%{token}%",),
     )
-    await _exec("DELETE FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s", (f"%{token}%",))
     await release_loop_bound_resources()
 
 

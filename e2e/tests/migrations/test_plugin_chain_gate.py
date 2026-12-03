@@ -16,7 +16,6 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
-import psycopg
 import pytest
 import yaml
 
@@ -26,6 +25,7 @@ from tai42_e2e.booting import boot_stack
 from tai42_e2e.child_env import child_env
 from tai42_e2e.manifests import build_bare_stack
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.variants import Variants
 
 pytestmark = [
@@ -111,9 +111,7 @@ def _manifest_path(stack: TaiStack) -> Path:
 
 
 def _table_exists(stack: TaiStack) -> bool:
-    res = stack.resources
-    dsn = f"host={res.pg_host} port={res.pg_port} dbname={res.pg_db} user={res.pg_user} password={res.pg_password}"
-    with psycopg.connect(dsn) as conn:
+    with connect_stack_postgres(stack.resources) as conn:
         row = conn.execute("SELECT to_regclass(%s)", (_TABLE,)).fetchone()
     return row is not None and row[0] is not None
 

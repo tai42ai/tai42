@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -26,7 +25,6 @@ from tai42_kit.doors import registry as door_registry
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
-from tai42_skeleton.conversations import media_meta as store_module
 from tai42_skeleton.conversations import media_reaper
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -34,7 +32,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.ownership_check import set_ownership_gate
-from .conftest import media_blob, put_media_meta
+from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
 tai42_app.bind(instance.build_app())
 
@@ -46,17 +44,8 @@ def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    client = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+    async with media_meta_on_fakeredis(monkeypatch) as client:
         yield client
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    try:
-        yield client
-    finally:
-        await client.aclose()
 
 
 @pytest.fixture

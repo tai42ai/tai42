@@ -230,7 +230,7 @@ async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_a
 async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_it_lands() -> None:
     _, session = await _session("not-a-tar")
 
-    with pytest.raises(SandboxError, match="put_file: the directory transfer is not a tar stream"):
+    with pytest.raises(SandboxError, match=r"^put_file\(directory=True\) failed for '/[^']*/dir': "):
         await session.put_file("dir", b"not a tar stream", directory=True)
     assert await session.list_dir(".") == []
     await session.destroy()

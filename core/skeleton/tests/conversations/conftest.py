@@ -169,7 +169,7 @@ class FakeRedis:
         raise NotImplementedError("FakeRedis.eval only emulates the put/delete route scripts")
 
 
-def make_client_ctx(fake: FakeRedis):
+def make_client_ctx(fake: object):
     @asynccontextmanager
     async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
         yield fake
@@ -792,6 +792,21 @@ async def create_record(
 ) -> str:
     """Create ``record`` through ``store`` as a door does: under its route."""
     return await store.create_record(record, route=route if route is not None else route_of(record), **kwargs)
+
+
+@asynccontextmanager
+async def media_meta_on_fakeredis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The inbound-media meta store's ``client_ctx`` pointed at a fresh ``fakeredis[lua]`` client, closed after."""
+    from fakeredis import aioredis
+
+    from tai42_skeleton.conversations import media_meta as media_meta_module
+
+    client = aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(media_meta_module, "client_ctx", make_client_ctx(client))
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 def media_blob(media_id: str) -> str:

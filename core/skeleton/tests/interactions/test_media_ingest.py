@@ -13,7 +13,6 @@ import sys
 import time
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -39,6 +38,8 @@ from tai42_skeleton.interactions import media_ingest
 from tai42_skeleton.interactions.media_ingest import _sniff_isobmff, bind_media, ingest_media
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
+
+from ..conversations.conftest import media_meta_on_fakeredis
 
 # -- magic-byte fixtures (a valid header is enough for filetype) ---------------
 
@@ -125,17 +126,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    r = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+    async with media_meta_on_fakeredis(monkeypatch) as r:
         yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
-    try:
-        yield r
-    finally:
-        await r.aclose()
 
 
 @pytest.fixture

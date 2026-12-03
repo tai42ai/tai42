@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import base64
 import time
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     MediaKind,
@@ -20,7 +18,6 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import served_media
@@ -30,6 +27,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
 from .._helpers import set_public_base_url
+from ..conversations.conftest import media_meta_on_fakeredis
 
 _PNG = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 24
 _DATA_PNG = f"data:image/png;base64,{base64.b64encode(_PNG).decode()}"
@@ -67,24 +65,15 @@ async def inbound(outbound):
     # The inbound blob store too: a ``fakeredis[lua]`` metadata store and a counting blob provider.
     monkeypatch = outbound.monkeypatch
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    r = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
-    provider = _CountingStorage()
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    try:
+    async with media_meta_on_fakeredis(monkeypatch):
+        provider = _CountingStorage()
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
         yield SimpleNamespace(
             provider=provider,
             store=InboundMediaMetaStore(ConversationsSettings()),
             outbound=outbound,
             monkeypatch=monkeypatch,
         )
-    finally:
-        await r.aclose()
 
 
 async def _seed_inbound(inbound, media_id: str, *, blob: bytes = _PNG, pending: bool = False, kind=MediaKind.IMAGE):

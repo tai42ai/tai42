@@ -21,7 +21,7 @@ import random
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from psycopg.errors import DeadlockDetected
@@ -31,6 +31,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.versioning.backup as versioning_backup
 import tai42_skeleton.versioning.store as versioning_store
@@ -67,14 +68,6 @@ _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 HOLD_SECONDS = 0.5
 RACES = 12
 _T0 = "2024-01-01T00:00:00+00:00"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 async def _no_policy_bump() -> None:
@@ -115,15 +108,15 @@ async def people(records: PostgresStoredFileOwnership, token: str) -> AsyncItera
     """A file maker and a governed principal, each with a principal row; the governed one with a policy row."""
     maker, governed = f"maker_{token}", f"governed_{token}"
     for user_id in (maker, governed):
-        await _exec(
+        await execute_store_sql(
             "INSERT INTO access_control_principals (user_id, kind, display_name) VALUES (%s, 'human', %s)",
             (user_id, user_id),
         )
     await PostgresAccessControlStore().create_policy(governed, [], None, None)
     yield maker, governed
-    await _exec("DELETE FROM access_control_policies WHERE user_id = ANY(%s)", ([maker, governed],))
-    await _exec("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", ([maker, governed],))
-    await _exec("DELETE FROM stored_file_ownership WHERE resource_id LIKE %s", (f"{token}/%",))
+    await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = ANY(%s)", ([maker, governed],))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", ([maker, governed],))
+    await execute_store_sql("DELETE FROM stored_file_ownership WHERE resource_id LIKE %s", (f"{token}/%",))
 
 
 def _everyone(maker: str) -> StoredFileOwnership:
@@ -247,8 +240,8 @@ async def role_ids(records: PostgresStoredFileOwnership) -> AsyncIterator[list[i
     base = random.randint(10**12, 2 * 10**12)
     ids = [base, base + 1, base + 2]
     yield ids
-    await _exec("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (ids,))
-    await _exec("DELETE FROM versioned_documents WHERE id = ANY(%s)", (ids,))
+    await execute_store_sql("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (ids,))
+    await execute_store_sql("DELETE FROM versioned_documents WHERE id = ANY(%s)", (ids,))
 
 
 async def test_a_restore_of_several_roles_holds_their_files_once_through_its_commit_and_answers_each_role(
@@ -464,8 +457,8 @@ async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_
         assert policy is not None
         await management.restore_policy_body(governed, {**policy, "condition": None})
     else:
-        await _exec("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (role_ids,))
-        await _exec("DELETE FROM versioned_documents WHERE id = ANY(%s)", (role_ids,))
+        await execute_store_sql("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (role_ids,))
+        await execute_store_sql("DELETE FROM versioned_documents WHERE id = ANY(%s)", (role_ids,))
     await _owner_edits(resource_id)
     await _owner_unshares(resource_id, maker)
     await _deletes(objects, resource_id, maker)
@@ -511,12 +504,12 @@ async def test_with_access_control_off_a_configuration_naming_the_own_private_fi
 async def assigned_policy_history(people: tuple[str, str]) -> AsyncIterator[None]:
     yield
     _maker, governed = people
-    await _exec(
+    await execute_store_sql(
         "DELETE FROM versioned_document_versions WHERE document_id IN "
         "(SELECT id FROM versioned_documents WHERE kind = 'ac_policy' AND name = %s)",
         (governed,),
     )
-    await _exec("DELETE FROM versioned_documents WHERE kind = 'ac_policy' AND name = %s", (governed,))
+    await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'ac_policy' AND name = %s", (governed,))
 
 
 @pytest.mark.usefixtures("assigned_policy_history")
@@ -584,8 +577,8 @@ async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_rais
         assert policy["condition"] == {"id": resource_id}
         assert changes == [True]
     finally:
-        await _exec("DELETE FROM access_control_policies WHERE user_id = %s", (created,))
-        await _exec("DELETE FROM access_control_principals WHERE user_id = %s", (created,))
+        await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = %s", (created,))
+        await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (created,))
 
 
 # -- the principal guard's takers on a small pool, and the bodies they wait on ----------------------

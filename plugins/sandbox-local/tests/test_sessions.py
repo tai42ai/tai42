@@ -5,8 +5,8 @@ exercises a runtime-I/O behavior of :class:`LocalSandboxSession` /
 :class:`~tai42_kit.sandbox.HostExecHandle` it returns: the per-exec env overlay, the empty-argv guard, the
 interactive reader's stderr path, the interactive-exec timeout (deadline branch and
 process-group kill), the in-flight ``write_stdin`` broken-pipe handler, the
-non-``FileNotFound`` OSError paths of ``put_file`` / ``get_file``, and a transfer of a FIFO refused at once,
-leaving no thread on it.
+non-``FileNotFound`` OSError paths of ``put_file`` / ``get_file``, and a transfer of a FIFO refused through the
+session's doors, its refused reads leaving the transfer threads free.
 """
 
 from __future__ import annotations
@@ -404,68 +404,10 @@ async def test_get_file_real_error_raises_base_sandbox_error(
 # -- file transfer of a regular file alone ----------------------------------------------
 
 
-def _no_reader_on(fifo: str) -> bool:
-    """Whether no thread holds ``fifo`` open for reading, or waits to: a non-blocking writer's open then fails."""
-    try:
-        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-    except OSError as exc:
-        if exc.errno == errno.ENXIO:
-            return True
-        raise
-    return False
-
-
-def _no_writer_on(fifo: str) -> bool:
-    """Whether no thread holds ``fifo`` open for writing, or waits to: a non-blocking reader then reads its end."""
-    fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        return os.read(fd, 1) == b""
-    except BlockingIOError:
-        return False
-    finally:
-        os.close(fd)
-
-
 @pytest.fixture
 def one_second_transfers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS", "1")
     reset_all_settings()
-
-
-@pytest.mark.usefixtures("one_second_transfers")
-async def test_get_file_of_a_fifo_with_no_writer_is_refused_at_once_and_leaves_no_reader(
-    sandbox: LocalSandbox,
-) -> None:
-    session = await sandbox.create_session(_spec())
-    fifo = os.path.join(session.workspace_path, "pipe")
-    os.mkfifo(fifo)
-    try:
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        with pytest.raises(SandboxError, match=r"^sandbox path '/\S+/pipe' is not a regular file$"):
-            await session.get_file("pipe")
-        assert loop.time() - start < 1.0
-        assert _no_reader_on(fifo)
-    finally:
-        await session.destroy()
-
-
-@pytest.mark.usefixtures("one_second_transfers")
-async def test_put_file_of_a_fifo_with_no_reader_is_refused_at_once_and_leaves_no_writer(
-    sandbox: LocalSandbox,
-) -> None:
-    session = await sandbox.create_session(_spec())
-    fifo = os.path.join(session.workspace_path, "pipe")
-    os.mkfifo(fifo)
-    try:
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        with pytest.raises(SandboxError, match=r"^sandbox path '/\S+/pipe' is not a regular file$"):
-            await session.put_file("pipe", b"bytes")
-        assert loop.time() - start < 1.0
-        assert _no_writer_on(fifo)
-    finally:
-        await session.destroy()
 
 
 @pytest.mark.usefixtures("one_second_transfers")

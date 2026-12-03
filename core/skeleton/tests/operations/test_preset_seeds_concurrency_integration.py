@@ -28,20 +28,21 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import LiteralString, NamedTuple
+from typing import NamedTuple
 
 import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, pinned_connection
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.clients.impl.postgres import pinned_connection
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.db.locks as db_locks
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
@@ -59,14 +60,6 @@ _MANIFEST = {
 
 def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -104,9 +97,9 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
         mgr = instance.app.preset_manager
         if mgr.is_registered(name):
             await mgr.remove(name)
-        await _exec("DELETE FROM tool_meta WHERE tool_name = %s", (name,))
-        await _exec("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (name,))
-        await _exec("DELETE FROM tool_folders WHERE name = %s", (name,))
+        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (name,))
+        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (name,))
+        await execute_store_sql("DELETE FROM tool_folders WHERE name = %s", (name,))
 
 
 class _RaceGates(NamedTuple):

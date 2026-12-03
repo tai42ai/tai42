@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from tai42_kit.clients import client_ctx
@@ -22,6 +22,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
@@ -31,14 +32,6 @@ from tai42_skeleton.versioning.store import PostgresVersionedStore
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
@@ -63,7 +56,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
 
 async def _wipe(kind1: str, kind2: str) -> None:
     # The FK cascade drops the version rows with their parent document.
-    await _exec("DELETE FROM versioned_documents WHERE kind IN (%s, %s)", (kind1, kind2))
+    await execute_store_sql("DELETE FROM versioned_documents WHERE kind IN (%s, %s)", (kind1, kind2))
 
 
 def _scope(payload: dict[str, Any], kind1: str, kind2: str) -> dict[str, Any]:

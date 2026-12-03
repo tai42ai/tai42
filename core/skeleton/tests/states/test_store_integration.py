@@ -12,14 +12,12 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import pytest
 from tai42_contract.states.models import CompletedOrigin, StateSubject
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
@@ -46,14 +44,6 @@ async def _admit(subject_kinds, canonical):
     return None
 
 
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(STATES_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
-
-
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresStatesStore, str]]:
     if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
@@ -69,14 +59,18 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     # delete on ``state``; the two GLOBAL ledgers with no ``state`` column — the applied-op
     # ledger (op-ids suffixed with the unique ``state``) and the template table (named
     # ``state + "_m"``) — delete on that suffix/name, so a re-run starts clean.
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_subject_aliases WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_attachments WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",))
-    await _exec("DELETE FROM state_templates WHERE name = %s", (state + "_m",))
-    await _exec("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_subject_aliases WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_attachments WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_templates WHERE name = %s", (state + "_m",), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore, str]) -> None:

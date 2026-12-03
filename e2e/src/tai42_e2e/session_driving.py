@@ -11,13 +11,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, LiteralString
 
-import psycopg
-
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures import sandbox_switches
 from tai42_e2e_kinds.engine_state import ATTACHED_FILE, ENGINE_ACTS_FILE
@@ -260,9 +259,7 @@ def _stored(stack: TaiStack, query: LiteralString, session_id: str) -> list[tupl
     """The rows ``query`` reads for the session from the stack's Postgres."""
     res = stack.resources
     with (
-        psycopg.connect(
-            host=res.pg_host, port=res.pg_port, user=res.pg_user, password=res.pg_password, dbname=res.pg_db
-        ) as conn,
+        connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(query, (session_id,))
