@@ -33,7 +33,8 @@ if TYPE_CHECKING:
 async def enforce_dispatch_gate(app: TaiMCP, key: str, arguments: dict[str, Any]) -> None:
     """Refuse a dispatch of ``key`` with ``arguments`` the caller may not make, before its body runs.
 
-    Raises the request caller's ``PermissionDeniedError`` for a dispatch with no caller logged in
+    Raises ``MissingDoorContextError`` for an unbound dispatch under no door context, the request
+    caller's ``PermissionDeniedError`` for a dispatch with no caller logged in
     (:func:`_authorize_a_caller_with_no_bound_identity`), the one ownership check's typed error for
     a preset (or a branch of one) the caller may not use, then the fence's ``ForbiddenError`` for a
     ``fenced``/``secret`` tool a non-administrator runs; all are operation errors.
