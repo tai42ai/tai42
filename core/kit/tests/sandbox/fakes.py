@@ -420,32 +420,29 @@ class FakeSandboxSession(ManagedSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         """Each entry lands at its path under ``path``, every link on it followed as the entries before it left
         them, a symbolic-link entry's own name not followed; one landing at the marker, or a hard link to it,
-        is refused, and a stream that is no tar fails, before any file is stored."""
+        is refused, before any file is stored."""
         resolved = self._file_path(path)
         marker = posixpath.join(self.workspace_path, SESSION_MARKER_NAME)
         landed: dict[str, bytes] = {}
-        try:
-            with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
-                for member in archive.getmembers():
-                    named = posixpath.normpath(posixpath.join(resolved, member.name.lstrip("/")))
-                    if member.issym():
-                        landing = posixpath.join(self._file_path(posixpath.dirname(named)), posixpath.basename(named))
-                    else:
-                        landing = self._file_path(named)
-                    if landing == marker or (
-                        member.islnk() and self._file_path(posixpath.join(resolved, member.linkname)) == marker
-                    ):
-                        raise SandboxPlatformPathError(member.name)
-                    if member.issym():
-                        self._links[landing] = posixpath.normpath(
-                            posixpath.join(posixpath.dirname(landing), member.linkname)
-                        )
-                    elif member.isfile():
-                        extracted = archive.extractfile(member)
-                        assert extracted is not None
-                        landed[landing] = extracted.read()
-        except tarfile.TarError as exc:
-            raise SandboxError(f"put_file(directory=True) failed for {path!r}: {exc}") from exc
+        with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
+            for member in archive.getmembers():
+                named = posixpath.normpath(posixpath.join(resolved, member.name.lstrip("/")))
+                if member.issym():
+                    landing = posixpath.join(self._file_path(posixpath.dirname(named)), posixpath.basename(named))
+                else:
+                    landing = self._file_path(named)
+                if landing == marker or (
+                    member.islnk() and self._file_path(posixpath.join(resolved, member.linkname)) == marker
+                ):
+                    raise SandboxPlatformPathError(member.name)
+                if member.issym():
+                    self._links[landing] = posixpath.normpath(
+                        posixpath.join(posixpath.dirname(landing), member.linkname)
+                    )
+                elif member.isfile():
+                    extracted = archive.extractfile(member)
+                    assert extracted is not None
+                    landed[landing] = extracted.read()
         self._files.update(landed)
 
     async def get_directory(self, path: str) -> bytes:
