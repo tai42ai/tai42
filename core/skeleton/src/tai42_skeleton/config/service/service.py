@@ -26,9 +26,10 @@ as it is in; the store span keeps the next writer out until then. A writer whose
 cancellation lands as its entry completes exits the span itself. A span's exit completes
 before its writer returns. A span whose exit fails after the persist is recorded on the
 result (``span_release_error``), and the reload / broadcast tail still runs
-(:mod:`~tai42_skeleton.config.service.exclusion`). Lock order: config-write lock → store
-write span → reload gate → fork gate, never the reverse; nothing that holds the reload gate
-writes config.
+(:mod:`~tai42_skeleton.config.service.exclusion`). An env write also holds the records of the
+stored files it newly names from their check through its env persist. Lock order: config-write
+lock → store write span → stored-file records → reload gate → fork gate, never the reverse;
+nothing that holds the reload gate writes config.
 
 Validation resolves ``!ENV`` markers against the env the store converges every worker to
 (:meth:`_converged_env`), not against this process's env alone: a key another worker
@@ -201,6 +202,13 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         are used and the fallback is logged (:func:`resolve_deployment_ownership`).
         """
         return await resolve_deployment_ownership(self._bus, op_name)
+
+    async def read_deployment_settings(self, op_name: str) -> dict[str, str]:
+        """The settings the deployment holds now: the env every worker sharing the store converges to.
+
+        Judged by the fleet's ownership for ``op_name``, read once (:meth:`deployment_ownership`).
+        """
+        return self.effective_env({}, await self.deployment_ownership(op_name))
 
     @classmethod
     def from_app(cls) -> ConfigService:
@@ -440,11 +448,11 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         document = self._read_preserved_manifest()
         after = self.effective_env(changes, ownership)
         await self._refuse_held_unpicks(document, document, env=after)
-        await self._refuse_unshared_stored_files(after, ownership)
-        # Validated again when the process env, the stored env or manifest, or the live serving
-        # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
-        await self._validate_again_if_moved(validated, validate)
-        self._config_manager.write_env(changes)
+        async with self._hold_named_stored_files(after, ownership):
+            # Validated again when the process env, the stored env or manifest, or the live serving
+            # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
+            await self._validate_again_if_moved(validated, validate)
+            self._config_manager.write_env(changes)
 
     async def apply_env_and_change(
         self,
@@ -538,18 +546,18 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validate(validated.process)
         after = self.effective_env(changes, ownership)
         await self._refuse_held_unpicks(preserved, candidate, env=after)
-        await self._refuse_unshared_stored_files(after, ownership)
-        # The candidate is validated again before the env write when the process env, the stored
-        # env, or the live serving generation or its tool surface changed while the held-unpick
-        # and stored-file checks awaited. A moved stored manifest is checked inside the transaction, which
-        # re-applies the mutator to the live document and validates the result. The inputs
-        # returned are current at the last await before the transaction, whose validation
-        # binds over their served tools.
-        inputs = (await self._validate_again_if_moved(validated, validate)).process
+        async with self._hold_named_stored_files(after, ownership):
+            # The candidate is validated again before the env write when the process env, the stored
+            # env, or the live serving generation or its tool surface changed while the held-unpick
+            # and stored-file checks awaited. A moved stored manifest is checked inside the transaction,
+            # which re-applies the mutator to the live document and validates the result. The inputs
+            # returned are current at the last await before the transaction, whose validation
+            # binds over their served tools.
+            inputs = (await self._validate_again_if_moved(validated, validate)).process
 
-        # STEP 2 — env-write-FIRST. Env-first (not manifest-first) guarantees there is
-        # never a persisted ``!ENV`` marker referencing an env key not yet stored.
-        self._config_manager.write_env(changes)
+            # STEP 2 — env-write-FIRST. Env-first (not manifest-first) guarantees there is
+            # never a persisted ``!ENV`` marker referencing an env key not yet stored.
+            self._config_manager.write_env(changes)
 
         # STEP 3 — persist the manifest with a guarded, PURE, re-runnable mutator: it seals
         # the mutated document against its pre-mutation snapshot before persist (parity with

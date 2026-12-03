@@ -12,7 +12,6 @@ row's read order. Each holder carries its kind's feature tag (:mod:`~tai42_skele
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable
 from typing import Any
 
@@ -216,11 +215,12 @@ async def _role_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
 
 
 async def _settings_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
+    from tai42_skeleton.config.service import ConfigService
     from tai42_skeleton.template.stored_refs import settings_template_refs
 
-    # The process env holds the deployment env plus the applied stored env.
+    settings = await ConfigService.from_app().read_deployment_settings("template_settings_referee")
     holders: list[ReferenceHolder] = []
-    for name, refs in settings_template_refs(os.environ):
+    for name, refs in settings_template_refs(settings):
         holders += _holders(holder_kinds.SETTING, name, refs, ids)
     return holders
 

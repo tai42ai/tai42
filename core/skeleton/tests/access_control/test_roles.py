@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Collection, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
@@ -29,12 +32,14 @@ from tai42_skeleton.access_control.roles import (
     viewer_jq,
 )
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
+from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
-from ..versioning.test_backup import _FakeVersioningBackupPg
+from ..versioning.test_backup import _FakeConn, _FakeVersioningBackupPg
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
 from .test_policy_store import _MemStore
 
@@ -806,3 +811,209 @@ async def test_rollback_to_a_version_naming_a_file_not_shared_with_everyone_is_r
     rolled = await roles_ops.rollback_role("gated", 2)
     assert rolled["condition"] == {"id": "jq/acl"}
     assert acl_files.records["jq/acl"].owner == "x"
+
+
+# -- a rollback and a restore raced by a lowering of the file they name -------------------------
+
+_UNSHARE_REFUSED = "file jq/acl cannot be unshared — held by:"
+
+
+@pytest.fixture
+def lowering(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, acl_files: HeldStoredFiles) -> Iterator[None]:
+    with lowering_reads_the_configurations(monkeypatch):
+        yield
+
+
+async def _role_naming_the_file_at_version_2(mem: _MemStore, monkeypatch, name: str):
+    """Role ``name`` whose version 2 names ``jq/acl`` and whose active version names no file."""
+    roles_ops = await _role_with_a_stored_condition_version(mem, monkeypatch, name)
+    active = await role_store().get_active_body(name)
+    await mem.save_version("role", name, {**active, "condition": None})
+    return roles_ops
+
+
+def _pause_at_rollback(monkeypatch: pytest.MonkeyPatch, mem: _MemStore) -> Pause:
+    pause = Pause()
+    rollback = mem.rollback
+
+    async def paused(*args: Any, **kwargs: Any) -> Any:
+        await pause()
+        return await rollback(*args, **kwargs)
+
+    monkeypatch.setattr(mem, "rollback", paused)
+    return pause
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_a_lowering_raced_against_a_rollback_waits_for_its_commit_and_is_refused(
+    mem: _MemStore, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    roles_ops = await _role_naming_the_file_at_version_2(mem, monkeypatch, "gated")
+    _share_acl(acl_files, "*")
+    pause = _pause_at_rollback(monkeypatch, mem)
+
+    race = await race_lowering(roles_ops.rollback_role("gated", 2), pause, lambda: lower_to_private("jq/acl"))
+
+    assert race.lowering_waited
+    assert isinstance(race.lowered, ConflictError)
+    assert str(race.lowered).startswith(_UNSHARE_REFUSED)
+    assert (await role_store().get_active_body("gated"))["condition"] == {"id": "jq/acl"}
+    assert acl_files.records["jq/acl"].shared_with == "*"
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_a_rollback_after_the_lowering_landed_is_refused(
+    mem: _MemStore, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    from tai42_skeleton.operations.errors import BadRequestError
+
+    roles_ops = await _role_naming_the_file_at_version_2(mem, monkeypatch, "gated")
+    _share_acl(acl_files, "*")
+    await lower_to_private("jq/acl")
+
+    with pytest.raises(BadRequestError) as refused:
+        await roles_ops.rollback_role("gated", 2)
+
+    assert str(refused.value) == _NOT_EVERYONE
+    assert mem.docs[("role", "gated")]["active"] == 4
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_a_rollback_whose_write_raises_lands_nothing_and_releases_the_file(
+    mem: _MemStore, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    roles_ops = await _role_naming_the_file_at_version_2(mem, monkeypatch, "gated")
+    _share_acl(acl_files, "*")
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConnectionError("the versioned store is down")
+
+    monkeypatch.setattr(mem, "rollback", refuse)
+
+    with pytest.raises(ConnectionError, match="is down"):
+        await roles_ops.rollback_role("gated", 2)
+
+    assert mem.docs[("role", "gated")]["active"] == 4
+    await asyncio.wait_for(lower_to_private("jq/acl"), 5)
+    assert acl_files.records["jq/acl"].shared_with is None
+
+
+class _RestoredRoles:
+    """The roles the role referee reads: the active role documents a restore wrote to ``backup_pg``."""
+
+    def __init__(self, backup_pg: _FakeVersioningBackupPg) -> None:
+        self._pg = backup_pg
+
+    async def list_roles(self) -> list[dict[str, Any]]:
+        roles: list[dict[str, Any]] = []
+        for document in self._pg.documents:
+            if document["kind"] != "role" or not document["is_active"]:
+                continue
+            body = next(
+                v["body"]
+                for v in self._pg.versions
+                if v["document_id"] == document["id"] and v["version"] == document["active_version"]
+            )
+            roles.append({**body, "name": document["name"]})
+        return roles
+
+
+class _CommitPausedPg(_FakeVersioningBackupPg):
+    """The restore's database, whose connection's exit — its commit — waits on ``pause``."""
+
+    def __init__(self, pause: Pause) -> None:
+        super().__init__()
+        self._pause = pause
+
+    def connection(self) -> _FakeConn:
+        pause = self._pause
+
+        class _Paused(_FakeConn):
+            async def __aexit__(self, *exc: object) -> bool:
+                await pause()
+                return False
+
+        return _Paused(self)
+
+
+def _restored_roles_read(monkeypatch: pytest.MonkeyPatch, backup_pg: _FakeVersioningBackupPg) -> None:
+    import tai42_skeleton.access_control.roles as roles_module
+
+    monkeypatch.setattr(roles_module, "role_store", lambda: _RestoredRoles(backup_pg))
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_a_lowering_raced_against_a_restore_waits_for_its_commit_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch, acl_files: HeldStoredFiles
+) -> None:
+    pause = Pause()
+    paused_pg = _CommitPausedPg(pause)
+
+    @asynccontextmanager
+    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+        yield paused_pg
+
+    monkeypatch.setattr(versioning_backup, "client_ctx", fake_client_ctx)
+    _restored_roles_read(monkeypatch, paused_pg)
+    _share_acl(acl_files, "*")
+    doc, version = _role_row(1, "gated", {"id": "jq/acl"})
+
+    race = await race_lowering(
+        import_versioned_documents({"documents": [doc], "versions": [version]}),
+        pause,
+        lambda: lower_to_private("jq/acl"),
+    )
+
+    assert race.lowering_waited
+    assert race.written.errors == []
+    assert isinstance(race.lowered, ConflictError)
+    assert str(race.lowered).startswith(_UNSHARE_REFUSED)
+    assert acl_files.records["jq/acl"].shared_with == "*"
+
+
+def _recorded_holds(monkeypatch: pytest.MonkeyPatch, files: HeldStoredFiles) -> list[list[str]]:
+    holds: list[list[str]] = []
+    held = files.held
+
+    def recording(resource_ids: Collection[str]) -> Any:
+        holds.append(sorted(resource_ids))
+        return held(resource_ids)
+
+    monkeypatch.setattr(files, "held", recording)
+    return holds
+
+
+async def test_a_restore_holds_every_file_its_roles_name_once_and_answers_each_role(
+    monkeypatch: pytest.MonkeyPatch, backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles
+) -> None:
+    _share_acl(acl_files, "*")
+    acl_files.own("jq/two", "x")
+    holds = _recorded_holds(monkeypatch, acl_files)
+    gated_doc, gated_version = _role_row(1, "gated", {"id": "jq/acl"})
+    private_doc, private_version = _role_row(2, "other", {"id": "jq/two"})
+    inline_doc, inline_version = _role_row(3, "inline", {"content": "true"})
+
+    report = await import_versioned_documents(
+        {
+            "documents": [gated_doc, private_doc, inline_doc],
+            "versions": [gated_version, private_version, inline_version],
+        }
+    )
+
+    assert holds == [["jq/acl", "jq/two"]]
+    assert report.errors == ["role 'other': role other names file jq/two, which is not shared with everyone"]
+    assert [d["name"] for d in backup_pg.documents] == ["gated", "inline"]
+
+
+async def test_a_restore_after_the_lowering_landed_rejects_the_role(
+    monkeypatch: pytest.MonkeyPatch, backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles
+) -> None:
+    _share_acl(acl_files, "*")
+    with lowering_reads_the_configurations(monkeypatch):
+        await lower_to_private("jq/acl")
+    doc, version = _role_row(1, "gated", {"id": "jq/acl"})
+
+    report = await import_versioned_documents({"documents": [doc], "versions": [version]})
+
+    assert report.errors == [f"role 'gated': {_NOT_EVERYONE}"]
+    assert backup_pg.documents == []

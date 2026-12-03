@@ -9,7 +9,10 @@ each CRUD writer makes — not the store SQL (that is ``test_store.py``).
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Awaitable, Callable, Iterator
+from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -19,10 +22,14 @@ from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
+from tai42_skeleton.access_control.principals_mixin import _PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.storage import ownership as ownership_module
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
@@ -452,3 +459,130 @@ async def test_restore_policy_body_of_a_key_may_name_a_private_file(
     body = {**pg.policy_body("u1"), "condition": {"id": "jq/acl"}}
     assert await management.restore_policy_body("u1", body) is not None
     assert pg.policy("u1")["condition"] == {"id": "jq/acl"}
+
+
+# -- a principal's policy write raced by a lowering of the file it names ------------------------
+
+_UNSHARE_REFUSED = "file jq/acl cannot be unshared — held by:"
+
+
+@pytest.fixture
+def lowering(
+    monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, redis: FakeRedis, held_files: HeldStoredFiles
+) -> Iterator[HeldStoredFiles]:
+    """``p1`` provisioned with a policy naming no file, ``jq/acl`` shared with everyone, the lowering's reads faked."""
+    with lowering_reads_the_configurations(monkeypatch):
+        yield held_files
+
+
+async def _provisioned() -> None:
+    await management.create_principal_policy("p1", [], None, None)
+
+
+async def _create(pg: FakeAccessControlPg) -> Any:
+    return await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+
+
+async def _restore(pg: FakeAccessControlPg) -> Any:
+    pg.add_principal("p1")
+    await _provisioned()
+    return await management.restore_policy_body("p1", {**pg.policy_body("p1"), "condition": {"id": "jq/acl"}})
+
+
+async def _edit(pg: FakeAccessControlPg) -> Any:
+    pg.add_principal("p1")
+    await _provisioned()
+    return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+
+
+#: Each principal door, and the store write it lands inside the hold.
+_PRINCIPAL_DOORS = pytest.mark.parametrize(
+    ("door", "owner", "write"),
+    [
+        (_create, lambda: type(access_control_store()), "create_policy"),
+        (_restore, lambda: _PrincipalGuard, "restore_policy_body"),
+        (_edit, lambda: _PrincipalGuard, "update_policy_fields"),
+    ],
+    ids=["create", "restore", "edit"],
+)
+
+
+def _pause_at(monkeypatch: pytest.MonkeyPatch, owner: type, write: str, pg: FakeAccessControlPg) -> Pause:
+    """Pause ``owner``'s ``write`` once it is called for a policy naming ``jq/acl``."""
+    pause = Pause()
+    original = getattr(owner, write)
+
+    async def paused(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if "jq/acl" in repr((args, kwargs)):
+            await pause()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(owner, write, paused)
+    return pause
+
+
+@_PRINCIPAL_DOORS
+async def test_a_lowering_raced_against_a_principal_policy_write_waits_for_it_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    lowering: HeldStoredFiles,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+    owner: Callable[[], type],
+    write: str,
+) -> None:
+    _record_acl(lowering, "*")
+    pause = _pause_at(monkeypatch, owner(), write, pg)
+
+    race = await race_lowering(door(pg), pause, lambda: lower_to_private("jq/acl"))
+
+    assert race.lowering_waited
+    assert isinstance(race.lowered, ConflictError)
+    assert str(race.lowered).startswith(_UNSHARE_REFUSED)
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+    assert lowering.records["jq/acl"].shared_with == "*"
+
+
+@_PRINCIPAL_DOORS
+async def test_a_principal_policy_write_after_the_lowering_landed_is_refused(
+    pg: FakeAccessControlPg,
+    lowering: HeldStoredFiles,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+    owner: Callable[[], type],
+    write: str,
+) -> None:
+    _record_acl(lowering, "*")
+    await lower_to_private("jq/acl")
+
+    with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
+        await door(pg)
+
+    policy = pg.policy("p1")
+    assert policy is None or policy["condition"] is None
+
+
+@_PRINCIPAL_DOORS
+async def test_a_principal_policy_write_that_raises_lands_nothing_and_releases_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    lowering: HeldStoredFiles,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+    owner: Callable[[], type],
+    write: str,
+) -> None:
+    _record_acl(lowering, "*")
+    original = getattr(owner(), write)
+
+    async def refuse(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if "jq/acl" in repr((args, kwargs)):
+            raise ConnectionError("the policy store is down")
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(owner(), write, refuse)
+
+    with pytest.raises(ConnectionError, match="is down"):
+        await door(pg)
+
+    policy = pg.policy("p1")
+    assert policy is None or policy["condition"] is None
+    await asyncio.wait_for(lower_to_private("jq/acl"), 5)
+    assert lowering.records["jq/acl"].shared_with is None

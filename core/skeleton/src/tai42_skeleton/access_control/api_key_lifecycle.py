@@ -25,6 +25,7 @@ step is ordered so a plain retry finishes the job.
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
 from enum import Enum
 from typing import Any
 from uuid import uuid4
@@ -39,7 +40,7 @@ from tai42_skeleton.access_control.management import (
     _has_identity_record,
     _identity_provider,
     api_key_state,
-    assert_principal_condition_shared,
+    hold_principal_condition_files,
     is_minted_policy,
 )
 from tai42_skeleton.access_control.policy_rows import refuse_disabled_claim_at_mint
@@ -233,8 +234,9 @@ async def edit_user_payload(
     provisioned (a falsy sentinel the route's 404 guard tests). Raises ``ValueError``
     if a supplied condition, on a key's row, names a stored id the acting principal may not use
     (the key's own use of the file), or, on a principal's own row, names a stored id the records
-    lack or a stored file not shared with everyone (checked before any write; a stored condition
-    the edit does not supply is not read), if any supplied scope
+    lack or a stored file not shared with everyone (checked before any write, the files it names
+    then held through the write's commit; a stored condition the edit does not supply is not
+    read), if any supplied scope
     does not exist, or if the edit leaves the policy with neither a scope nor a condition
     (the message names the repair for a key or for a principal). A
     principal's own row is written under the last-admin guard: an edit that demotes the
@@ -255,9 +257,9 @@ async def edit_user_payload(
         updates["condition"] = condition.model_dump() if condition is not None else None
 
     if await store.get_principal(user_id) is not None:
-        if isinstance(condition, TemplatedText):
-            await assert_principal_condition_shared(user_id, condition)
-        async with store.principal_guard_txn() as guard:
+        async with AsyncExitStack() as file_hold, store.principal_guard_txn() as guard:
+            if isinstance(condition, TemplatedText):
+                await file_hold.enter_async_context(hold_principal_condition_files(user_id, condition))
             policy = await guard.update_policy_fields(user_id, updates)
     else:
         if isinstance(condition, TemplatedText):

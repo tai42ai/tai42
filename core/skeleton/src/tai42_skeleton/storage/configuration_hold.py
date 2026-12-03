@@ -3,7 +3,10 @@
 While a setting, a role or a principal's policy names a stored file shared with ``*``, the file is
 held as it is: its edit, and a write of its record that would leave it not shared with ``*``, are
 refused with the configurations naming it. A file not shared with ``*`` is held by nothing here,
-whatever names it. Each refusal is read on the file's record as its write holds it.
+whatever names it. Each refusal is read while the file's record is held, against the
+configurations the deployment holds then — a setting as the stored env converges every worker to
+it, never one process's env. A configuration's write holds the records of the files it names
+through its commit, so a refusal waits for that write and reads what it landed.
 """
 
 from __future__ import annotations

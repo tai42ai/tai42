@@ -4,10 +4,14 @@ Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read
 page's save and the restore (``apply_env_change``), the install (``apply_env_and_change``) and a
 profile's apply (``apply_replace_env``). The check is change-aware on the file named: a write
 beside a setting the deployment sets, naming a file not shared with everyone, is not refused.
+The files a write newly names are held from the check through the env's persist: a lowering of
+one waits for the persist and is then refused, the setting stored; a lowering that landed first
+refuses the write.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Awaitable, Callable, Iterator
@@ -19,8 +23,12 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations import ConflictError
 
+from .._fakes.caller_reach import bound_caller
+from .._fakes.configuration_race import Pause, lower_to_private, race_lowering
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, register_prompted_settings
@@ -246,3 +254,145 @@ async def test_a_save_setting_a_value_that_is_no_templated_text_is_refused_namin
 
     assert store.env_writes == []
     assert admin.calls == 0
+
+
+# -- the write and a lowering of a file it names, raced -----------------------------------------
+
+_UNSHARE_REFUSED = "file x/everyone cannot be unshared — held by:"
+
+_DOORS = pytest.mark.parametrize(
+    ("door", "after_persist"),
+    [
+        (lambda service: service.apply_env_change({PROMPT_ENV: _EVERYONE}), "_reload_and_broadcast"),
+        (lambda service: service.apply_env_and_change(_prepare({PROMPT_ENV: _EVERYONE})), "_reload_and_broadcast"),
+        (
+            lambda service: service.apply_replace_env(
+                {PROMPT_ENV: _EVERYONE}, save_previous=_no_previous, build_and_swap=_no_swap
+            ),
+            "_broadcast_profile_reload",
+        ),
+    ],
+    ids=["save", "install", "profile"],
+)
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> Iterator[FakeConfigStore]:
+    """An empty store whose config service is the app's, an administrator acting."""
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+    monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda _cls: service))
+    with bound_caller(monkeypatch, admin=True):
+        yield store
+
+
+def _pause_at_revalidation(monkeypatch: pytest.MonkeyPatch, service: ConfigService) -> Pause:
+    pause = Pause()
+    revalidate = service._validate_again_if_moved
+
+    async def paused(*args: Any, **kwargs: Any) -> Any:
+        await pause()
+        return await revalidate(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_validate_again_if_moved", paused)
+    return pause
+
+
+@_DOORS
+async def test_a_lowering_raced_against_the_write_waits_for_its_persist_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    service = ConfigService.from_app()
+    pause = _pause_at_revalidation(monkeypatch, service)
+
+    race = await race_lowering(door(service), pause, lambda: lower_to_private("x/everyone"))
+
+    assert race.lowering_waited
+    assert isinstance(race.lowered, ConflictError)
+    assert str(race.lowered).startswith(_UNSHARE_REFUSED)
+    assert served.env[PROMPT_ENV] == _EVERYONE
+    assert files.records["x/everyone"].shared_with == "*"
+
+
+@_DOORS
+async def test_a_write_after_the_lowering_landed_is_refused_and_writes_nothing(
+    files: MemoryStoredFileOwnership,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    await lower_to_private("x/everyone")
+
+    with pytest.raises(ValueError, match="not shared with everyone") as refused:
+        await door(ConfigService.from_app())
+
+    assert str(refused.value) == _refusal(PROMPT_ENV, "x/everyone")
+    assert served.env_writes == []
+
+
+@_DOORS
+async def test_the_hold_ends_at_the_persist_and_a_lowering_before_the_reload_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    service = ConfigService.from_app()
+    converge = getattr(service, after_persist)
+    lowered: list[BaseException | None] = []
+
+    async def lowering_first(*args: Any, **kwargs: Any) -> Any:
+        lowered.extend(
+            await asyncio.gather(asyncio.wait_for(lower_to_private("x/everyone"), 5), return_exceptions=True)
+        )
+        return await converge(*args, **kwargs)
+
+    monkeypatch.setattr(service, after_persist, lowering_first)
+
+    await door(service)
+
+    assert os.environ.get(PROMPT_ENV) is None
+    assert len(lowered) == 1
+    assert isinstance(lowered[0], ConflictError)
+    assert str(lowered[0]).startswith(_UNSHARE_REFUSED)
+    assert files.records["x/everyone"].shared_with == "*"
+
+
+@_DOORS
+async def test_a_persist_that_raises_lands_nothing_and_releases_the_files(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    def refuse(_config: dict[str, str]) -> None:
+        raise OSError("the env store is read-only")
+
+    monkeypatch.setattr(served, "write_env", refuse)
+    monkeypatch.setattr(served, "replace_env", refuse)
+
+    with pytest.raises(OSError, match="read-only"):
+        await door(ConfigService.from_app())
+
+    assert served.env == {}
+    await asyncio.wait_for(lower_to_private("x/everyone"), 5)
+    assert files.records["x/everyone"].shared_with is None
+
+
+async def test_a_setting_the_store_holds_and_the_process_has_not_applied_holds_the_file(
+    files: MemoryStoredFileOwnership, served: FakeConfigStore
+) -> None:
+    served.env[PROMPT_ENV] = _EVERYONE
+
+    with pytest.raises(ConflictError) as refused:
+        await lower_to_private("x/everyone")
+
+    assert os.environ.get(PROMPT_ENV) is None
+    assert str(refused.value).startswith(_UNSHARE_REFUSED)
+    assert files.records["x/everyone"].shared_with == "*"

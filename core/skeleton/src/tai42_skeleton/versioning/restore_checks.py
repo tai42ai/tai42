@@ -13,6 +13,12 @@ the same document differently on a fresh and on a live deployment.
 A check refuses a document by raising a ``ValueError`` or a binding refusal of the states store
 (the restore skips that document and reports it); any other error is a store or transport
 failure that fails the section.
+
+A kind whose documents are deployment-wide configurations registers how a document is read as
+one: its name, as a refusal prints it, and the stored-file references its active body names. The
+restore holds every file its documents name, in one hold through its commit, and refuses a
+document naming one that is no stored file or not shared with everyone; a ``ValueError`` from
+reading the configuration is the document's refusal.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 
 #: A restore check: called with the document row and its active version body.
@@ -40,4 +47,29 @@ def restore_check(kind: str) -> RestoreCheck | None:
     return _checks.get(kind)
 
 
-__all__ = ["RestoreCheck", "register_restore_check", "restore_check"]
+#: A configuration read from a document row and its active version body: its name and the references it names.
+ConfigurationReader = Callable[[DocumentRecord, dict[str, Any]], tuple[str, list[TemplateRef]]]
+
+_readers: dict[str, ConfigurationReader] = {}
+
+
+def register_configuration_reader(kind: str, reader: ConfigurationReader) -> None:
+    """Register ``reader`` as how ``kind``'s documents are read as configurations; a second one for one kind raises."""
+    if kind in _readers:
+        raise ValueError(f"a configuration reader for versioned-document kind {kind!r} is already registered")
+    _readers[kind] = reader
+
+
+def configuration_reader(kind: str) -> ConfigurationReader | None:
+    """The configuration reader registered for ``kind``, or ``None`` when the kind's documents are no configurations."""
+    return _readers.get(kind)
+
+
+__all__ = [
+    "ConfigurationReader",
+    "RestoreCheck",
+    "configuration_reader",
+    "register_configuration_reader",
+    "register_restore_check",
+    "restore_check",
+]

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,6 +44,7 @@ from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
 from .._fakes.write_span import ExclusiveWriteStore
 
@@ -1537,12 +1539,13 @@ _EVERYONE_SHARED = StoredFileOwnership(owner="deployment", visibility="shared", 
 
 
 @pytest.fixture
-def held_configurations(monkeypatch):
-    """The settings the hold reads from the process env, no policy or role store; an admin restores."""
+def stored_env(monkeypatch) -> Iterator[dict[str, str]]:
+    """The settings the hold reads, as stored; no policy or role store; an admin restores."""
     register_prompted_settings(monkeypatch)
+    store = serve_stored_settings(monkeypatch)
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
     with bound_caller(monkeypatch, admin=True):
-        yield
+        yield store.env
 
 
 def _shared_file(monkeypatch, records: MemoryStoredFileOwnership, *, registry=None) -> _FakeResourceManager:
@@ -1564,10 +1567,11 @@ _HELD_ROW = (
 )
 
 
-@pytest.mark.usefixtures("held_configurations")
-async def test_a_lowering_storage_row_is_decided_against_what_every_later_section_lands(monkeypatch, records):
+async def test_a_lowering_storage_row_is_decided_against_what_every_later_section_lands(
+    monkeypatch, records, stored_env
+):
     async def _names_the_file(_payload: Any) -> dict[str, Any]:
-        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "greeting.j2"}))
+        stored_env[PROMPT_ENV] = json.dumps({"id": "greeting.j2"})
         return {"created": 1}
 
     registry = _registry()
@@ -1586,9 +1590,10 @@ async def test_a_lowering_storage_row_is_decided_against_what_every_later_sectio
     assert manager.cleared == 0
 
 
-@pytest.mark.usefixtures("held_configurations")
-async def test_a_live_setting_holds_a_lowering_storage_row_with_no_configuration_section_selected(monkeypatch, records):
-    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "greeting.j2"}))
+async def test_a_stored_setting_holds_a_lowering_storage_row_with_no_configuration_section_selected(
+    monkeypatch, records, stored_env
+):
+    stored_env[PROMPT_ENV] = json.dumps({"id": "greeting.j2"})
     manager = _shared_file(monkeypatch, records)
 
     data = _json(
@@ -1600,7 +1605,7 @@ async def test_a_live_setting_holds_a_lowering_storage_row_with_no_configuration
     assert manager.texts() == {"greeting.j2": "live"}
 
 
-@pytest.mark.usefixtures("held_configurations")
+@pytest.mark.usefixtures("stored_env")
 async def test_a_lowering_storage_row_nothing_names_restores_at_the_end_and_its_eviction_fans_out(monkeypatch, records):
     manager = _shared_file(monkeypatch, records)
 

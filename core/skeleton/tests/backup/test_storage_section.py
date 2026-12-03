@@ -41,6 +41,7 @@ from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
 )
+from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
@@ -569,12 +570,13 @@ async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemorySt
 
 
 @pytest.fixture
-def configurations(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The settings the configuration referees read from the process env, no policy or role store; an admin restores."""
+def stored_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
+    """The settings the configuration referees read, as stored; no policy or role store; an admin restores."""
     register_prompted_settings(monkeypatch)
+    store = serve_stored_settings(monkeypatch)
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
     with bound_caller(monkeypatch, admin=True):
-        yield
+        yield store.env
 
 
 def _owned(shared_with: list[str] | Literal["*"] | None, owner: str = "alice") -> StoredFileOwnership:
@@ -599,7 +601,7 @@ _LOWERED = pytest.mark.parametrize(
 
 
 @_LOWERED
-@pytest.mark.usefixtures("configurations")
+@pytest.mark.usefixtures("stored_env")
 async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s_end_then_restores_whole(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider, left: list[str] | None, act: str
 ) -> None:
@@ -619,9 +621,8 @@ async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s
 
 
 @_LOWERED
-@pytest.mark.usefixtures("configurations")
 async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_hold_s_text(
-    monkeypatch: pytest.MonkeyPatch,
+    stored_env: dict[str, str],
     records: MemoryStoredFileOwnership,
     app_provider: _InstallProvider,
     left: list[str] | None,
@@ -634,7 +635,7 @@ async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_
 
     with _bound(_manager(target)), import_mode("overwrite"):
         report = await sections._import_storage(payload)
-        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "a.txt"}))
+        stored_env[PROMPT_ENV] = json.dumps({"id": "a.txt"})
         await _run_deferred(report)
 
     assert report.errors == [
@@ -647,16 +648,15 @@ async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_
     assert records.records["a.txt"] == _owned("*")
 
 
-@pytest.mark.usefixtures("configurations")
 async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_the_end_even_while_named(
-    monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+    stored_env: dict[str, str], records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
     target = app_provider(_MemoryStorage())
     for path in ("kept.txt", "raised.txt"):
         await target.upload_bytes(path, b"live", "text/plain")
     records.records["kept.txt"] = _owned("*")
     records.records["raised.txt"] = _owned(["carol"])
-    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "kept.txt"}))
+    stored_env[PROMPT_ENV] = json.dumps({"id": "kept.txt"})
     payload = {
         "new.txt": _owned_row("new", _owned(None)),
         "kept.txt": _owned_row("other content", _owned("*")),
@@ -672,7 +672,7 @@ async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_th
     assert records.records == {"new.txt": _owned(None), "kept.txt": _owned("*"), "raised.txt": _owned("*")}
 
 
-@pytest.mark.usefixtures("configurations")
+@pytest.mark.usefixtures("stored_env")
 async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouched_and_nothing_waits(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
@@ -688,9 +688,8 @@ async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouche
     assert (target.objects, records.records) == ({"a.txt": b"live"}, {"a.txt": _owned("*")})
 
 
-@pytest.mark.usefixtures("configurations")
 async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_unasked(
-    monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+    stored_env: dict[str, str], records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
     target = app_provider(_MemoryStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
@@ -699,7 +698,7 @@ async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_una
     with _bound(_manager(target)), import_mode("overwrite"):
         report = await sections._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
         records.records["a.txt"] = _owned(["carol"])
-        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "a.txt"}))
+        stored_env[PROMPT_ENV] = json.dumps({"id": "a.txt"})
         await _run_deferred(report)
 
     assert (report.updated, report.errors) == (1, [])

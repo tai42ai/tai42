@@ -52,12 +52,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
@@ -68,9 +69,9 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
-from tai42_skeleton.storage.everyone_shared import assert_shared_with_everyone
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.template.stored_refs import condition_template_refs
-from tai42_skeleton.versioning.restore_checks import register_restore_check
+from tai42_skeleton.versioning.restore_checks import register_configuration_reader
 
 _KIND = "role"
 
@@ -344,33 +345,41 @@ def role_store() -> RoleStoreView:
     return RoleStoreView(versioned_store())
 
 
-async def assert_role_condition_shared(
+def hold_role_condition_files(
     name: str, condition: Mapping[str, Any] | None, error: Callable[[str], Exception]
-) -> None:
-    """Raise ``error`` when role ``name``'s ``condition`` names no stored file, or one not shared with everyone."""
-    await assert_shared_with_everyone(f"role {name}", condition_template_refs(condition), error)
+) -> AbstractAsyncContextManager[None]:
+    """Hold the stored files role ``name``'s ``condition`` names through the block.
+
+    Entering raises ``error`` where a file named is no stored file or not shared with everyone.
+    """
+    return hold_files_shared_with_everyone([(f"role {name}", condition_template_refs(condition))], error)
 
 
-async def _role_restore_check(record: DocumentRecord, body: dict[str, Any]) -> None:
-    """The role kind's restore check: the stored file the active body's ``condition`` names is shared with everyone."""
-    await assert_role_condition_shared(record.name, body.get("condition"), ValueError)
+def _role_configuration(record: DocumentRecord, body: dict[str, Any]) -> tuple[str, list[TemplateRef]]:
+    """A restored role as a configuration: its name as a refusal prints it, and the files its ``condition`` names."""
+    return f"role {record.name}", condition_template_refs(body.get("condition"))
 
 
-register_restore_check(_KIND, _role_restore_check)
+register_configuration_reader(_KIND, _role_configuration)
 
 
 @asynccontextmanager
-async def role_write_transaction() -> AsyncIterator[VersionedStoreTransaction]:
+async def role_write_transaction(
+    released_at_commit: AsyncExitStack | None = None,
+) -> AsyncIterator[VersionedStoreTransaction]:
     """One versioned-store transaction for a role-definition write; the policy version is bumped after commit.
 
     A raise inside the body rolls the transaction back and propagates before the bump, so a
     rolled-back write invalidates nothing. The bump makes every holder's next request read
-    the role's committed grants.
+    the role's committed grants. ``released_at_commit`` is closed once the transaction commits,
+    before the bump: a hold the body enters on it spans the commit and nothing after it.
     """
     from tai42_skeleton.versioning import versioned_store
 
     async with versioned_store().transaction() as tx:
         yield tx
+    if released_at_commit is not None:
+        await released_at_commit.aclose()
     await policy_version.bump_policy_version()
 
 

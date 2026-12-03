@@ -14,12 +14,14 @@ to classify and the surface is already reachable by anyone.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, Field
 from tai42_contract.access_control import UNIVERSAL_SCOPE
 from tai42_contract.access_control.models import RoleDefinition
 from tai42_contract.template import TemplatedText
+from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
 from tai42_kit.utils.data.jq_util import compile_check
 
@@ -27,9 +29,9 @@ from tai42_skeleton.access_control.role_audit import role_audit
 from tai42_skeleton.access_control.roles import (
     RESERVED_ADMIN_ROLE,
     ROLE_POINTER_KEY,
-    assert_role_condition_shared,
     editor_jq,
     grantable_feature_tags,
+    hold_role_condition_files,
     role_store,
     role_write_transaction,
     viewer_jq,
@@ -361,21 +363,28 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
     require_admin(caller)
     if name == RESERVED_ADMIN_ROLE:
         raise ForbiddenError("the 'admin' role is reserved and permanent; it has no editable history")
-    # The locking read, the re-point, the target-version read, and the audit append all
-    # ride ONE transaction on ONE connection. ``before`` is the active body captured (and
-    # row-locked) BEFORE the re-point so the audit records the truly current body and the
-    # re-point cannot race a concurrent edit; ``after`` is the target version's (immutable)
-    # body. Neither read opens a second pooled connection; the bump follows the commit.
-    async with role_write_transaction() as tx:
-        try:
-            before = await role_store().get_active_body(name, tx=tx, for_update=True)
-        except DocumentNotFoundError as exc:
-            raise NotFoundError(f"unknown role: {name!r}") from exc
+    # The target-version read, the locking read, the re-point and the audit append all ride
+    # ONE transaction on ONE connection. ``after`` is the target version's (immutable) body;
+    # the stored files its condition names are held from their check, before the role's row
+    # lock, through the commit — the record-then-row order every hold of a role's files takes.
+    # ``before`` is the active body captured (and row-locked) BEFORE the re-point so the audit
+    # records the truly current body and the re-point cannot race a concurrent edit.
+    async with AsyncExitStack() as file_hold, role_write_transaction(released_at_commit=file_hold) as tx:
         try:
             after = (await role_store().get_version(name, version, tx=tx)).body
         except DocumentVersionNotFoundError as exc:
+            await _locked_active_body(name, tx)
             raise NotFoundError(f"role {name!r} has no version {version}") from exc
-        await assert_role_condition_shared(name, after.get("condition"), BadRequestError)
+        await file_hold.enter_async_context(hold_role_condition_files(name, after.get("condition"), BadRequestError))
+        before = await _locked_active_body(name, tx)
         await role_store().rollback(name, version, tx=tx)
         await role_audit().record(name, "rollback", caller.caller_id, before, after, tx=tx)
     return after
+
+
+async def _locked_active_body(name: str, tx: VersionedStoreTransaction) -> dict[str, Any]:
+    """Role ``name``'s active body, its row locked in ``tx``; an unknown role is a ``404``."""
+    try:
+        return await role_store().get_active_body(name, tx=tx, for_update=True)
+    except DocumentNotFoundError as exc:
+        raise NotFoundError(f"unknown role: {name!r}") from exc

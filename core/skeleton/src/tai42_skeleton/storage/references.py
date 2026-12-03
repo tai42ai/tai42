@@ -91,11 +91,22 @@ async def assert_templates_usable(refs: Iterable[TemplateRef], error: Callable[[
         raise error("\n".join(lines))
 
 
+async def template_record_fault_lines(refs: Iterable[TemplateRef]) -> dict[TemplateRef, str]:
+    """The fault line of each reference naming no stored file by the records, keyed by reference, in input order."""
+    return await _fault_lines(refs, _record_fault)
+
+
 async def assert_templates_recorded(refs: Iterable[TemplateRef], error: Callable[[str], Exception]) -> None:
     """Raise ``error`` with every fault line, newline-joined, when a reference names no stored file by the records."""
-    lines = list((await _fault_lines(refs, _record_fault)).values())
+    lines = list((await template_record_fault_lines(refs)).values())
     if lines:
         raise error("\n".join(lines))
 
 
-__all__ = ["assert_templates_recorded", "assert_templates_usable", "template_fault_lines", "template_reference_faults"]
+__all__ = [
+    "assert_templates_recorded",
+    "assert_templates_usable",
+    "template_fault_lines",
+    "template_record_fault_lines",
+    "template_reference_faults",
+]

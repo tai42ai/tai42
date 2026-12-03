@@ -2,8 +2,11 @@
 
 A kind registers a check over its document's ACTIVE version body; the restore runs it before
 writing the document: a refusal skips the document and its version rows and is reported, any
-other error fails the section. The registry is a process registry keyed by kind; the tests
-register into it through ``monkeypatch`` so nothing leaks between tests.
+other error fails the section. A kind whose documents are configurations registers a reader of
+the stored files a document names; the restore holds every such file in one hold through its
+commit and refuses a document naming one that is no stored file or not shared with everyone.
+The registries are process registries keyed by kind; the tests register into them through
+``monkeypatch`` so nothing leaks between tests.
 """
 
 from __future__ import annotations
@@ -14,14 +17,21 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
+from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.versioning import restore_checks
 from tai42_skeleton.versioning.backup import import_versioned_documents
-from tai42_skeleton.versioning.restore_checks import register_restore_check, restore_check
+from tai42_skeleton.versioning.restore_checks import (
+    register_configuration_reader,
+    register_restore_check,
+    restore_check,
+)
 
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .test_backup import _FakeVersioningBackupPg
 
 _KIND = "probe-doc"
@@ -216,3 +226,148 @@ def test_presets_register_their_restore_check() -> None:
     import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
 
     assert restore_check("preset") is not None
+
+
+# -- a kind whose documents are configurations -------------------------------------------------
+
+_CONFIGURED = "probe-config"
+
+
+@pytest.fixture
+def named_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    """Register a reader for ``probe-config``: a body's ``files`` are the stored files it names; access control on."""
+
+    def _reader(record: DocumentRecord, body: dict[str, Any]) -> tuple[str, list[TemplateRef]]:
+        if body.get("refuse") == "value":
+            raise ValueError("the body names no readable file")
+        if body.get("refuse") == "transport":
+            raise ConnectionError("database down")
+        return f"probe {record.name}", [TemplateRef(id=resource_id, site="files") for resource_id in body["files"]]
+
+    monkeypatch.setitem(restore_checks._readers, _CONFIGURED, _reader)
+    set_ownership_gate(monkeypatch, enable=True)
+    files = install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+    files.own("f/everyone", "maker", visibility="shared", shared_with="*")
+    files.own("f/private", "maker")
+    return files
+
+
+def test_a_second_configuration_reader_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(restore_checks, "_readers", {})
+
+    def _reader(record: DocumentRecord, body: dict[str, Any]) -> tuple[str, list[TemplateRef]]:
+        return record.name, []
+
+    register_configuration_reader(_KIND, _reader)
+    with pytest.raises(ValueError, match="already registered"):
+        register_configuration_reader(_KIND, _reader)
+
+
+async def test_the_files_every_configuration_names_are_held_once_and_each_document_answered(
+    monkeypatch: pytest.MonkeyPatch, pg, named_files: MemoryStoredFileOwnership
+) -> None:
+    holds: list[list[str]] = []
+    held = named_files.held
+
+    def recording(resource_ids: Any) -> Any:
+        holds.append(sorted(resource_ids))
+        return held(resource_ids)
+
+    monkeypatch.setattr(named_files, "held", recording)
+    payload = {
+        "documents": [
+            _document(1, "a", kind=_CONFIGURED),
+            _document(2, "b", kind=_CONFIGURED),
+            _document(3, "c", kind=_CONFIGURED),
+        ],
+        "versions": [
+            _version(1, 1, 1, {"files": ["f/everyone"]}),
+            _version(2, 2, 1, {"files": ["f/private"]}),
+            _version(3, 3, 1, {"files": ["f/absent"]}),
+        ],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert holds == [["f/absent", "f/everyone", "f/private"]]
+    assert report.errors == [
+        "probe-config 'b': probe b names file f/private, which is not shared with everyone",
+        "probe-config 'c': stored id 'f/absent' at files is not a stored template",
+    ]
+    assert [d["name"] for d in pg.documents] == ["a"]
+    assert [v["document_id"] for v in pg.versions] == [1]
+
+
+async def test_a_document_refused_by_its_check_is_read_for_no_file(
+    monkeypatch: pytest.MonkeyPatch, pg, seen, named_files: MemoryStoredFileOwnership
+) -> None:
+    monkeypatch.setitem(restore_checks._readers, _KIND, restore_checks._readers[_CONFIGURED])
+    payload = {"documents": [_document(1, "doc-a")], "versions": [_version(1, 1, 1, {"refuse": "value"})]}
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["probe-doc 'doc-a': the body is refused"]
+    assert pg.documents == []
+
+
+async def test_a_reader_s_value_error_is_the_document_s_refusal(pg, named_files: MemoryStoredFileOwnership) -> None:
+    payload = {
+        "documents": [_document(1, "a", kind=_CONFIGURED), _document(2, "b", kind=_CONFIGURED)],
+        "versions": [_version(1, 1, 1, {"refuse": "value"}), _version(2, 2, 1, {"files": ["f/everyone"]})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["probe-config 'a': the body names no readable file"]
+    assert [d["name"] for d in pg.documents] == ["b"]
+
+
+async def test_a_reader_s_other_error_fails_the_section(pg, named_files: MemoryStoredFileOwnership) -> None:
+    payload = {
+        "documents": [_document(1, "a", kind=_CONFIGURED)],
+        "versions": [_version(1, 1, 1, {"refuse": "transport"})],
+    }
+
+    with pytest.raises(ConnectionError, match="database down"):
+        await import_versioned_documents(payload)
+
+    assert pg.documents == []
+
+
+async def test_a_hold_that_fails_fails_the_section_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, pg, named_files: MemoryStoredFileOwnership
+) -> None:
+    def failing(_resource_ids: Any) -> Any:
+        raise ConnectionError("the records store is down")
+
+    monkeypatch.setattr(named_files, "held", failing)
+    payload = {
+        "documents": [_document(1, "a", kind=_CONFIGURED)],
+        "versions": [_version(1, 1, 1, {"files": ["f/everyone"]})],
+    }
+
+    with pytest.raises(ConnectionError, match="records store is down"):
+        await import_versioned_documents(payload)
+
+    assert pg.documents == []
+
+
+async def test_a_configuration_with_access_control_off_is_restored_whatever_its_files_share(
+    monkeypatch: pytest.MonkeyPatch, pg, named_files: MemoryStoredFileOwnership
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    payload = {
+        "documents": [_document(1, "a", kind=_CONFIGURED)],
+        "versions": [_version(1, 1, 1, {"files": ["f/private"]})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == []
+    assert [d["name"] for d in pg.documents] == ["a"]
+
+
+def test_roles_register_their_configuration_reader() -> None:
+    import tai42_skeleton.access_control.roles  # noqa: F401 — registers the role kind's reader on import
+
+    assert restore_checks.configuration_reader("role") is not None

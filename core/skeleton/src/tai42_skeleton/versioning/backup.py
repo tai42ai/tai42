@@ -17,19 +17,25 @@ secrets included (``SettingsProfileBody.env``).
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from psycopg import AsyncCursor
+from psycopg.rows import TupleRow
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
+from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.state_binding import is_binding_refusal
-from tai42_skeleton.versioning.restore_checks import restore_check
+from tai42_skeleton.versioning.restore_checks import configuration_reader, restore_check
 
 
 def _empty_report() -> BackupSectionReport:
@@ -82,30 +88,41 @@ async def export_versioned_documents() -> dict[str, Any]:
     return {"documents": documents, "versions": versions}
 
 
-async def _restore_check_refusal(document: dict[str, Any], bodies: dict[tuple[Any, Any], Any]) -> str | None:
-    """The refusal message of the document kind's restore check over its row and active body, or ``None`` if it passes.
+@dataclass(frozen=True)
+class _Checked:
+    """A document's verdict by its kind's restore rules: its refusal, else the configuration it is, if any."""
 
-    A kind with no registered check, and a soft-deleted document (history, never live), pass
-    unchecked. An active document whose active version row is absent from the backup cannot be
-    judged and is refused. A row that does not parse as a document record, a check's
-    ``ValueError`` or a states binding refusal is the document's refusal; any other error
-    propagates and fails the section.
+    refusal: str | None = None
+    configuration: tuple[str, list[TemplateRef]] | None = None
+
+
+async def _check_document(document: dict[str, Any], bodies: dict[tuple[Any, Any], Any]) -> _Checked:
+    """The document kind's restore check over its row and active body, and the configuration it is.
+
+    A kind registering neither a check nor a configuration reader, and a soft-deleted document
+    (history, never live), pass unchecked. An active document whose active version row is absent
+    from the backup cannot be judged and is refused. A row that does not parse as a document
+    record, a check's or the configuration's ``ValueError`` or a states binding refusal is the
+    document's refusal; any other error propagates and fails the section.
     """
     check = restore_check(document["kind"])
-    if check is None or not document["is_active"]:
-        return None
+    reader = configuration_reader(document["kind"])
+    if (check is None and reader is None) or not document["is_active"]:
+        return _Checked()
     body = bodies.get((document["id"], document["active_version"]))
     if body is None:
-        return f"its active version {document['active_version']} is not in the backup"
+        return _Checked(refusal=f"its active version {document['active_version']} is not in the backup")
     try:
-        await check(DocumentRecord.model_validate(document), body)
+        record = DocumentRecord.model_validate(document)
+        if check is not None:
+            await check(record, body)
+        return _Checked(configuration=None if reader is None else reader(record, body))
     except ValueError as exc:
-        return str(exc)
+        return _Checked(refusal=str(exc))
     except StatesError as exc:
         if not is_binding_refusal(exc):
             raise
-        return str(exc)
-    return None
+        return _Checked(refusal=str(exc))
 
 
 async def import_versioned_documents(
@@ -116,14 +133,15 @@ async def import_versioned_documents(
     Keyed by row ``id`` (documents counted; versions follow their document): under
     ``overwrite`` every row is an ``ON CONFLICT (id) DO UPDATE`` (idempotent); under
     ``skip`` an already-present id is left untouched (documents counted
-    ``skipped_existing``) while new rows still restore. Before a document is written, its
-    kind's restore check (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
-    active version body: a refused document and its version rows are skipped and reported
-    as ``"<kind> <name>: <reason>"``, and a check's store or transport failure fails the
-    section. The check reads its stores on connections of its own while this import holds
-    one, so a restore needs two connections of the database's pool at once. Documents are
-    written before versions so the ``document_id`` foreign key is satisfied; afterward both
-    ``BIGSERIAL`` sequences are advanced past the largest restored id so a later
+    ``skipped_existing``) while new rows still restore. Before any document is written, each
+    one's kind's restore check (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
+    active version body, and the stored files the documents' configurations name are held, in
+    one hold, through the import's commit: a refused document and its version rows are skipped
+    and reported as ``"<kind> <name>: <reason>"``, and a check's or the hold's store or transport
+    failure fails the section. The check reads its stores on connections of its own while this
+    import holds one, so a restore needs two connections of the database's pool at once.
+    Documents are written before versions so the ``document_id`` foreign key is satisfied;
+    afterward both ``BIGSERIAL`` sequences are advanced past the largest restored id so a later
     insert cannot collide with a restored row.
     """
     report = _empty_report()
@@ -131,6 +149,7 @@ async def import_versioned_documents(
     versions = payload.get("versions") or []
 
     async with (
+        AsyncExitStack() as file_hold,
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,
         conn.cursor() as cur,
@@ -142,12 +161,27 @@ async def import_versioned_documents(
         existing_versions = {row[0] for row in await cur.fetchall()}
 
         bodies = {(version["document_id"], version["version"]): version["body"] for version in versions}
-        refused: set[Any] = set()
+        written: list[dict[str, Any]] = []
         for document in documents:
             if document["id"] in existing and mode == "skip":
                 report.details["skipped_existing"] += 1
                 continue
-            refusal = await _restore_check_refusal(document, bodies)
+            written.append(document)
+        checked = [await _check_document(document, bodies) for document in written]
+        # Taken before the first row lock and released after the connection's commit: the
+        # record-then-row order every hold of a role's files takes.
+        file_refusals = await file_hold.enter_async_context(
+            hold_files_shared_with_everyone_per_configuration(
+                {
+                    index: verdict.configuration
+                    for index, verdict in enumerate(checked)
+                    if verdict.configuration is not None
+                }
+            )
+        )
+        refused: set[Any] = set()
+        for index, (document, verdict) in enumerate(zip(written, checked, strict=True)):
+            refusal = verdict.refusal if verdict.refusal is not None else file_refusals.get(index)
             if refusal is not None:
                 report.errors.append(f"{document['kind']} {document['name']!r}: {refusal}")
                 report.skipped += 1
@@ -204,17 +238,23 @@ async def import_versioned_documents(
                 ),
             )
 
-        # Advance the serial sequences past the restored ids. Guarded on non-empty
-        # so ``setval`` never sees a NULL ``MAX(id)``.
-        if documents:
-            await cur.execute(
-                "SELECT setval(pg_get_serial_sequence('versioned_documents', 'id'), "
-                "(SELECT MAX(id) FROM versioned_documents))"
-            )
-        if versions:
-            await cur.execute(
-                "SELECT setval(pg_get_serial_sequence('versioned_document_versions', 'id'), "
-                "(SELECT MAX(id) FROM versioned_document_versions))"
-            )
+        await _advance_sequences(cur, restored_documents=bool(documents), restored_versions=bool(versions))
 
     return report
+
+
+async def _advance_sequences(cur: AsyncCursor[TupleRow], *, restored_documents: bool, restored_versions: bool) -> None:
+    """Advance each restored table's serial sequence past its largest id; a table nothing was restored to is left.
+
+    Guarded on a restore so ``setval`` never sees a NULL ``MAX(id)``.
+    """
+    if restored_documents:
+        await cur.execute(
+            "SELECT setval(pg_get_serial_sequence('versioned_documents', 'id'), "
+            "(SELECT MAX(id) FROM versioned_documents))"
+        )
+    if restored_versions:
+        await cur.execute(
+            "SELECT setval(pg_get_serial_sequence('versioned_document_versions', 'id'), "
+            "(SELECT MAX(id) FROM versioned_document_versions))"
+        )
