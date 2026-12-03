@@ -72,7 +72,7 @@ class TarringSession(InMemorySession):
     """The in-memory runtime session with its directory verbs: a directory moves as a tar of its files."""
 
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 extracted = archive.extractfile(member)
                 if member.isfile() and extracted is not None:
