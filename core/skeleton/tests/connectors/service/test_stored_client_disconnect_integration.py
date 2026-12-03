@@ -16,18 +16,17 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.service.connection_service import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 from ..conftest import CID, make_discovered_descriptor
 from ..oauth_fakes import FakeOAuthServer, Reply, serve
@@ -58,11 +57,7 @@ async def connector_id() -> AsyncIterator[str]:
     await apply_migrations([skeleton_entry()])
     token = f"discit{uuid.uuid4().hex[:12]}"
     yield token
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute("DELETE FROM connector_oauth_clients WHERE connector_id = %s", (token,))
+    await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id = %s", (token,))
     await release_loop_bound_resources()
 
 

@@ -778,3 +778,11 @@ def with_permissive_policy(sandbox: FakeSandbox) -> FakeSandbox:
     """``sandbox`` with the permissive policy bound, as a conformance check drives a provider."""
     sandbox.bind_policy(permissive_policy())
     return sandbox
+
+
+def permissive_sandbox_of(session_cls: type[FakeSandboxSession]) -> FakeSandbox:
+    """A fake provider whose sessions are ``session_cls``, its permissive policy bound."""
+    sandbox_cls: type[FakeSandbox] = type(
+        f"{session_cls.__name__}Sandbox", (FakeSandbox,), {"session_cls": session_cls}
+    )
+    return with_permissive_policy(sandbox_cls())

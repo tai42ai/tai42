@@ -39,7 +39,8 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
-from tai42_kit.sandbox.session_marker import check_not_marker, check_tar_stream
+from tai42_kit.sandbox.session_marker import check_not_marker
+from tai42_kit.sandbox.tar_stream import check_tar_stream
 from tai42_kit.sandbox.workspace_paths import resolve_workspace_path
 
 if TYPE_CHECKING:

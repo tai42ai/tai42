@@ -28,6 +28,7 @@ from tai42_kit.sandbox.conformance_bounds import (
     check_put_file_bound,
     check_the_marker_is_the_platform_s,
 )
+from tai42_kit.sandbox.tar_stream import tar_members
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -37,6 +38,7 @@ from .fakes import (
     FakeSandbox,
     FakeSandboxSession,
     PhantomFileSandbox,
+    permissive_sandbox_of,
     with_permissive_policy,
 )
 
@@ -120,18 +122,6 @@ async def test_a_directory_get_of_the_workspace_root_that_loses_a_file_is_caught
         )
 
 
-def _members(tar_stream: bytes) -> list[tarfile.TarInfo]:
-    with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
-        return archive.getmembers()
-
-
-def _sandbox_of(session_cls: type[FakeSandboxSession]) -> FakeSandbox:
-    """A permissive fake provider whose sessions are ``session_cls``."""
-
-    sandbox_cls = type(f"{session_cls.__name__}Sandbox", (FakeSandbox,), {"session_cls": session_cls})
-    return with_permissive_policy(sandbox_cls())
-
-
 class _LinkEscapingGetSession(FakeSandboxSession):
     async def get_file(self, path: str) -> bytes:
         if path.endswith("/outside/x"):
@@ -166,14 +156,14 @@ class _MarkerCarriedThroughALinkSession(FakeSandboxSession):
 
 class _AbsoluteEntryTakenSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        if any(member.name.startswith("/") for member in _members(tar_stream)):
+        if any(member.name.startswith("/") for member in tar_members(tar_stream, verb="put_file")):
             return  # an entry landing at the marker by an absolute name, taken without a refusal
         await super().put_directory(path, tar_stream)
 
 
 class _MarkerWrittenThenRefusedSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        for member in _members(tar_stream):
+        for member in tar_members(tar_stream, verb="put_file"):
             if member.name == SESSION_MARKER_NAME and member.isfile():
                 self._files[f"{self.workspace_path}/{SESSION_MARKER_NAME}"] = b"forged"  # written before refused
                 raise SandboxPlatformPathError(member.name)
@@ -182,7 +172,7 @@ class _MarkerWrittenThenRefusedSession(FakeSandboxSession):
 
 class _EntryBesideTheMarkerLostSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        if any(member.name == "rootlink/other.txt" for member in _members(tar_stream)):
+        if any(member.name == "rootlink/other.txt" for member in tar_members(tar_stream, verb="put_file")):
             self._files[f"{self.workspace_path}/other.txt"] = b""  # an entry landing beside the marker, its bytes lost
             return
         await super().put_directory(path, tar_stream)
@@ -191,7 +181,7 @@ class _EntryBesideTheMarkerLostSession(FakeSandboxSession):
 class _FileLostOnPutBackSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         await super().put_directory(path, tar_stream)
-        if any(member.name == "seen.txt" for member in _members(tar_stream)):
+        if any(member.name == "seen.txt" for member in tar_members(tar_stream, verb="put_file")):
             self._files[f"{self.workspace_path}/seen.txt"] = b"lost"  # the directory get put back loses its file
 
 
@@ -199,7 +189,7 @@ class _LinkEntryLandingElsewhereSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         if any(
             member.issym() and member.name == "mark" and member.linkname == "seen.txt"
-            for member in _members(tar_stream)
+            for member in tar_members(tar_stream, verb="put_file")
         ):
             # A symbolic-link entry replacing the link to the marker, written to another target than it names.
             self._links[f"{self.workspace_path}/mark"] = f"{self.workspace_path}/other.txt"
@@ -211,7 +201,7 @@ async def test_a_get_through_a_symbolic_link_leaving_the_workspace_not_refused_i
     with pytest.raises(
         AssertionError, match=r"^get_file through a symbolic link leaving the workspace was not refused$"
     ):
-        await check_file_path_containment(_sandbox_of(_LinkEscapingGetSession), FAKE_CONFORMANCE_CONFIG)
+        await check_file_path_containment(permissive_sandbox_of(_LinkEscapingGetSession), FAKE_CONFORMANCE_CONFIG)
 
 
 @pytest.mark.parametrize(
@@ -246,4 +236,4 @@ async def test_a_marker_clause_broken_through_a_link_or_a_tar_is_caught(
     session_cls: type[FakeSandboxSession], failure: str
 ) -> None:
     with pytest.raises(AssertionError, match=failure):
-        await check_the_marker_is_the_platform_s(_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG)
+        await check_the_marker_is_the_platform_s(permissive_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG)

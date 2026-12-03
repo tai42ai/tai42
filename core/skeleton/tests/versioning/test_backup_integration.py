@@ -18,14 +18,13 @@ from typing import Any
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
@@ -108,29 +107,19 @@ async def test_backup_round_trip_preserves_history_and_soft_delete(
 
 
 async def _row_is_active(kind: str, name: str) -> bool:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute("SELECT is_active FROM versioned_documents WHERE kind = %s AND name = %s", (kind, name))
-        row = await cur.fetchone()
-    assert row is not None
-    return bool(row[0])
+    value = await fetch_store_value(
+        "SELECT is_active FROM versioned_documents WHERE kind = %s AND name = %s", (kind, name)
+    )
+    assert value is not None
+    return bool(value)
 
 
 async def _version_count(kind: str, name: str) -> int:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute(
-            "SELECT count(*) FROM versioned_document_versions v "
-            "JOIN versioned_documents d ON d.id = v.document_id "
-            "WHERE d.kind = %s AND d.name = %s",
-            (kind, name),
-        )
-        row = await cur.fetchone()
-    assert row is not None
-    return int(row[0])
+    value = await fetch_store_value(
+        "SELECT count(*) FROM versioned_document_versions v "
+        "JOIN versioned_documents d ON d.id = v.document_id "
+        "WHERE d.kind = %s AND d.name = %s",
+        (kind, name),
+    )
+    assert isinstance(value, int)
+    return value

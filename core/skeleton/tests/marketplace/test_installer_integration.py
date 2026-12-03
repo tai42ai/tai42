@@ -23,15 +23,13 @@ from pathlib import Path
 import pytest
 from psycopg import sql
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
 
 pytestmark = pytest.mark.integration
@@ -42,11 +40,7 @@ _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 async def _drop_table(table: str) -> None:
     """Drop a run-created table by identifier — composed via ``psycopg.sql`` so the dynamic
     (hex-token) name is a bound identifier, not string-interpolated SQL."""
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(table)))
+    await execute_store_sql(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(table)))
 
 
 @dataclass

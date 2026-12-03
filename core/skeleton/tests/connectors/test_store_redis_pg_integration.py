@@ -25,16 +25,15 @@ import pytest
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 pytestmark = pytest.mark.integration
 
@@ -228,12 +227,8 @@ async def test_delete_removes_durable_row_and_serves_none(token_store: _Fixture)
 
 
 async def _read_version(cid: str) -> int:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute("SELECT cache_version FROM connector_connections WHERE connection_id = %s", (uuid.UUID(cid),))
-        row = await cur.fetchone()
-    assert row is not None
-    return int(row[0])
+    version = await fetch_store_value(
+        "SELECT cache_version FROM connector_connections WHERE connection_id = %s", (uuid.UUID(cid),)
+    )
+    assert isinstance(version, int)
+    return version

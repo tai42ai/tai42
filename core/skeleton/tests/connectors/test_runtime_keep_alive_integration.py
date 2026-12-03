@@ -18,11 +18,11 @@ from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 
 from .conftest import install, make_oauth_descriptor
 
@@ -55,11 +55,7 @@ async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, s
     connector_id = f"kalive{uuid.uuid4().hex[:10]}"
     cid = str(uuid.uuid4())
     yield store, connector_id, cid
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute("DELETE FROM connector_connections WHERE connector_id = %s", (connector_id,))
+    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (connector_id,))
     async with client_ctx(RedisClient, connector_store_settings().redis) as client:
         await client.delete(store._rec_key(cid))
         await client.delete(f"{connector_store_settings().key_prefix}keep_alive:{cid}")
@@ -91,14 +87,11 @@ async def _seed(
 
 
 async def _version(cid: str) -> int:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        cursor = await conn.execute("SELECT cache_version FROM connector_connections WHERE connection_id = %s", (cid,))
-        row = await cursor.fetchone()
-    assert row is not None
-    return int(row[0])
+    version = await fetch_store_value(
+        "SELECT cache_version FROM connector_connections WHERE connection_id = %s", (cid,)
+    )
+    assert isinstance(version, int)
+    return version
 
 
 async def test_a_used_record_about_to_lapse_is_still_listed_after_one_more_use(real_store, monkeypatch) -> None:

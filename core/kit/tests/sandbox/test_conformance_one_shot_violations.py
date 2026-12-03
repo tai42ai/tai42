@@ -20,7 +20,13 @@ from tai42_kit.sandbox.conformance_deadline import (
     check_output_held_after_exit_read_to_end,
 )
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import (
+    FAKE_CONFORMANCE_CONFIG,
+    FakeSandbox,
+    FakeSandboxSession,
+    permissive_sandbox_of,
+    with_permissive_policy,
+)
 
 _WRITTEN = 2 * conformance_deadline._WRITTEN_CHUNK_LEN
 
@@ -94,12 +100,6 @@ class _ReturnsBeforeTheWriterEndsSession(_OneShotSession):
         return None
 
 
-def _sandbox(session_cls: type[FakeSandboxSession]) -> FakeSandbox:
-    """A fake provider whose sessions are ``session_cls``, its permissive policy bound."""
-    sandbox_cls = type("_OneShotSandbox", (FakeSandbox,), {"session_cls": session_cls})
-    return with_permissive_policy(sandbox_cls())
-
-
 async def test_the_fake_passes_the_timeout_count_check() -> None:
     await check_exec_timeout_counts_output(with_permissive_policy(FakeSandbox()), FAKE_CONFORMANCE_CONFIG)
 
@@ -117,7 +117,7 @@ async def test_a_timeout_that_miscounts_the_output_produced_is_caught(
     session_cls: type[FakeSandboxSession], match: str
 ) -> None:
     with pytest.raises(AssertionError, match=match):
-        await check_exec_timeout_counts_output(_sandbox(session_cls), FAKE_CONFORMANCE_CONFIG)
+        await check_exec_timeout_counts_output(permissive_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_the_fake_passes_the_read_to_end_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,11 +127,13 @@ async def test_the_fake_passes_the_read_to_end_check(monkeypatch: pytest.MonkeyP
 
 async def test_an_exec_ended_at_its_commands_exit_while_its_output_is_held_is_caught() -> None:
     with pytest.raises(AssertionError, match=r"returned exit 3 and stdout '1\\n'"):
-        await check_output_held_after_exit_read_to_end(_sandbox(_EndsAtCommandExitSession), FAKE_CONFORMANCE_CONFIG)
+        await check_output_held_after_exit_read_to_end(
+            permissive_sandbox_of(_EndsAtCommandExitSession), FAKE_CONFORMANCE_CONFIG
+        )
 
 
 async def test_an_exec_that_returns_before_the_holder_of_its_output_ends_is_caught() -> None:
     with pytest.raises(AssertionError, match="held for 3s returned in"):
         await check_output_held_after_exit_read_to_end(
-            _sandbox(_ReturnsBeforeTheWriterEndsSession), FAKE_CONFORMANCE_CONFIG
+            permissive_sandbox_of(_ReturnsBeforeTheWriterEndsSession), FAKE_CONFORMANCE_CONFIG
         )

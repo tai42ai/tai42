@@ -27,11 +27,10 @@ import pytest
 from psycopg.errors import DeadlockDetected
 from tai42_contract.tools import ReferenceHolder, TemplateRef
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.backup as versioning_backup
 import tai42_skeleton.versioning.store as versioning_store
@@ -40,7 +39,7 @@ from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.roles import apply_role, create_principal
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.ownership.standing import owned_write
 from tai42_skeleton.storage import configuration_hold
@@ -375,17 +374,12 @@ async def test_with_access_control_off_an_unshare_started_while_a_policy_write_h
     monkeypatch.setattr(PrincipalGuard, "restore_policy_body", slow_restore)
     writing = asyncio.create_task(_policy_naming(governed, resource_id))
     await entered.wait()
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        cursor = await conn.execute(
-            "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
-            "WHERE c.relname = 'stored_file_ownership' AND l.mode = 'RowShareLock'"
-        )
-        row = await cursor.fetchone()
-    assert row is not None
-    assert row[0] >= 1
+    held = await fetch_store_value(
+        "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+        "WHERE c.relname = 'stored_file_ownership' AND l.mode = 'RowShareLock'"
+    )
+    assert isinstance(held, int)
+    assert held >= 1
     loop = asyncio.get_running_loop()
     started = loop.time()
 

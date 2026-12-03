@@ -15,7 +15,7 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError, SandboxStreamChunk, SandboxStreamExit
 
-from tai42_kit.sandbox import ManagedSandbox, conformance_group_stop
+from tai42_kit.sandbox import conformance_group_stop
 from tai42_kit.sandbox.conformance_group_stop import (
     check_interactive_deadline_kills_what_the_command_left_in_its_group,
     check_kill_kills_what_the_command_left_in_its_group,
@@ -23,7 +23,14 @@ from tai42_kit.sandbox.conformance_group_stop import (
 )
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import (
+    FAKE_CONFORMANCE_CONFIG,
+    FakeExecHandle,
+    FakeSandbox,
+    FakeSandboxSession,
+    permissive_sandbox_of,
+    with_permissive_policy,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -138,14 +145,9 @@ class _KillEndsWithoutExitHandle(FakeExecHandle):
         await self._ended.wait()
 
 
-def _sandbox(
-    *, session_cls: type[FakeSandboxSession] = FakeSandboxSession, handle_cls: type[FakeExecHandle] | None = None
-) -> ManagedSandbox:
-    """A fake provider whose sessions are ``session_cls``, running ``handle_cls`` execs, its permissive policy bound."""
-    if handle_cls is not None:
-        session_cls = type("_GroupStopSession", (session_cls,), {"handle_cls": handle_cls})
-    sandbox_cls: type[FakeSandbox] = type("_GroupStopSandbox", (FakeSandbox,), {"session_cls": session_cls})
-    return with_permissive_policy(sandbox_cls())
+def _session_running(handle_cls: type[FakeExecHandle]) -> type[FakeSandboxSession]:
+    """The fake session class whose execs run as ``handle_cls``."""
+    return type(f"{handle_cls.__name__}Session", (FakeSandboxSession,), {"handle_cls": handle_cls})
 
 
 async def test_the_fake_passes_the_group_stop_checks() -> None:
@@ -154,7 +156,7 @@ async def test_the_fake_passes_the_group_stop_checks() -> None:
         check_interactive_deadline_kills_what_the_command_left_in_its_group,
         check_kill_kills_what_the_command_left_in_its_group,
     ):
-        await check(_sandbox(), FAKE_CONFORMANCE_CONFIG)
+        await check(with_permissive_policy(FakeSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
 @pytest.mark.parametrize(
@@ -172,7 +174,7 @@ async def test_a_one_shot_deadline_that_spares_what_the_command_left_is_caught(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         await check_one_shot_deadline_kills_what_the_command_left_in_its_group(
-            _sandbox(session_cls=session_cls), FAKE_CONFORMANCE_CONFIG
+            permissive_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG
         )
 
 
@@ -191,7 +193,7 @@ async def test_an_interactive_deadline_that_spares_what_the_command_left_is_caug
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         await check_interactive_deadline_kills_what_the_command_left_in_its_group(
-            _sandbox(handle_cls=handle_cls), FAKE_CONFORMANCE_CONFIG
+            permissive_sandbox_of(_session_running(handle_cls)), FAKE_CONFORMANCE_CONFIG
         )
 
 
@@ -207,5 +209,5 @@ async def test_an_interactive_deadline_that_spares_what_the_command_left_is_caug
 async def test_a_kill_that_spares_what_the_command_left_is_caught(handle_cls: type[FakeExecHandle], match: str) -> None:
     with pytest.raises(AssertionError, match=match):
         await check_kill_kills_what_the_command_left_in_its_group(
-            _sandbox(handle_cls=handle_cls), FAKE_CONFORMANCE_CONFIG
+            permissive_sandbox_of(_session_running(handle_cls)), FAKE_CONFORMANCE_CONFIG
         )
