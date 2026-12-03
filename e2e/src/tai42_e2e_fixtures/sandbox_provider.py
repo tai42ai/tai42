@@ -167,6 +167,28 @@ def _entry_kind(entry: os.DirEntry[str]) -> SandboxDirEntryKind:
     return "other"
 
 
+def _unpack_tar(tar_stream: bytes, resolved: str, path: str, *, root: str) -> None:
+    refuse = marker_refusing_filter(root)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+            for member in archive.getmembers():
+                refuse(member, resolved)
+            _make_dir(resolved)
+            archive.extractall(resolved, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
+    except (tarfile.TarError, OSError) as exc:
+        raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
+
+
+def _pack_tar(resolved: str, path: str, *, root: str) -> bytes:
+    buffer = io.BytesIO()
+    try:
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            archive.add(resolved, arcname=".")
+    except OSError as exc:
+        raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
+    return without_marker(buffer.getvalue(), target=resolved, root=root)
+
+
 class FakeSandboxSession(ManagedSandboxSession):
     """One session's runtime I/O as host subprocesses over its workspace directory.
 
@@ -343,15 +365,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         the workspace as it stands shows it, as it is reached where a link an earlier entry made does.
         """
         resolved = resolve_host_transfer_path(path, root=self._workspace_path)
-        refuse = marker_refusing_filter(self._workspace_path)
-        try:
-            with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
-                for member in archive.getmembers():
-                    refuse(member, resolved)
-                _make_dir(resolved)
-                archive.extractall(resolved, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
-        except (tarfile.TarError, OSError) as exc:
-            raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
+        await asyncio.to_thread(_unpack_tar, tar_stream, resolved, path, root=self._workspace_path)
 
     async def get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream rooted at its content."""
@@ -360,13 +374,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxFileNotFoundError(path)
         if not os.path.isdir(resolved):
             raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: not a directory")
-        buffer = io.BytesIO()
-        try:
-            with tarfile.open(fileobj=buffer, mode="w") as archive:
-                archive.add(resolved, arcname=".")
-        except OSError as exc:
-            raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
-        return without_marker(buffer.getvalue(), target=resolved, root=self._workspace_path)
+        return await asyncio.to_thread(_pack_tar, resolved, path, root=self._workspace_path)
 
     # -- teardown ---------------------------------------------------------------------------
 

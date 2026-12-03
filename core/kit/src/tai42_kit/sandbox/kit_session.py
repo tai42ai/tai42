@@ -199,7 +199,7 @@ class KitSandboxSession(SandboxSession):
             raise SandboxPutFileBoundError(len(data), limit)
         target = self._contained(runtime, path)
         if directory:
-            check_tar_stream(data)
+            await asyncio.to_thread(check_tar_stream, data)
         work = runtime.put_directory(target, data) if directory else runtime.put_file(target, data)
         await self._transfer(work, verb="put_file", path=path)
 

@@ -242,7 +242,8 @@ async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_a
             "sleep_session": lambda: sandbox.sleep_session(session.id),
             "remove_workspace": lambda: sandbox.remove_workspace("rowless-key"),
             "list_dir": lambda: session.list_dir("."),
-            "put_file(directory=True)": lambda: session.put_file(".", b"", directory=True),
+            # A tar of no entry: its two end-of-archive blocks.
+            "put_file(directory=True)": lambda: session.put_file(".", bytes(1024), directory=True),
             "prepare_environment": lambda: sandbox.prepare_environment(
                 PreparedEnvironment(image="host", home_path="/home/user")
             ),

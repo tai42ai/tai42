@@ -227,8 +227,9 @@ async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_a
         await caller
 
 
+@pytest.mark.parametrize("body", [b"not a tar stream", b""], ids=["garbage", "empty"])
 async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runtime_runs(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     _, session = await _session("not-a-tar")
     unpacked: list[str] = []
@@ -238,7 +239,7 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
 
     monkeypatch.setattr(held_runtime(session), "put_directory", _unpack_anything)
     with pytest.raises(SandboxError, match=r"^put_file: the directory transfer is not a tar stream: ") as refused:
-        await session.put_file("dir", b"not a tar stream", directory=True)
+        await session.put_file("dir", body, directory=True)
     assert isinstance(refused.value.__cause__, tarfile.TarError)
     assert unpacked == []
     await session.destroy()
