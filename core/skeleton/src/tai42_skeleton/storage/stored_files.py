@@ -27,7 +27,7 @@ from tai42_skeleton.storage.ownership import (
     reached_file,
     stored_file_ownership,
 )
-from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
+from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, is_reserved_key
 
 
 class StoredFileClaimedError(FileExistsError):
@@ -42,18 +42,37 @@ class StoredFileClaimedError(FileExistsError):
         super().__init__(resource_id)
 
 
-class StoredFileRecordKeptError(Exception):
+class StoredFileRecordsRemovalError(Exception):
     """A delete removed its objects but the records' removal failed.
 
-    The records stay, each file a stored file to the doors until a delete of it lands.
+    Each record the failure left keeps its file a stored file to the doors.
     """
 
     def __init__(self, resource_ids: Sequence[str], fault: BaseException) -> None:
-        """Name the files ``resource_ids`` whose records were kept, and the removal's ``fault``."""
+        """Name the deleted files ``resource_ids`` and the removal's ``fault``."""
         self.resource_ids = list(resource_ids)
         super().__init__(
-            f"deleted {', '.join(resource_ids)}; the removal of the records failed, the records kept: {fault}"
+            f"deleted {', '.join(resource_ids)}; the removal of their records failed, each record left keeping "
+            f"its file a stored file to the doors: {fault}"
         )
+
+
+_TEXT_ONLY_REFUSAL = "the storage provider holds text only and cannot store this object"
+
+
+@asynccontextmanager
+async def store_refusal_as_bad_request() -> AsyncIterator[None]:
+    """Raise the store's refusal of a key, a directory or content, a ``ValueError``, as the doors' ``400`` in its words.
+
+    A text-only store's refusal of bytes is the codec's ``UnicodeDecodeError``, whose words say
+    nothing to a caller: it is the ``400`` naming the store text-only.
+    """
+    try:
+        yield
+    except UnicodeDecodeError as exc:
+        raise BadRequestError(_TEXT_ONLY_REFUSAL) from exc
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
 
 
 async def _holds_object(resource_id: str) -> bool:
@@ -61,7 +80,8 @@ async def _holds_object(resource_id: str) -> bool:
     from tai42_skeleton.operations.storage_provider import require_storage_provider
 
     try:
-        await require_storage_provider().stat(resource_id)
+        async with store_refusal_as_bad_request():
+            await require_storage_provider().stat(resource_id)
     except FileNotFoundError:
         return False
     return True
@@ -69,7 +89,7 @@ async def _holds_object(resource_id: str) -> bool:
 
 def _refuse_reserved_key(resource_id: str) -> None:
     """Refuse with a ``400`` a stored file's write naming a key under the platform's reserved prefix."""
-    if resource_id.startswith(STORED_FILE_RECORDS_PREFIX):
+    if is_reserved_key(resource_id):
         raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
 
 
@@ -77,7 +97,8 @@ async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitab
     """The claimed key's object write; an object that is no stored file at the key is a ``409``, nothing written."""
     if await _holds_object(resource_id):
         raise ConflictError(f"cannot store {resource_id!r}: an object that is no stored file holds that key")
-    return await write_object()
+    async with store_refusal_as_bad_request():
+        return await write_object()
 
 
 async def create_stored_file[T](
@@ -94,7 +115,8 @@ async def create_stored_file[T](
     writing nothing; a create whose object write fails leaves no record; a second create of the key
     waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record.
     ``standing`` is entered before the claim and held through it and the object's write. A key
-    under the platform's reserved prefix is a ``400``, nothing entered.
+    under the platform's reserved prefix is a ``400``, nothing entered; a key or content the
+    provider refuses is a ``400`` in the provider's words, writing nothing and leaving no record.
     """
     _refuse_reserved_key(resource_id)
     async with standing, stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
@@ -113,7 +135,8 @@ async def put_stored_file(
     write (an object that is no stored file at it is a ``409``, nothing written); a stored file
     takes the object, then the record, while its record is held, a ``409`` writing nothing where
     that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
-    the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written.
+    the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written;
+    a key or content the provider refuses is a ``400`` in the provider's words, the record as it was.
     """
     _refuse_reserved_key(resource_id)
     async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
@@ -121,7 +144,8 @@ async def put_stored_file(
             await _claimed_write(resource_id, write_object)
             return False
         await refuse_held_lowering(resource_id, claim.records[resource_id], ownership)
-        await write_object()
+        async with store_refusal_as_bad_request():
+            await write_object()
         await claim.put(resource_id, ownership)
         return True
 
@@ -133,7 +157,8 @@ async def _edit_stored_file[T](
 
     Its record is left as it is; a record not as read — gone, or changed since — is a ``409``,
     nothing written, as is a file a configuration holds; a key under the platform's reserved
-    prefix is a ``400``, nothing held.
+    prefix is a ``400``, nothing held; a key or content the provider refuses is a ``400`` in the
+    provider's words, the record as it is.
     """
     _refuse_reserved_key(resource_id)
     async with (
@@ -142,7 +167,8 @@ async def _edit_stored_file[T](
     ):
         _as_read(held, [(resource_id, existing)], "store")
         await refuse_held_edit(resource_id, existing)
-        return await write_object()
+        async with store_refusal_as_bad_request():
+            return await write_object()
 
 
 async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
@@ -196,8 +222,8 @@ async def _owned_removal(files: Sequence[tuple[str, StoredFileOwnership]]) -> As
 
     A record that is not as read when the records are locked — gone, or changed since — refuses
     the delete before the body with a ``409`` naming it, nothing deleted; a body that raises leaves
-    the records; a removal that fails to land raises :class:`StoredFileRecordKeptError`, the records
-    left.
+    the records; a removal that fails to land raises :class:`StoredFileRecordsRemovalError`, the
+    records as the failure left them.
     """
     resource_ids = [resource_id for resource_id, _ in files]
     async with owned_writes(FILE_KIND, {record.owner for _, record in files}):
@@ -211,7 +237,7 @@ async def _owned_removal(files: Sequence[tuple[str, StoredFileOwnership]]) -> As
         except Exception as exc:
             if not objects_deleted:
                 raise
-            raise StoredFileRecordKeptError(resource_ids, exc) from exc
+            raise StoredFileRecordsRemovalError(resource_ids, exc) from exc
 
 
 async def delete_stored_file[T](
@@ -219,9 +245,10 @@ async def delete_stored_file[T](
 ) -> T:
     """Delete the stored file ``resource_id``, its owner's act: its object, then its record; answer the object's delete.
 
-    ``delete_object`` is handed the owner's standing to enter, after the store's held check,
-    around the object's delete; the record goes with the object. ``delete_object`` answers an
-    object already absent as deleted: the record is the file's existence to the doors. A key
+    ``delete_object`` is handed the owner's standing to enter first; the store's held check runs
+    inside it, on the records as locked, then the object's delete; the record goes with the object.
+    ``delete_object`` answers an object already absent as deleted: the record is the file's
+    existence to the doors. A key
     with no record is out of reach; a record that is not as read when the delete locks it —
     gone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted.
     """
@@ -234,10 +261,13 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
 
     Each record is the one this listing read; the delete acts on it and reads none again. A
     directory holding none of them is ``404 directory '<directory>' not found``; a file under it
-    the principal may not delete is left out.
+    the principal may not delete is left out. A directory the store refuses, as blank, is a ``400``
+    in its words, nothing read.
     """
     deletable: list[tuple[str, StoredFileOwnership]] = []
-    for resource_id, record in await stored_file_ownership().read_under(directory_prefix(directory)):
+    async with store_refusal_as_bad_request():
+        prefix = directory_prefix(directory)
+    for resource_id, record in await stored_file_ownership().read_under(prefix):
         try:
             await check_act(record, OwnershipAct.DELETE, name=resource_id, feature=FILE_FEATURE)
         except RecordOutOfReachError:
@@ -254,8 +284,9 @@ async def delete_stored_files[T](
 ) -> T:
     """Delete the stored files ``files``, each its owner's act on its listed record: their objects, then their records.
 
-    ``delete_objects`` is handed one standing of every owner to enter, after the store's held
-    check, around the objects' delete; the records go with them. Answers the objects' delete.
+    ``delete_objects`` is handed one standing of every owner to enter first; the store's held
+    check runs inside it, on the records as locked, then the objects' delete; the records go with
+    them. Answers the objects' delete.
     Reads no record again: each record is held as read when the delete locks it; one that is not
     as read — gone, or changed since — refuses the whole delete with a ``409`` naming it, nothing
     deleted.
@@ -312,7 +343,7 @@ async def check_stored_file_use(resource_id: str) -> None:
 
 __all__ = [
     "StoredFileClaimedError",
-    "StoredFileRecordKeptError",
+    "StoredFileRecordsRemovalError",
     "StoredFileUses",
     "check_stored_file_use",
     "create_stored_file",
@@ -320,6 +351,7 @@ __all__ = [
     "delete_stored_files",
     "put_stored_file",
     "replace_stored_file_record",
+    "store_refusal_as_bad_request",
     "stored_files_in_reach",
     "stored_files_under",
     "write_stored_file",

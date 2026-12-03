@@ -21,9 +21,10 @@ class ToolExtensionsView(BaseModel):
 class ToolExtensionCombosModified(ToolExtensionsView):
     """A combo edit's reply: the tool's new combos and the extension catalog, plus the write's span release.
 
-    ``span_release_error`` is ``null`` when the config store released its exclusive write span after the persist;
-    otherwise the store's error — the change landed and its reload and broadcast still ran, but the store may still
-    hold its write span until the writer process exits, so a later write can block or be refused until then.
+    ``span_release_error`` is ``null`` when the write released everything it held after the persist; otherwise
+    each failed release named with its error — the change landed and its reload and broadcast still ran, but what
+    failed to release may stay held until the writer process exits, so a later write can block or be refused until
+    then.
     """
 
     span_release_error: str | None

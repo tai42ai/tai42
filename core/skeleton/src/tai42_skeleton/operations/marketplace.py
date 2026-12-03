@@ -686,7 +686,7 @@ async def marketplace_upgrade_all() -> Any:
 
     Answers ``{"results": [{ref, outcome, detail, span_release_error}, ...], "recycle", "awaiting_respawn",
     "roll_deferred", "roll_deferred_to"}``;
-    a row's ``span_release_error`` names the failed config-store span releases of the config writes
+    a row's ``span_release_error`` names the failed releases of the config writes
     its ref landed — an upgrade's write, or a failed upgrade's forward and restore writes — joined in
     write order (``null`` when each released or the ref wrote nothing). ``recycle`` is the one fleet
     recycle roll the batch's reloads settled once it ended (``null`` when the roll had no

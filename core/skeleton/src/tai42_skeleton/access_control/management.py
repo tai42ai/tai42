@@ -30,9 +30,9 @@ loud.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, IdentityProvider
@@ -45,6 +45,9 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.stored_refs import condition_template_refs
+
+if TYPE_CHECKING:
+    from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 
 # Identities that are infrastructure, not provisioned end-user keys, and so are
 # omitted from the enumerated tokens payload.
@@ -338,24 +341,6 @@ async def any_principal_exists() -> bool:
     return await access_control_store().any_principal_exists()
 
 
-async def create_principal_row(user_id: str, kind: str, display_name: str, created_by: str | None) -> None:
-    """Insert a principal row (the backup restore's create); the policy cache is invalidated.
-
-    The store refuses a duplicate ``user_id`` with a loud ``ValueError``.
-    """
-    await access_control_store().create_principal(user_id, kind, display_name, created_by)
-    await policy_version.record_policy_change()
-
-
-async def delete_principal_row(user_id: str) -> None:
-    """Delete a principal row whose policy never landed (the backup restore's compensation).
-
-    The policy cache is invalidated.
-    """
-    await access_control_store().delete_principal(user_id)
-    await policy_version.record_policy_change()
-
-
 def hold_principal_condition_files(
     user_id: str, condition: TemplatedText | Mapping[str, Any] | None
 ) -> AbstractAsyncContextManager[None]:
@@ -366,28 +351,60 @@ def hold_principal_condition_files(
     return hold_files_shared_with_everyone([(f"principal {user_id}", condition_template_refs(condition))], ValueError)
 
 
-async def create_principal_policy(
-    user_id: str, scopes: list[str], policy_data: dict[str, Any] | None, condition: dict[str, Any] | None
-) -> None:
-    """Insert a principal's own policy row (the backup restore's create); the policy cache is invalidated.
+async def write_principal_policy_held[W, T](
+    transaction: AbstractAsyncContextManager[W], body: Callable[[W, AsyncExitStack], Awaitable[T]]
+) -> T:
+    """One principal policy write holding the stored files it names: committed, invalidated, then released.
 
-    A condition naming a stored template id the store lacks, or a stored file not shared with
-    everyone, raises ``ValueError`` before the write; the files it names are held through it.
+    ``body`` runs inside ``transaction``, given what it yields and the stack the holds of the files
+    its write names are entered on, after the transaction's own lock; it answers what it wrote,
+    ``None`` for nothing written. A write is invalidated (the policy version bumped) once
+    ``transaction`` has committed, then the holds are released: a hold spans the commit and its
+    invalidation and nothing after them. A body that raises rolls the transaction back and
+    propagates, nothing invalidated; a release that raises after the bump propagates.
     """
-    async with hold_principal_condition_files(user_id, condition):
-        await access_control_store().create_policy(user_id, scopes, policy_data, condition)
-    await policy_version.record_policy_change()
+    async with AsyncExitStack() as holds:
+        async with transaction as tx:
+            written = await body(tx, holds)
+        if written is not None:
+            await policy_version.record_policy_change()
+    return written
 
 
-async def set_principal_disabled_row(user_id: str, disabled: bool) -> None:
-    """Flip a principal's ``disabled`` marker on both homes with no last-admin count; the policy cache is invalidated.
+async def restore_principal(
+    user_id: str,
+    kind: str,
+    display_name: str,
+    created_by: str | None,
+    policy: Mapping[str, Any],
+    disabled: bool,
+) -> dict[str, Any]:
+    """Recreate a principal from a backup in one guarded transaction: its row, its policy, its ``disabled`` flag.
 
-    The raw flip the backup restore applies to a recreated principal. The guarded flip every
-    administrative door uses is :func:`~tai42_skeleton.access_control.roles.set_principal_disabled`.
-    Raises ``KeyError`` when the principal or its policy row is absent.
+    ``policy`` is written as the principal's own policy unless a policy row for ``user_id`` is
+    there already, which is kept; the files a written policy's condition names are held through
+    the commit and its invalidation. The flag is applied with no last-admin count, onto both
+    homes. A duplicate ``user_id``, a scope with no live route, a condition naming a stored
+    template id the store lacks or a stored file not shared with everyone raises ``ValueError``
+    and writes nothing; a raise after the commit propagates with everything landed. Returns the
+    principal row.
     """
-    await access_control_store().set_principal_disabled(user_id, disabled)
-    await policy_version.record_policy_change()
+
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any]:
+        principal = await guard.create_principal(user_id, kind, display_name, created_by)
+        if await guard.policy_body(user_id) is None:
+            condition = policy.get("condition")
+            await holds.enter_async_context(hold_principal_condition_files(user_id, condition))
+            body = {
+                "scopes": list(policy.get("scopes") or []),
+                "policy_data": dict(policy.get("policy_data") or {}),
+                "condition": condition,
+            }
+            await guard.write_policy(user_id, body)
+        await guard.set_disabled(user_id, disabled)
+        return principal
+
+    return await write_principal_policy_held(access_control_store().principal_guard_txn(), write)
 
 
 async def restore_policy_body(user_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -398,17 +415,19 @@ async def restore_policy_body(user_id: str, body: dict[str, Any]) -> dict[str, A
     names a stored template id the store lacks raises ``ValueError`` before the write, as does a
     principal's naming a stored file not shared with everyone. A principal's own row is written
     under the last-admin guard, the files its condition names held from inside the guard through
-    its commit: a body that demotes the last enabled admin principal raises
+    its commit and invalidation: a body that demotes the last enabled admin principal raises
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written.
     """
     store = access_control_store()
     if await store.get_principal(user_id) is not None:
-        async with AsyncExitStack() as file_hold, store.principal_guard_txn() as guard:
-            await file_hold.enter_async_context(hold_principal_condition_files(user_id, body.get("condition")))
-            restored = await guard.restore_policy_body(user_id, body)
-    else:
-        await assert_templates_recorded(condition_template_refs(body.get("condition")), ValueError)
-        restored = await store.restore_policy_body(user_id, body)
+
+        async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any] | None:
+            await holds.enter_async_context(hold_principal_condition_files(user_id, body.get("condition")))
+            return await guard.restore_policy_body(user_id, body)
+
+        return await write_principal_policy_held(store.principal_guard_txn(), write)
+    await assert_templates_recorded(condition_template_refs(body.get("condition")), ValueError)
+    restored = await store.restore_policy_body(user_id, body)
     if restored is not None:
         await policy_version.record_policy_change()
     return restored

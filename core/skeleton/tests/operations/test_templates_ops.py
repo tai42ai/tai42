@@ -195,6 +195,20 @@ async def test_upload_template_rejects_traversal_path(manager: _ResourceManager,
     assert manager.uploaded == {}
 
 
+async def test_upload_template_of_a_key_the_provider_refuses_is_bad_request_writing_nothing(
+    manager: _ResourceManager, files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuse(path: str) -> None:
+        raise ValueError(f"key {path} is kept by the store")
+
+    monkeypatch.setattr(instance.app._storage_registry._provider, "stat", refuse)
+    with pytest.raises(BadRequestError) as caught:
+        await upload_template("kept/x", "content")
+    assert caught.value.message == "key kept/x is kept by the store"
+    assert manager.uploaded == {}
+    assert files.records == {}
+
+
 async def test_upload_template_rejects_non_string_content(manager: _ResourceManager) -> None:
     with pytest.raises(BadRequestError, match="content must be a string"):
         await upload_template("ok.j2", 123)  # type: ignore[arg-type]
@@ -434,11 +448,11 @@ async def test_every_template_door_refuses_a_non_canonical_key(manager: _Resourc
     assert manager.deleted == []
 
 
-async def test_delete_template_dir_provider_value_error_is_bad_request(
+async def test_delete_template_dir_store_value_error_is_bad_request(
     manager: _ResourceManager, monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
-    # A non-root key still reaches the provider; a provider-reported boundary
-    # violation (``ValueError``) is a client 400, never a 500.
+    # The manager's directory delete refuses the root as ``ValueError`` before the provider
+    # is called; that refusal is the door's 400, never a 500.
     files.own("prompts/archive/a.j2")
 
     async def _boundary(path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
@@ -447,6 +461,19 @@ async def test_delete_template_dir_provider_value_error_is_bad_request(
     monkeypatch.setattr(manager, "delete_template_dir", _boundary)
     with pytest.raises(BadRequestError, match="storage root"):
         await delete_template_dir("prompts/archive")
+
+
+@pytest.mark.parametrize("blank", [" ", "  ", "\t"])
+async def test_delete_template_dir_blank_directory_is_bad_request(
+    manager: _ResourceManager, files: MemoryStoredFileOwnership, blank: str
+) -> None:
+    # The key guard admits a whitespace-only key; the store refuses it as a directory.
+    record = files.own("prompts/archive/a.j2")
+    with pytest.raises(BadRequestError) as caught:
+        await delete_template_dir(blank)
+    assert caught.value.message == "A directory path is required; a blank path names no directory."
+    assert manager.deleted == []
+    assert files.records == {"prompts/archive/a.j2": record}
 
 
 async def test_delete_template_dir_infra_error_propagates(
@@ -508,7 +535,7 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
 async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_is_released(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
-    # The share holds the owner's standing across the store write alone; the fleet eviction
+    # The share holds the owner's standing across the store write and a delete's held check; the fleet eviction
     # waits on every worker's reply, so it is published once the share is released.
     fresh_referees(monkeypatch)
     provider = RecordingStorage({"x.j2": (b"x", None), "prompts/archive/a.j2": (b"a", None)})
@@ -526,7 +553,7 @@ async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_
 
     assert events == [
         *("share held", "share released", "publish"),
-        *("holders", "share held", "share released", "publish") * 2,
+        *("share held", "holders", "share released", "publish") * 2,
     ]
     assert sorted(provider.objects) == ["greeting.j2"]
     assert files.records.keys() == {"greeting.j2"}
@@ -546,7 +573,7 @@ async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_sh
     with pytest.raises(FleetBroadcastError, match="disk vanished mid-delete"):
         await delete_template_dir("prompts/archive")
 
-    assert events == ["holders", "share held", "share released", "publish"]
+    assert events == ["share held", "holders", "share released", "publish"]
     assert sorted(records.records) == ["prompts/archive/a", "prompts/archive/b"]
 
 

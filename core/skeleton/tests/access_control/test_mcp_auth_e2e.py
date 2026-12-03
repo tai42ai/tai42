@@ -24,11 +24,10 @@ from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, install_access_control_pg, make_client_ctx
 
 _VALID_KEY = "valid-key"
 _MCP_SCOPE = "mcp-scope"
@@ -68,7 +67,7 @@ def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     ctx = make_client_ctx(fake)
     monkeypatch.setattr(policy_module, "client_ctx", ctx)
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
 
     # The guarded endpoint mimics fastmcp's /mcp mount: the mcp-SDK route gate wraps
     # it, and the real access-control middleware chain runs in front.

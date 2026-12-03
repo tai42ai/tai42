@@ -21,7 +21,6 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import decision as decision_module
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
@@ -32,7 +31,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 _REJECT_LINE = re.compile(r"^audit: principal=(?P<principal>\S+) .* reason=(?P<reason>\S+)$")
 
@@ -50,7 +49,7 @@ class _Verifier:
 @pytest.fixture
 def store_pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     fake = FakeAccessControlPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    install_access_control_pg(monkeypatch, fake)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     return fake
 

@@ -24,7 +24,6 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, role_store
@@ -40,7 +39,7 @@ from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from ..access_control.test_policy_store import _MemStore
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
@@ -113,7 +112,7 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg.add_policy("owner", scopes=[_PROBE_SCOPE, _KEPT_SCOPE])
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     # The key lifecycle and the version bump reach redis through their own bindings; same fake => one
     # version counter.

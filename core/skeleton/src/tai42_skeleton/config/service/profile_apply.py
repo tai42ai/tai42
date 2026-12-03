@@ -116,61 +116,59 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             document = self._read_preserved_manifest()
             after = self._effective_replace_env(profile_env, ownership)
             await self._refuse_held_unpicks(document, document, env=after)
-            async with self._hold_named_stored_files(after, ownership):
-                # Validated again when the process env, the stored env or manifest, or the live serving
-                # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
-                validated = await self._validate_again_if_moved(validated, validate)
+            await self._hold_named_stored_files(span, after, ownership)
+            # Validated again when the process env, the stored env or manifest, or the live serving
+            # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
+            validated = await self._validate_again_if_moved(validated, validate)
 
-                # STEP 2 — diff the proposed env vs the current stored env, the keys the deployment
-                # sets dropped from both; classify each diff key by its live-registry reload_class
-                # (names only — never values).
-                # STEP 1b — refuse a diff no recycle can carry (a bus-reaching key), upfront and
-                # naming the key, so an unappliable profile never reaches the build.
-                stored = self._read_stored_env()
-                hot = refuse_unrecyclable_env_change(stored, profile_env, ownership, change="this settings profile")
+            # STEP 2 — diff the proposed env vs the current stored env, the keys the deployment
+            # sets dropped from both; classify each diff key by its live-registry reload_class
+            # (names only — never values).
+            # STEP 1b — refuse a diff no recycle can carry (a bus-reaching key), upfront and
+            # naming the key, so an unappliable profile never reaches the build.
+            stored = self._read_stored_env()
+            hot = refuse_unrecyclable_env_change(stored, profile_env, ownership, change="this settings profile")
 
-                # STEP 1c — the applying worker's own identity (name + generation), the source
-                # for the self-deferred row's ``generation_before`` and the recycle exclusion.
-                # The applier is the bus member this process acts for: a job child a backend worker
-                # forked applies on that worker's behalf.
-                bus = cast("WorkerBus", self._bus)
-                writer = bus.member_identity
+            # STEP 1c — the applying worker's own identity (name + generation), the source
+            # for the self-deferred row's ``generation_before`` and the recycle exclusion.
+            # The applier is the bus member this process acts for: a job child a backend worker
+            # forked applies on that worker's behalf.
+            bus = cast("WorkerBus", self._bus)
+            writer = bus.member_identity
 
-                # STEP 1d — pin what the STEP 5 report is judged against BEFORE the swap in STEP 3
-                # can age it out: the reload's expected-confirmation membership and the recycle
-                # targets, from one census read. The swap is this door's local apply and the slowest
-                # one there is; a sibling whose presence faded across the rebuild (or whose slot was
-                # lost and is re-minting) would otherwise never be expected by the reload nor
-                # targeted by the roll, and either would report converged without it.
-                at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
+            # STEP 1d — pin what the STEP 5 report is judged against BEFORE the swap in STEP 3
+            # can age it out: the reload's expected-confirmation membership and the recycle
+            # targets, from one census read. The swap is this door's local apply and the slowest
+            # one there is; a sibling whose presence faded across the rebuild (or whose slot was
+            # lost and is re-minting) would otherwise never be expected by the reload nor
+            # targeted by the roll, and either would report converged without it.
+            at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
 
-                # STEP 2 (persist reserved snapshot) — save the stored env that counts as @previous
-                # BEFORE the swap. A later failed build leaves it harmlessly reflecting the
-                # unchanged live state.
-                await save_previous(ownership.counting(stored))
+            # STEP 2 (persist reserved snapshot) — save the stored env that counts as @previous
+            # BEFORE the swap. A later failed build leaves it harmlessly reflecting the
+            # unchanged live state.
+            await save_previous(ownership.counting(stored))
 
-                # STEP 3 — build a fresh epoch under the proposed env and swap it in atomically,
-                # entering the reload gate like every reload body (``reload_gate.run``, re-importing):
-                # it holds the gate as its driver and the fork gate, and runs the build on the serving
-                # loop; a build failure re-raises here (env restored, store untouched) — STEP 4 never
-                # runs. A process that is not a bus member (a job child a backend worker forked) has
-                # no serving surface to swap into: it builds the same epoch and discards it.
-                async def _build() -> None:
-                    # Validated again, last, against its inputs re-taken here on the serving loop, when
-                    # the process env, the stored env or manifest, the bus setting, the live serving
-                    # generation or its tool surface changed since the check above: no await stands
-                    # between this check and the build, and the write exclusion keeps every other write
-                    # out until the env persists.
-                    await self._validate_again_if_moved(validated, validate)
-                    await (build_and_swap if bus.identity.member else build_and_discard)(
-                        profile_env, ownership=ownership
-                    )
+            # STEP 3 — build a fresh epoch under the proposed env and swap it in atomically,
+            # entering the reload gate like every reload body (``reload_gate.run``, re-importing):
+            # it holds the gate as its driver and the fork gate, and runs the build on the serving
+            # loop; a build failure re-raises here (env restored, store untouched) — STEP 4 never
+            # runs. A process that is not a bus member (a job child a backend worker forked) has
+            # no serving surface to swap into: it builds the same epoch and discards it.
+            async def _build() -> None:
+                # Validated again, last, against its inputs re-taken here on the serving loop, when
+                # the process env, the stored env or manifest, the bus setting, the live serving
+                # generation or its tool surface changed since the check above: no await stands
+                # between this check and the build, and the write exclusion keeps every other write
+                # out until the env persists.
+                await self._validate_again_if_moved(validated, validate)
+                await (build_and_swap if bus.identity.member else build_and_discard)(profile_env, ownership=ownership)
 
-                await reload_gate.run(_build, reimports=True)
+            await reload_gate.run(_build, reimports=True)
 
-                # STEP 4 — env-write-LAST: persist the proposed env as the WHOLE stored map only
-                # after the build succeeded. A failed build never reaches this line.
-                self._config_manager.replace_env(profile_env)
+            # STEP 4 — env-write-LAST: persist the proposed env as the WHOLE stored map only
+            # after the build succeeded. A failed build never reaches this line.
+            self._config_manager.replace_env(profile_env)
 
         # STEP 5 — broadcast the reload to the fleet (each sibling re-reads the persisted
         # store), then settle the recycle its report calls for. The applier's own restart, when

@@ -174,10 +174,10 @@ class UpgradeRow(BaseModel):
 
     ``outcome`` is one of ``upgraded`` / ``up-to-date`` / ``no-compatible-version`` / ``failed``;
     ``detail`` is its human-readable note. ``span_release_error`` is ``null`` when the ref wrote nothing
-    or the config store released its exclusive write span after each config write the ref landed;
-    otherwise the store's errors, joined with ``"; "`` in write order — an ``upgraded`` ref's manifest
-    write, or a ``failed`` ref's forward write and the restore writes of its unwind. Those writes stand,
-    but the store may still hold its write span until the writer process exits, so a later write can
+    or each config write the ref landed released everything it held after the persist; otherwise each
+    failed release named with its error, joined with ``"; "`` in write order — an ``upgraded`` ref's
+    manifest write, or a ``failed`` ref's forward write and the restore writes of its unwind. Those writes
+    stand, but what failed to release may stay held until the writer process exits, so a later write can
     block or be refused until then.
     """
 

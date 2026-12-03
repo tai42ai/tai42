@@ -26,7 +26,6 @@ from tai42_kit.utils.data.string_util import hash_api_key
 
 import tai42_skeleton.routers.hooks as router
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
@@ -34,7 +33,13 @@ from tai42_skeleton.hooks.runs.models import AcceptResult
 from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 
 from .._fakes.ownership_check import set_ownership_gate
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    _FakeApp,
+    install_access_control_pg,
+    make_client_ctx,
+)
 from ._auth_boundary import wire_store_from_route_strings
 
 # The credential the identity store admits in the credentialed client.
@@ -206,7 +211,7 @@ def credentialed_client(monkeypatch, bound_app):
     ctx = make_client_ctx(fake)
     monkeypatch.setattr(policy_module, "client_ctx", ctx)
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
 
     app = Starlette(routes=_routes(), middleware=AuthAdapter(ac_settings).get_middleware())
     return TestClient(app)

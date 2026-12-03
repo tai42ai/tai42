@@ -12,13 +12,13 @@ whatever locale variants sit beside it.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from typing import Any
 
 from tai42_contract.ownership import RecordDisabledError
 from tai42_contract.tools import TemplateRef
 
-from tai42_skeleton.storage.ownership import stored_file_ownership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import check_stored_file_use
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
@@ -36,11 +36,27 @@ async def _use_fault(resource_id: str) -> str | None:
     return None
 
 
-async def _record_fault(resource_id: str) -> str | None:
-    """Why ``resource_id`` is no stored file by its record, else ``None``."""
-    if await stored_file_ownership().get(resource_id) is None:
-        return _NOT_STORED
+def _path_fault(resource_id: str) -> str | None:
+    """The path guard's fault line text for a non-canonical ``resource_id``, else ``None``."""
+    try:
+        safe_template_path(resource_id)
+    except UnsafeTemplatePathError as exc:
+        return f": {exc}"
     return None
+
+
+def canonical_stored_ids(refs: Iterable[TemplateRef]) -> list[str]:
+    """The distinct ids ``refs`` name that the path guard admits, in input order: the ids a store is asked about."""
+    return [resource_id for resource_id in dict.fromkeys(ref.id for ref in refs) if _path_fault(resource_id) is None]
+
+
+def _lines(refs: Iterable[TemplateRef], faults: Mapping[str, str | None]) -> dict[TemplateRef, str]:
+    """The fault line of each distinct reference whose id ``faults`` faults, keyed by reference, in input order."""
+    return {
+        ref: f"stored id {ref.id!r} at {ref.site}{fault}"
+        for ref in dict.fromkeys(refs)
+        if (fault := faults[ref.id]) is not None
+    }
 
 
 async def _fault_lines(
@@ -53,16 +69,8 @@ async def _fault_lines(
     failure cancels the asks still in flight and propagates: a lone failure as itself, failures
     that landed together as their ``ExceptionGroup``.
     """
-    unique = list(dict.fromkeys(refs))
-    faults: dict[str, str | None] = {}
-    asked: list[str] = []
-    for resource_id in dict.fromkeys(ref.id for ref in unique):
-        try:
-            safe_template_path(resource_id)
-        except UnsafeTemplatePathError as exc:
-            faults[resource_id] = f": {exc}"
-            continue
-        asked.append(resource_id)
+    refs = list(refs)
+    asked = canonical_stored_ids(refs)
     try:
         async with asyncio.TaskGroup() as group:
             checks = [group.create_task(fault(resource_id)) for resource_id in asked]
@@ -70,8 +78,9 @@ async def _fault_lines(
         if len(failed.exceptions) == 1:
             raise failed.exceptions[0] from None
         raise
+    faults: dict[str, str | None] = {ref.id: _path_fault(ref.id) for ref in refs}
     faults.update({resource_id: check.result() for resource_id, check in zip(asked, checks, strict=True)})
-    return {ref: f"stored id {ref.id!r} at {ref.site}{faults[ref.id]}" for ref in unique if faults[ref.id] is not None}
+    return _lines(refs, faults)
 
 
 async def template_fault_lines(refs: Iterable[TemplateRef]) -> dict[TemplateRef, str]:
@@ -91,9 +100,25 @@ async def assert_templates_usable(refs: Iterable[TemplateRef], error: Callable[[
         raise error("\n".join(lines))
 
 
+def record_fault_lines(
+    refs: Iterable[TemplateRef], records: Mapping[str, StoredFileOwnership]
+) -> dict[TemplateRef, str]:
+    """The fault line of each reference naming no stored file by ``records``, keyed by reference, in input order.
+
+    ``records`` holds the records of the ids :func:`canonical_stored_ids` gives, as read; an id
+    with no record there is no stored file. A non-canonical id answers the path guard's line.
+    """
+    refs = list(refs)
+    faults = {ref.id: _path_fault(ref.id) or (None if ref.id in records else _NOT_STORED) for ref in refs}
+    return _lines(refs, faults)
+
+
 async def template_record_fault_lines(refs: Iterable[TemplateRef]) -> dict[TemplateRef, str]:
-    """The fault line of each reference naming no stored file by the records, keyed by reference, in input order."""
-    return await _fault_lines(refs, _record_fault)
+    """The fault line of each reference naming no stored file by the records, read now, keyed by reference."""
+    refs = list(refs)
+    resource_ids = canonical_stored_ids(refs)
+    records = await stored_file_ownership().get_many(resource_ids) if resource_ids else {}
+    return record_fault_lines(refs, records)
 
 
 async def assert_templates_recorded(refs: Iterable[TemplateRef], error: Callable[[str], Exception]) -> None:
@@ -106,6 +131,8 @@ async def assert_templates_recorded(refs: Iterable[TemplateRef], error: Callable
 __all__ = [
     "assert_templates_recorded",
     "assert_templates_usable",
+    "canonical_stored_ids",
+    "record_fault_lines",
     "template_fault_lines",
     "template_record_fault_lines",
     "template_reference_faults",

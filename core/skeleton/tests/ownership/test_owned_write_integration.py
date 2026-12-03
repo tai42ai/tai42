@@ -29,9 +29,10 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_write
-from tai42_skeleton.storage import ownership as stored_file_ownership_module
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
 from tai42_skeleton.storage.stored_files import delete_stored_files
+
+from .._fakes.stored_file_ownership import install_stored_file_ownership
 
 pytestmark = pytest.mark.integration
 
@@ -70,10 +71,17 @@ async def principal(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     await apply_migrations([skeleton_entry()])
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     user_id = f"it_{uuid.uuid4().hex[:12]}"
-    await PostgresAccessControlStore().create_principal(user_id, "human", user_id, None)
+    await _add_principal(user_id)
     yield user_id
     await _exec("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
     await release_loop_bound_resources()
+
+
+async def _add_principal(user_id: str) -> None:
+    await _exec(
+        "INSERT INTO access_control_principals (user_id, kind, display_name) VALUES (%s, 'human', %s)",
+        (user_id, user_id),
+    )
 
 
 async def _hold_owned_write(owner: str, entered: asyncio.Event) -> None:
@@ -135,7 +143,7 @@ async def owners(small_pool: None, principal: str) -> AsyncIterator[list[str]]:
     """:data:`SMALL_POOL` live principals, the skeleton pool sized to them."""
     others = [f"it_{uuid.uuid4().hex[:12]}" for _ in range(SMALL_POOL - 1)]
     for user_id in others:
-        await PostgresAccessControlStore().create_principal(user_id, "human", user_id, None)
+        await _add_principal(user_id)
     yield [principal, *others]
     await _exec("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", (others,))
 
@@ -161,7 +169,7 @@ async def test_a_directory_delete_over_as_many_owners_as_the_pool_holds_lands(
     monkeypatch: pytest.MonkeyPatch, owners: list[str]
 ):
     store = PostgresStoredFileOwnership()
-    monkeypatch.setattr(stored_file_ownership_module, "_STORE", store)
+    install_stored_file_ownership(monkeypatch, store)
     files = [(f"it/{owner}.txt", StoredFileOwnership(owner=owner)) for owner in owners]
     resource_ids = [resource_id for resource_id, _ in files]
     for resource_id, ownership in files:

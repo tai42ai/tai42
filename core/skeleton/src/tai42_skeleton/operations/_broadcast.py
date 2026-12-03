@@ -83,9 +83,9 @@ def apply_response(result: ApplyResult) -> dict[str, Any]:
     the writer whose own restart cannot follow as its exit) — and
     ``awaiting_respawn``, the operation's verdict (``result.awaiting_respawn``, computed by the
     pipeline with :func:`awaiting_respawn_after`). The local reload's own ``awaiting_respawn``
-    is a fact the verdict judges; it never reaches the top level. ``span_release_error`` is the
-    store's error when its exclusive write span failed to release after the persist, ``None``
-    when it released. ``roll_deferred`` is set when the roll is not judged in this reply, and
+    is a fact the verdict judges; it never reaches the top level. ``span_release_error`` names
+    each release of the write that failed after the persist with its error, ``None`` when every
+    one released. ``roll_deferred`` is set when the roll is not judged in this reply, and
     ``roll_deferred_to`` names the bus member carrying it out on its own when the change
     handed its roll off (``None`` otherwise). One reply on every edge: the writer's post-reply
     self-exit runs on the HTTP and the projected tool edge alike
@@ -308,8 +308,8 @@ def profile_apply_response(outcome: ProfileApplyOutcome) -> dict[str, Any]:
     built. ``awaiting_respawn`` is the operation's verdict
     (``outcome.awaiting_respawn``). ``roll_deferred`` is set when the roll is not judged in this
     reply, and ``roll_deferred_to`` names the bus member carrying it out on its own when the
-    apply handed its roll off (``None`` otherwise). ``span_release_error`` is the store's error
-    when its exclusive write span failed to release after the env persisted, ``None`` when it
+    apply handed its roll off (``None`` otherwise). ``span_release_error`` names each release of
+    the write that failed after the env persisted with its error, ``None`` when every one
     released.
     ``fanout`` is the reload broadcast's fleet-fanout summary. NAMES-ONLY: the
     report enumerates key names + worker identities, never env VALUES.
@@ -344,9 +344,9 @@ class FleetBroadcastError(RuntimeError):
     out, the recycle roll the change owes raised (a roll a bounded run could not hand to its
     member among them). The fleet report is attached (``reachable=False`` when the broadcast
     itself raised) so the caller can surface it and knows the change already landed on disk;
-    the specific failure is the ``cause`` and the report's ``error``. ``span_release_error`` is the
-    store's error when the change's exclusive write span failed to release after the persist
-    (``None`` when it released), so a caller that recovers keeps it on the result it answers with.
+    the specific failure is the ``cause`` and the report's ``error``. ``span_release_error`` names
+    each release of the change's write that failed after the persist with its error (``None``
+    when every one released), so a caller that recovers keeps it on the result it answers with.
     ``local`` is the raising worker's own entry for that op (``None`` when it ran none). For a
     reload it is the statement the recycle decision still reads, when it answers for the worker's
     env, if the broadcast could not reach the bus and so the report holds no row for it; no other

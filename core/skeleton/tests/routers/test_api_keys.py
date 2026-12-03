@@ -48,8 +48,8 @@ from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
     _FakeApp,
+    install_access_control_pg,
     make_client_ctx,
-    make_pg_ctx,
 )
 from ..access_control.test_policy_store import _MemStore
 
@@ -107,7 +107,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     pg.add_policy("test-admin", scopes=["*"])
     redis = FakeRedis(strings={}, hashes={})
     rctx = make_client_ctx(redis)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
     monkeypatch.setattr(policy_version, "client_ctx", rctx)
     monkeypatch.setattr(provider_module, "client_ctx", rctx)

@@ -27,7 +27,6 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, projection
 from tai42_skeleton.access_control import claim_links as claim_links_module
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.claim_links import ClaimLinkError, create_claim_link
@@ -49,7 +48,7 @@ from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.caller_identity import bound_caller_identity
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from .conftest import _FakeApp
 
 _TRUE = {"content": "true"}
@@ -79,7 +78,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     rctx = make_client_ctx(redis)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", rctx)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
     monkeypatch.setattr(policy_version, "client_ctx", rctx)

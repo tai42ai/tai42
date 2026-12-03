@@ -476,6 +476,84 @@ async def test_upload_provider_valueerror_is_400(install, monkeypatch):
     assert "not storable" in _json(resp)["error"]
 
 
+async def test_upload_of_bytes_a_text_only_provider_refuses_is_400_in_the_restores_words(install, monkeypatch):
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+
+    async def text_only(path: str, data: bytes, content_type: str | None = None):
+        data.decode("utf-8")
+
+    monkeypatch.setattr(fake, "upload_bytes", text_only)
+    encoded = base64.b64encode(b"\xff\xfe").decode("ascii")
+    resp = await router.upload_resource(_body_req(json.dumps({"id": "b.bin", "content_base64": encoded}).encode()))
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "the storage provider holds text only and cannot store this object"}
+
+
+async def test_template_upload_of_a_new_key_the_provider_refuses_is_400_writing_nothing(files, install, monkeypatch):
+    from tai42_skeleton.routers import templates as templates_router
+
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+
+    async def refuse(path: str):
+        raise ValueError(f"key {path} is kept by the store")
+
+    monkeypatch.setattr(fake, "stat", refuse)
+    resp = await templates_router.upload_template(_body_req(b'{"path": "kept/x", "content": "t"}'))
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "key kept/x is kept by the store"}
+    assert files.records == {}
+    assert fake.objects == {}
+
+
+async def test_template_upload_over_a_stored_file_the_provider_refuses_is_400_leaving_its_record(
+    files, install, monkeypatch
+):
+    from tai42_skeleton.routers import templates as templates_router
+
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake.objects = {"kept/x": (b"live", None)}
+    live = files.own("kept/x")
+
+    async def refuse(path: str, content: str):
+        raise ValueError(f"key {path} is kept by the store")
+
+    monkeypatch.setattr(fake, "upload", refuse)
+    resp = await templates_router.upload_template(_body_req(b'{"path": "kept/x", "content": "t"}'))
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "key kept/x is kept by the store"}
+    assert files.records == {"kept/x": live}
+    assert fake.objects == {"kept/x": (b"live", None)}
+
+
+async def test_delete_dir_store_valueerror_is_400(files, install, monkeypatch):
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake.objects = {"d/a.txt": (b"x", None)}
+    files.own("d/a.txt")
+
+    async def refuse(path: str, ids: list[str], *, standing):
+        raise ValueError("Refusing to delete the storage root; a directory path is required.")
+
+    monkeypatch.setattr(instance.app.storage.resource_manager, "delete_template_dir", refuse)
+    resp = await router.delete_dir(_req(dir_path="d"))
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "Refusing to delete the storage root; a directory path is required."}
+    assert list(fake.objects) == ["d/a.txt"]
+    assert list(files.records) == ["d/a.txt"]
+
+
+@pytest.mark.parametrize("blank", [" ", "  ", "\t"])
+async def test_delete_dir_blank_directory_is_400(files, install, blank):
+    # The key guard admits a whitespace-only key; the store refuses it as a directory.
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake.objects = {"d/a.txt": (b"x", None)}
+    record = files.own("d/a.txt")
+    resp = await router.delete_dir(_req(dir_path=blank))
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "A directory path is required; a blank path names no directory."}
+    assert fake.objects == {"d/a.txt": (b"x", None)}
+    assert files.records == {"d/a.txt": record}
+
+
 # -- Content-Disposition filename is a well-formed quoted-string ---------------
 
 

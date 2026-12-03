@@ -46,7 +46,6 @@ from tai42_contract.access_control.context import reset_request_user_id, set_req
 
 import tai42_skeleton.routers as _routers_pkg
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.request_scopes import (
     reset_request_effective_scopes,
     reset_request_identity_claims,
@@ -60,7 +59,7 @@ from tai42_skeleton.authz.middleware import AuthzMiddleware
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 # Infra router modules carrying no projectable op; excluded so the stack loads only
 # the operation-bearing routers (importing prometheus/metrics mutates process-global
@@ -101,7 +100,7 @@ def _seed_ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg.add_policy("bob", scopes=["other"])
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     # The route index is process-global; rebuild it or an earlier boot's index un-fences a route.
     reset_route_index()

@@ -39,14 +39,13 @@ from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton import asgi
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.roles import viewer_jq
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.plugins import registry as studio_registry
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 ADMIN_KEY = "admin-raw-key"
 VIEWER_KEY = "viewer-raw-key"
@@ -101,7 +100,7 @@ def install_access_control(monkeypatch: pytest.MonkeyPatch) -> AccessControl:
     ctx = make_client_ctx(fake)
     monkeypatch.setattr(policy_module, "client_ctx", ctx)
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     return AccessControl(redis=fake, pg=pg)
 
 

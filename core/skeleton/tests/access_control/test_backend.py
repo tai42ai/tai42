@@ -12,7 +12,6 @@ from starlette.requests import Request
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.backend import (
     AccessControlAuthBackend,
     AuthorizationError,
@@ -21,7 +20,7 @@ from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +29,7 @@ def store_pg(monkeypatch) -> FakeAccessControlPg:
     fake so no test opens a real Postgres. A test that needs a policy row seeds this
     same instance (request it by name)."""
     fake = FakeAccessControlPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    install_access_control_pg(monkeypatch, fake)
     return fake
 
 

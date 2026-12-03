@@ -322,8 +322,8 @@ async def modify_tool_extension_combos(
     one → 404, each naming the combo; the MERGED list validates against the live
     registry (400) before any write. Returns the tool's full new combos and the catalog in the
     GET door's shape, served as stored, ``!ENV`` markers intact (no resolved value leaves on the
-    wire), plus the write's ``span_release_error``: the store's error when its exclusive write
-    span failed to release after the persist, ``None`` when it released.
+    wire), plus the write's ``span_release_error``: each release of the write that failed after
+    the persist, named with its error, ``None`` when every one released.
     """
     add = add or []
     remove = remove or []

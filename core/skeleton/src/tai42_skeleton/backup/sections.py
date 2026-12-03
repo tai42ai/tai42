@@ -366,7 +366,7 @@ async def _restore_storage_row(
     file holds it; an existing stored file is left untouched in skip mode and, outside it, takes
     the backup's object, then its record, while its record is held, so a row refused at its
     object write, or by a configuration holding the file, changes nothing.
-    A key under the platform's reserved prefix is refused.
+    A key under the platform's reserved prefix is refused, as is a key or content the provider refuses.
     """
     from tai42_contract.storage import StoragePathConflictError
 
@@ -386,17 +386,13 @@ async def _restore_storage_row(
         report.details["skipped_existing"] += 1
         return
     except (BadRequestError, ConflictError) as exc:
-        # A key under the platform's reserved prefix, held by an object that is no stored file,
-        # or a file a configuration holds.
+        # A key under the platform's reserved prefix, a key or content the provider refuses, a key
+        # held by an object that is no stored file, or a file a configuration holds.
         _reject_template(report, path, exc)
         return
     except StoragePathConflictError as exc:
         # A key colliding with a directory that still holds objects.
         _reject_template(report, path, exc)
-        return
-    except UnicodeDecodeError:
-        # A text-only store's bytes write strict-decodes UTF-8 and cannot hold this object.
-        _reject_template(report, path, "the storage provider holds text only and cannot store this object")
         return
     if replaced:
         report.updated += 1

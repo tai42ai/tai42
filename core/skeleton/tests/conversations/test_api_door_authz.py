@@ -22,13 +22,18 @@ import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control import settings as ac_settings_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.conversations.turn import ApiSubmitResult
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    _FakeApp,
+    install_access_control_pg,
+    make_client_ctx,
+)
 
 _MESSAGES_PATTERN = r"/api/conversations/.+/messages"
 _TEMPLATE = "/conversations-messages"
@@ -132,7 +137,7 @@ def client(monkeypatch, bound_app) -> TestClient:
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
@@ -250,7 +255,7 @@ def event_client(monkeypatch, bound_app) -> TestClient:
     monkeypatch.setattr(policy_module, "client_ctx", ctx)
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]

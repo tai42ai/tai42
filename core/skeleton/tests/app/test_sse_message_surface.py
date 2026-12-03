@@ -22,11 +22,16 @@ from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.roles import editor_jq
 from tai42_skeleton.app.instance import app
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    _FakeApp,
+    install_access_control_pg,
+    make_client_ctx,
+)
 
 _EDITOR_KEY = "editor-raw-key"
 
@@ -46,7 +51,7 @@ def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ctx = make_client_ctx(fake)
     monkeypatch.setattr(policy_module, "client_ctx", ctx)
     monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     with tai42_app.bound(_FakeApp()):
         yield
 

@@ -25,7 +25,7 @@ from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_registration
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
-from tai42_skeleton.storage.stored_files import StoredFileRecordKeptError
+from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_identity import bound_caller_identity
@@ -235,7 +235,7 @@ async def test_an_edit_holds_the_share_for_the_object_s_write_and_writes_no_reco
     assert (await _stored().load("a.txt")) == "second"
 
 
-async def test_a_delete_reads_its_holders_before_the_share_and_holds_it_for_the_delete_and_the_removal(
+async def test_a_delete_holds_the_share_for_its_holders_read_the_delete_and_the_removal(
     files: MemoryStoredFileOwnership, share_events: list[str]
 ) -> None:
     await _upload("alice", "a.txt")
@@ -243,7 +243,7 @@ async def test_a_delete_reads_its_holders_before_the_share_and_holds_it_for_the_
 
     await _as("alice", lambda: storage_ops.delete_resource("a.txt"))
 
-    assert share_events == ["holders", "share held", "share released", "publish"]
+    assert share_events == ["share held", "holders", "share released", "publish"]
     assert files.records == {}
     assert await _stored().list() == []
 
@@ -258,7 +258,7 @@ async def test_a_directory_delete_over_three_owners_files_holds_one_share_for_ev
     async with bind_internal_identity():
         await storage_ops.delete_dir("t")
 
-    assert share_events == ["holders", "share held", "share released", "publish"]
+    assert share_events == ["share held", "holders", "share released", "publish"]
     assert files.records == {}
     assert await _stored().list() == []
 
@@ -306,12 +306,12 @@ async def test_a_delete_whose_record_removal_fails_still_publishes_the_eviction_
     with pytest.raises(FleetBroadcastError) as caught:
         await _as("alice", delete)
 
-    kept = caught.value.__cause__
-    assert isinstance(kept, StoredFileRecordKeptError)
-    assert kept.resource_ids == deleted_ids
-    assert isinstance(kept.__cause__, ConnectionError)
+    removal = caught.value.__cause__
+    assert isinstance(removal, StoredFileRecordsRemovalError)
+    assert removal.resource_ids == deleted_ids
+    assert isinstance(removal.__cause__, ConnectionError)
     assert caught.value.report.op == "evict_template"
-    assert share_events == ["holders", "share held", "share released", "publish"]
+    assert share_events == ["share held", "holders", "share released", "publish"]
     assert sorted(await _stored().list()) == objects_left
     assert sorted(removal_fails.records) == ["dir/a.txt", "dir/b.txt"]
 
@@ -426,7 +426,7 @@ async def test_a_delete_whose_key_another_principal_claimed_since_its_read_is_re
     }
     assert (await _stored().load("dir/a.txt")) == "bob's text"
     assert (await _stored().load("dir/b.txt")) == "hello"
-    assert share_events == ["holders", "share held", "share released"]
+    assert share_events == ["share held", "share released"]
 
 
 class _DeletedAfterGet(MemoryStoredFileOwnership):
@@ -810,6 +810,22 @@ async def test_an_edit_of_a_stored_file_under_the_reserved_prefix_is_refused_wri
 
     assert files.records == {_RESERVED_KEY: record}
     assert await _stored().load(_RESERVED_KEY) == "as it was"
+
+
+@_WRITE_DOORS
+async def test_an_upload_naming_the_reserved_prefix_s_directory_itself_is_refused_writing_nothing(
+    files: MemoryStoredFileOwnership, door: Callable[..., Awaitable[Any]]
+) -> None:
+    directory = STORED_FILE_RECORDS_PREFIX.rstrip("/")
+    refusal = (
+        f"^key {re.escape(directory)} is under the platform's reserved prefix {re.escape(STORED_FILE_RECORDS_PREFIX)}$"
+    )
+
+    with pytest.raises(BadRequestError, match=refusal):
+        await door("alice", directory)
+
+    assert files.records == {}
+    assert await _stored().list() == []
 
 
 async def test_a_key_beside_the_reserved_prefix_is_a_stored_file_as_any_other(files: MemoryStoredFileOwnership) -> None:

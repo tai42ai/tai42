@@ -22,7 +22,6 @@ from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import claim_links
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.claim_links import (
     ClaimLinkError,
     create_claim_link,
@@ -30,7 +29,7 @@ from tai42_skeleton.access_control.claim_links import (
 )
 from tai42_skeleton.access_control.settings import access_control_settings
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 # Every resolvable identity's stored owner, as the mint dual-homes it (``None`` = ownerless).
 _STORED_OWNERS: dict[str, str | None] = {
@@ -51,7 +50,7 @@ def policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     for user_id, owner in _STORED_OWNERS.items():
         pg.add_policy(user_id, scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: owner} if owner else {})
     pg.add_policy("pete", scopes=["*"])
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     return pg
 

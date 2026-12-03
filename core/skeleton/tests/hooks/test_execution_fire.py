@@ -17,7 +17,6 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -28,7 +27,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.hook_runs import MarkRecorder
 from .._fakes.ownership_check import set_ownership_gate
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 from ..access_control.conftest import FakeRedis as AcFakeRedis
 from ..access_control.conftest import make_client_ctx as make_ac_client_ctx
 
@@ -216,7 +215,7 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
     pg.add_policy("k-live", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-live"})
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     set_ownership_gate(monkeypatch, enable=True)
@@ -263,7 +262,7 @@ async def test_a_revoke_remint_of_the_runs_as_key_is_denied_not_run_as_admin(
     pg.add_policy("svc", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "F1"})
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     set_ownership_gate(monkeypatch, enable=True)

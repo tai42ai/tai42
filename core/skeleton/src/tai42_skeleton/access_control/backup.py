@@ -70,12 +70,12 @@ async def export_access_control() -> dict[str, Any]:
 async def _restore_principals(payload: dict[str, Any], report: BackupSectionReport) -> None:
     """Restore principals FIRST so the token restore below finds every owner provisioned.
 
-    Each principal's own policy row (the fingerprint-less role policy) travels with it. An
-    existing principal is identity and is never overwritten; a missing/empty id or a store
-    failure is a loud per-principal error. A policy the store refuses (a scope with no live
-    route, a condition naming a stored template id the store lacks or a stored file not shared
-    with everyone, read against the files as the storage section leaves them) deletes the
-    principal row just created, so a refused principal leaves nothing behind.
+    Each principal's own policy row (the fingerprint-less role policy) travels with it, and its
+    row, its policy and its ``disabled`` flag land in one transaction. An existing principal is
+    identity and is never overwritten; a missing/empty id or a store failure is a loud
+    per-principal error. A policy the store refuses (a scope with no live route, a condition
+    naming a stored template id the store lacks or a stored file not shared with everyone, read
+    against the files as the storage section leaves them) leaves nothing of the principal.
 
     A principal whose policy row already exists in Postgres (but whose principal row does
     not — a Redis-only loss recovered from a surviving Postgres) keeps the live policy: the
@@ -98,20 +98,14 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
             report.details["skipped_existing"] += 1
             continue
         try:
-            await management.create_principal_row(
-                user_id, principal["kind"], principal["display_name"], principal.get("created_by")
+            await management.restore_principal(
+                user_id,
+                principal["kind"],
+                principal["display_name"],
+                principal.get("created_by"),
+                principal.get("policy") or _default_policy_body(),
+                bool(principal.get("disabled")),
             )
-            if await management.get_policy_body(user_id) is None:
-                policy = principal.get("policy") or _default_policy_body()
-                try:
-                    await management.create_principal_policy(
-                        user_id, list(policy.get("scopes") or []), policy.get("policy_data"), policy.get("condition")
-                    )
-                except Exception:
-                    # The policy never landed, so the principal row must not survive.
-                    await management.delete_principal_row(user_id)
-                    raise
-            await management.set_principal_disabled_row(user_id, bool(principal.get("disabled")))
         except (ValueError, KeyError) as exc:
             report.errors.append(f"principal {user_id!r}: {exc}")
             report.skipped += 1

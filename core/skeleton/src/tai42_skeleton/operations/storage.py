@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 from urllib.parse import quote
 
@@ -84,10 +85,11 @@ from tai42_skeleton.storage.ownership import (
     stored_file_ownership,
 )
 from tai42_skeleton.storage.stored_files import (
-    StoredFileRecordKeptError,
+    StoredFileRecordsRemovalError,
     delete_stored_file,
     delete_stored_files,
     replace_stored_file_record,
+    store_refusal_as_bad_request,
     stored_files_in_reach,
     stored_files_under,
     write_stored_file,
@@ -116,8 +118,8 @@ class StorageUpload(BaseModel):
 
     ``content_text`` is stored verbatim; ``content_base64`` is decoded to bytes.
     An id already a stored file is its owner's edit; an id held by an object that is no stored
-    file is refused. A key it does not declare — an ownership field the platform writes among
-    them — is refused.
+    file is refused, as is an id under the platform's reserved prefix. A key it does not declare —
+    an ownership field the platform writes among them — is refused.
     """
 
     id: str
@@ -269,8 +271,9 @@ async def upload_resource(
     owner's edit, which writes the object and leaves the record as it is; an id held by an object
     that is no stored file is a ``409``, writing nothing, as is the edit of a file shared with
     everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
-    The write runs under the owner's standing read; a create claims the record before its object
-    and leaves none when the object write fails.
+    An id under the platform's reserved prefix is a ``400`` (``key <id> is under the platform's
+    reserved prefix <prefix>``), writing nothing. The write runs under the owner's standing read; a
+    create claims the record before its object and leaves none when the object write fails.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
@@ -295,10 +298,6 @@ async def upload_resource(
         raise ConflictError(
             f"cannot store {resource_id!r}: objects exist under that path: {exc.conflicts_summary()}; delete them first"
         ) from exc
-    except ValueError as exc:
-        # A provider-reported boundary/validation error (e.g. content a text-only
-        # provider cannot store) is a client error, surfaced as 400 rather than 500.
-        raise BadRequestError(str(exc)) from exc
     return {"id": resource_id, "stored": True}
 
 
@@ -328,7 +327,7 @@ async def delete_resource(resource_id: str) -> dict:
                 lambda: delete_stored_file(
                     resource_id, lambda standing: manager.delete_template(resource_id, standing=standing)
                 ),
-                publish_on_failure=(StoredFileRecordKeptError,),
+                publish_on_failure=(StoredFileRecordsRemovalError,),
             )
     except ValueError as exc:
         # A provider-reported boundary violation is a client error (400), never a 500.
@@ -350,8 +349,8 @@ async def delete_dir(dir_path: str) -> dict:
     stored object names (``409``), a holder that cannot be read (``500``) or a referee's own
     error, with its own status — broadcasts nothing. A failure once deletion may have begun
     leaves the store partially changed, so the eviction still fans out, then the delete answers a
-    ``500`` whose body is the masked error envelope; the records stay and a retry deletes what is
-    left.
+    ``500`` whose body is the masked error envelope; each record the failure left stays and a
+    retry deletes what is left.
 
     The directory's stored files are the caller's own under it, read from the records, each
     deleted as its owner's act; a file under it the caller may not delete is left as it is, and a
@@ -362,11 +361,7 @@ async def delete_dir(dir_path: str) -> dict:
     """
     checked_store_key(dir_path)
     require_storage_provider()
-    try:
-        await delete_stored_dir(dir_path, instance.app.storage.resource_manager)
-    except ValueError as exc:
-        # A provider-reported boundary violation is a client error (400), never a 500.
-        raise BadRequestError(str(exc)) from exc
+    await delete_stored_dir(dir_path, instance.app.storage.resource_manager)
     return {"dir": dir_path, "deleted": True}
 
 
@@ -375,17 +370,20 @@ async def delete_stored_dir(dir_path: str, manager: ResourceManager) -> dict[str
 
     The directory delete both families serve; the store's failure phases are
     ``manager``'s :meth:`~tai42_skeleton.template.resource_manager.ResourceManager.delete_template_dir`'s.
+    The store's refusal of the directory, a ``ValueError``, is a ``400`` in its words, nothing deleted.
     """
     files = await stored_files_under(dir_path)
     resource_ids = [resource_id for resource_id, _ in files]
+
+    async def delete_objects(standing: AbstractAsyncContextManager[None]) -> None:
+        async with store_refusal_as_bad_request():
+            await manager.delete_template_dir(dir_path, resource_ids, standing=standing)
+
     async with template_door():
         _, report = await broadcast_after_change(
             EvictTemplate(op="evict_template", path=dir_path, prefix=True),
-            lambda: delete_stored_files(
-                files,
-                lambda standing: manager.delete_template_dir(dir_path, resource_ids, standing=standing),
-            ),
-            publish_on_failure=(PartialDirectoryDeleteError, StoredFileRecordKeptError),
+            lambda: delete_stored_files(files, delete_objects),
+            publish_on_failure=(PartialDirectoryDeleteError, StoredFileRecordsRemovalError),
         )
     return report
 

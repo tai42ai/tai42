@@ -213,7 +213,7 @@ async def test_a_referees_own_operation_error_on_a_directory_delete_passes_throu
     assert store.deleted == []
 
 
-# --- the owner's standing is entered after the held check, around the provider's delete ----
+# --- the owner's standing is entered first, around the held check and the provider's delete ----
 
 
 def _recording(
@@ -245,7 +245,7 @@ _DELETES_UNDER_STANDING = [
 
 
 @pytest.mark.parametrize("delete", _DELETES_UNDER_STANDING)
-async def test_a_delete_reads_its_holders_then_holds_the_standing_around_the_provider_s_delete(
+async def test_a_delete_holds_the_standing_around_its_holders_read_and_the_provider_s_delete(
     monkeypatch: pytest.MonkeyPatch, delete: Any
 ) -> None:
     events: list[str] = []
@@ -253,19 +253,21 @@ async def test_a_delete_reads_its_holders_then_holds_the_standing_around_the_pro
 
     await delete(manager, _recording(monkeypatch, events, manager, store))
 
-    assert events == ["holders", "standing entered", "deleted", "standing exited"]
+    assert events == ["standing entered", "holders", "deleted", "standing exited"]
     assert store.items == {}
 
 
 @pytest.mark.parametrize("delete", _DELETES_UNDER_STANDING)
-async def test_a_held_delete_never_enters_the_standing(monkeypatch: pytest.MonkeyPatch, delete: Any) -> None:
+async def test_a_held_delete_reads_its_holders_inside_the_standing_and_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch, delete: Any
+) -> None:
     events: list[str] = []
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
 
     with pytest.raises(StoredObjectHeldError):
         await delete(manager, _recording(monkeypatch, events, manager, store))
 
-    assert events == ["holders"]
+    assert events == ["standing entered", "holders"]
     assert store.items == {"dir/a.j2": "A"}
 
 
@@ -283,7 +285,7 @@ async def test_a_delete_with_no_provider_registered_fails_inside_the_standing_wi
         await delete(unregistered, _recording(monkeypatch, events, unregistered, unused))
 
     assert type(caught.value) is RuntimeError
-    assert events == ["holders", "standing entered"]
+    assert events == ["standing entered", "holders"]
 
 
 async def test_a_template_delete_of_an_absent_object_completes_the_standing_s_body(
@@ -300,7 +302,7 @@ async def test_a_template_delete_of_an_absent_object_completes_the_standing_s_bo
 
     await manager.delete_template("gone.j2", standing=standing)
 
-    assert events == ["holders", "standing entered", "standing exited"]
+    assert events == ["standing entered", "holders", "standing exited"]
 
 
 _EVICTING_DELETES = [delete for delete in _DELETES_UNDER_STANDING if delete.id in {"template", "directory"}]

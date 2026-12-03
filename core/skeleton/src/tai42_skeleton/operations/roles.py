@@ -366,10 +366,11 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
     # The target-version read, the locking read, the re-point and the audit append all ride
     # ONE transaction on ONE connection. ``after`` is the target version's (immutable) body;
     # the stored files its condition names are held from their check, before the role's row
-    # lock, through the commit — the record-then-row order every hold of a role's files takes.
+    # lock, through the commit and its bump — the record-then-row order every hold of a role's
+    # files takes.
     # ``before`` is the active body captured (and row-locked) BEFORE the re-point so the audit
     # records the truly current body and the re-point cannot race a concurrent edit.
-    async with AsyncExitStack() as file_hold, role_write_transaction(released_at_commit=file_hold) as tx:
+    async with AsyncExitStack() as file_hold, role_write_transaction(released_after_bump=file_hold) as tx:
         try:
             after = (await role_store().get_version(name, version, tx=tx)).body
         except DocumentVersionNotFoundError as exc:

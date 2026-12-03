@@ -33,7 +33,10 @@ sets ``SUB_MCP_REDIS_URL`` (or ``TAI_DEFAULT_REDIS_URL``), and hooks likewise th
 ``HOOKS_REDIS_URL`` (or ``TAI_DEFAULT_REDIS_URL``). The lifespan's workers-need-bus and
 workers-need-stores rules read the worker count ``tai serve`` stamps in ``TAI_SERVE_WORKERS``; an embedded
 host does not set it, so each process counts as one worker and those rules never
-refuse here. The lifespan refuses a manifest that registers a task backend over an
+refuse here — and the stored files' records, kept without the skeleton database by one
+process alone, would be written by every process of the embed: a multi-process embed
+configures the skeleton database (``TAI_DATABASE_<NAME>_PG_PASSWORD``) for them as it sets
+the bus and the stores above. The lifespan refuses a manifest that registers a task backend over an
 in-memory hooks registry at any process count.
 """
 

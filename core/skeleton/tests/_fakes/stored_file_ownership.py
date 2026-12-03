@@ -15,15 +15,20 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection, Iterable
-from contextlib import asynccontextmanager
-from typing import Any
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Any, Literal, cast
 
 import pytest
 from tai42_contract.storage import Storage
 
 from tai42_skeleton.storage import ownership as ownership_module
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import (
+    HeldStoredFileRecords,
+    PostgresStoredFileOwnership,
+    StoredFileOwnership,
+    StoredFileOwnershipStore,
+)
 
 from .ownership_check import set_ownership_gate
 from .recording_storage import RecordingStorage
@@ -112,7 +117,7 @@ class HeldMemoryRecords:
     """The records a :meth:`MemoryStoredFileOwnership.held` or ``claim_or_hold`` block holds; the writes it made."""
 
     def __init__(self, records: dict[str, StoredFileOwnership]) -> None:
-        self.records = records
+        self.records: Mapping[str, StoredFileOwnership] = records
         self.removed: list[str] = []
         self.written: dict[str, StoredFileOwnership] = {}
 
@@ -152,11 +157,74 @@ def records_of(resource_ids: Iterable[str], owner: str = "deployment") -> Memory
     return records
 
 
-def install_stored_file_ownership[S: MemoryStoredFileOwnership](monkeypatch: pytest.MonkeyPatch, store: S) -> S:
-    """Make ``store`` the stored files' ownership store, the skeleton database configured for it."""
-    monkeypatch.setattr(ownership_module, "_STORE", store)
-    monkeypatch.setattr(ownership_module, "component_store_configured", lambda _component: True)
+def install_stored_file_ownership[S: MemoryStoredFileOwnership | PostgresStoredFileOwnership | FailingHolds](
+    monkeypatch: pytest.MonkeyPatch, store: S
+) -> S:
+    """Make ``store`` the stored files' ownership store, chosen as the skeleton database's."""
+    chosen = ownership_module._Choice(cast("StoredFileOwnershipStore", store))
+    monkeypatch.setattr(ownership_module, "_choice", chosen)
     return store
+
+
+def install_over_staged_records[S: MemoryStoredFileOwnership](
+    monkeypatch: pytest.MonkeyPatch, store: S, staged: MemoryStoredFileOwnership
+) -> S:
+    """Make ``store`` the stored files' ownership store, holding the records a test staged on ``staged``."""
+    install_stored_file_ownership(monkeypatch, store)
+    store.records.update(staged.records)
+    return store
+
+
+def recorded_holds(monkeypatch: pytest.MonkeyPatch, files: StoredFileOwnershipStore) -> list[list[str]]:
+    """The ids of each hold ``files`` is asked for from now on, sorted, one entry per hold."""
+    holds: list[list[str]] = []
+    held = files.held
+
+    def recording(resource_ids: Collection[str]) -> Any:
+        holds.append(sorted(resource_ids))
+        return held(resource_ids)
+
+    monkeypatch.setattr(files, "held", recording)
+    return holds
+
+
+class FailingHolds:
+    """``store``'s records, whose hold fails on entry (``enter``) or at its exit after the block (``exit``).
+
+    A hold failing at its exit has landed its writes first; every other read and claim is ``store``'s.
+    """
+
+    ENTRY_ERROR = "the records store is down"
+    EXIT_ERROR = "the records connection was lost at its commit"
+
+    def __init__(self, store: StoredFileOwnershipStore, fail: Literal["enter", "exit"]) -> None:
+        self._store = store
+        self._fail = fail
+
+    async def get(self, resource_id: str) -> StoredFileOwnership | None:
+        return await self._store.get(resource_id)
+
+    async def get_many(self, resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        return await self._store.get_many(resource_ids)
+
+    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        return await self._store.read_all()
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        return await self._store.read_under(prefix)
+
+    def claim_or_hold(
+        self, resource_id: str, ownership: StoredFileOwnership
+    ) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
+        return self._store.claim_or_hold(resource_id, ownership)
+
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:
+        if self._fail == "enter":
+            raise ConnectionError(self.ENTRY_ERROR)
+        async with self._store.held(resource_ids) as held:
+            yield held
+        raise ConnectionError(self.EXIT_ERROR)
 
 
 class HeldStoredFiles(MemoryStoredFileOwnership):

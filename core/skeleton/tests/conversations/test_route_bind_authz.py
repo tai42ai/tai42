@@ -17,7 +17,6 @@ from tests.agent._memoryless import MemorylessTestAgent
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
@@ -28,7 +27,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.live_principals import every_owner_live
 from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 
 class _DictManager(BaseConversationsManager):
@@ -147,7 +146,7 @@ def env(monkeypatch):
     )
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))

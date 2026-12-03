@@ -9,7 +9,6 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
@@ -20,7 +19,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 
 from .._fakes.ownership_check import set_ownership_gate
 from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
 from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
 from ..hooks.conftest import FakeRedis, make_client_ctx
@@ -88,7 +87,7 @@ def policy_store(monkeypatch):
     renderer = _CountingRenderer()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
     # One settings object for the whole test, as the cached accessor answers in production,
     # so a batch reaches one policy enforcer (memoized on the settings object).

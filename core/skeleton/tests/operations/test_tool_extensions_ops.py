@@ -290,7 +290,7 @@ def test_a_combo_edit_whose_span_fails_to_release_answers_the_store_s_error(live
         live_store.fail_exit = OSError("releasing the span failed")
         added = await ops.modify_tool_extension_combos("echo", add=[[_ACCEPTED]])
         assert added["combos"] == [[_ACCEPTED]]
-        assert added["span_release_error"] == "OSError: releasing the span failed"
+        assert added["span_release_error"] == "the store's write span: OSError: releasing the span failed"
         assert ToolExtensionCombosModified.model_validate(added).span_release_error == added["span_release_error"]
         assert live_store.manifest["tools"][0]["extensions"] == {"echo": [[_ACCEPTED]]}
 

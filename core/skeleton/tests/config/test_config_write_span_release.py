@@ -39,7 +39,7 @@ from .test_config_write_lock import _CountingSpanStore, _doors, _LoggingStore, _
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
-_RELEASE_ERROR = "OSError: releasing the span failed"
+_RELEASE_ERROR = "the store's write span: OSError: releasing the span failed"
 _EXCLUSION_LOGGER = "tai42_skeleton.config.service.exclusion"
 
 
@@ -195,7 +195,7 @@ async def test_a_failed_broadcast_after_a_failed_release_names_both_errors(monke
     error = raised.value.report.error
     assert error is not None
     assert "WRONGTYPE" in error
-    assert f"the store's write span also failed to release: {_RELEASE_ERROR}" in error
+    assert f"also failed to release after the write persisted: {_RELEASE_ERROR}" in error
     assert raised.value.span_release_error == _RELEASE_ERROR
 
 
@@ -212,7 +212,7 @@ async def test_a_failed_local_reload_after_a_failed_release_raises_the_reload_er
 
     assert len(bus.publish_calls) == 1
     assert "reload boom" in str(raised.value)
-    assert raised.value.report.error == f"the store's write span also failed to release: {_RELEASE_ERROR}"
+    assert raised.value.report.error == f"also failed to release after the write persisted: {_RELEASE_ERROR}"
     assert raised.value.span_release_error == _RELEASE_ERROR
 
 
@@ -228,7 +228,7 @@ async def test_a_failed_profile_broadcast_after_a_failed_release_carries_the_rel
 
     assert raised.value.span_release_error == _RELEASE_ERROR
     assert raised.value.report.error == (
-        f"RuntimeError: WRONGTYPE (the store's write span also failed to release: {_RELEASE_ERROR})"
+        f"RuntimeError: WRONGTYPE (also failed to release after the write persisted: {_RELEASE_ERROR})"
     )
 
 
@@ -288,8 +288,8 @@ def test_the_profile_apply_response_carries_the_span_release_error() -> None:
     ("prior_fails", "continued_fails", "expected"),
     [
         (True, False, _RELEASE_ERROR),
-        (False, True, "OSError: the continued release failed"),
-        (True, True, f"{_RELEASE_ERROR}; OSError: the continued release failed"),
+        (False, True, "the store's write span: OSError: the continued release failed"),
+        (True, True, f"{_RELEASE_ERROR}; the store's write span: OSError: the continued release failed"),
     ],
 )
 async def test_a_reload_that_continues_a_change_keeps_each_run_s_failed_release(

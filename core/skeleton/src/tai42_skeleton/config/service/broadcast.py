@@ -149,8 +149,8 @@ class _BroadcastMixin(_ConfigServiceBase):
         (:class:`~tai42_skeleton.config.recycle_roll.RollFailedError`) — runs after the persist,
         so it surfaces as a :class:`FleetBroadcastError` carrying ``report`` with the roll's
         failure named on its error (:func:`_noting_roll_failure`) and the outcome the failed roll
-        leaves as its :attr:`~FleetBroadcastError.roll`, as does the store's failed write-span
-        release ``span_release_error``, which the error carries too.
+        leaves as its :attr:`~FleetBroadcastError.roll`, as do the write exclusion's failed
+        releases ``span_release_error``, which the error carries too.
         """
         decided = _decision_report(report, writer, local)
         if self._record_reload(writer, pinned, decided):
@@ -286,9 +286,9 @@ class _BroadcastMixin(_ConfigServiceBase):
         this door's local apply and it is the slowest one in the codebase (a full epoch
         rebuild), so it is exactly the window in which a sibling's presence can fade
         unnoticed — the snapshot has to be read before the swap, hence passed in rather
-        than taken here. ``span_release_error`` is the store's failed release of the apply's write
-        span; a raised :class:`FleetBroadcastError` carries it and names it in its report's error,
-        so it is not lost behind the broadcast fault.
+        than taken here. ``span_release_error`` names the apply's write exclusion's failed
+        releases; a raised :class:`FleetBroadcastError` carries it and names it in its report's
+        error, so it is not lost behind the broadcast fault.
         """
         # The swap was this worker's reload: its result states the same fact every reload does.
         from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
@@ -365,10 +365,10 @@ class _BroadcastMixin(_ConfigServiceBase):
         post-record remount): its failed span release is the same change's and is kept on this
         result beside this run's own.
 
-        ``span_release_error`` is the store's error when the write's exclusive span failed to
-        release after the persist. The span's exit is a post-persist step too: its failure is
-        recorded on the result and never raised here; a raised :class:`FleetBroadcastError`
-        carries it and names it in its report's error.
+        ``span_release_error`` names the write exclusion's releases that failed after the
+        persist. Its exit is a post-persist step too: its failures are recorded on the result and
+        never raised here; a raised :class:`FleetBroadcastError` carries them and names them in its
+        report's error.
 
         The writer is the bus member this process acts for: a process that is not itself a
         member (a job child a backend worker forked) runs no local reload — it has no serving
@@ -545,10 +545,10 @@ class _BroadcastMixin(_ConfigServiceBase):
 
 
 def _noting_span_release(error: str | None, span_release_error: str | None) -> str | None:
-    """A fleet report's ``error`` with the store's failed write-span release appended, when there is one."""
+    """A fleet report's ``error`` with the write exclusion's failed releases appended, each by name, if any."""
     if span_release_error is None:
         return error
-    note = f"the store's write span also failed to release: {span_release_error}"
+    note = f"also failed to release after the write persisted: {span_release_error}"
     return note if error is None else f"{error} ({note})"
 
 

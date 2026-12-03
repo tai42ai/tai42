@@ -107,8 +107,8 @@ class _FleetPublisher(Protocol):
 class PersistedChange:
     """A manifest mutation the pipeline validated, sealed and persisted; nothing has converged on it yet.
 
-    ``document`` is the persisted PRESERVED-view manifest; ``span_release_error`` the store's
-    error when its exclusive write span failed to release after the persist, ``None`` when it released.
+    ``document`` is the persisted PRESERVED-view manifest; ``span_release_error`` the write
+    exclusion's releases that failed after the persist, each named, ``None`` when every one released.
     """
 
     document: dict[str, Any]
@@ -135,9 +135,9 @@ class ApplyResult:
     or are the writer whose own restart cannot follow as its exit, so nothing rolled).
     ``awaiting_respawn`` is the operation's verdict after the roll: the workers still awaiting a
     respawn (``operations._broadcast.awaiting_respawn_after``).
-    ``span_release_error`` is the store's error when its exclusive write span failed to release
-    after the persist (``<ErrorType>: <message>``), ``None`` when it released — the change stands
-    and the reload, broadcast and roll above still ran.
+    ``span_release_error`` names the write exclusion's releases that failed after the persist
+    (``<name>: <ErrorType>: <message>``, joined by ``; ``), ``None`` when every one released — the
+    change stands and the reload, broadcast and roll above still ran.
 
     ``roll_deferred`` is set when the roll is not judged in this result: the run ran inside a
     :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope, its reload is
@@ -212,9 +212,9 @@ class ProfileApplyOutcome:
     ``self_exit_armed`` is whether the applier's own post-reply self-exit follows the roll, as the
     roll's outcome states it (:attr:`~tai42_skeleton.config.recycle_roll.RollOutcome.self_exit_armed`).
     ``awaiting_respawn`` is the operation's verdict after the roll: the workers still awaiting a
-    respawn. ``span_release_error`` is the store's error when its exclusive write span failed to
-    release after the env persisted (``<ErrorType>: <message>``), ``None`` when it released — the
-    change stands and the broadcast and roll above still ran.
+    respawn. ``span_release_error`` names the write exclusion's releases that failed after the env
+    persisted (``<name>: <ErrorType>: <message>``, joined by ``; ``), ``None`` when every one
+    released — the change stands and the broadcast and roll above still ran.
     """
 
     hot: list[str]

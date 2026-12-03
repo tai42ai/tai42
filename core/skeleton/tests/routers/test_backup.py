@@ -393,7 +393,7 @@ async def test_manifest_restore_whose_span_fails_to_release_reports_it_on_the_se
     section = data["sections"]["manifest"]
     assert section["errors"] == []
     assert section["fanout"]["mode"] == "local-only"
-    assert section["span_release_error"] == "OSError: releasing the span failed"
+    assert section["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert cm._manifest == manifest
 
 
@@ -406,7 +406,7 @@ async def test_env_restore_whose_span_fails_to_release_reports_it_on_the_section
     section = data["sections"]["env"]
     assert section["errors"] == []
     assert section["fanout"]["mode"] == "local-only"
-    assert section["span_release_error"] == "OSError: releasing the span failed"
+    assert section["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert cm._env == {"A": "1", "B": "2"}
 
 
@@ -478,16 +478,15 @@ async def test_access_control_roundtrip_mints_new_keys(monkeypatch):
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     # The POLICY store is Postgres; the identity record + live context are Redis.
     source_pg = FakeAccessControlPg()
     source_redis = FakeRedis()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(source_pg))
+    install_access_control_pg(monkeypatch, source_pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source_redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source_redis))
     monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(source_redis))
@@ -506,7 +505,7 @@ async def test_access_control_roundtrip_mints_new_keys(monkeypatch):
     target_redis = FakeRedis()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(target_pg))
+    install_access_control_pg(monkeypatch, target_pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target_redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target_redis))
     monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(target_redis))
@@ -593,12 +592,11 @@ def _wire_access_control_restore(monkeypatch):
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     redis = FakeRedis(strings={})
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
@@ -700,11 +698,10 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
     makes the runs_as scan able to render it."""
 
     from tai42_skeleton.access_control import policy as policy_module
-    from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
     from tai42_skeleton.hooks.settings import HooksSettings
 
-    from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
     from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
     from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
 
@@ -714,7 +711,7 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
     pg.add_policy("svc", ["a"], condition={"id": "policies/svc.j2"}, policy_data={KEY_FINGERPRINT_CLAIM: "fp-svc"})
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     set_ownership_gate(monkeypatch, enable=True)
@@ -903,13 +900,12 @@ async def test_access_control_pattern_scoped_route_round_trips(monkeypatch):
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     source = FakeRedis()
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source))
@@ -927,7 +923,7 @@ async def test_access_control_pattern_scoped_route_round_trips(monkeypatch):
     # pattern-scoped route re-authorizes exactly as before the backup.
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     target = FakeRedis()
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
@@ -942,13 +938,12 @@ async def test_access_control_public_route_round_trips(monkeypatch):
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     source = FakeRedis()
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source))
@@ -970,7 +965,7 @@ async def test_access_control_public_route_round_trips(monkeypatch):
     # never silently reverting to protected.
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     target = FakeRedis()
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
@@ -984,15 +979,14 @@ async def test_access_control_import_marker_mapping_lands_via_pin_route_public(m
     # A restored marker-valued mapping restores through the dedicated ``pin_route_public``
     # writer, never ``add_url_to_scope`` — the marker is a column value, not a scope.
     from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.settings import access_control_settings
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     pg = FakeAccessControlPg()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(FakeRedis()))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(FakeRedis()))
     marker = access_control_settings().public_resource_id
@@ -1646,13 +1640,12 @@ async def test_a_deferred_part_that_raises_is_its_section_s_error_and_its_first_
 
 async def test_import_access_control_scope_failure_is_per_token_skip(monkeypatch):
     from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     target = FakeRedis()
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
@@ -1686,15 +1679,14 @@ async def test_import_access_control_existing_token_is_clean_skip(monkeypatch):
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(redis))
@@ -1733,15 +1725,14 @@ async def test_import_access_control_existing_token_not_reminted_under_overwrite
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(redis))

@@ -1,9 +1,10 @@
 """Every delete of a stored object goes through the store writes, where a held object is refused.
 
 A storage provider's ``delete`` and ``delete_objects`` are called only from
-``template/store_writes.py``; a call anywhere else would remove an object a stored object still
-names. A provider is recognised by its receiver: a delete call whose receiver names a provider or
-a storage.
+``template/store_writes.py``, and from ``storage/provider_records.py`` for the stored files'
+records under the platform's reserved prefix, a key no stored object takes; a call anywhere else
+would remove an object a stored object still names. A provider is recognised by its receiver: a
+delete call whose receiver names a provider or a storage.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import tai42_skeleton
 
 _SKELETON_SRC = Path(tai42_skeleton.__file__).parent
 _SEAM = "template/store_writes.py"
+_RECORDS_STORE = "storage/provider_records.py"
 _PROVIDER_DELETES = frozenset({"delete", "delete_objects"})
 
 
@@ -48,10 +50,11 @@ def _provider_delete_sites() -> list[str]:
     return sites
 
 
-def test_only_the_store_writes_delete_through_a_storage_provider() -> None:
+def test_only_the_store_writes_and_the_records_store_delete_through_a_storage_provider() -> None:
     sites = _provider_delete_sites()
-    assert [site for site in sites if not site.startswith(f"{_SEAM}:")] == []
-    assert len(sites) == 3
+    assert [site for site in sites if not site.startswith((f"{_SEAM}:", f"{_RECORDS_STORE}:"))] == []
+    assert len([site for site in sites if site.startswith(f"{_SEAM}:")]) == 3
+    assert len([site for site in sites if site.startswith(f"{_RECORDS_STORE}:")]) == 1
 
 
 def test_the_check_recognises_a_provider_delete() -> None:

@@ -47,7 +47,7 @@ def record_share_and_publish(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> l
 
 
 def record_held_checks(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager, events: list[str]) -> None:
-    """Append ``holders`` to ``events`` at each of ``manager``'s store-write held checks, a delete's first read."""
+    """Append ``holders`` to ``events`` at each of ``manager``'s held checks, a delete's read inside its standing."""
     store_writes = manager._store_writes
     real_held_by = store_writes._held_by
 

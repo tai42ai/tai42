@@ -516,6 +516,65 @@ async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection_leavi
     assert sorted(records.records) == ["greeting.j2"]
 
 
+class _RefusingStorage(_MemoryStorage):
+    """A store refusing one key at its stat and its write with a ``ValueError`` in its own words."""
+
+    def __init__(self, refused: str) -> None:
+        super().__init__()
+        self.refused = refused
+
+    def _refuse(self, path: str) -> None:
+        if path == self.refused:
+            raise ValueError(f"key {path} is kept by the store")
+
+    async def stat(self, path: str) -> ObjectStat:
+        self._refuse(path)
+        return await super().stat(path)
+
+    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
+        self._refuse(path)
+        await super().upload_bytes(path, data, content_type)
+
+
+@pytest.mark.parametrize("mode", ["skip", "overwrite"])
+async def test_a_new_row_whose_key_the_provider_refuses_is_a_per_path_rejection_and_the_rest_restores(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(_RefusingStorage("b.txt"))
+    payload = {
+        "a.txt": _row(content_text="a", content_type=None),
+        "b.txt": _row(content_text="b", content_type=None),
+        "c.txt": _row(content_text="c", content_type=None),
+    }
+
+    with _bound(_manager(target)), import_mode(mode):
+        report = await sections._import_storage(payload)
+
+    assert (report.created, report.skipped) == (2, 1)
+    assert report.errors == ["template 'b.txt': key b.txt is kept by the store"]
+    assert target.objects == {"a.txt": b"a", "c.txt": b"c"}
+    assert sorted(records.records) == ["a.txt", "c.txt"]
+
+
+async def test_an_overwrite_row_the_provider_refuses_to_write_leaves_the_live_record_and_object_as_they_were(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_RefusingStorage("a.txt"))
+    target.objects["a.txt"] = b"live"
+    target.types["a.txt"] = None
+    live = records.own("a.txt", "alice")
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage(
+            {"a.txt": _shared_row(content_text="from the backup", content_type=None)}
+        )
+
+    assert (report.updated, report.skipped) == (0, 1)
+    assert report.errors == ["template 'a.txt': key a.txt is kept by the store"]
+    assert target.objects == {"a.txt": b"live"}
+    assert records.records == {"a.txt": live}
+
+
 class _ConflictingRenderer:
     """A resource manager whose write of the ``conflict`` id raises the store's
     typed conflict; every other id is stored."""

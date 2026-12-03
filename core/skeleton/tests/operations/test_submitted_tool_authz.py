@@ -17,7 +17,6 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_registry import route_registry
@@ -26,7 +25,7 @@ from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 _FENCED_OP = "exec_probe_fenced"
@@ -83,7 +82,7 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg.add_policy("k-scoped", scopes=[_PROBE_SCOPE])
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     # The route index and the grant cache are process-global; rebuild both against this
     # test's registry so no earlier boot's index or grant map leaks in.

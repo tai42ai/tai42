@@ -2,15 +2,16 @@
 
 :class:`PrincipalsStoreMixin` is mixed into
 :class:`~tai42_skeleton.access_control.store.PostgresAccessControlStore`, so
-``access_control_store()`` exposes the policy and principal surfaces as ONE store over the
-same component pool — the ``disabled`` writer touches both tables in one transaction
-through the policy half's cursor-level writers.
+``access_control_store()`` exposes the policy and principal surfaces as ONE store — the
+``disabled`` writer, and a principal's create with its first policy, touch both tables in one
+transaction through the policy half's cursor-level writers.
 
-The mixin reaches Postgres only through the host store's :meth:`PrincipalsStoreMixin._pool`,
-which the store resolves through its own module's ``client_ctx`` at call time, so a test that
-patches the policy store's transport covers the principal surface too — there is one patch
-point for the whole store — and the owner's standing share alone through its
-:meth:`PrincipalsStoreMixin._standing_pool`. Policy rows are read and written through
+The mixin's reads and unguarded writes reach Postgres through the host store's
+:meth:`PrincipalsStoreMixin._pool`; every taker of the principal guard's key, shared or
+exclusive — the ``disabled`` writer, a principal's create with its first policy, the guarded
+mutations — through its :meth:`PrincipalsStoreMixin._guard_pool`, a pool of the guard's own role.
+The store resolves both through its own module (``client_ctx``, ``dedicated_pool``) at call time.
+Policy rows are read and written through
 :mod:`tai42_skeleton.access_control.policy_rows`, which the store uses too, so this module
 never imports the store it is mixed into.
 """
@@ -120,9 +121,8 @@ async def _apply_disabled_on_cursor(cur: Any, user_id: str, disabled: bool) -> d
     ``access_control_policies.policy_data->'disabled'`` on the principal's own policy row, so
     the two can never drift: every other policy write carries the stored marker forward
     (``store._carry_server_owned_claims``) and the key mint refuses a supplied one
-    (``store.refuse_disabled_claim_at_mint``). Runs on the caller's cursor, so the plain
-    single-writer path and the advisory-locked guard share ONE implementation. Raises ``KeyError`` when the principal
-    row or its policy row is absent (an invariant breach, never a silent no-op).
+    (``store.refuse_disabled_claim_at_mint``). Raises ``KeyError`` when the principal row or
+    its policy row is absent (an invariant breach, never a silent no-op).
     """
     await cur.execute(
         "UPDATE access_control_principals SET disabled = %s WHERE user_id = %s",
@@ -148,7 +148,28 @@ async def _apply_disabled_on_cursor(cur: Any, user_id: str, disabled: bool) -> d
     return body
 
 
-class _PrincipalGuard:
+async def _insert_principal_on_cursor(
+    cur: Any, user_id: str, kind: str, display_name: str, created_by: str | None
+) -> dict[str, Any]:
+    """Insert a principal row on ``cur`` and return it; a duplicate ``user_id`` raises ``ValueError``.
+
+    The ``PRIMARY KEY (user_id)`` rejects a racing duplicate as the authority, never a silent
+    second row.
+    """
+    try:
+        await cur.execute(
+            f"INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "  # noqa: S608 constant column list, not user input
+            f"VALUES (%s, %s, %s, %s) RETURNING {_PRINCIPAL_COLUMNS}",
+            (user_id, kind, display_name, created_by),
+        )
+    except UniqueViolation as exc:
+        raise ValueError(f"principal already exists: {user_id!r}") from exc
+    row = await cur.fetchone()
+    assert row is not None  # noqa: S101 — INSERT ... RETURNING always yields the inserted row
+    return _principal_row(row)
+
+
+class PrincipalGuard:
     """The last-admin rule and the mutations it gates, bound to one advisory-locked cursor.
 
     "Admin" is every principal with an enabled row whose own policy holds admin standing
@@ -168,9 +189,21 @@ class _PrincipalGuard:
     """
 
     def __init__(self, conn: AsyncConnection[TupleRow], cur: Any, store: Any) -> None:
+        """Bind the guard to ``conn``'s advisory-locked cursor ``cur`` and the ``store`` that opened it."""
         self.connection = conn
         self._cur = cur
         self._store = store
+
+    async def create_principal(
+        self, user_id: str, kind: str, display_name: str, created_by: str | None
+    ) -> dict[str, Any]:
+        """Insert the principal row under the guard and return it.
+
+        A duplicate ``user_id`` raises ``ValueError``; the deployment's own id is refused before
+        the insert.
+        """
+        refuse_reserved_principal_id(user_id)
+        return await _insert_principal_on_cursor(self._cur, user_id, kind, display_name, created_by)
 
     async def read(self, user_id: str) -> dict[str, Any] | None:
         """The target principal row locked ``FOR UPDATE`` under the guard, or ``None`` when absent.
@@ -288,35 +321,11 @@ class PrincipalsStoreMixin(ABC):
         """The host store's app-pooled Postgres client, as an async context manager yielding its pool."""
 
     @abstractmethod
-    async def _standing_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
-        """The host store's owner-standing pool, which no share's body leases."""
+    async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
+        """The pool every taker of the principal guard's key leases, shared or exclusive.
 
-    async def create_principal(
-        self, user_id: str, kind: str, display_name: str, created_by: str | None
-    ) -> dict[str, Any]:
-        """Insert a principal row and return it.
-
-        The ``PRIMARY KEY (user_id)`` rejects a racing duplicate as the authority; a
-        :class:`~psycopg.errors.UniqueViolation` surfaces as a loud ``ValueError`` rather
-        than a silent second row. The deployment's own id is refused before any write.
+        A body's store work leases the skeleton pool, never this one.
         """
-        refuse_reserved_principal_id(user_id)
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
-            try:
-                await cur.execute(
-                    "INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "
-                    "VALUES (%s, %s, %s, %s) RETURNING user_id, kind, display_name, created_by, disabled, created_at",
-                    (user_id, kind, display_name, created_by),
-                )
-                row = await cur.fetchone()
-            except UniqueViolation as exc:
-                raise ValueError(f"principal already exists: {user_id!r}") from exc
-        assert row is not None  # noqa: S101 — INSERT ... RETURNING always yields the inserted row
-        return _principal_row(row)
 
     async def create_first_principal(self, user_id: str, kind: str, display_name: str) -> dict[str, Any] | None:
         """Insert the FIRST principal (the setup door's owner) under an advisory lock, or ``None``.
@@ -328,28 +337,17 @@ class PrincipalsStoreMixin(ABC):
         before any write.
         """
         refuse_reserved_principal_id(user_id)
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        pool = await self._guard_pool()
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
             await cur.execute("SELECT count(*) FROM access_control_principals")
             count_row = await cur.fetchone()
             if count_row is None or count_row[0] != 0:
                 return None
-            await cur.execute(
-                "INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "
-                "VALUES (%s, %s, %s, NULL) RETURNING user_id, kind, display_name, created_by, disabled, created_at",
-                (user_id, kind, display_name),
-            )
-            row = await cur.fetchone()
-        assert row is not None  # noqa: S101 — INSERT ... RETURNING always yields the inserted row
-        return _principal_row(row)
+            return await _insert_principal_on_cursor(cur, user_id, kind, display_name, None)
 
     @asynccontextmanager
-    async def principal_guard_txn(self) -> AsyncIterator[_PrincipalGuard]:
+    async def principal_guard_txn(self) -> AsyncIterator[PrincipalGuard]:
         """One transaction under :data:`FIRST_PRINCIPAL_LOCK_KEY` for a last-admin-guarded mutation.
 
         The mutation is a disable, a delete, a role assignment or a policy write to a
@@ -358,30 +356,27 @@ class PrincipalsStoreMixin(ABC):
         last two enabled admins can never both pass. On the yielded guard the caller re-reads,
         counts, and mutates on this one cursor; the re-read, the last-admin refusal, and the
         write all commit or roll back together on block exit — a refusal leaves nothing
-        written.
+        written. Its connection is the guard pool's, so a taker waiting for the key holds no
+        connection of the skeleton pool, which the holder's body and every share's body lease.
         """
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        pool = await self._guard_pool()
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
-            yield _PrincipalGuard(conn, cur, self)
+            yield PrincipalGuard(conn, cur, self)
 
     @asynccontextmanager
     async def principals_under_shared_guard(
         self, user_ids: Collection[str]
     ) -> AsyncIterator[dict[str, dict[str, Any]]]:
-        """One owner-standing pool transaction under a SHARE of :data:`FIRST_PRINCIPAL_LOCK_KEY`: the rows by id.
+        """One guard pool transaction under a SHARE of :data:`FIRST_PRINCIPAL_LOCK_KEY`: the rows by id.
 
         An id with no row is absent. Shares never wait for each other; every guarded mutation
-        takes the key exclusively on the skeleton pool (:meth:`principal_guard_txn`) — one lock
-        space, two pools — so it waits for a share held through the block, and a share taken
-        after it waits for its commit and reads the rows it left. Released at the transaction's
-        end, the block's exit; the body's leases of the skeleton pool never wait on a share.
+        takes the key exclusively (:meth:`principal_guard_txn`) — one lock space, one pool for its
+        takers — so it waits for a share held through the block, and a share taken after it waits
+        for its commit and reads the rows it left. Released at the transaction's end, the block's
+        exit; a body's leases of the skeleton pool never wait on a taker.
         """
-        pool = await self._standing_pool()
+        pool = await self._guard_pool()
         async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
             await cur.execute(
@@ -466,31 +461,12 @@ class PrincipalsStoreMixin(ABC):
             row = await cur.fetchone()
         return _principal_row(row) if row is not None else None
 
-    async def set_principal_disabled(self, user_id: str, disabled: bool) -> dict[str, Any]:
-        """Flip a principal's disabled state, writing BOTH homes in one transaction.
-
-        The single writer of the ``disabled`` marker for callers that do NOT need the
-        last-admin guard (the backup restore path). It shares
-        :func:`_apply_disabled_on_cursor` with the advisory-locked guard, so the two-home
-        write has one implementation. Returns the committed policy body (for the caller to
-        write into the enforcement cache). Raises ``KeyError`` when the principal row or its
-        policy row is absent (an invariant breach, never a silent no-op).
-        """
-        async with (
-            self._pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
-            return await _apply_disabled_on_cursor(cur, user_id, disabled)
-
     async def delete_principal(self, user_id: str) -> bool:
         """Delete a principal row. Returns whether a row existed.
 
-        The single-row delete for callers with no policy row or last-admin concern (the
-        setup rollback and the create-principal compensation, which act on a row whose policy
-        never landed). The last-admin-guarded delete of BOTH the principal and its policy row
-        is :meth:`_PrincipalGuard.delete`.
+        The single-row delete of the setup rollback, which removes the owner's policy row
+        itself. The last-admin-guarded delete of BOTH the principal and its policy row is
+        :meth:`PrincipalGuard.delete`.
         """
         async with (
             self._pool() as pool,

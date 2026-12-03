@@ -16,7 +16,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_prin
 async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> AsyncIterator[None]:
     """Run the ``async with`` body — a request's write of ``kind`` records owned by ``owners`` — under their standing.
 
-    One transaction of the owner-standing pool under one share of the principal guard's lock,
+    One transaction of the principal guard's pool under one share of the guard's lock,
     every owner's row read in it in one query, held through the body, so a principal's end waits
     for a write that read its standing before it, and a write that starts after the end began
     reads the ended standing; the records' store writes are made inside the body, each on its

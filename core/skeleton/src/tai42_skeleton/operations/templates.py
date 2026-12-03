@@ -62,7 +62,7 @@ from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.stored_files import (
-    StoredFileRecordKeptError,
+    StoredFileRecordsRemovalError,
     delete_stored_file,
     stored_files_in_reach,
     write_stored_file,
@@ -160,7 +160,12 @@ async def upload_template(path: str, content: str) -> dict:
     The write target is guarded against a root escape before it reaches the store. A new path is
     a create, owned by the acting principal and private, its record claimed before its object; a
     path already a stored file is its owner's edit, which leaves the record as it is; a path held
-    by an object that is no stored file is a ``409``, writing nothing.
+    by an object that is no stored file is a ``409``, writing nothing, as is the edit of a file
+    shared with everyone that a deployment-wide configuration names (``file <id> cannot be edited —
+    held by:``). A path under the platform's reserved prefix is a ``400`` (``key <id> is under the
+    platform's reserved prefix <prefix>``), writing nothing. A path the provider refuses (a key the
+    store keeps for itself, content it cannot hold) is a ``400`` carrying the provider's words,
+    writing nothing.
 
     A template id cannot also name a directory that still holds templates: an
     upload whose ``path`` collides with such a directory is refused with a ``409``
@@ -219,7 +224,7 @@ async def delete_template(path: str) -> dict:
         _, report = await broadcast_after_change(
             EvictTemplate(op="evict_template", path=key),
             lambda: delete_stored_file(key, lambda standing: manager.delete_template(key, standing=standing)),
-            publish_on_failure=(StoredFileRecordKeptError,),
+            publish_on_failure=(StoredFileRecordsRemovalError,),
         )
     return {"path": key, "deleted": True, "fanout": fleet_fanout(FleetResult.model_validate(report))}
 
@@ -238,19 +243,19 @@ async def delete_template_dir(path: str) -> dict:
     The directory's templates are the caller's stored files under it, read from the records; a
     file under it the caller may not delete is left as it is, and a directory holding none of the
     caller's files is a loud ``404``. The key guard refuses every spelling of the template root
-    (``.``, ``a/..``); a provider reporting a root violation as ``ValueError`` maps to ``400`` too.
+    (``.``, ``a/..``) with a ``400``. A blank directory is a ``400`` before any read. A root spelling
+    the key guard admits (only dots, slashes and spaces) is read like any directory: a ``404`` where
+    none of the caller's files lie under it, otherwise a ``400`` refusing the storage root, deleting
+    nothing.
     A directory holding a template a stored object names is refused with a ``409`` naming every
     holder, deleting nothing. A file whose record is not as this delete read it when it acts —
     gone, or changed since — refuses the delete with a ``409`` naming it, nothing deleted. A
     failure once deletion may have begun still fans the eviction out, then the delete answers a
-    ``500`` whose body is the masked error envelope; the records stay and a retry deletes what is
-    left.
+    ``500`` whose body is the masked error envelope; each record the failure left stays and a
+    retry deletes what is left.
     """
     key = checked_store_key(path)
-    try:
-        fleet = FleetResult.model_validate(await delete_stored_dir(key, tai42_app.storage.resource_manager))
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
+    fleet = FleetResult.model_validate(await delete_stored_dir(key, tai42_app.storage.resource_manager))
     return {"path": key, "deleted": True, "fanout": fleet_fanout(fleet)}
 
 

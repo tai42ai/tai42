@@ -83,10 +83,17 @@ it mounts.
 - **Metadata and bounded reads:** `stat` answers the file's size from `os.stat`
   and infers the content type from the path suffix, since the local filesystem
   stores no content-type metadata; `load_range` seeks to `start` and reads at most
-  `length` bytes. Both raise `FileNotFoundError` for a missing path or a directory.
+  `length` bytes.
+- **Missing objects:** every read and `delete` raise `FileNotFoundError` for a path
+  that names no file — a missing path, a directory, or a path under a file.
+- **Whole uploads:** an upload is written to a new file under the store's own
+  directory `.tai42-storage-local-partial` beneath the root, then renamed over its
+  object in one step, so a reader sees the object as it stood or the new one entire.
 
 Every path is resolved under the configured root and rejected if it escapes it (a
 path-boundary check, not a string prefix), and removing the storage root is refused.
+A path under `.tai42-storage-local-partial` is refused the same way, and the listing
+never shows that directory.
 
 ## Development
 

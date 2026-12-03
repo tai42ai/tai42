@@ -53,7 +53,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
@@ -69,9 +69,12 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
-from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.versioning.restore_checks import register_configuration_reader
+
+if TYPE_CHECKING:
+    from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 
 _KIND = "role"
 
@@ -365,22 +368,25 @@ register_configuration_reader(_KIND, _role_configuration)
 
 @asynccontextmanager
 async def role_write_transaction(
-    released_at_commit: AsyncExitStack | None = None,
+    released_after_bump: AsyncExitStack | None = None,
 ) -> AsyncIterator[VersionedStoreTransaction]:
     """One versioned-store transaction for a role-definition write; the policy version is bumped after commit.
 
     A raise inside the body rolls the transaction back and propagates before the bump, so a
     rolled-back write invalidates nothing. The bump makes every holder's next request read
-    the role's committed grants. ``released_at_commit`` is closed once the transaction commits,
-    before the bump: a hold the body enters on it spans the commit and nothing after it.
+    the role's committed grants. ``released_after_bump`` is closed once the transaction has
+    committed and the policy version is bumped, or the bump raised: a hold the body enters on it
+    spans the commit and its invalidation and nothing after them.
     """
     from tai42_skeleton.versioning import versioned_store
 
     async with versioned_store().transaction() as tx:
         yield tx
-    if released_at_commit is not None:
-        await released_at_commit.aclose()
-    await policy_version.bump_policy_version()
+    try:
+        await policy_version.bump_policy_version()
+    finally:
+        if released_after_bump is not None:
+            await released_after_bump.aclose()
 
 
 async def seed_default_roles() -> None:
@@ -391,6 +397,82 @@ async def seed_default_roles() -> None:
     store = role_store()
     for body in _seeded_roles():
         await store.seed(body["name"], body)
+
+
+async def _active_role_body(role_name: str) -> dict[str, Any]:
+    """Role ``role_name``'s active body; an unknown role raises ``KeyError`` (loud)."""
+    try:
+        return await role_store().get_active_body(role_name)
+    except DocumentNotFoundError as exc:
+        raise KeyError(f"unknown role: {role_name!r}") from exc
+
+
+def _assignable_role(role_name: str, body: Mapping[str, Any]) -> RoleDefinition:
+    """``body`` as the role an assignment copies; a non-``allow_all`` role with no condition raises ``ValueError``."""
+    role = RoleDefinition(**body)
+    # Fail-closed guard on the admin discriminator: a non-allow_all role MUST carry a
+    # base-tier condition. A role carrying ``condition=None`` would assign a
+    # condition-free ["*"] policy that ``is_admin_policy`` reads as FULL ADMIN — the role
+    # pointer is orthogonal metadata the discriminator ignores. Only the reserved
+    # allow_all admin role is legitimately condition-free; refuse to mint an admin-shaped
+    # policy from any other role rather than silently escalate it.
+    if not role.allow_all and role.condition is None:
+        raise ValueError(
+            f"role {role_name!r} is not allow_all yet carries no base-tier condition; assigning it would "
+            "produce a condition-free ['*'] policy the admin discriminator misreads as full admin — refusing"
+        )
+    return role
+
+
+async def _role_held_as_read(role_name: str, body: dict[str, Any], holds: AsyncExitStack) -> dict[str, Any]:
+    """Role ``role_name``'s active body with the stored files its condition names held on ``holds``.
+
+    ``body`` is the role as first read. Its files are held, then the role is read again: two
+    reads that agree are the body copied, its files kept held; a role changed between them has
+    its new body's files held and is read again, until two reads agree. A body naming no file
+    holds nothing and is not read again.
+    """
+    while refs := condition_template_refs(body.get("condition")):
+        async with AsyncExitStack() as hold:
+            await hold.enter_async_context(hold_named_files(refs))
+            again = await _active_role_body(role_name)
+            if again == body:
+                await holds.enter_async_context(hold.pop_all())
+                return body
+        body = again
+    return body
+
+
+async def _assign_role(
+    guard: PrincipalGuard, holds: AsyncExitStack, user_id: str, role_name: str, first_read: dict[str, Any]
+) -> dict[str, Any]:
+    """Write role ``role_name`` as ``user_id``'s policy under ``guard``; answer the body written.
+
+    ``first_read`` is the role as read before the guard. The stored files the role's condition
+    names are held on ``holds`` and the role is read again under the hold (:func:`_role_held_as_read`);
+    a minted api key's id raises ``ValueError``, a non-``allow_all`` role on the last enabled admin
+    principal :class:`~tai42_contract.accounts.errors.LastAdminError`, nothing written.
+    """
+    role = _assignable_role(role_name, await _role_held_as_read(role_name, first_read, holds))
+    existing = await guard.policy_body(user_id)
+    if existing is not None and management.is_minted_policy(existing):
+        # A key's own row is a credential's policy, never a principal's: assigning a role to
+        # it would leave the key's fingerprint and owner on a "principal" enforced as that
+        # owner's key.
+        raise ValueError(f"user id {user_id!r} is an api key's id; a role is assigned to a principal, never to a key")
+    policy_data = dict((existing or {}).get("policy_data") or {})
+    if role.allow_all:
+        policy_data.pop(ROLE_POINTER_KEY, None)
+    else:
+        policy_data[ROLE_POINTER_KEY] = role_name
+    committed = {
+        "scopes": list(role.scopes),
+        "policy_data": policy_data,
+        "condition": role.condition.model_dump() if role.condition is not None else None,
+    }
+    await guard.refuse_if_last_admin(user_id, committed)
+    await guard.write_policy(user_id, committed)
+    return committed
 
 
 async def apply_role(user_id: str, role_name: str) -> None:
@@ -406,56 +488,25 @@ async def apply_role(user_id: str, role_name: str) -> None:
     absent pointer keeps the ``is_admin_policy`` discriminator intact) — a stale pointer
     from a prior non-admin role is dropped on the admin assignment.
 
-    Runs in one advisory-locked guard transaction: the policy row is read ``FOR UPDATE``,
-    a non-``allow_all`` role on the last enabled admin principal raises
-    :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written, and the
-    row is written (created when absent, so the bootstrap owner and every admin-created or
-    invited user never stay on the empty ``AccessPolicy()`` default). Enforcement is
-    refreshed after the commit. Raises ``KeyError`` on an unknown role (loud), and
-    ``ValueError`` when ``user_id`` is a minted api key's id (a role belongs to a principal).
+    Runs in one advisory-locked guard transaction: the stored files the role's condition
+    names are held from inside the guard through the commit and its policy-version bump,
+    and the role is read again under the hold, the copy being a body two reads agree on;
+    the policy row is read ``FOR UPDATE``, a non-``allow_all`` role on the last enabled admin
+    principal raises :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing
+    written, and the row is written (created when absent, so the bootstrap owner and every
+    admin-created or invited user never stay on the empty ``AccessPolicy()`` default). The
+    enforcement cache is written after the holds are released. Raises ``KeyError`` on an
+    unknown role (loud), and ``ValueError`` when ``user_id`` is a minted api key's id (a role
+    belongs to a principal).
     """
-    try:
-        body = await role_store().get_active_body(role_name)
-    except DocumentNotFoundError as exc:
-        raise KeyError(f"unknown role: {role_name!r}") from exc
+    first_read = await _active_role_body(role_name)
+    _assignable_role(role_name, first_read)
 
-    role = RoleDefinition(**body)
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any]:
+        return await _assign_role(guard, holds, user_id, role_name, first_read)
 
-    # Fail-closed guard on the admin discriminator: a non-allow_all role MUST carry a
-    # base-tier condition. A role carrying ``condition=None`` would assign a
-    # condition-free ["*"] policy that ``is_admin_policy`` reads as FULL ADMIN — the role
-    # pointer is orthogonal metadata the discriminator ignores. Only the reserved
-    # allow_all admin role is legitimately condition-free; refuse to mint an admin-shaped
-    # policy from any other role rather than silently escalate it.
-    if not role.allow_all and role.condition is None:
-        raise ValueError(
-            f"role {role_name!r} is not allow_all yet carries no base-tier condition; assigning it would "
-            "produce a condition-free ['*'] policy the admin discriminator misreads as full admin — refusing"
-        )
-
-    async with access_control_store().principal_guard_txn() as guard:
-        existing = await guard.policy_body(user_id)
-        if existing is not None and management.is_minted_policy(existing):
-            # A key's own row is a credential's policy, never a principal's: assigning a role to
-            # it would leave the key's fingerprint and owner on a "principal" enforced as that
-            # owner's key.
-            raise ValueError(
-                f"user id {user_id!r} is an api key's id; a role is assigned to a principal, never to a key"
-            )
-        policy_data = dict((existing or {}).get("policy_data") or {})
-        if role.allow_all:
-            policy_data.pop(ROLE_POINTER_KEY, None)
-        else:
-            policy_data[ROLE_POINTER_KEY] = role_name
-        committed = {
-            "scopes": list(role.scopes),
-            "policy_data": policy_data,
-            "condition": role.condition.model_dump() if role.condition is not None else None,
-        }
-        await guard.refuse_if_last_admin(user_id, committed)
-        await guard.write_policy(user_id, committed)
-
-    await refresh_enforcement(user_id, committed)
+    committed = await management.write_principal_policy_held(access_control_store().principal_guard_txn(), write)
+    await ac_policy_store().write(user_id, committed)
 
 
 async def principal_roles(user_ids: Sequence[str]) -> dict[str, str | None]:
@@ -484,31 +535,32 @@ async def create_principal(
     created_by: str | None,
     role: str,
 ) -> dict[str, Any]:
-    """Create a principal row and apply its role, with compensation on role failure.
+    """Create a principal row and apply its role in one guarded transaction: both land or neither.
 
-    Writes the principal row FIRST (the store rejects a duplicate ``user_id`` with a loud
-    ``ValueError``), then applies the role template onto the principal's enforced policy.
-    If :func:`apply_role` fails (an unknown role, a store fault) the principal row is
-    deleted and the error re-raised, so a failed create never strands a role-less
-    principal. Returns the created principal row.
+    The role is read and refused as :func:`apply_role` refuses it before any write; a duplicate
+    ``user_id`` raises ``ValueError`` and rolls the transaction back. A raise after the commit —
+    the hold's release, the version bump, the enforcement-cache write — propagates with both
+    landed. Returns the created principal row.
     """
-    store = access_control_store()
-    principal = await store.create_principal(user_id, kind, display_name, created_by)
-    try:
-        await apply_role(user_id, role)
-    except Exception:
-        # Compensation: the role never landed, so the principal row must not survive.
-        await store.delete_principal(user_id)
-        raise
+    first_read = await _active_role_body(role)
+    _assignable_role(role, first_read)
+
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> tuple[dict[str, Any], dict[str, Any]]:
+        principal = await guard.create_principal(user_id, kind, display_name, created_by)
+        return principal, await _assign_role(guard, holds, user_id, role, first_read)
+
+    principal, committed = await management.write_principal_policy_held(
+        access_control_store().principal_guard_txn(), write
+    )
+    await ac_policy_store().write(user_id, committed)
     return principal
 
 
 async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
     """Bump the policy version and write the committed body into the enforcement cache.
 
-    The post-commit half of a guarded principal change (a role assignment or a disabled
-    flip): once the advisory-locked transaction has committed, enforcement is refreshed so
-    the change takes effect on the next request.
+    The post-commit half of a guarded disabled flip: once the advisory-locked transaction has
+    committed, enforcement is refreshed so the change takes effect on the next request.
     """
     await policy_version.bump_policy_version()
     await ac_policy_store().write(user_id, committed)

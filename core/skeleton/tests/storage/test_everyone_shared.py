@@ -1,15 +1,16 @@
 """A deployment-wide configuration's write holds the stored files it names, each shared with everyone.
 
 The files' records are read as held and stay held through the block the write lands in; the
-block's every exit releases them. With access control off nothing is held and no share state is
-read.
+block's every exit releases them. A file the held records lack is refused with the existence line.
+With access control off the records are held the same and no share state is read.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager
+from typing import Literal
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -20,11 +21,15 @@ from tai42_skeleton.storage.everyone_shared import (
     hold_files_shared_with_everyone,
     hold_files_shared_with_everyone_per_configuration,
 )
-from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership
+from .._fakes.stored_file_ownership import (
+    FailingHolds,
+    MemoryStoredFileOwnership,
+    install_stored_file_ownership,
+    recorded_holds,
+)
 
 
 @pytest.fixture
@@ -44,18 +49,6 @@ def _at(*ids: str) -> list[TemplateRef]:
 
 def _locked(files: MemoryStoredFileOwnership, *ids: str) -> list[bool]:
     return [files._locks[resource_id].locked() for resource_id in ids]
-
-
-def _recorded_holds(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> list[list[str]]:
-    holds: list[list[str]] = []
-    held = files.held
-
-    def recording(resource_ids: Collection[str]) -> object:
-        holds.append(sorted(resource_ids))
-        return held(resource_ids)
-
-    monkeypatch.setattr(files, "held", recording)
-    return holds
 
 
 # -- one write's configurations ------------------------------------------------------------------
@@ -86,19 +79,35 @@ async def test_a_private_file_and_one_shared_with_named_principals_are_refused_w
     assert _locked(files, "x/private", "x/everyone", "x/named") == [False, False, False]
 
 
-async def test_a_file_the_records_lack_is_refused_with_the_existence_line_before_any_hold(
+async def test_a_file_the_held_records_lack_is_refused_with_the_existence_line_read_under_the_hold(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
-    holds = _recorded_holds(monkeypatch, files)
+    holds = recorded_holds(monkeypatch, files)
     with pytest.raises(LookupError) as caught:
         async with hold_files_shared_with_everyone([("role r", _at("x/absent", "x/private"))], LookupError):
             pytest.fail("a refused write never lands")
     assert str(caught.value) == "stored id 'x/absent' at condition is not a stored template"
-    assert holds == []
+    assert holds == [["x/absent", "x/private"]]
+    assert _locked(files, "x/absent", "x/private") == [False, False]
+
+
+async def test_a_non_canonical_id_is_refused_with_the_guard_line_and_never_held(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    holds = recorded_holds(monkeypatch, files)
+    with pytest.raises(LookupError) as caught:
+        async with hold_files_shared_with_everyone([("role r", _at("./x", "x/absent"))], LookupError):
+            pytest.fail("a refused write never lands")
+    assert str(caught.value) == (
+        "stored id './x' at condition: non-canonical store key './x': "
+        "a key is '/'-separated names with no empty, '.' or '..' segment\n"
+        "stored id 'x/absent' at condition is not a stored template"
+    )
+    assert holds == [["x/absent"]]
 
 
 async def test_no_reference_holds_nothing(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> None:
-    holds = _recorded_holds(monkeypatch, files)
+    holds = recorded_holds(monkeypatch, files)
     async with hold_files_shared_with_everyone([("role r", [])], LookupError):
         pass
     assert holds == []
@@ -107,7 +116,7 @@ async def test_no_reference_holds_nothing(monkeypatch: pytest.MonkeyPatch, files
 async def test_every_holder_of_one_write_is_named_in_one_refusal_in_input_order_under_one_hold(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
-    holds = _recorded_holds(monkeypatch, files)
+    holds = recorded_holds(monkeypatch, files)
     holders = [("setting A", _at("x/private")), ("setting B", _at("x/everyone")), ("setting C", _at("x/named"))]
     with pytest.raises(LookupError) as caught:
         async with hold_files_shared_with_everyone(holders, LookupError):
@@ -169,72 +178,73 @@ async def test_an_error_factory_that_raises_propagates_its_error_and_releases_th
     assert _locked(files, "x/private") == [False]
 
 
-class _FailingRecords(MemoryStoredFileOwnership):
-    """Records whose hold fails on entry (``enter``) or at its exit after the block (``exit``)."""
-
-    def __init__(self, fail: str) -> None:
-        super().__init__()
-        self._fail = fail
-
-    @asynccontextmanager
-    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldMemoryRecords]:
-        if self._fail == "enter":
-            raise ConnectionError("the records store is down")
-        async with super().held(resource_ids) as held:
-            yield held
-        raise ConnectionError("the records' commit failed")
-
-
 @_FORMS
 @pytest.mark.parametrize(("fail", "entered"), [("enter", False), ("exit", True)])
 async def test_a_hold_that_fails_on_entry_or_at_its_exit_propagates_its_error(
     monkeypatch: pytest.MonkeyPatch,
     files: MemoryStoredFileOwnership,
     hold: Callable[[list[str]], AbstractAsyncContextManager[object]],
-    fail: str,
+    fail: Literal["enter", "exit"],
     entered: bool,
 ) -> None:
-    from .._fakes.stored_file_ownership import install_stored_file_ownership
-
-    failing = install_stored_file_ownership(monkeypatch, _FailingRecords(fail))
-    failing.records.update(files.records)
+    install_stored_file_ownership(monkeypatch, FailingHolds(files, fail))
     ran: list[bool] = []
     with pytest.raises(ConnectionError):
         async with hold(["x/everyone"]):
             ran.append(True)
     assert ran == ([True] if entered else [])
-    assert _locked(failing, "x/everyone") == [False]
+    assert _locked(files, "x/everyone") == [False]
 
 
-async def test_with_access_control_off_nothing_is_held_and_no_share_state_is_read(
+async def test_with_access_control_off_the_records_are_held_and_no_share_state_is_read(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
     set_ownership_gate(monkeypatch, enable=False)
-    holds = _recorded_holds(monkeypatch, files)
-    reads: list[list[str]] = []
-    get_many = files.get_many
-
-    async def _recorded(resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
-        reads.append(sorted(resource_ids))
-        return await get_many(resource_ids)
-
-    monkeypatch.setattr(files, "get_many", _recorded)
+    holds = recorded_holds(monkeypatch, files)
     async with hold_files_shared_with_everyone(
         [("setting A", _at("x/private")), ("role r", _at("x/named"))], LookupError
     ):
-        assert _locked(files, "x/private", "x/named") == [False, False]
-    assert holds == []
-    assert reads == []
+        assert _locked(files, "x/private", "x/named") == [True, True]
+    assert holds == [["x/named", "x/private"]]
+    assert _locked(files, "x/private", "x/named") == [False, False]
 
 
-async def test_with_access_control_off_a_file_the_records_lack_is_still_refused_with_the_existence_line(
+async def test_with_access_control_off_a_file_the_held_records_lack_is_still_refused_with_the_existence_line(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
     set_ownership_gate(monkeypatch, enable=False)
+    holds = recorded_holds(monkeypatch, files)
     with pytest.raises(LookupError) as caught:
         async with hold_files_shared_with_everyone([("setting A", _at("x/absent", "x/private"))], LookupError):
             pytest.fail("a refused write never lands")
     assert str(caught.value) == "stored id 'x/absent' at condition is not a stored template"
+    assert holds == [["x/absent", "x/private"]]
+
+
+@_FORMS
+async def test_with_access_control_off_a_hold_that_fails_on_entry_propagates_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    hold: Callable[[list[str]], AbstractAsyncContextManager[object]],
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    install_stored_file_ownership(monkeypatch, FailingHolds(files, "enter"))
+    with pytest.raises(ConnectionError, match=FailingHolds.ENTRY_ERROR):
+        async with hold(["x/private"]):
+            pytest.fail("a failed hold never lands")
+
+
+@_FORMS
+async def test_with_access_control_off_no_reference_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    hold: Callable[[list[str]], AbstractAsyncContextManager[object]],
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    holds = recorded_holds(monkeypatch, files)
+    async with hold([]):
+        pass
+    assert holds == []
 
 
 # -- several configurations in one hold ----------------------------------------------------------
@@ -243,7 +253,7 @@ async def test_with_access_control_off_a_file_the_records_lack_is_still_refused_
 async def test_several_configurations_take_one_hold_and_each_gets_its_own_verdict(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
-    holds = _recorded_holds(monkeypatch, files)
+    holds = recorded_holds(monkeypatch, files)
     configurations = {
         "a": ("role a", _at("x/everyone")),
         "b": ("role b", _at("x/private", "x/everyone")),
@@ -260,16 +270,16 @@ async def test_several_configurations_take_one_hold_and_each_gets_its_own_verdic
     assert _locked(files, "x/everyone", "x/private", "x/named") == [False, False, False]
 
 
-async def test_several_configurations_with_access_control_off_hold_nothing_and_keep_the_existence_verdicts(
+async def test_several_configurations_with_access_control_off_take_one_hold_and_keep_the_existence_verdicts(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
 ) -> None:
     set_ownership_gate(monkeypatch, enable=False)
-    holds = _recorded_holds(monkeypatch, files)
+    holds = recorded_holds(monkeypatch, files)
     configurations = {"a": ("role a", _at("x/private")), "b": ("role b", _at("x/absent"))}
     async with hold_files_shared_with_everyone_per_configuration(configurations) as refusals:
-        pass
+        assert _locked(files, "x/private") == [True]
     assert refusals == {"b": "stored id 'x/absent' at condition is not a stored template"}
-    assert holds == []
+    assert holds == [["x/absent", "x/private"]]
 
 
 async def test_a_raise_inside_the_block_of_several_configurations_releases_the_files(

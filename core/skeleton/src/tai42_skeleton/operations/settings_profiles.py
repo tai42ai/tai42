@@ -406,10 +406,11 @@ async def apply_profile(name: str) -> Any:
     or persisted. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
     after the roll — when it converged, only the workers whose reload failed at their epoch
     build: the stored config did not build on them and a restart may fail the same way, so the
-    roll leaves them running and lists them. ``span_release_error`` is ``null`` when the config
-    store released its exclusive write span after the env persisted, otherwise the store's error:
-    the env is persisted and the broadcast and roll reported here still ran, but the store may still
-    hold its write span until this worker exits. When the applier's own row reports a
+    roll leaves them running and lists them. ``span_release_error`` is ``null`` when the write
+    released everything it held after the env persisted, otherwise it names each release that
+    failed — the config store's write span, the stored files' records hold — with its error: the
+    env is persisted and the broadcast and roll reported here still ran, but what failed to release
+    may stay held until this worker exits. When the applier's own row reports a
     serve-affecting recycle key (or its state is unknown) and the roll converged, the applier's
     OWN recycle is armed as a post-reply graceful self-exit
     — after the HTTP body flushes, or once a projected tool call (MCP, ``tai tools run``, an

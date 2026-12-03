@@ -1123,10 +1123,8 @@ async def test_a_restored_binding_naming_another_maker_s_private_files_renders_n
     from .._fakes.caller_identity import bound_caller_identity
     from .._fakes.stored_file_ownership import stage_another_makers_private_file
 
-    stage_another_makers_private_file(monkeypatch, "x/subj")
-    from tai42_skeleton.storage import ownership as ownership_module
-
-    ownership_module._STORE.own("x/upd", "x")  # type: ignore[attr-defined]
+    records = stage_another_makers_private_file(monkeypatch, "x/subj")
+    records.own("x/upd", "x")
     states = FakeStates(attached={"status": []}, templates={})
     app: Any = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=_NoRender(), provider=None))
 

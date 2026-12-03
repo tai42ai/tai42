@@ -9,13 +9,12 @@ from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteOwner, RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 _PLUGIN_OWNER = RouteOwner(kind="plugin", owner_ref="acme/one", item_name="web")
 
@@ -63,7 +62,7 @@ def _plugin_registry() -> RouteRegistry:
 
 def _wire(monkeypatch, registry: RouteRegistry, pg: FakeAccessControlPg) -> None:
     monkeypatch.setattr(verifier_module, "route_registry", registry)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
 
 

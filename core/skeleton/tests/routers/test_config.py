@@ -484,7 +484,7 @@ async def test_write_env_whose_span_fails_to_release_is_a_200_naming_the_store_e
     resp = await router.write_env(_body_req(b'{"env": {"NEW": "val"}}'))
     assert resp.status_code == 200
     data = _json(resp)["data"]
-    assert data["span_release_error"] == "OSError: releasing the span failed"
+    assert data["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert data["fanout"] == {"mode": "local-only", "note": "no worker bus configured; only this worker reloaded"}
     assert ctx.manager.written == [{"NEW": "val"}]
     assert ctx.admin.reloads == 1

@@ -14,11 +14,10 @@ import pytest
 from starlette.authentication import AuthenticationError
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer, PolicyEvaluationError, RenderedCondition
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 # -- PolicyEnforcer ----------------------------------------------------------
 
@@ -27,7 +26,7 @@ async def test_fetch_policy_builds_from_store(monkeypatch):
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     pg.add_policy("u1", scopes=["admin"], policy_data={"plan_limit": 100})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     enforcer = PolicyEnforcer(settings)
     policy = await enforcer.get_policy("u1")
@@ -37,7 +36,7 @@ async def test_fetch_policy_builds_from_store(monkeypatch):
 
 async def test_fetch_policy_empty_when_no_data(monkeypatch):
     settings = AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     enforcer = PolicyEnforcer(settings)
     policy = await enforcer.get_policy("missing")
@@ -51,7 +50,7 @@ async def test_fetch_policy_raises_on_error_is_fail_closed(monkeypatch):
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     pg.fault = ("SELECT scopes, policy_data", RuntimeError("pg down"))
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     enforcer = PolicyEnforcer(settings)
     with pytest.raises(RuntimeError, match="pg down"):
@@ -150,7 +149,7 @@ async def test_policy_version_bump_busts_warm_cache(monkeypatch):
     pg = FakeAccessControlPg()
     pg.add_policy("u1", scopes=["s1"])
     fake = FakeRedis(strings={})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
     enforcer = PolicyEnforcer(settings)
 

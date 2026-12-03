@@ -13,6 +13,7 @@ from tai42_kit.compute import stop_compute_pool
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
+    registers_execution_backend,
     require_apply_window_covers_drain,
     require_bus_for_backend,
     require_bus_for_shared_config,
@@ -20,12 +21,14 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_backend,
     require_hooks_store_for_workers,
     require_sub_mcp_store_for_workers,
+    serve_workers,
 )
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
+from tai42_skeleton.storage.ownership import choose_stored_file_store
 from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -124,6 +127,10 @@ class LifespanMixin(LifecycleState):
         if self._bus is None:
             raise RuntimeError("read_boot_manifest builds the worker bus; call it first")
         _require_deployment_invariants(manifest)
+        # The one store of the stored files' records, chosen once, alike in every process kind.
+        choose_stored_file_store(
+            workers=serve_workers(), execution_backend=registers_execution_backend(manifest.backend_module)
+        )
         from tai42_skeleton.app.epoch import install_boot_core
 
         try:

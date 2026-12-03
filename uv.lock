@@ -6352,6 +6352,7 @@ dev = [
     { name = "tabulate" },
     { name = "tai42-identity-redis" },
     { name = "tai42-kit", extra = ["langgraph-checkpoint-postgres", "monitoring"] },
+    { name = "tai42-storage-local" },
     { name = "tai42-toolbox" },
 ]
 files = [
@@ -6431,6 +6432,7 @@ requires-dist = [
     { name = "tai42-kit", extras = ["llm", "jq", "uvicorn", "redis", "postgres"], editable = "core/kit" },
     { name = "tai42-kit", extras = ["monitoring"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-skeleton", extras = ["toolbox", "files"], marker = "extra == 'dev'" },
+    { name = "tai42-storage-local", marker = "extra == 'dev'", editable = "plugins/storage-local" },
     { name = "tai42-toolbox", marker = "extra == 'toolbox'", editable = "plugins/toolbox" },
     { name = "typer", specifier = ">=0.27.2" },
     { name = "uvicorn", specifier = ">=0.52.4,<0.55" },

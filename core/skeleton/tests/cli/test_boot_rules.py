@@ -310,6 +310,17 @@ def test_no_backend_busless_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     boot_rules.require_bus_for_backend(cast("Manifest", _Manifest("")))
 
 
+@pytest.mark.parametrize(
+    ("backend_module", "registered"),
+    [("myapp.backend", True), ("", False), (None, False)],
+    ids=["module", "empty", "none"],
+)
+def test_an_execution_backend_is_registered_by_a_manifest_naming_its_module(
+    backend_module: str | None, registered: bool
+) -> None:
+    assert boot_rules.registers_execution_backend(backend_module) is registered
+
+
 # -- backend hooks-store rule ---------------------------------------------------
 #
 # A registered task backend runs in its own process (``tai backend``), and the platform

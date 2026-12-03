@@ -124,6 +124,12 @@ class Storage(ABC):
 
     Files and directories share one id space; a backend maps missing objects to
     ``FileNotFoundError`` and colliding paths to :class:`StoragePathConflictError`.
+
+    An upload is seen whole: a reader of ``path`` while an upload runs gets the object as it
+    stood (or ``FileNotFoundError`` where none stood) or the new one entire, never part of
+    either. An upload that fails or is cut short leaves one of those two as well; the error the
+    caller gets does not say which, and the backend may still commit the new object after the
+    caller has it.
     """
 
     @abstractmethod

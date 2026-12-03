@@ -9,13 +9,12 @@ import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel, OwnerUnboundError
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.access_control.store as store_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_write, owned_writes
 
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
 
@@ -28,13 +27,7 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     fake = FakeAccessControlPg()
     fake.add_principal("alice")
     fake.add_principal("bob", disabled=True)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
-
-    async def _standing_pool(role: str) -> FakeAccessControlPg:
-        assert role == store_module.STANDING_ROLE
-        return fake
-
-    monkeypatch.setattr(store_module, "dedicated_pool", _standing_pool)
+    install_access_control_pg(monkeypatch, fake)
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
     return fake
 
@@ -127,7 +120,7 @@ async def test_a_write_of_many_owners_with_an_empty_owner_is_refused_before_any_
 
 async def test_with_access_control_off_nothing_is_read(monkeypatch: pytest.MonkeyPatch):
     fake = FakeAccessControlPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    install_access_control_pg(monkeypatch, fake)
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
     async with owned_write(KIND, "deployment") as owner:

@@ -1,0 +1,280 @@
+"""The store that keeps the stored files' records, chosen once as the process starts, and the doors under each choice.
+
+The skeleton database where it is configured; otherwise, on one ``tai serve`` worker with no
+execution backend registered, the storage provider itself; otherwise none, and every door of the
+storage family answers ``501``. A backend worker carries no worker stamp, so it counts as one
+worker: the registered backend alone keeps it from the provider, as it keeps the serve worker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from starlette.requests import Request
+from starlette.responses import Response
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
+from tai42_skeleton.app.lifecycle import lifespan
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.routers import storage as router
+from tai42_skeleton.storage import ownership as ownership_module
+from tai42_skeleton.storage.ownership import (
+    StoredFileOwnershipStore,
+    choose_stored_file_store,
+    stored_file_ownership,
+)
+from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
+from tai42_skeleton.template import ResourceManager
+
+from .._fakes.bus import FakeBus
+from .._fakes.local_storage import install_local_storage
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_use import EveryStoredIdUsable
+from .._fakes.template_holders import app_held_by
+
+_NOT_CONFIGURED = "the stored file store is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD"
+_BACKEND = "pkg.backend"
+_CHOOSER = "tai42_skeleton.storage.ownership"
+
+
+@pytest.fixture
+def unchosen(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
+    """No store chosen yet in this process; answers the setter of whether the skeleton database is configured."""
+    monkeypatch.setattr(ownership_module, "_choice", None)
+
+    def _database(configured: bool) -> None:
+        monkeypatch.setattr(ownership_module, "component_store_configured", lambda _component: configured)
+
+    _database(False)
+    return _database
+
+
+def _process(monkeypatch: pytest.MonkeyPatch, workers: str | None) -> None:
+    """The process as ``tai serve`` stamps its workers (``workers``), or a process with no stamp (``None``)."""
+    if workers is None:
+        monkeypatch.delenv(SERVE_WORKERS_VAR, raising=False)
+    else:
+        monkeypatch.setenv(SERVE_WORKERS_VAR, workers)
+
+
+def _records_home_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name == _CHOOSER]
+
+
+class _BootStoppedError(Exception):
+    """Raised by the boot in place of its steps, once the choice before it was made."""
+
+
+async def _chosen_at_boot(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> StoredFileOwnershipStore | None:
+    """The store the process's boot chooses for a manifest registering ``backend``, its boot stopped at its start."""
+    monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
+
+    async def _start(_manifest: Manifest) -> None:
+        raise _BootStoppedError
+
+    monkeypatch.setattr(instance.app, "start", _start)
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+    with pytest.raises(_BootStoppedError):
+        async with instance.app.app_context(Manifest(backend_module=backend)):
+            pytest.fail("the boot ran past its start")
+    assert ownership_module._choice is not None
+    return ownership_module._choice.store
+
+
+@pytest.mark.parametrize(
+    ("workers", "backend"),
+    [("1", None), ("3", _BACKEND), (None, _BACKEND)],
+    ids=["one-worker", "workers-and-backend", "backend-worker"],
+)
+async def test_a_configured_skeleton_database_keeps_the_records_whatever_the_workers_and_the_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    unchosen: Callable[[bool], None],
+    caplog: pytest.LogCaptureFixture,
+    workers: str | None,
+    backend: str | None,
+) -> None:
+    unchosen(True)
+    _process(monkeypatch, workers)
+    with caplog.at_level(logging.INFO, logger=_CHOOSER):
+        chosen = await _chosen_at_boot(monkeypatch, backend)
+
+    assert chosen is ownership_module._STORE
+    assert stored_file_ownership()._store is ownership_module._STORE  # type: ignore[attr-defined]
+    assert _records_home_lines(caplog) == []
+
+
+@pytest.mark.parametrize("workers", ["1", None], ids=["serve-worker", "unstamped-process"])
+async def test_one_worker_with_no_execution_backend_and_no_database_keeps_the_records_in_the_storage_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    unchosen: Callable[[bool], None],
+    caplog: pytest.LogCaptureFixture,
+    workers: str | None,
+) -> None:
+    _process(monkeypatch, workers)
+    with caplog.at_level(logging.INFO, logger=_CHOOSER):
+        chosen = await _chosen_at_boot(monkeypatch, None)
+
+    assert isinstance(chosen, ProviderStoredFileOwnership)
+    assert stored_file_ownership()._store is chosen  # type: ignore[attr-defined]
+    assert _records_home_lines(caplog) == [
+        "stored files: their records are kept in the storage provider under "
+        f"{STORED_FILE_RECORDS_PREFIX!r}, as no skeleton database is configured"
+    ]
+
+
+@pytest.mark.parametrize("workers", ["1", None], ids=["serve-worker", "backend-worker"])
+async def test_an_execution_backend_registered_with_no_database_answers_the_501_in_the_serve_and_the_backend_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    unchosen: Callable[[bool], None],
+    caplog: pytest.LogCaptureFixture,
+    workers: str | None,
+) -> None:
+    _process(monkeypatch, workers)
+    with caplog.at_level(logging.INFO, logger=_CHOOSER):
+        chosen = await _chosen_at_boot(monkeypatch, _BACKEND)
+
+    assert chosen is None
+    with pytest.raises(NotSupportedError, match=f"^{_NOT_CONFIGURED}$"):
+        stored_file_ownership()
+    assert _records_home_lines(caplog) == []
+
+
+async def test_more_than_one_worker_with_no_database_answers_the_501(
+    monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None]
+) -> None:
+    _process(monkeypatch, "2")
+
+    assert await _chosen_at_boot(monkeypatch, None) is None
+    with pytest.raises(NotSupportedError, match=f"^{_NOT_CONFIGURED}$"):
+        stored_file_ownership()
+
+
+def test_a_store_chosen_once_is_the_process_s_whatever_a_later_choice_reads(unchosen: Callable[[bool], None]) -> None:
+    choose_stored_file_store(workers=1, execution_backend=False)
+    chosen = stored_file_ownership()._store  # type: ignore[attr-defined]
+    assert isinstance(chosen, ProviderStoredFileOwnership)
+
+    unchosen(True)
+    choose_stored_file_store(workers=1, execution_backend=True)
+    assert stored_file_ownership()._store is chosen  # type: ignore[attr-defined]
+
+
+async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_chooses_nothing(
+    monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None]
+) -> None:
+    _process(monkeypatch, "two")
+
+    monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+    with pytest.raises(RuntimeError, match=f"^{SERVE_WORKERS_VAR}='two' is not a positive worker count.$"):
+        async with instance.app.app_context(Manifest()):
+            pytest.fail("the boot ran past its choice")
+    assert ownership_module._choice is None
+
+
+def test_the_records_store_asked_for_before_the_process_chose_one_raises(unchosen: Callable[[bool], None]) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=r"^the stored files' records store is chosen as the process starts; this process has not chosen yet$",
+    ):
+        stored_file_ownership()
+
+
+# -- every door of the family under the 501 ----------------------------------------------------------
+
+
+def _req(**path_params: str) -> Request:
+    return cast(Request, SimpleNamespace(path_params=path_params))
+
+
+def _body_req(body: bytes) -> Request:
+    scope = {"type": "http", "method": "POST", "path": "/api/storage/resources", "headers": [], "query_string": b""}
+    delivered = {"done": False}
+
+    async def receive() -> dict[str, Any]:
+        if delivered["done"]:
+            return {"type": "http.disconnect"}
+        delivered["done"] = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(scope, receive)
+
+
+def _share_req(resource_id: str) -> Request:
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": f"/api/storage/resources/{resource_id}/share",
+        "path_params": {"resource_id": resource_id},
+        "headers": [],
+        "query_string": b"",
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b'{"share_with": "*"}', "more_body": False}
+
+    return Request(scope, receive)
+
+
+_DOORS: dict[str, Callable[[], Awaitable[Response]]] = {
+    "list": lambda: router.list_resources(_req()),
+    "stat": lambda: router.stat_resource(_req(resource_id="a.txt")),
+    "fetch": lambda: router.read_resource(_req(resource_id="a.txt")),
+    "download": lambda: router.download_resource(_req(resource_id="a.txt")),
+    "upload": lambda: router.upload_resource(_body_req(b'{"id": "a.txt", "content_text": "hi"}')),
+    "delete": lambda: router.delete_resource(_req(resource_id="a.txt")),
+    "share": lambda: router.share_resource(_share_req("a.txt")),
+    "unshare": lambda: router.unshare_resource(_share_req("a.txt")),
+    "directory-delete": lambda: router.delete_dir(_req(dir_path="d")),
+}
+
+
+@pytest.fixture
+def provider_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A local-filesystem provider holding ``a.txt`` and ``d/b.txt``, the content store over it, access control off."""
+    provider = install_local_storage(monkeypatch, tmp_path)
+    (tmp_path / "a.txt").write_text("hi")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "b.txt").write_text("hi")
+    monkeypatch.setattr(
+        instance.app,
+        "_resource_manager_cache",
+        ResourceManager(
+            provider,
+            on_evicted=instance.app._fire_template_evicted,
+            held_by=app_held_by,
+            stored_uses=EveryStoredIdUsable,
+        ),
+    )
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+    set_ownership_gate(monkeypatch, enable=False)
+
+
+@pytest.mark.parametrize("door", list(_DOORS), ids=list(_DOORS))
+@pytest.mark.parametrize(
+    ("workers", "backend"),
+    [("1", _BACKEND), (None, _BACKEND), ("2", None)],
+    ids=["serve-worker-with-backend", "backend-worker", "two-workers"],
+)
+async def test_every_door_of_the_family_answers_the_501_with_no_database_beyond_one_writer(
+    monkeypatch: pytest.MonkeyPatch,
+    unchosen: Callable[[bool], None],
+    provider_installed: None,
+    workers: str | None,
+    backend: str | None,
+    door: str,
+) -> None:
+    _process(monkeypatch, workers)
+    await _chosen_at_boot(monkeypatch, backend)
+
+    response = await _DOORS[door]()
+
+    assert (response.status_code, json.loads(bytes(response.body))) == (501, {"error": _NOT_CONFIGURED})

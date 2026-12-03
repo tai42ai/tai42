@@ -63,8 +63,8 @@ from tai42_skeleton.access_control.settings import AccessControlSettings, access
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 
-#: The role of the skeleton database's dedicated pool the owner's standing share runs on.
-STANDING_ROLE: Final = "owner-standing"
+#: The role of the skeleton database's dedicated pool every taker of the principal guard's key leases.
+PRINCIPAL_GUARD_ROLE: Final = "principal-guard"
 
 
 def _canonical_url(url: str) -> str:
@@ -88,9 +88,9 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """The app-pooled Postgres client for the skeleton component, through this module's ``client_ctx``."""
         return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
-    async def _standing_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
-        """The skeleton database's owner-standing pool, through this module's ``dedicated_pool``."""
-        return await dedicated_pool(STANDING_ROLE)
+    async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
+        """The skeleton database's principal-guard pool, through this module's ``dedicated_pool``."""
+        return await dedicated_pool(PRINCIPAL_GUARD_ROLE)
 
     # -- route / scope enumeration -------------------------------------------
 

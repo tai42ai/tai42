@@ -222,13 +222,13 @@ async def test_create_principal_with_the_deployment_id_is_refused(
     assert pg.policy("deployment") is None
 
 
-async def test_create_unknown_role_is_400_and_compensates(
+async def test_create_unknown_role_is_400_and_writes_nothing(
     pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
 ) -> None:
     await _seed_roles(pg)
     with pytest.raises(BadRequestError, match="unknown role"):
         await principals_ops.create_principal(user_id="svc", kind="service", display_name="X", role="ghost")
-    # Compensation: the principal row does not survive an unknown-role create.
+    # The role is read before any write, so an unknown role leaves no principal row.
     assert pg.principal("svc") is None
 
 

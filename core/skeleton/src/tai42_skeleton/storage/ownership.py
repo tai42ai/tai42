@@ -1,9 +1,10 @@
 """The stored file as an owned kind: its ownership record, the store that keeps it, and its registration.
 
 A stored file is an object a principal added through the storage or the template door, named by
-its key (its ``resource_id``), with one ownership record, kept beside the object in the skeleton
-database, one row per file. An object of the content store with no record is no stored file to
-either door: neither lists nor reaches it, and a create refuses its key.
+its key (its ``resource_id``), with one ownership record, kept in the one store the process chose
+as it started: the skeleton database where it is configured, otherwise the storage provider
+itself where one process alone writes the records. An object of the content store with no record
+is no stored file to either door: neither lists nor reaches it, and a create refuses its key.
 
 A configuration's write may hold records across the process's own reload (a settings-profile
 apply's epoch build), so a hold or a claim waiting for the records lock is recorded on its
@@ -12,8 +13,10 @@ generation and parks its fork-gate job span while it waits, whichever store stan
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from typing import ClassVar, Final, LiteralString, Protocol
 
 from psycopg import AsyncCursor
@@ -38,6 +41,8 @@ from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.ownership import check_act
+
+logger = logging.getLogger(__name__)
 
 #: The stored file kind, a team thing named by its ``resource_id``.
 FILE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="files", noun=KindNoun(one="file", many="files"))
@@ -285,16 +290,57 @@ class _RecordedLockWaits:
             yield held
 
 
+@dataclass(frozen=True)
+class _Choice:
+    """The store the process chose for the stored files' records; ``None`` where it chose none."""
+
+    store: StoredFileOwnershipStore | None
+
+
 _STORE: Final = PostgresStoredFileOwnership()
 
 _NOT_CONFIGURED_NOUN = "stored file store"
 
+_choice: _Choice | None = None
+
+
+def choose_stored_file_store(*, workers: int, execution_backend: bool) -> None:
+    """Choose, once for the process, where it keeps the stored files' records.
+
+    ``workers`` is the deployment's count of ``tai serve`` workers and ``execution_backend``
+    whether it registers an execution backend, whose worker runs the storage acts too. The
+    skeleton database where it is configured; otherwise the storage provider where one process
+    writes the records — one worker and no execution backend; otherwise none. A process that
+    chose keeps its choice.
+    """
+    global _choice
+    if _choice is not None:
+        return
+    if component_store_configured(SKELETON_COMPONENT):
+        _choice = _Choice(_STORE)
+    elif workers == 1 and not execution_backend:
+        # The provider store's module reads this module's record types.
+        from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
+
+        _choice = _Choice(ProviderStoredFileOwnership())
+        logger.info(
+            "stored files: their records are kept in the storage provider under %r, as no skeleton database is "
+            "configured",
+            STORED_FILE_RECORDS_PREFIX,
+        )
+    else:
+        _choice = _Choice(None)
+
 
 def stored_file_ownership() -> StoredFileOwnershipStore:
-    """The stored files' ownership store; a deploy with no skeleton database has none (a ``501``)."""
-    if not component_store_configured(SKELETON_COMPONENT):
+    """The stored files' ownership store the process chose; none (no database, more than one writer) is a ``501``."""
+    if _choice is None:
+        raise RuntimeError(
+            "the stored files' records store is chosen as the process starts; this process has not chosen yet"
+        )
+    if _choice.store is None:
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN))
-    return _RecordedLockWaits(_STORE)
+    return _RecordedLockWaits(_choice.store)
 
 
 async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnership:
@@ -342,6 +388,7 @@ __all__ = [
     "PostgresStoredFileOwnership",
     "StoredFileOwnership",
     "StoredFileOwnershipStore",
+    "choose_stored_file_store",
     "file_in_reach",
     "reached_file",
     "stored_file_ownership",

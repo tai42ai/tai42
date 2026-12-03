@@ -21,7 +21,6 @@ from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
@@ -29,7 +28,7 @@ from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 
-from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, install_access_control_pg, make_client_ctx
 
 _KEY = "things-key"
 _SCOPE = "things-scope"
@@ -86,7 +85,7 @@ def _stack_client(monkeypatch: pytest.MonkeyPatch, fake: _CountingRedis, seen: d
     pg.add_route("/things", _SCOPE)
     pg.add_policy("u1", scopes=[_SCOPE], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     pg.add_policy("owner1", scopes=["*"])
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     settings = access_control_settings()
 
     async def things(request):

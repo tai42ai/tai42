@@ -385,7 +385,7 @@ async def test_mint_without_a_disabled_claim_writes_an_enabled_key(pg: FakeAcces
 async def test_a_principal_is_never_created_over_a_minted_key_id(pg: FakeAccessControlPg) -> None:
     # A key's id names a credential, not a principal: creating a principal under it would turn
     # the key's own row into the principal's policy (keeping its fingerprint and owner), so it
-    # is refused with the principal row compensated away and the key's policy untouched.
+    # is refused with the principal row rolled back with the role and the key's policy untouched.
     await seed_default_roles()
     _admin(pg, "a")
     await api_key_lifecycle.add_user_api_key("k5", "d", ["*"], None, owner_user_id="a")

@@ -24,7 +24,7 @@ The doors:
   (400/409) resolve as above, then adding a present combo is a 400 and removing an
   absent one a 404, each compared against the combos as stored. Both lists empty is
   a 400. Returns the GET door's shape plus the write's ``span_release_error``
-  (``null`` when the config store released its write span after the persist).
+  (``null`` when the write released everything it held after the persist).
 
 These doors are thin adapters over operations in
 ``tai42_skeleton.operations.tool_extensions``. The POST body carries a nested

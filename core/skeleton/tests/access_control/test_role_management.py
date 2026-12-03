@@ -5,6 +5,8 @@ the audit trail, and the admin discriminator never routing through the policy co
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
+
 import pytest
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy
@@ -819,9 +821,9 @@ async def test_audit_failure_rolls_back_the_role_mutation(mem, pg, redis_mgmt, m
 async def test_version_bump_only_after_commit(mem, pg, redis_mgmt, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
-    before = int(redis_mgmt._strings.get("ac:policy_version", "0"))
+    before = redis_mgmt.policy_version()
     await roles_ops.create_role("ops", "x", "editor", {})
-    after = int(redis_mgmt._strings["ac:policy_version"])
+    after = redis_mgmt.policy_version()
     assert after == before + 1  # a successful commit bumps once
 
     # A mutation whose audit append fails rolls back and does NOT bump (the bump is
@@ -834,7 +836,7 @@ async def test_version_bump_only_after_commit(mem, pg, redis_mgmt, monkeypatch):
     monkeypatch.setattr(role_audit_module.RoleAuditView, "record", _boom)
     with pytest.raises(RuntimeError, match="audit down"):
         await roles_ops.create_role("ops2", "x", "editor", {})
-    assert int(redis_mgmt._strings["ac:policy_version"]) == after  # no bump on rollback
+    assert redis_mgmt.policy_version() == after  # no bump on rollback
 
 
 # -- the read-modify-write's locking read rides the transaction --------------
@@ -1027,29 +1029,25 @@ async def test_modify_grants_records_edit_audit(mem, pg, redis_mgmt, monkeypatch
 # -- role_write_transaction: one bump after commit ----------------------------
 
 
-def _version(redis: FakeRedis) -> int:
-    return int(redis._strings.get("ac:policy_version", "0"))
-
-
 async def test_role_write_transaction_bumps_once_after_commit(mem, pg, redis_mgmt):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = _version(redis_mgmt)
+    before = redis_mgmt.policy_version()
     async with role_write_transaction() as tx:
         # Inside the body nothing is invalidated yet: the write is not committed.
         assert tx is not None
-        assert _version(redis_mgmt) == before
-    assert _version(redis_mgmt) == before + 1
+        assert redis_mgmt.policy_version() == before
+    assert redis_mgmt.policy_version() == before + 1
 
 
 async def test_role_write_transaction_does_not_bump_on_rollback(mem, pg, redis_mgmt):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = _version(redis_mgmt)
+    before = redis_mgmt.policy_version()
     with pytest.raises(RuntimeError, match="body failed"):
         async with role_write_transaction():
             raise RuntimeError("body failed")
-    assert _version(redis_mgmt) == before
+    assert redis_mgmt.policy_version() == before
 
 
 async def test_every_role_definition_writer_bumps_exactly_once(mem, pg, redis_mgmt, monkeypatch):
@@ -1057,14 +1055,79 @@ async def test_every_role_definition_writer_bumps_exactly_once(mem, pg, redis_mg
     await seed_default_roles()
     tag = _grantable_tag()
 
-    v = _version(redis_mgmt)
+    v = redis_mgmt.policy_version()
     await roles_ops.create_role("ops", "x", "editor", {})
-    assert _version(redis_mgmt) == v + 1
+    assert redis_mgmt.policy_version() == v + 1
     await roles_ops.update_role("ops", None, "y")
-    assert _version(redis_mgmt) == v + 2
+    assert redis_mgmt.policy_version() == v + 2
     await roles_ops.modify_role_grants("ops", upsert={tag: "read"})
-    assert _version(redis_mgmt) == v + 3
+    assert redis_mgmt.policy_version() == v + 3
     await roles_ops.rollback_role("ops", 1)
-    assert _version(redis_mgmt) == v + 4
+    assert redis_mgmt.policy_version() == v + 4
     await roles_ops.delete_role("ops")
-    assert _version(redis_mgmt) == v + 5
+    assert redis_mgmt.policy_version() == v + 5
+
+
+async def test_role_write_transaction_closes_its_stack_after_the_commit_s_bump(mem, pg, redis_mgmt):
+    from tai42_skeleton.access_control.roles import role_write_transaction
+
+    before = redis_mgmt.policy_version()
+    at_release: list[int] = []
+
+    async def release() -> None:
+        at_release.append(redis_mgmt.policy_version())
+
+    async with AsyncExitStack() as hold, role_write_transaction(hold):
+        hold.push_async_callback(release)
+    assert at_release == [before + 1]
+
+
+async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem, pg, redis_mgmt):
+    from tai42_skeleton.access_control.roles import role_write_transaction
+
+    before = redis_mgmt.policy_version()
+
+    async def release_fails() -> None:
+        raise ConnectionError("the records connection was lost at its commit")
+
+    with pytest.raises(ConnectionError, match="lost at its commit"):
+        async with AsyncExitStack() as hold, role_write_transaction(hold):
+            hold.push_async_callback(release_fails)
+    assert redis_mgmt.policy_version() == before + 1
+
+
+async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_and_bumps_nothing(mem, pg, redis_mgmt):
+    from tai42_skeleton.access_control.roles import role_write_transaction
+
+    before = redis_mgmt.policy_version()
+
+    async def release_fails() -> None:
+        raise ConnectionError("the records connection was lost")
+
+    hold = AsyncExitStack()
+    hold.push_async_callback(release_fails)
+    with pytest.raises(ConnectionError, match="was lost") as caught:
+        async with hold, role_write_transaction(hold):
+            raise RuntimeError("body failed")
+    assert isinstance(caught.value.__context__, RuntimeError)
+    assert redis_mgmt.policy_version() == before
+
+
+async def test_a_bump_that_raises_after_the_commit_raises_and_closes_the_stack(mem, pg, redis_mgmt, monkeypatch):
+    from tai42_skeleton.access_control.roles import role_write_transaction
+
+    released: list[bool] = []
+
+    async def bump_fails() -> int | None:
+        raise ConnectionError("the policy version could not be bumped")
+
+    async def release() -> None:
+        released.append(True)
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", bump_fails)
+    hold = AsyncExitStack()
+    hold.push_async_callback(release)
+    with pytest.raises(ConnectionError, match="could not be bumped"):
+        async with role_write_transaction(hold):
+            pass
+    assert released == [True]

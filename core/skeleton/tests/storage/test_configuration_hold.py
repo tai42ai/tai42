@@ -4,7 +4,9 @@ While a setting, a role or a principal's policy names a file shared with ``*``, 
 unshare and share with named principals are refused ``409`` with the configurations naming it,
 read on the file's record as the act holds it; the act is admitted once none names it. A file
 not shared with ``*`` is held by nothing, whatever names it; a key's policy, a preset and a hook
-hold no file's sharing.
+hold no file's sharing. A file's delete reads its holders while it holds the record, so a delete
+and a configuration's write naming the file, raced, end with the second refused by the first.
+With access control off the configurations hold the file the same.
 """
 
 from __future__ import annotations
@@ -12,24 +14,32 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_contract.tools import ReferenceHolder
+from tai42_contract.tools import ReferenceHolder, TemplateRef
 
 import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
+from tai42_skeleton.access_control.management import hold_principal_condition_files
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations import ConflictError, OperationFailedError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.tools import holder_kinds
 
+from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import CALLER, bound_caller, level_route
+from .._fakes.configuration_race import Pause
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.owner_share import record_share_and_publish
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
@@ -425,3 +435,393 @@ def test_the_configuration_referees_are_the_policy_role_and_setting_referees() -
         "_role_referee",
         "_settings_referee",
     ]
+
+
+# -- a delete racing a configuration's write naming the file ------------------------------------
+
+
+_DELETE_DOORS = pytest.mark.parametrize(
+    ("delete", "head"),
+    [
+        (lambda: storage_ops.delete_resource(NAMED), f"file {NAMED} cannot be deleted"),
+        (lambda: templates_ops.delete_template(NAMED), f"file {NAMED} cannot be deleted"),
+        (lambda: storage_ops.delete_dir("x"), "directory 'x' cannot be deleted"),
+    ],
+    ids=["storage", "template", "directory"],
+)
+
+
+@dataclass
+class _ConfigurationWrite:
+    """A configuration's write naming :data:`NAMED`: its hold, the store write it lands, and its holder line."""
+
+    hold: Callable[[], AbstractAsyncContextManager[None]]
+    land: Callable[[], None]
+    line: str
+
+
+def _configuration_write(
+    kind: str, monkeypatch: pytest.MonkeyPatch, configurations: _Configurations
+) -> _ConfigurationWrite:
+    def land_role() -> None:
+        configurations.roles = [{"name": "viewer", "condition": _condition(NAMED)}]
+
+    def land_principal() -> None:
+        configurations.policies = [("alice", {"condition": _condition(NAMED), "policy_data": {}})]
+
+    if kind == "role":
+        return _ConfigurationWrite(
+            lambda: roles_module.hold_role_condition_files("viewer", _condition(NAMED), ValueError),
+            land_role,
+            f"- role 'viewer' names '{NAMED}' at condition",
+        )
+    if kind == "principal":
+        return _ConfigurationWrite(
+            lambda: hold_principal_condition_files("alice", _condition(NAMED)),
+            land_principal,
+            f"- principal 'alice' names '{NAMED}' at condition",
+        )
+    return _ConfigurationWrite(
+        lambda: hold_files_shared_with_everyone(
+            [(f"setting {PROMPT_ENV}", [TemplateRef(id=NAMED, site="prompt")])], ValueError
+        ),
+        lambda: _name(monkeypatch, NAMED),
+        _setting_line(),
+    )
+
+
+_CONFIGURATION_KINDS = pytest.mark.parametrize("kind", ["role", "principal", "setting"])
+_GATE = pytest.mark.parametrize("gate", [True, False], ids=["gate-on", "gate-off"])
+
+
+@pytest.fixture
+def delete_referees(monkeypatch: pytest.MonkeyPatch, configurations: _Configurations) -> None:
+    registry = fresh_referees(monkeypatch)
+    for referee in CONFIGURATION_REFEREES:
+        registry.register(referee)
+
+
+async def _spin() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+@_DELETE_DOORS
+@_CONFIGURATION_KINDS
+@_GATE
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_delete_racing_a_configuration_write_naming_the_file_waits_and_is_refused_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+    kind: str,
+    gate: bool,
+) -> None:
+    set_ownership_gate(monkeypatch, enable=gate)
+    write = _configuration_write(kind, monkeypatch, configurations)
+    async with write.hold():
+        deleting = asyncio.ensure_future(delete())
+        await _spin()
+        waited = not deleting.done()
+        write.land()
+    (outcome,) = await asyncio.gather(deleting, return_exceptions=True)
+    assert waited
+    assert isinstance(outcome, ConflictError)
+    assert str(outcome) == f"{head} — held by:\n{write.line}\nremove those references first"
+    assert NAMED in files.records
+    assert await _object() == "v1"
+    assert not files._locks[NAMED].locked()
+
+
+@_DELETE_DOORS
+@_CONFIGURATION_KINDS
+@_GATE
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_configuration_write_racing_the_delete_of_the_file_it_names_waits_and_is_refused_by_its_absence(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+    kind: str,
+    gate: bool,
+) -> None:
+    set_ownership_gate(monkeypatch, enable=gate)
+    write = _configuration_write(kind, monkeypatch, configurations)
+    provider = instance.app.storage.provider
+    assert provider is not None
+    pause = Pause()
+    provider_delete = provider.delete
+
+    async def paused_delete(path: str) -> None:
+        await pause()
+        await provider_delete(path)
+
+    monkeypatch.setattr(provider, "delete", paused_delete)
+
+    async def configuration_write() -> None:
+        async with write.hold():
+            write.land()
+
+    deleting = asyncio.ensure_future(delete())
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    writing = asyncio.ensure_future(configuration_write())
+    await _spin()
+    waited = not writing.done()
+    pause.release()
+    await deleting
+    (outcome,) = await asyncio.gather(writing, return_exceptions=True)
+    assert waited
+    assert isinstance(outcome, ValueError)
+    assert (
+        str(outcome)
+        == f"stored id '{NAMED}' at {'prompt' if kind == 'setting' else 'condition'} is not a stored template"
+    )
+    assert NAMED not in files.records
+
+
+@_DELETE_DOORS
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_delete_reads_the_holders_while_the_file_s_record_is_held(
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+) -> None:
+    await delete()
+    assert configurations.reads_held == [True]
+    assert NAMED not in files.records
+
+
+@_DELETE_DOORS
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_holder_read_that_fails_inside_the_delete_s_standing_deletes_nothing_and_releases_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+) -> None:
+    async def _fails() -> list[dict[str, Any]]:
+        assert files._locks[NAMED].locked()
+        raise RuntimeError("role store read failed")
+
+    monkeypatch.setattr(configurations, "list_roles", _fails)
+    with pytest.raises(OperationFailedError, match=f"^{head}: a holder could not be read \\(RuntimeError\\)$"):
+        await delete()
+    assert NAMED in files.records
+    assert await _object() == "v1"
+    assert not files._locks[NAMED].locked()
+
+
+@_DELETE_DOORS
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_referee_s_own_error_inside_the_delete_s_standing_propagates_and_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+) -> None:
+    refused = ConflictError("the role store refused the read")
+
+    async def _refuses() -> list[dict[str, Any]]:
+        assert files._locks[NAMED].locked()
+        raise refused
+
+    monkeypatch.setattr(configurations, "list_roles", _refuses)
+    with pytest.raises(ConflictError) as caught:
+        await delete()
+    assert caught.value is refused
+    assert NAMED in files.records
+    assert await _object() == "v1"
+    assert not files._locks[NAMED].locked()
+
+
+@_DELETE_DOORS
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_a_delete_cancelled_while_it_reads_the_holders_deletes_nothing_and_releases_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+) -> None:
+    reading = asyncio.Event()
+
+    async def _never_answers() -> list[dict[str, Any]]:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(configurations, "list_roles", _never_answers)
+    deleting = asyncio.ensure_future(delete())
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    deleting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await deleting
+    assert NAMED in files.records
+    assert await _object() == "v1"
+    assert not files._locks[NAMED].locked()
+
+
+# -- with access control off ---------------------------------------------------------------------
+
+
+def _configure(kind: str, monkeypatch: pytest.MonkeyPatch, configurations: _Configurations, resource_id: str) -> str:
+    """Make a ``kind`` configuration name ``resource_id``; answer its holder line."""
+    if kind == "setting":
+        _name(monkeypatch, resource_id)
+        return _setting_line(resource_id)
+    if kind == "role":
+        configurations.roles = [{"name": "viewer", "condition": _condition(resource_id)}]
+        return f"- role 'viewer' names '{resource_id}' at condition"
+    configurations.policies = [("alice", {"condition": _condition(resource_id), "policy_data": {}})]
+    return f"- principal 'alice' names '{resource_id}' at condition"
+
+
+def _unconfigure(kind: str, monkeypatch: pytest.MonkeyPatch, configurations: _Configurations) -> None:
+    if kind == "setting":
+        monkeypatch.delenv(PROMPT_ENV)
+    configurations.roles = []
+    configurations.policies = []
+
+
+_HELD_ACTS = pytest.mark.parametrize(
+    ("act", "verb", "landed"),
+    [
+        (lambda: _upload("v2"), "edited", "edit"),
+        (lambda: _upload_template("v2"), "edited", "edit"),
+        (lambda: storage_ops.unshare_resource(NAMED), "unshared", None),
+        (lambda: storage_ops.share_resource(NAMED, ["bob"]), "shared with named principals", ["bob"]),
+    ],
+    ids=["storage-edit", "template-edit", "unshare", "share-with-named"],
+)
+
+
+@_HELD_ACTS
+@_CONFIGURATION_KINDS
+@pytest.mark.usefixtures("admin")
+async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_until_it_no_longer_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    act: Callable[[], Awaitable[Any]],
+    verb: str,
+    landed: str | list[str] | None,
+    kind: str,
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    line = _configure(kind, monkeypatch, configurations, NAMED)
+    record = files.records[NAMED]
+    with pytest.raises(ConflictError) as refused:
+        await act()
+    assert str(refused.value) == _held(verb, line)
+    assert files.records[NAMED] == record
+    assert await _object() == "v1"
+
+    _unconfigure(kind, monkeypatch, configurations)
+    await act()
+    if landed == "edit":
+        assert await _object() == "v2"
+        assert files.records[NAMED] == record
+    else:
+        assert files.records[NAMED].shared_with == landed
+
+
+@_CONFIGURATION_KINDS
+@pytest.mark.usefixtures("admin")
+async def test_with_access_control_off_a_configuration_naming_a_private_file_holds_its_edit_and_sharing_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership, configurations: _Configurations, kind: str
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    _configure(kind, monkeypatch, configurations, PRIVATE)
+
+    await storage_ops.upload_resource(PRIVATE, content_text="v2")
+    await storage_ops.share_resource(PRIVATE, ["bob"])
+    await storage_ops.unshare_resource(PRIVATE)
+
+    assert await _object(PRIVATE) == "v2"
+    assert files.records[PRIVATE].shared_with is None
+
+
+@_DELETE_DOORS
+@_CONFIGURATION_KINDS
+@pytest.mark.usefixtures("admin", "delete_referees")
+async def test_with_access_control_off_a_configuration_naming_the_file_refuses_its_delete(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    delete: Callable[[], Awaitable[Any]],
+    head: str,
+    kind: str,
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    line = _configure(kind, monkeypatch, configurations, NAMED)
+    with pytest.raises(ConflictError) as refused:
+        await delete()
+    assert str(refused.value) == f"{head} — held by:\n{line}\nremove those references first"
+    assert NAMED in files.records
+    assert await _object() == "v1"
+
+
+# -- the edit's exits while it reads the holders -------------------------------------------------
+
+
+def _share_events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    bus = instance.app._bus
+    assert isinstance(bus, FakeBus)
+    return record_share_and_publish(monkeypatch, bus)
+
+
+@_EDIT_DOORS
+@pytest.mark.usefixtures("admin")
+async def test_a_holder_read_that_fails_refuses_the_edit_with_its_error_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    edit: Callable[[str], Awaitable[Any]],
+) -> None:
+    async def _fails() -> list[dict[str, Any]]:
+        raise RuntimeError("role store read failed")
+
+    monkeypatch.setattr(configurations, "list_roles", _fails)
+    events = _share_events(monkeypatch)
+    record = files.records[NAMED]
+    with pytest.raises(RuntimeError, match=r"^role store read failed$"):
+        await edit("v2")
+    assert await _object() == "v1"
+    assert files.records[NAMED] == record
+    assert not files._locks[NAMED].locked()
+    assert events == ["share held", "share released"]
+
+
+@_EDIT_DOORS
+@pytest.mark.usefixtures("admin")
+async def test_an_edit_cancelled_while_it_reads_the_holders_writes_nothing_and_releases_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    edit: Callable[[str], Awaitable[Any]],
+) -> None:
+    reading = asyncio.Event()
+
+    async def _never_answers() -> list[dict[str, Any]]:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(configurations, "list_roles", _never_answers)
+    events = _share_events(monkeypatch)
+    record = files.records[NAMED]
+    editing = asyncio.ensure_future(edit("v2"))
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    editing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await editing
+    assert await _object() == "v1"
+    assert files.records[NAMED] == record
+    assert not files._locks[NAMED].locked()
+    assert events == ["share held", "share released"]

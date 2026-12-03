@@ -25,7 +25,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 
 async def _probe_handler(request: Request) -> Response:
@@ -122,7 +122,7 @@ def _verifier(settings: AccessControlSettings | None = None, identity=None) -> A
 
 def _wire(monkeypatch, pg: FakeAccessControlPg, redis: FakeRedis | None = None) -> None:
     """Route/pattern reads → the fake PG store; the version read → the fake Redis."""
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis or FakeRedis()))
 
 
@@ -224,7 +224,7 @@ async def test_always_public_path_short_circuits_without_store_query(monkeypatch
     pg = FakeAccessControlPg()
     pg.fault = ("SELECT", RuntimeError("store must not be queried"))
     redis = FakeRedis(raise_get=RuntimeError("version must not be read"))
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     v = _verifier(settings)
     assert await v.resolve_resource_ids("/portal/form") == [settings.public_resource_id]
@@ -456,7 +456,7 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
@@ -485,7 +485,7 @@ async def test_dynamic_pattern_change_visible_after_version_bump(monkeypatch):
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))

@@ -10,8 +10,8 @@ Two stand-ins, no real backends:
   policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
   ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
   SQL by normalized prefix, snapshots/restores the tables on a transaction rollback,
-  enforces the ``UNIQUE`` constraints, and takes an injectable ``fault``. Yielded via
-  :func:`make_pg_ctx`.
+  enforces the ``UNIQUE`` constraints, and takes an injectable ``fault``. Installed as
+  both of the store's pools by :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -87,6 +87,10 @@ class FakeRedis:
         self.force_conflict_key: str | None = None
         self.execute_hooks: list[Callable[[], Awaitable[None]]] = []
         self.watch_conflicts = 0
+
+    def policy_version(self) -> int:
+        """The ``ac:policy_version`` counter as the bumps left it, ``0`` before the first."""
+        return int(self._strings.get("ac:policy_version", "0"))
 
     def _touch(self, key: str) -> None:
         self._rev += 1
@@ -707,12 +711,7 @@ class _PgCursor:
                     rows.append((pr["user_id"], list(p["scopes"]), p["policy_data"], p["condition"]))
             self._all = rows
         elif norm.startswith("INSERT INTO access_control_principals"):
-            # The full form carries created_by; the first-principal form hardcodes NULL.
-            if "NULL)" in norm:
-                user_id, kind, display_name = params
-                created_by = None
-            else:
-                user_id, kind, display_name, created_by = params
+            user_id, kind, display_name, created_by = params
             if any(pr["user_id"] == user_id for pr in pg.principals):
                 raise UniqueViolation(f"duplicate principal {user_id!r}")
             row = {
@@ -882,14 +881,23 @@ def make_pg_ctx(fake: FakeAccessControlPg):
     return _ctx
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeAccessControlPg:
-    """A fake Postgres wired over the store module's ``client_ctx`` seam."""
+def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
+    """Make ``fake`` the access-control store's Postgres: its skeleton pool and its principal guard's pool."""
     import tai42_skeleton.access_control.store as store_module
 
-    fake = FakeAccessControlPg()
+    async def _guard_pool(role: str) -> FakeAccessControlPg:
+        assert role == store_module.PRINCIPAL_GUARD_ROLE
+        return fake
+
     monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
+
+
+@pytest.fixture
+def pg(monkeypatch) -> FakeAccessControlPg:
+    """A fake Postgres wired over the store module's ``client_ctx`` and ``dedicated_pool`` seams."""
+    return install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
 
 # -- the api-key suites: spy identity provider, owner seed, cache-bump counter -----

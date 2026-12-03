@@ -44,7 +44,9 @@ async def test_converge_reloads_and_broadcasts_the_persisted_change_once(monkeyp
     _with_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
-    persisted = PersistedChange(document={"mcp": []}, span_release_error="OSError: the span stayed held")
+    persisted = PersistedChange(
+        document={"mcp": []}, span_release_error="the store's write span: OSError: the span stayed held"
+    )
 
     result = await service.converge(persisted)
 
@@ -53,4 +55,4 @@ async def test_converge_reloads_and_broadcasts_the_persisted_change_once(monkeyp
     assert len(bus.publish_calls) == 1
     assert bus.publish_calls[0][0] == {"op": "reload_config"}
     assert result.document == {"mcp": []}
-    assert result.span_release_error == "OSError: the span stayed held"
+    assert result.span_release_error == "the store's write span: OSError: the span stayed held"

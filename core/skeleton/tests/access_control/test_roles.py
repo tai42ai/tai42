@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +25,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control.roles import (
     SkeletonAccountsAdminServices,
     apply_role,
+    create_principal,
     editor_jq,
     grantable_feature_tags,
     role_store,
@@ -38,7 +39,13 @@ from tai42_skeleton.versioning.backup import import_versioned_documents
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
-from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
+from .._fakes.stored_file_ownership import (
+    FailingHolds,
+    HeldStoredFiles,
+    install_held_stored_files,
+    install_stored_file_ownership,
+    recorded_holds,
+)
 from ..versioning.test_backup import _FakeConn, _FakeVersioningBackupPg
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
 from .test_policy_store import _MemStore
@@ -565,7 +572,7 @@ async def test_services_apply_role_bumps_version(mem, pg: FakeAccessControlPg, r
     services = SkeletonAccountsAdminServices()
     await services.apply_role("bob", "viewer")
     assert pg.policy_body("bob")["condition"] == TemplatedText(content=viewer_jq()).model_dump()
-    assert int(redis_mgmt._strings["ac:policy_version"]) >= 1
+    assert redis_mgmt.policy_version() >= 1
 
 
 async def test_services_set_user_disabled_flips_marker(mem, pg: FakeAccessControlPg, redis_mgmt):
@@ -971,24 +978,12 @@ async def test_a_lowering_raced_against_a_restore_waits_for_its_commit_and_is_re
     assert acl_files.records["jq/acl"].shared_with == "*"
 
 
-def _recorded_holds(monkeypatch: pytest.MonkeyPatch, files: HeldStoredFiles) -> list[list[str]]:
-    holds: list[list[str]] = []
-    held = files.held
-
-    def recording(resource_ids: Collection[str]) -> Any:
-        holds.append(sorted(resource_ids))
-        return held(resource_ids)
-
-    monkeypatch.setattr(files, "held", recording)
-    return holds
-
-
 async def test_a_restore_holds_every_file_its_roles_name_once_and_answers_each_role(
     monkeypatch: pytest.MonkeyPatch, backup_pg: _FakeVersioningBackupPg, acl_files: HeldStoredFiles
 ) -> None:
     _share_acl(acl_files, "*")
     acl_files.own("jq/two", "x")
-    holds = _recorded_holds(monkeypatch, acl_files)
+    holds = recorded_holds(monkeypatch, acl_files)
     gated_doc, gated_version = _role_row(1, "gated", {"id": "jq/acl"})
     private_doc, private_version = _role_row(2, "other", {"id": "jq/two"})
     inline_doc, inline_version = _role_row(3, "inline", {"content": "true"})
@@ -1017,3 +1012,388 @@ async def test_a_restore_after_the_lowering_landed_rejects_the_role(
 
     assert report.errors == [f"role 'gated': {_NOT_EVERYONE}"]
     assert backup_pg.documents == []
+
+
+# -- a role assignment holds the files of the condition it copies -------------------------------
+
+
+class _RoleReads:
+    """The role view whose ``get_active_body`` of role ``name`` runs ``on_read`` with its read count after reading."""
+
+    def __init__(self, view: Any, name: str, on_read: Any) -> None:
+        self._view = view
+        self._name = name
+        self._on_read = on_read
+        self.reads = 0
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(self._view, attribute)
+
+    async def get_active_body(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        body = await self._view.get_active_body(name, *args, **kwargs)
+        if name == self._name:
+            self.reads += 1
+            await self._on_read(self.reads)
+        return body
+
+
+def _read_role_through(monkeypatch: pytest.MonkeyPatch, name: str, on_read: Any) -> _RoleReads:
+    import tai42_skeleton.access_control.roles as roles_module
+
+    reads = _RoleReads(roles_module.role_store(), name, on_read)
+    monkeypatch.setattr(roles_module, "role_store", lambda: reads)
+    return reads
+
+
+async def _role_naming_the_file(mem: _MemStore, monkeypatch, acl_files: HeldStoredFiles, name: str):
+    """Role ``name`` whose active version names ``jq/acl``, shared with everyone; version 1 names no file."""
+    roles_ops = await _role_naming_the_file_at_version_2(mem, monkeypatch, name)
+    _share_acl(acl_files, "*")
+    await roles_ops.rollback_role(name, 2)
+    return roles_ops
+
+
+def _pause_at_policy_write(monkeypatch: pytest.MonkeyPatch) -> Pause:
+    from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
+
+    pause = Pause()
+    write_policy = PrincipalGuard.write_policy
+
+    async def paused(self: Any, user_id: str, body: dict[str, Any]) -> None:
+        await pause()
+        await write_policy(self, user_id, body)
+
+    monkeypatch.setattr(PrincipalGuard, "write_policy", paused)
+    return pause
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_a_lowering_raced_against_an_assignment_waits_for_its_commit_and_is_refused_naming_the_principal(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    pause = _pause_at_policy_write(monkeypatch)
+
+    race = await race_lowering(apply_role("bob", "gated"), pause, lambda: lower_to_private("jq/acl"))
+
+    assert race.lowering_waited
+    assert isinstance(race.lowered, ConflictError)
+    assert str(race.lowered).startswith(_UNSHARE_REFUSED)
+    assert "- principal 'bob' names 'jq/acl' at condition" in str(race.lowered)
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert acl_files.records["jq/acl"].shared_with == "*"
+
+
+@pytest.mark.usefixtures("lowering")
+async def test_an_assignment_whose_role_changed_after_its_first_read_copies_the_role_as_it_stands(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    roles_ops = await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    v1 = (await role_store().get_version("gated", 1)).body
+    pause = Pause()
+
+    async def pause_at_the_first_read(read: int) -> None:
+        if read == 1:
+            await pause()
+
+    _read_role_through(monkeypatch, "gated", pause_at_the_first_read)
+    assigning = asyncio.ensure_future(apply_role("bob", "gated"))
+    await asyncio.wait_for(pause.reached.wait(), 5)
+    await roles_ops.rollback_role("gated", 1)
+    await lower_to_private("jq/acl")
+    pause.release()
+    await assigning
+
+    assert pg.policy_body("bob")["condition"] == v1["condition"]
+    assert acl_files.records["jq/acl"].shared_with is None
+
+
+async def test_an_assignment_whose_two_reads_agree_holds_the_files_once_and_copies_the_role(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    holds = recorded_holds(monkeypatch, acl_files)
+    reads = _read_role_through(monkeypatch, "gated", lambda _read: asyncio.sleep(0))
+
+    await apply_role("bob", "gated")
+
+    assert holds == [["jq/acl"]]
+    assert reads.reads == 2
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+@pytest.mark.parametrize("gate", [True, False], ids=["gate-on", "gate-off"])
+async def test_an_assignment_of_a_role_naming_a_private_file_holds_it_and_copies_it(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles, gate: bool
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    _share_acl(acl_files, None)
+    set_ownership_gate(monkeypatch, enable=gate)
+    holds = recorded_holds(monkeypatch, acl_files)
+
+    await apply_role("bob", "gated")
+
+    assert holds == [["jq/acl"]]
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert acl_files.records["jq/acl"].shared_with is None
+
+
+async def test_an_assignment_of_a_role_naming_no_file_holds_nothing_and_reads_the_role_once(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await seed_default_roles()
+    holds = recorded_holds(monkeypatch, acl_files)
+    reads = _read_role_through(monkeypatch, "editor", lambda _read: asyncio.sleep(0))
+
+    await apply_role("bob", "editor")
+
+    assert holds == []
+    assert reads.reads == 1
+    assert pg.policy_body("bob")["condition"] == {"content": editor_jq()}
+
+
+async def test_an_assignment_whose_hold_fails_on_entry_writes_nothing(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    install_stored_file_ownership(monkeypatch, FailingHolds(acl_files, "enter"))
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(ConnectionError, match="is down"):
+        await apply_role("bob", "gated")
+
+    assert pg.policy_body("bob") is None
+    assert redis_mgmt.policy_version() == before
+
+
+async def test_an_assignment_whose_hold_s_release_raises_after_its_commit_raises_after_the_bump(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    install_stored_file_ownership(monkeypatch, FailingHolds(acl_files, "exit"))
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(ConnectionError, match="lost at its commit"):
+        await apply_role("bob", "gated")
+
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert redis_mgmt.policy_version() == before + 1
+
+
+async def test_an_assignment_cancelled_while_it_waits_for_the_hold_writes_nothing_and_releases_the_records(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    holding = acl_files.held(["jq/acl"])
+    await holding.__aenter__()
+    assigning = asyncio.ensure_future(apply_role("bob", "gated"))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waited = not assigning.done()
+    assigning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await assigning
+    await holding.__aexit__(None, None, None)
+
+    assert waited
+    assert pg.policy_body("bob") is None
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+async def test_an_assignment_whose_role_is_gone_at_its_second_read_raises_keyerror_and_writes_nothing(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    from tai42_contract.versioning import DocumentNotFoundError
+
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+
+    async def gone_at_the_second_read(read: int) -> None:
+        if read == 2:
+            raise DocumentNotFoundError("role", "gated")
+
+    _read_role_through(monkeypatch, "gated", gone_at_the_second_read)
+
+    with pytest.raises(KeyError, match="unknown role"):
+        await apply_role("bob", "gated")
+
+    assert pg.policy_body("bob") is None
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+# -- a principal's create: its row and its role in one guarded transaction ------------------------
+
+
+async def _create_bob(role: str = "gated") -> dict[str, Any]:
+    return await create_principal("bob", kind="human", display_name="bob", created_by=None, role=role)
+
+
+def _nothing_written(pg: FakeAccessControlPg) -> bool:
+    return pg.principal("bob") is None and pg.policy_body("bob") is None
+
+
+async def test_a_create_lands_the_principal_and_its_role_and_bumps_once(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    before = redis_mgmt.policy_version()
+
+    principal = await _create_bob()
+
+    assert principal["user_id"] == "bob"
+    assert pg.principal("bob") is not None
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert redis_mgmt.policy_version() == before + 1
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+async def test_a_create_whose_hold_s_release_raises_after_its_commit_raises_with_both_rows_landed(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    install_stored_file_ownership(monkeypatch, FailingHolds(acl_files, "exit"))
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(ConnectionError, match=FailingHolds.EXIT_ERROR):
+        await _create_bob()
+
+    assert pg.principal("bob") is not None
+    assert pg.policy_body("bob") == {"scopes": ["*"], "policy_data": {"role": "gated"}, "condition": {"id": "jq/acl"}}
+    assert redis_mgmt.policy_version() == before + 1
+
+
+async def test_a_create_whose_bump_raises_after_its_commit_raises_with_both_rows_landed_and_the_file_released(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+
+    async def bump_fails() -> int | None:
+        raise ConnectionError("the policy version could not be bumped")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", bump_fails)
+
+    with pytest.raises(ConnectionError, match="could not be bumped"):
+        await _create_bob()
+
+    assert pg.principal("bob") is not None
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+async def test_a_create_whose_enforcement_cache_write_raises_raises_with_both_rows_landed_and_bumped(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    import tai42_skeleton.access_control.roles as roles_module
+
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    before = redis_mgmt.policy_version()
+
+    async def write_fails(_user_id: str, _body: dict[str, Any]) -> bool:
+        raise ConnectionError("the enforcement cache is down")
+
+    monkeypatch.setattr(roles_module, "ac_policy_store", lambda: SimpleNamespace(write=write_fails))
+
+    with pytest.raises(ConnectionError, match="enforcement cache is down"):
+        await _create_bob()
+
+    assert pg.principal("bob") is not None
+    assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
+    assert redis_mgmt.policy_version() == before + 1
+
+
+async def test_a_create_of_an_existing_principal_id_raises_and_writes_no_policy_and_no_bump(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    pg.add_principal("bob")
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(ValueError, match=r"^principal already exists: 'bob'$"):
+        await _create_bob()
+
+    assert pg.policy_body("bob") is None
+    assert redis_mgmt.policy_version() == before
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+async def test_a_create_naming_an_unknown_role_raises_keyerror_and_writes_nothing(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis
+) -> None:
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(KeyError, match="unknown role"):
+        await _create_bob("ghost")
+
+    assert _nothing_written(pg)
+    assert redis_mgmt.policy_version() == before
+
+
+async def test_a_create_naming_a_role_with_no_condition_that_is_not_allow_all_raises_and_writes_nothing(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis
+) -> None:
+    await mem.create(
+        "role",
+        "broken",
+        {"name": "broken", "description": "x", "scopes": ["*"], "grants": {}, "condition": None, "allow_all": False},
+    )
+
+    with pytest.raises(ValueError, match="admin discriminator misreads"):
+        await _create_bob("broken")
+
+    assert _nothing_written(pg)
+
+
+async def test_a_create_whose_hold_fails_on_entry_raises_and_writes_nothing(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    install_stored_file_ownership(monkeypatch, FailingHolds(acl_files, "enter"))
+    before = redis_mgmt.policy_version()
+
+    with pytest.raises(ConnectionError, match=FailingHolds.ENTRY_ERROR):
+        await _create_bob()
+
+    assert _nothing_written(pg)
+    assert redis_mgmt.policy_version() == before
+
+
+async def test_a_create_cancelled_while_it_waits_for_the_hold_writes_nothing_and_releases_the_records(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    holding = acl_files.held(["jq/acl"])
+    await holding.__aenter__()
+    creating = asyncio.ensure_future(_create_bob())
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waited = not creating.done()
+    creating.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await creating
+    await holding.__aexit__(None, None, None)
+
+    assert waited
+    assert _nothing_written(pg)
+    assert not acl_files._locks["jq/acl"].locked()
+
+
+async def test_a_create_whose_role_was_rolled_back_after_its_first_read_copies_the_role_as_it_stands(
+    mem: _MemStore, pg: FakeAccessControlPg, redis_mgmt: FakeRedis, monkeypatch, acl_files: HeldStoredFiles
+) -> None:
+    roles_ops = await _role_naming_the_file(mem, monkeypatch, acl_files, "gated")
+    v1 = (await role_store().get_version("gated", 1)).body
+    pause = Pause()
+
+    async def pause_at_the_first_read(read: int) -> None:
+        if read == 1:
+            await pause()
+
+    _read_role_through(monkeypatch, "gated", pause_at_the_first_read)
+    creating = asyncio.ensure_future(_create_bob())
+    await asyncio.wait_for(pause.reached.wait(), 5)
+    await roles_ops.rollback_role("gated", 1)
+    pause.release()
+    await creating
+
+    assert pg.principal("bob") is not None
+    assert pg.policy_body("bob")["condition"] == v1["condition"]

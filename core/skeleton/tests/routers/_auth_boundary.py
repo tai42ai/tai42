@@ -24,11 +24,10 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 AUTHED = "authed"
 PUBLIC = "public"
@@ -55,7 +54,7 @@ def wire_store_from_route_strings(monkeypatch, route_strings: Mapping[str, str])
     pg = FakeAccessControlPg()
     for key, scope_id in route_strings.items():
         pg.add_route(key, scope_id)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
 
 
 def boundary_client(
@@ -90,7 +89,7 @@ def boundary_client(
     # models a configured deployment, so the default database must be on.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     monkeypatch.setattr(policy_module, "client_ctx", version_ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
 
     app = Starlette(routes=routes, middleware=AuthAdapter(ac_settings).get_middleware())
     return TestClient(app)

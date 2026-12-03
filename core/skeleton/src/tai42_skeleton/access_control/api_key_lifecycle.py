@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from contextlib import AsyncExitStack
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
@@ -42,6 +42,7 @@ from tai42_skeleton.access_control.management import (
     api_key_state,
     hold_principal_condition_files,
     is_minted_policy,
+    write_principal_policy_held,
 )
 from tai42_skeleton.access_control.policy_rows import refuse_disabled_claim_at_mint
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
@@ -49,6 +50,9 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.utils.redis_typing import awaited
+
+if TYPE_CHECKING:
+    from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +216,23 @@ async def add_user_api_key(
     return raw_key, body, key_fingerprint
 
 
+async def _edit_principal_policy(
+    user_id: str, updates: dict[str, Any], condition: TemplatedText | _Unset | None
+) -> dict[str, Any] | None:
+    """Edit principal ``user_id``'s own policy row with ``updates`` under the last-admin guard; answer its body.
+
+    A supplied ``condition``'s stored files are held from inside the guard through the commit and
+    its invalidation; ``None`` when the principal has no policy row, nothing invalidated.
+    """
+
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any] | None:
+        if isinstance(condition, TemplatedText):
+            await holds.enter_async_context(hold_principal_condition_files(user_id, condition))
+        return await guard.update_policy_fields(user_id, updates)
+
+    return await write_principal_policy_held(access_control_store().principal_guard_txn(), write)
+
+
 async def edit_user_payload(
     user_id: str,
     description: str | _Unset = _UNSET,
@@ -235,7 +256,7 @@ async def edit_user_payload(
     if a supplied condition, on a key's row, names a stored id the acting principal may not use
     (the key's own use of the file), or, on a principal's own row, names a stored id the records
     lack or a stored file not shared with everyone (checked before any write, the files it names
-    then held through the write's commit; a stored condition the edit does not supply is not
+    then held through the write's commit and its invalidation; a stored condition the edit does not supply is not
     read), if any supplied scope
     does not exist, or if the edit leaves the policy with neither a scope nor a condition
     (the message names the repair for a key or for a principal). A
@@ -257,20 +278,19 @@ async def edit_user_payload(
         updates["condition"] = condition.model_dump() if condition is not None else None
 
     if await store.get_principal(user_id) is not None:
-        async with AsyncExitStack() as file_hold, store.principal_guard_txn() as guard:
-            if isinstance(condition, TemplatedText):
-                await file_hold.enter_async_context(hold_principal_condition_files(user_id, condition))
-            policy = await guard.update_policy_fields(user_id, updates)
+        # Committed and invalidated before the description step, which can raise.
+        policy = await _edit_principal_policy(user_id, updates, condition)
     else:
         if isinstance(condition, TemplatedText):
             await assert_templates_usable(condition_template_refs(condition), ValueError)
         policy = await store.update_policy_fields(user_id, updates)
+        if policy is not None:
+            # The policy write is committed: invalidate before the description step, which can raise.
+            await policy_version.record_policy_change()
     # No policy row → not provisioned. The description edit below is never attempted
     # for a user with no policy (its single existence signal this surface can read).
     if policy is None:
         return None
-    # The policy write is committed: invalidate before the description step, which can raise.
-    await policy_version.record_policy_change()
 
     # Description edit → the provider (its single home). Only a supplied description
     # reaches the provider; ``update_description`` returning ``False`` for a user

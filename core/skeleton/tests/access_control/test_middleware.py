@@ -17,7 +17,6 @@ from tai42_contract.access_control.identity import AuthIdentity, IdentityProvide
 
 from tai42_skeleton.access_control import middleware as middleware_module
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
@@ -29,7 +28,7 @@ from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 PUBLIC_ID = "public"
 
@@ -454,7 +453,7 @@ async def test_public_and_protected_route_denies_unauthenticated_end_to_end(monk
     pg = FakeAccessControlPg()
     pg.add_route("/mixed", PUBLIC_ID)
     pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     real_verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
     mw = ResourceGuardMiddleware(_make_app({}), real_verifier, PUBLIC_ID)
@@ -574,7 +573,7 @@ def _real_guard(monkeypatch, pg: FakeAccessControlPg, settings: AccessControlSet
     """A guard over the REAL verifier wired to fake stores — everything unmapped unless
     ``pg`` is seeded. Drives real classification (canonicalization, fallback, exclusions)."""
     settings = settings or AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
     return ResourceGuardMiddleware(_make_app({}), verifier, PUBLIC_ID)

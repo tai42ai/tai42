@@ -67,7 +67,6 @@ from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
-import tai42_skeleton.access_control.store as access_control_store
 import tai42_skeleton.channels.notifications_sink as notifications_sink
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
@@ -97,8 +96,7 @@ from ._module_identity import restore_states_module_identity
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
-from .access_control.conftest import FakeAccessControlPg
-from .access_control.conftest import make_pg_ctx as make_access_control_pg_ctx
+from .access_control.conftest import FakeAccessControlPg, install_access_control_pg
 from .connectors.credential_path import owner_loop
 from .runs.conftest import FakeRunIndexPg
 from .tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
@@ -635,7 +633,7 @@ def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
     integration opt-in (``TAI42_SKELETON_REAL_PG``)."""
     if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
         return
-    monkeypatch.setattr(access_control_store, "client_ctx", make_access_control_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
 
 class _ProbeRedis:

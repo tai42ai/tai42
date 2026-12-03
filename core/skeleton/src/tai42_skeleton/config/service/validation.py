@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -52,14 +52,17 @@ from tai42_skeleton.tools.binding.surface import tool_surface_generation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
-    from contextlib import AbstractAsyncContextManager
 
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.tools import TemplateRef
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+
+#: The name a settings write's hold of the stored files its env names is released under.
+STORED_FILES_HOLD: Final = "the stored files' records hold"
 
 
 def _stored_after(stored: Mapping[str, str], changes: Mapping[str, str]) -> dict[str, str]:
@@ -365,17 +368,19 @@ class _ValidationMixin(_ConfigServiceBase):
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
         _refuse_unrecyclable_merge(stored, changes, ownership)
 
-    def _hold_named_stored_files(
-        self, after: Mapping[str, str], ownership: DeploymentOwnership
-    ) -> AbstractAsyncContextManager[None]:
+    async def _hold_named_stored_files(
+        self, span: WriteSpan, after: Mapping[str, str], ownership: DeploymentOwnership
+    ) -> None:
         """Hold the stored files a write making the env ``after`` newly names; refuse one not shared with everyone.
 
         ``after`` is read against the env the stored env converges to now. Change-aware per
         setting: one whose raw value the write leaves as it is is not read; one it changes is read
         for the files ``after`` names that the current value does not, so carrying a setting the
-        hosting layer set naming a file not shared with everyone is not refused. Entering raises
-        ``ValueError`` before anything is written; the records are held through the env's persist,
-        which lands inside the block, and released at its exit.
+        hosting layer set naming a file not shared with everyone is not refused. Raises
+        ``ValueError`` before anything is written. The hold is the write exclusion ``span``'s, named
+        :data:`STORED_FILES_HOLD`, so the records are held through the env's persist and released
+        with the exclusion, after it; a release that fails after the persist is the exclusion's
+        recorded release failure under that name.
         """
         current = {setting.env_var: setting for setting in templated_settings(self.effective_env({}, ownership))}
         named: list[tuple[str, list[TemplateRef]]] = []
@@ -387,7 +392,7 @@ class _ValidationMixin(_ConfigServiceBase):
             new_refs = [ref for ref in setting_template_refs(setting) if ref.id not in named_before]
             if new_refs:
                 named.append((f"setting {setting.env_var}", new_refs))
-        return hold_files_shared_with_everyone(named, ValueError)
+        await span.hold(STORED_FILES_HOLD, hold_files_shared_with_everyone(named, ValueError))
 
     async def validate_profile_env(self, profile_env: dict[str, str], ownership: DeploymentOwnership) -> None:
         """Validate a settings profile's env as a whole-env replace, against the inputs taken now.

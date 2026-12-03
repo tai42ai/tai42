@@ -11,12 +11,11 @@ from starlette.responses import Response
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.route_registry import RouteAction, route_registry
 
 from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 # The routes the suite's probe operations are registered at — all grantable ``write``.
 PROBE_ROUTES = ("/api/things/wipe", "/api/things/write", "/api/things/read")
@@ -124,6 +123,6 @@ def ac_env(monkeypatch):
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
     return pg

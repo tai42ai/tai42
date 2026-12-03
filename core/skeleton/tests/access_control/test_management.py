@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -22,9 +23,8 @@ from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-from tai42_skeleton.access_control.principals_mixin import _PrincipalGuard
+from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
@@ -32,8 +32,11 @@ from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
+    HeldMemoryRecords,
     HeldStoredFiles,
     install_held_stored_files,
+    install_stored_file_ownership,
+    recorded_holds,
     stage_another_makers_private_file,
 )
 from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, make_client_ctx
@@ -328,12 +331,19 @@ async def test_writes_after_a_batch_bump_on_their_own(pg: FakeAccessControlPg, b
 # -- the stored template id a condition names ----------------------------------
 
 
-async def test_create_principal_policy_refuses_a_condition_id_the_store_lacks(
+async def _restore_p1(condition: dict[str, Any] | None) -> dict[str, Any]:
+    """The backup restore's write of principal ``p1``, enabled, its policy naming ``condition``."""
+    policy = {"scopes": [], "policy_data": {}, "condition": condition}
+    return await management.restore_principal("p1", "human", "p1", None, policy, False)
+
+
+async def test_restore_principal_refuses_a_condition_id_the_store_lacks(
     pg: FakeAccessControlPg, redis: FakeRedis, store_holding
 ) -> None:
     store_holding()
     with pytest.raises(ValueError, match=ACL_MATCH):
-        await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+        await _restore_p1({"id": "jq/acl"})
+    assert pg.principal("p1") is None
     assert pg.policy("p1") is None
 
 
@@ -373,17 +383,18 @@ def _record_acl(storage_records: HeldStoredFiles, shared_with: list[str] | str |
 
 
 @pytest.mark.parametrize("shared_with", [None, ["alice"]])
-async def test_create_principal_policy_refuses_a_file_not_shared_with_everyone_until_shared(
+async def test_restore_principal_refuses_a_file_not_shared_with_everyone_until_shared(
     pg: FakeAccessControlPg, redis: FakeRedis, held_files: HeldStoredFiles, shared_with: list[str] | None
 ) -> None:
     records = held_files
     _record_acl(records, shared_with)
     with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
-        await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+        await _restore_p1({"id": "jq/acl"})
+    assert pg.principal("p1") is None
     assert pg.policy("p1") is None
 
     _record_acl(records, "*")
-    await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+    await _restore_p1({"id": "jq/acl"})
     assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
     assert records.records["jq/acl"].owner == "x"
 
@@ -394,7 +405,7 @@ async def test_restore_policy_body_of_a_principal_refuses_a_file_not_shared_with
 ) -> None:
     records = held_files
     pg.add_principal("p1")
-    await management.create_principal_policy("p1", [], None, None)
+    pg.add_policy("p1")
     _record_acl(records, shared_with)
     body = {**pg.policy_body("p1"), "condition": {"id": "jq/acl"}}
     with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
@@ -412,7 +423,7 @@ async def test_edit_of_a_principal_policy_refuses_a_file_not_shared_with_everyon
 ) -> None:
     records = held_files
     pg.add_principal("p1")
-    await management.create_principal_policy("p1", [], None, None)
+    pg.add_policy("p1")
     before = pg.policy_body("p1")
     _record_acl(records, shared_with)
     with pytest.raises(ValueError, match="^" + re.escape(_NOT_EVERYONE) + "$"):
@@ -430,7 +441,7 @@ async def test_an_administrator_s_edit_of_a_principal_policy_naming_another_make
     monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, redis: FakeRedis
 ) -> None:
     pg.add_principal("p1")
-    await management.create_principal_policy("p1", [], None, None)
+    pg.add_policy("p1")
     before = pg.policy_body("p1")
     records = stage_another_makers_private_file(monkeypatch, "jq/acl", maker="x")
 
@@ -471,23 +482,23 @@ def lowering(
         yield held_files
 
 
-async def _provisioned() -> None:
-    await management.create_principal_policy("p1", [], None, None)
+def _provisioned(pg: FakeAccessControlPg) -> None:
+    """``p1`` with a principal row and a policy naming no file."""
+    pg.add_principal("p1")
+    pg.add_policy("p1")
 
 
 async def _create(pg: FakeAccessControlPg) -> Any:
-    return await management.create_principal_policy("p1", [], None, {"id": "jq/acl"})
+    return await _restore_p1({"id": "jq/acl"})
 
 
 async def _restore(pg: FakeAccessControlPg) -> Any:
-    pg.add_principal("p1")
-    await _provisioned()
+    _provisioned(pg)
     return await management.restore_policy_body("p1", {**pg.policy_body("p1"), "condition": {"id": "jq/acl"}})
 
 
 async def _edit(pg: FakeAccessControlPg) -> Any:
-    pg.add_principal("p1")
-    await _provisioned()
+    _provisioned(pg)
     return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
 
 
@@ -495,9 +506,9 @@ async def _edit(pg: FakeAccessControlPg) -> Any:
 _PRINCIPAL_DOORS = pytest.mark.parametrize(
     ("door", "owner", "write"),
     [
-        (_create, lambda: type(access_control_store()), "create_policy"),
-        (_restore, lambda: _PrincipalGuard, "restore_policy_body"),
-        (_edit, lambda: _PrincipalGuard, "update_policy_fields"),
+        (_create, lambda: PrincipalGuard, "write_policy"),
+        (_restore, lambda: PrincipalGuard, "restore_policy_body"),
+        (_edit, lambda: PrincipalGuard, "update_policy_fields"),
     ],
     ids=["create", "restore", "edit"],
 )
@@ -582,3 +593,106 @@ async def test_a_principal_policy_write_that_raises_lands_nothing_and_releases_t
     assert policy is None or policy["condition"] is None
     await asyncio.wait_for(lower_to_private("jq/acl"), 5)
     assert lowering.records["jq/acl"].shared_with is None
+
+
+# -- a principal door that finds no policy row writes nothing ------------------------------------
+
+
+async def _restore_with_no_policy_row(pg: FakeAccessControlPg) -> Any:
+    body = {"scopes": [], "policy_data": {}, "condition": {"id": "jq/acl"}}
+    return await management.restore_policy_body("p1", body)
+
+
+async def _edit_with_no_policy_row(pg: FakeAccessControlPg) -> Any:
+    return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+
+
+@pytest.mark.parametrize("door", [_restore_with_no_policy_row, _edit_with_no_policy_row], ids=["restore", "edit"])
+async def test_a_principal_door_that_finds_no_policy_row_answers_none_bumps_nothing_and_releases_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    redis: FakeRedis,
+    held_files: HeldStoredFiles,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+) -> None:
+    _record_acl(held_files, "*")
+    pg.add_principal("p1")
+    holds = recorded_holds(monkeypatch, held_files)
+    before = redis.policy_version()
+
+    assert await door(pg) is None
+
+    assert redis.policy_version() == before
+    assert holds == [["jq/acl"]]
+    assert not held_files._locks["jq/acl"].locked()
+    assert pg.policy("p1") is None
+
+
+# -- the hold's release, after the write's commit and its invalidation --------------------------
+
+
+class _ReleaseFails(HeldStoredFiles):
+    """The records over an empty content store, whose hold's exit — its connection's commit — raises after the block."""
+
+    def __init__(self) -> None:
+        super().__init__(MappedStorage({}))
+        self.versions: list[tuple[int, int]] = []
+        self.redis: FakeRedis | None = None
+
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldMemoryRecords]:
+        assert self.redis is not None
+        at_hold = self.redis.policy_version()
+        async with super().held(resource_ids) as held:
+            yield held
+        self.versions.append((at_hold, self.redis.policy_version()))
+        raise ConnectionError("the records connection was lost at its commit")
+
+
+@_PRINCIPAL_DOORS
+async def test_a_hold_whose_release_raises_after_the_principal_write_committed_raises_after_the_bump(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    redis: FakeRedis,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+    owner: Callable[[], type],
+    write: str,
+) -> None:
+    records = install_stored_file_ownership(monkeypatch, _ReleaseFails())
+    set_ownership_gate(monkeypatch, enable=True)
+    records.redis = redis
+    _record_acl(records, "*")
+
+    with pytest.raises(ConnectionError, match="lost at its commit"):
+        await door(pg)
+
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+    ((at_hold, at_release),) = records.versions
+    assert at_release == at_hold + 1 == redis.policy_version()
+
+
+@_PRINCIPAL_DOORS
+async def test_a_bump_that_raises_after_the_principal_write_committed_raises_and_releases_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    redis: FakeRedis,
+    held_files: HeldStoredFiles,
+    door: Callable[[FakeAccessControlPg], Awaitable[Any]],
+    owner: Callable[[], type],
+    write: str,
+) -> None:
+    _record_acl(held_files, "*")
+    bump = policy_version.bump_policy_version
+
+    async def fails_naming_the_file() -> int | None:
+        if pg.policy("p1") is not None and pg.policy("p1")["condition"] == {"id": "jq/acl"}:
+            raise ConnectionError("the policy version could not be bumped")
+        return await bump()
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", fails_naming_the_file)
+
+    with pytest.raises(ConnectionError, match="could not be bumped"):
+        await door(pg)
+
+    assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
+    assert not held_files._locks["jq/acl"].locked()

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -30,7 +32,8 @@ from tai42_skeleton.operations import ConflictError
 from .._fakes.caller_reach import bound_caller
 from .._fakes.configuration_race import Pause, lower_to_private, race_lowering
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
+from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
+from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, register_prompted_settings
 from .._helpers import recapture_deployment_env
 from .fake_pipeline import (
@@ -279,9 +282,7 @@ _DOORS = pytest.mark.parametrize(
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> Iterator[FakeConfigStore]:
     """An empty store whose config service is the app's, an administrator acting."""
-    store = FakeConfigStore(manifest={"mcp": []}, env={})
-    service, _admin, _bus = _service(store)
-    monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda _cls: service))
+    store = serve_stored_settings(monkeypatch)
     with bound_caller(monkeypatch, admin=True):
         yield store
 
@@ -396,3 +397,140 @@ async def test_a_setting_the_store_holds_and_the_process_has_not_applied_holds_t
     assert os.environ.get(PROMPT_ENV) is None
     assert str(refused.value).startswith(_UNSHARE_REFUSED)
     assert files.records["x/everyone"].shared_with == "*"
+
+
+# -- the records hold's release, after the persist ----------------------------------------------
+
+_EXCLUSION_LOGGER = "tai42_skeleton.config.service.exclusion"
+_RELEASE_ERROR = "the stored files' records hold: ConnectionError: the records connection was lost at its commit"
+
+
+class _ReleaseFails(MemoryStoredFileOwnership):
+    """The records, whose hold's exit — its connection's commit — raises on every exit of its block."""
+
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldMemoryRecords]:
+        try:
+            async with super().held(resource_ids) as held:
+                yield held
+        finally:
+            raise ConnectionError("the records connection was lost at its commit")
+
+
+@pytest.fixture
+def release_fails(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> _ReleaseFails:
+    return install_over_staged_records(monkeypatch, _ReleaseFails(), files)
+
+
+@_DOORS
+async def test_a_hold_whose_release_raises_after_the_persist_is_logged_and_reported_and_the_reload_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    release_fails: _ReleaseFails,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    service = ConfigService.from_app()
+    converge = getattr(service, after_persist)
+    converged: list[bool] = []
+
+    async def converging(*args: Any, **kwargs: Any) -> Any:
+        converged.append(True)
+        return await converge(*args, **kwargs)
+
+    monkeypatch.setattr(service, after_persist, converging)
+
+    with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
+        result = await door(service)
+
+    assert served.env[PROMPT_ENV] == _EVERYONE
+    assert converged == [True]
+    assert result.span_release_error == _RELEASE_ERROR
+    (record,) = [record for record in caplog.records if record.name == _EXCLUSION_LOGGER]
+    assert record.levelno == logging.ERROR
+    assert "the write persisted and the change stands" in record.getMessage()
+    assert not release_fails._locks["x/everyone"].locked()
+
+
+@_DOORS
+async def test_a_hold_whose_release_raises_after_the_persist_raised_raises_the_persist_s_error(
+    monkeypatch: pytest.MonkeyPatch,
+    release_fails: _ReleaseFails,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    def refuse(_config: dict[str, str]) -> None:
+        raise OSError("the env store is read-only")
+
+    monkeypatch.setattr(served, "write_env", refuse)
+    monkeypatch.setattr(served, "replace_env", refuse)
+
+    with pytest.raises(OSError, match="read-only"):
+        await door(ConfigService.from_app())
+
+    assert served.env == {}
+
+
+@_DOORS
+async def test_a_hold_whose_release_raises_after_the_writer_was_cancelled_re_raises_the_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+    release_fails: _ReleaseFails,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    def cancelled(_config: dict[str, str]) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(served, "write_env", cancelled)
+    monkeypatch.setattr(served, "replace_env", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await door(ConfigService.from_app())
+
+
+_SPAN_RELEASE_ERROR = "the store's write span: OSError: releasing the span failed"
+
+
+@_DOORS
+async def test_a_span_whose_release_raises_after_the_persist_is_named_as_the_span_and_the_records_are_released(
+    caplog: pytest.LogCaptureFixture,
+    files: MemoryStoredFileOwnership,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    served.fail_exit = OSError("releasing the span failed")
+
+    with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
+        result = await door(ConfigService.from_app())
+
+    assert served.env[PROMPT_ENV] == _EVERYONE
+    assert result.span_release_error == _SPAN_RELEASE_ERROR
+    (record,) = [record for record in caplog.records if record.name == _EXCLUSION_LOGGER]
+    assert "the store's write span" in record.getMessage()
+    assert not files._locks["x/everyone"].locked()
+
+
+@_DOORS
+async def test_a_hold_and_a_span_whose_releases_both_raise_after_the_persist_are_each_named_in_release_order(
+    caplog: pytest.LogCaptureFixture,
+    release_fails: _ReleaseFails,
+    served: FakeConfigStore,
+    door: Callable[[ConfigService], Awaitable[Any]],
+    after_persist: str,
+) -> None:
+    served.fail_exit = OSError("releasing the span failed")
+
+    with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
+        result = await door(ConfigService.from_app())
+
+    assert served.env[PROMPT_ENV] == _EVERYONE
+    assert result.span_release_error == f"{_RELEASE_ERROR}; {_SPAN_RELEASE_ERROR}"
+    records = [record.getMessage() for record in caplog.records if record.name == _EXCLUSION_LOGGER]
+    assert len(records) == 2
+    assert "the stored files' records hold" in records[0]
+    assert "the store's write span" in records[1]
+    assert not release_fails._locks["x/everyone"].locked()

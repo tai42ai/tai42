@@ -432,7 +432,7 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
 async def test_each_storage_door_broadcasts_its_eviction_after_the_owner_share_is_released(
     monkeypatch: pytest.MonkeyPatch, held_store: SimpleNamespace
 ) -> None:
-    # The share holds the owner's standing across the store write alone; the fleet eviction
+    # The share holds the owner's standing across the store write and a delete's held check; the fleet eviction
     # waits on every worker's reply, so it is published once the share is released.
     fresh_referees(monkeypatch)
     events = record_share_and_publish(monkeypatch, held_store.bus)
@@ -444,7 +444,7 @@ async def test_each_storage_door_broadcasts_its_eviction_after_the_owner_share_i
 
     assert events == [
         *("share held", "share released", "publish"),
-        *("holders", "share held", "share released", "publish") * 2,
+        *("share held", "holders", "share released", "publish") * 2,
     ]
 
 
@@ -490,7 +490,7 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
     with pytest.raises(FleetBroadcastError, match="disk vanished mid-delete"):
         await delete_dir("prompts/archive")
 
-    assert events == ["holders", "share held", "share released", "publish"]
+    assert events == ["share held", "holders", "share released", "publish"]
     assert sorted(records.records) == ["prompts/archive/a", "prompts/archive/b"]
 
 

@@ -84,26 +84,27 @@ class StoreWrites:
 
         A held object raises :class:`StoredObjectHeldError` naming its holders and deletes
         nothing; a holder that cannot be read raises :class:`HolderUnreadableError`; a missing
-        object raises ``FileNotFoundError``. ``standing`` is entered after the held check,
-        around the provider's delete; the held check reads the deployment's holders and needs no
-        standing.
+        object raises ``FileNotFoundError``. ``standing`` is entered first: the held check and the
+        provider's delete run inside it, so the holders are read while the stored files' records
+        are locked and a configuration's write naming the object has committed or waits.
         """
-        await self._refuse_held_template(path)
         async with standing:
+            await self._refuse_held_template(path)
             await self._storage().delete(path)
 
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
 
-        The entry is evicted on every exit past the standing's entry — the delete, the absent
-        no-op, the provider's failure — before ``standing`` exits. Idempotent: an already-absent
-        template is a no-op that still completes ``standing``'s body. This is the one seam every
-        backend flows through, so the backends' ``FileNotFoundError`` for a missing object is
-        mapped to the documented no-op here rather than in each backend. A held template is
-        refused as :meth:`delete_object` refuses it.
+        ``standing`` is entered first and the held check runs inside it, as :meth:`delete_object`
+        runs it; a held template is refused as that refuses it. The entry is evicted on every exit
+        past the held check — the delete, the absent no-op, the provider's failure — before
+        ``standing`` exits. Idempotent: an already-absent template is a no-op that still completes
+        ``standing``'s body. This is the one seam every backend flows through, so the backends'
+        ``FileNotFoundError`` for a missing object is mapped to the documented no-op here rather
+        than in each backend.
         """
-        await self._refuse_held_template(path)
         async with standing:
+            await self._refuse_held_template(path)
             try:
                 await self._storage().delete(path)
             except FileNotFoundError:
@@ -120,17 +121,16 @@ class StoreWrites:
 
         A ``path`` naming the store root raises ``ValueError`` before any read. Refused with
         :class:`StoredObjectHeldError`, deleting and evicting nothing, when a stored object names
-        any of ``ids``. The set is deleted in one provider call (``Storage.delete_objects``), an
-        object already absent being deleted already. Eviction runs on every exit past
-        ``standing``'s entry, before it exits: a failure of that call is raised as
-        :class:`PartialDirectoryDeleteError` with the provider's failure as its cause, the render
-        state under the directory already evicted. ``standing`` is entered after the held check,
-        around the provider's delete; the held check reads the deployment's holders and needs no
-        standing.
+        any of ``ids``. ``standing`` is entered first and the held check runs inside it, as
+        :meth:`delete_object` runs it. The set is deleted in one provider call
+        (``Storage.delete_objects``), an object already absent being deleted already. Eviction runs
+        on every exit past the held check, before ``standing`` exits: a failure of that call is
+        raised as :class:`PartialDirectoryDeleteError` with the provider's failure as its cause, the
+        render state under the directory already evicted.
         """
         assert_not_root(path)
-        await self._refuse_held(frozenset(ids), head=f"directory '{path}' cannot be deleted")
         async with standing:
+            await self._refuse_held(frozenset(ids), head=f"directory '{path}' cannot be deleted")
             storage = self._storage()
             try:
                 await storage.delete_objects(ids)

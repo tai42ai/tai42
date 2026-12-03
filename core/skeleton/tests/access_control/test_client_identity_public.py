@@ -11,14 +11,13 @@ from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.connectors.oauth.client_document import DOCUMENT_PATH
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +42,7 @@ async def test_the_document_resolves_public_with_the_shell_tier_on_and_off(
     settings = AccessControlSettings(spa_shell_public=spa_shell_public)
     assert settings.always_public_route_patterns == ()
     monkeypatch.setattr(verifier_module, "route_registry", route_registry)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
     monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
     verifier = AccessControlVerifier(settings, providers=[])
     assert await verifier.resolve_resource_ids(DOCUMENT_PATH, "GET") == [settings.public_resource_id]

@@ -7,12 +7,11 @@ from __future__ import annotations
 import pytest
 
 from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.backend import AuthorizationError
 from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from .test_backend import _backend, _conn, _decide, _FakeVerifier
 
 _VENDOR_APP = "/api/marketplace/items/acme/connectors/acme/vendor-app"
@@ -28,7 +27,7 @@ _DOOR = [
 @pytest.fixture
 def store_pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     fake = FakeAccessControlPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    install_access_control_pg(monkeypatch, fake)
     return fake
 
 

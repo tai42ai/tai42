@@ -149,6 +149,10 @@ dev = [
     # manifest — but the test suite and the example manifest register it as the
     # default "redis" provider, so it is installed for dev/test.
     "tai42-identity-redis>=6.0,<7",
+    # The local-filesystem storage provider plugin. Not a runtime dep of the skeleton (which
+    # ships NO concrete storage provider), but the stored files' provider-backed records store
+    # is tested over it on a temporary root.
+    "tai42-storage-local>=5.0,<6",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
     "tai42-kit[monitoring]>=23.0,<24",
@@ -236,6 +240,7 @@ tai42-kit = { workspace = true }
 tai42-cli = { workspace = true }
 tai42-toolbox = { workspace = true }
 tai42-identity-redis = { workspace = true }
+tai42-storage-local = { workspace = true }
 
 [tool.ruff]
 src = ["src"]

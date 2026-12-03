@@ -59,10 +59,10 @@ def _upgrade_row(
 ) -> dict[str, Any]:
     """One ref's upgrade-all report entry.
 
-    ``span_release_error`` is the ref's config-store errors when the exclusive write span of a
-    config write it landed failed to release, joined in write order — an upgraded ref's manifest
-    write, or a failed ref's forward write and its unwind's restore writes (``None`` when each
-    released, or the ref wrote nothing).
+    ``span_release_error`` names the failed releases of the config writes the ref landed, each
+    by what failed to release, joined in write order — an upgraded ref's manifest write, or a
+    failed ref's forward write and its unwind's restore writes (``None`` when each released, or
+    the ref wrote nothing).
     """
     return {"ref": ref, "outcome": outcome, "detail": detail, "span_release_error": span_release_error}
 
@@ -332,10 +332,10 @@ class _UpdateFlow(_InstallerBase):
 
         Held across the per-worker + fleet locks, returning one report entry per ref
         (``{ref, outcome, detail, span_release_error}`` with outcome ``upgraded`` /
-        ``up-to-date`` / ``no-compatible-version`` / ``failed``). ``span_release_error`` is the
-        ref's config-store errors when the write span of a config write it landed failed to
-        release, joined in write order — an ``upgraded`` ref's manifest write, or a ``failed``
-        ref's forward write and its unwind's restore writes — else ``None``. A per-ref failure
+        ``up-to-date`` / ``no-compatible-version`` / ``failed``). ``span_release_error`` names the
+        failed releases of the config writes the ref landed, each by what failed to release,
+        joined in write order — an ``upgraded`` ref's manifest write, or a ``failed`` ref's
+        forward write and its unwind's restore writes — else ``None``. A per-ref failure
         NEVER aborts the batch — it is logged and reported so one broken ref never hides the rest.
 
         The fleet recycle decision over every reload the batch made — an upgrade's, or a failed
