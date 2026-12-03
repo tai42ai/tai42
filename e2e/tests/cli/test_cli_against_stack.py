@@ -323,7 +323,7 @@ def test_storage_delete_of_a_held_template_prints_the_refusal(
     try:
         refusal = _cli_refusal(run_cli(cli_stack, tmp_path, "storage", "delete", held, json_flag=False), 409)
         assert refusal == (
-            f"stored template {held!r} cannot be deleted — held by:\n"
+            f"file {held} cannot be deleted — held by:\n"
             f"- hook {hook!r} names {held!r} at condition\n"
             "remove those references first"
         )

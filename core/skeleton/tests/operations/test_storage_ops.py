@@ -314,7 +314,7 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 _DELETES = [
-    pytest.param(lambda: delete_resource("jq/gate"), HELD_TEMPLATE_REFUSAL, "stored template 'jq/gate'", id="file"),
+    pytest.param(lambda: delete_resource("jq/gate"), HELD_TEMPLATE_REFUSAL, "file jq/gate", id="file"),
     pytest.param(lambda: delete_dir("jq"), HELD_DIRECTORY_REFUSAL, "directory 'jq'", id="dir"),
 ]
 

@@ -19,7 +19,7 @@ from .._fakes.template_holders import (
     held_records_shared_with_everyone,
 )
 
-_HEAD = "stored template 'jq/gate' cannot be deleted"
+_HEAD = "file jq/gate cannot be deleted"
 
 
 async def test_a_held_object_is_the_409_holders_refusal_words(monkeypatch: pytest.MonkeyPatch) -> None:

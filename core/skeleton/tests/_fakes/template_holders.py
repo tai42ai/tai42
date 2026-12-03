@@ -33,7 +33,7 @@ PRESET_HOLDER = holder_kinds.PRESET.holder(
 )
 
 HELD_TEMPLATE_REFUSAL = (
-    "stored template 'jq/gate' cannot be deleted — held by:\n"
+    "file jq/gate cannot be deleted — held by:\n"
     "- hook 'h' names 'jq/gate' at condition\n"
     "- preset 'p' names 'jq/gate' at system_prompt\n"
     "remove those references first"

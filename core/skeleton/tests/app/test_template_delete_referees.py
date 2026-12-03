@@ -418,7 +418,7 @@ async def test_a_refused_template_delete_counts_identities_a_role_cannot_read(mo
     with bound_caller(monkeypatch, {"states": "write"}):
         refused = await _refused_template_delete(monkeypatch)
     assert str(refused) == (
-        "stored template 'jq/gate' cannot be deleted — held by:\n"
+        "file jq/gate cannot be deleted — held by:\n"
         "- principal: 2 not readable with your role\n"
         "- api key: 1 not readable with your role\n"
         "ask someone with access to 'access-control' to remove those references first"
@@ -430,7 +430,7 @@ async def test_a_refused_template_delete_names_the_identities_to_an_admin(monkey
     with bound_caller(monkeypatch, admin=True):
         refused = await _refused_template_delete(monkeypatch)
     assert str(refused) == (
-        "stored template 'jq/gate' cannot be deleted — held by:\n"
+        "file jq/gate cannot be deleted — held by:\n"
         "- principal 'alice' names 'jq/gate' at condition\n"
         "- api key 'key-1' names 'jq/gate' at condition\n"
         "- principal 'bob' names 'jq/gate' at condition\n"

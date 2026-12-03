@@ -9,6 +9,16 @@ and re-points nothing, and is admitted once the maker shares it with ``*`` again
 and principal rows naming the maker's private file are each rejected with the text; a restore
 carrying the ``*``-shared file's own row with them restores whole, the file before the rows that
 name it.
+
+While a principal's policy names the maker's ``*``-shared file, the configuration holds it: the
+maker's edit, unshare and share with named principals in ``*``'s place are each refused ``409``
+naming the holder as the maker's role reads it, and admitted once the policy stops naming the
+file. A restore's row of the named file with other content and ``*`` kept is written whole; a row
+that would leave it private is rejected with the hold's text as the administrator reads it, the
+file, its content and the policy as they were; a restore carrying a policy naming a ``*``-shared
+file and that file's row private writes the policy and rejects the row; a restore whose policy row
+is refused restores the lowering row of a file nothing live names and rejects the one of a file a
+live policy names.
 """
 
 from __future__ import annotations
@@ -71,6 +81,12 @@ def _role_condition(roles: list[dict[str, Any]], name: str) -> Any:
     return next(role for role in roles if role["name"] == name)["condition"]
 
 
+def _principal_row(export: dict[str, Any], maker: SeededKey, principal_id: str, resource_id: str) -> dict[str, Any]:
+    """A new principal's row, the maker's own account row renamed, its policy naming ``resource_id``."""
+    (made,) = [row for row in export["sections"]["access_control"]["principals"] if row["user_id"] == maker.owner_id]
+    return {**made, "user_id": principal_id, "policy": {**made["policy"], "condition": {"id": resource_id}}}
+
+
 def _restore_document(
     export: dict[str, Any], resource_id: str, role: str, maker: SeededKey, principal_id: str
 ) -> dict[str, Any]:
@@ -81,14 +97,12 @@ def _restore_document(
     versions = [row for row in documents["versions"] if row["document_id"] == document["id"]]
     (active,) = [row for row in versions if row["version"] == document["active_version"]]
     active["body"]["condition"] = {"id": resource_id}
-    (made,) = [row for row in sections["access_control"]["principals"] if row["user_id"] == maker.owner_id]
-    principal = {**made, "user_id": principal_id, "policy": {**made["policy"], "condition": {"id": resource_id}}}
     return {
         **export,
         "sections": {
             "storage": {resource_id: sections["storage"][resource_id]},
             "versioned_documents": {"documents": [document], "versions": versions},
-            "access_control": {"principals": [principal]},
+            "access_control": {"principals": [_principal_row(export, maker, principal_id, resource_id)]},
         },
     }
 
@@ -98,8 +112,9 @@ async def _export(root: ApiClient) -> dict[str, Any]:
 
 
 async def _import(root: ApiClient, document: dict[str, Any]) -> dict[str, Any]:
+    """Restore every section ``document`` carries, overwriting."""
     return await root.post(
-        "/api/backup/import", json={"document": document, "sections": _SECTIONS, "mode": "overwrite"}
+        "/api/backup/import", json={"document": document, "sections": list(document["sections"]), "mode": "overwrite"}
     )
 
 
@@ -184,3 +199,213 @@ async def test_a_role_s_rollback_to_a_version_naming_a_file_not_shared_with_ever
     assert await _active_version(root, role) == naming
     assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker.owner_id
     await FILES.unshare(maker_api, resource_id)
+
+
+def _holds(head: str, holder_lines: list[str], tail: str) -> str:
+    lines = "".join(f"- {line}\n" for line in holder_lines)
+    return f"{head} — held by:\n{lines}{tail}"
+
+
+# The access-control kinds are an administrator's alone: an editor-role maker reads none of them.
+_MAKER_HOLDER = "principal: 1 not readable with your role"
+_MAKER_TAIL = "ask someone with access to 'access-control' to change those configurations first"
+_ADMINISTRATOR_TAIL = "change those configurations first"
+
+
+def _naming(principal_id: str, resource_id: str) -> str:
+    return f"principal {principal_id!r} names {resource_id!r} at condition"
+
+
+async def _name_in_policy(root: ApiClient, principal_id: str, resource_id: str | None) -> None:
+    condition = None if resource_id is None else {"id": resource_id}
+    edited = await root.put(f"/api/auth/api-keys/{principal_id}", json={"condition": condition})
+    assert edited["updated"] is True, edited
+
+
+async def _everyone_shared_file(maker_api: ApiClient, resource_id: str) -> None:
+    await _upload_condition(maker_api, resource_id)
+    await FILES.share(maker_api, resource_id, "*")
+
+
+async def _content(api: ApiClient, resource_id: str) -> str:
+    return (await api.get(f"/api/storage/entries/{resource_id}"))["content"]
+
+
+async def _sharing(maker_api: ApiClient, resource_id: str) -> Any:
+    return (await FILES.listed(maker_api))[resource_id]["shared_with"]
+
+
+async def _policy_condition(root: ApiClient, principal_id: str) -> Any:
+    principals = (await _export(root))["sections"]["access_control"]["principals"]
+    (row,) = [row for row in principals if row["user_id"] == principal_id]
+    return row["policy"].get("condition")
+
+
+def _row_error(report: dict[str, Any], resource_id: str) -> str:
+    """The one rejection a restore's report records for ``resource_id``'s storage row, in whichever section."""
+    prefix = f"template {resource_id!r}: "
+    (error,) = [
+        error for section in report["sections"].values() for error in section["errors"] if error.startswith(prefix)
+    ]
+    return error.removeprefix(prefix)
+
+
+def _storage_row(
+    export: dict[str, Any], resource_id: str, shared_with: Any, content: str | None = None
+) -> dict[str, Any]:
+    row = copy.deepcopy(export["sections"]["storage"][resource_id])
+    row["ownership"]["shared_with"] = shared_with
+    if content is not None:
+        row["content_text"] = content
+    return row
+
+
+async def _restore(root: ApiClient, export: dict[str, Any], sections: dict[str, Any]) -> dict[str, Any]:
+    """Restore ``sections`` in ``export``'s document."""
+    return await _import(root, {**export, "sections": sections})
+
+
+async def test_a_policy_naming_a_file_shared_with_everyone_holds_its_maker_s_edit_unshare_and_named_share(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    root = stack.api()
+    maker = seed_principal(stack, uniq)
+    maker_api = as_key(stack, maker)
+    resource_id = _condition_file(uniq)
+    await _everyone_shared_file(maker_api, resource_id)
+    governed = seed_principal(stack, uniq)
+    await _name_in_policy(root, governed.owner_id, resource_id)
+    named = seed_principal(stack, uniq)
+
+    def held(act: str) -> str:
+        return _holds(f"file {resource_id} cannot be {act}", [_MAKER_HOLDER], _MAKER_TAIL)
+
+    unshared = await FILES.unshare(maker_api, resource_id, expect=409)
+    assert unshared["error"] == held("unshared"), unshared
+    narrowed = await FILES.share(maker_api, resource_id, [named.owner_id], expect=409)
+    assert narrowed["error"] == held("shared with named principals"), narrowed
+    edit = {"id": resource_id, "content_text": "false"}
+    edited = await maker_api.post("/api/storage/resources", json=edit, expect=409)
+    assert edited["error"] == held("edited"), edited
+    assert await _content(maker_api, resource_id) == "true"
+    assert await _sharing(maker_api, resource_id) == "*"
+
+    await _name_in_policy(root, governed.owner_id, None)
+    await maker_api.post("/api/storage/resources", json=edit)
+    assert await _content(maker_api, resource_id) == "false"
+    await FILES.share(maker_api, resource_id, [named.owner_id])
+    assert await _sharing(maker_api, resource_id) == [named.owner_id]
+    await FILES.unshare(maker_api, resource_id)
+    assert await _sharing(maker_api, resource_id) is None
+
+
+@pytest.mark.needs("setting:router:backup")
+async def test_a_restore_s_row_of_a_held_file_is_written_whole_at_everyone_and_rejected_where_it_would_go_private(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    root = stack.api()
+    maker = seed_principal(stack, uniq)
+    maker_api = as_key(stack, maker)
+    resource_id = _condition_file(uniq)
+    await _everyone_shared_file(maker_api, resource_id)
+    governed = seed_principal(stack, uniq)
+    await _name_in_policy(root, governed.owner_id, resource_id)
+    export = await _export(root)
+
+    lowered = await _restore(root, export, {"storage": {resource_id: _storage_row(export, resource_id, None, "false")}})
+
+    assert lowered["ok"] is False, lowered
+    held = _holds(
+        f"file {resource_id} cannot be unshared", [_naming(governed.owner_id, resource_id)], _ADMINISTRATOR_TAIL
+    )
+    assert _row_error(lowered, resource_id) == held, lowered
+    assert (await _sharing(maker_api, resource_id), await _content(maker_api, resource_id)) == ("*", "true")
+    assert await _policy_condition(root, governed.owner_id) == {"id": resource_id}
+
+    rewritten = await _restore(
+        root, export, {"storage": {resource_id: _storage_row(export, resource_id, "*", "false")}}
+    )
+
+    assert rewritten["ok"] is True, rewritten
+    assert rewritten["sections"]["storage"]["updated"] == 1, rewritten
+    assert (await _sharing(maker_api, resource_id), await _content(maker_api, resource_id)) == ("*", "false")
+    assert await _policy_condition(root, governed.owner_id) == {"id": resource_id}
+    await _name_in_policy(root, governed.owner_id, None)
+    await FILES.unshare(maker_api, resource_id)
+
+
+@pytest.mark.needs("setting:router:backup")
+async def test_a_restore_carrying_a_policy_naming_a_file_and_its_row_private_writes_the_policy_and_rejects_the_row(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    root = stack.api()
+    maker = seed_principal(stack, uniq)
+    maker_api = as_key(stack, maker)
+    resource_id = _condition_file(uniq)
+    await _everyone_shared_file(maker_api, resource_id)
+    principal_id = slug(uniq, "holding-principal")
+    export = await _export(root)
+
+    restored = await _restore(
+        root,
+        export,
+        {
+            "storage": {resource_id: _storage_row(export, resource_id, None, "false")},
+            "access_control": {"principals": [_principal_row(export, maker, principal_id, resource_id)]},
+        },
+    )
+
+    assert restored["ok"] is False, restored
+    assert restored["sections"]["access_control"]["errors"] == [], restored
+    assert await _policy_condition(root, principal_id) == {"id": resource_id}
+    held = _holds(f"file {resource_id} cannot be unshared", [_naming(principal_id, resource_id)], _ADMINISTRATOR_TAIL)
+    assert _row_error(restored, resource_id) == held, restored
+    assert (await _sharing(maker_api, resource_id), await _content(maker_api, resource_id)) == ("*", "true")
+    await _name_in_policy(root, principal_id, None)
+    await FILES.unshare(maker_api, resource_id)
+
+
+@pytest.mark.needs("setting:router:backup")
+async def test_a_restore_whose_policy_row_is_refused_lowers_a_file_nothing_live_names_and_rejects_a_held_one(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    root = stack.api()
+    maker = seed_principal(stack, uniq)
+    maker_api = as_key(stack, maker)
+    directory = slug(uniq, "everyone-shared")
+    free_id, held_id, private_id = (f"{directory}/{name}.jq" for name in ("free", "held", "private"))
+    await _everyone_shared_file(maker_api, free_id)
+    await _everyone_shared_file(maker_api, held_id)
+    await _upload_condition(maker_api, private_id)
+    governed = seed_principal(stack, uniq)
+    await _name_in_policy(root, governed.owner_id, held_id)
+    principal_id = slug(uniq, "refused-principal")
+    export = await _export(root)
+
+    restored = await _restore(
+        root,
+        export,
+        {
+            "storage": {
+                free_id: _storage_row(export, free_id, None),
+                held_id: _storage_row(export, held_id, None),
+            },
+            "access_control": {"principals": [_principal_row(export, maker, principal_id, private_id)]},
+        },
+    )
+
+    assert restored["ok"] is False, restored
+    (policy_error,) = restored["sections"]["access_control"]["errors"]
+    assert policy_error.endswith(_not_shared("principal", principal_id, private_id)), restored
+    assert principal_id not in {row["user_id"] for row in await root.get("/api/auth/principals")}
+    assert await _sharing(maker_api, free_id) is None
+    held = _holds(f"file {held_id} cannot be unshared", [_naming(governed.owner_id, held_id)], _ADMINISTRATOR_TAIL)
+    assert _row_error(restored, held_id) == held, restored
+    assert await _sharing(maker_api, held_id) == "*"
+    assert await _policy_condition(root, governed.owner_id) == {"id": held_id}
+    await _name_in_policy(root, governed.owner_id, None)
+    await FILES.unshare(maker_api, held_id)

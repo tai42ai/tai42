@@ -247,7 +247,7 @@ async def test_a_role_member_refused_delete_counts_the_identities_and_reads_who_
     assert resp.status_code == 409
     body = _data(resp)
     assert body["error"] == (
-        "stored template 'jq/gate' cannot be deleted — held by:\n"
+        "file jq/gate cannot be deleted — held by:\n"
         "- principal: 1 not readable with your role\n"
         "- api key: 1 not readable with your role\n"
         "ask someone with access to 'access-control' to remove those references first"
@@ -271,7 +271,7 @@ def test_with_access_control_off_a_refused_delete_over_http_names_the_identities
         reset_all_settings()
     assert resp.status_code == 409
     assert resp.json()["error"] == (
-        "stored template 'jq/gate' cannot be deleted — held by:\n"
+        "file jq/gate cannot be deleted — held by:\n"
         "- principal 'alice' names 'jq/gate' at condition\n"
         "- api key 'key-1' names 'jq/gate' at condition\n"
         "remove those references first"

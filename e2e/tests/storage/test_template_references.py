@@ -77,7 +77,7 @@ def _held_refusal(subject: str, *lines: str) -> str:
 async def _assert_held(api: ApiClient, template_id: str, kind: str, line: str) -> None:
     """Both file deletes and both directory deletes answer 409 naming the one holder; the object stays."""
     directory = template_id.rsplit("/", 1)[0]
-    file_refusal = _held_refusal(f"stored template {template_id!r}", line)
+    file_refusal = _held_refusal(f"file {template_id}", line)
     dir_refusal = _held_refusal(f"directory {directory!r}", line)
     for method, path, body, refusal in (
         ("DELETE", f"/api/storage/resources/{template_id}", None, file_refusal),
@@ -238,7 +238,7 @@ async def test_a_template_the_summary_prompt_setting_names_is_held(
         line = f"setting {_SUMMARY_PROMPT_ENV!r} names {prompt_id!r} at summary_prompt"
         response = await api.request_raw("DELETE", f"/api/storage/resources/{prompt_id}")
         assert response.status_code == 409, response.text
-        assert response.json()["error"] == _held_refusal(f"stored template {prompt_id!r}", line)
+        assert response.json()["error"] == _held_refusal(f"file {prompt_id}", line)
     finally:
         inline = json.dumps({"content": "Summarize the conversation."})
         await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: inline}})

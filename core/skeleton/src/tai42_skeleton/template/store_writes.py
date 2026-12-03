@@ -77,7 +77,7 @@ class StoreWrites:
         self._evict_id(path)
 
     async def _refuse_held_template(self, path: str) -> None:
-        await self._refuse_held(frozenset({path}), head=f"stored template '{path}' cannot be deleted")
+        await self._refuse_held(frozenset({path}), head=f"file {path} cannot be deleted")
 
     async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored object at ``path`` unless a stored object still names it.

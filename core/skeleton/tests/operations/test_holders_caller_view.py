@@ -18,7 +18,7 @@ from tai42_skeleton.tools import holder_kinds
 from .._fakes.caller_reach import CALLER, bound_caller
 from .._fakes.owned_records import FixtureRecord, registered_records
 
-_HEAD = "stored template 'jq/gate' cannot be deleted"
+_HEAD = "file jq/gate cannot be deleted"
 _TAIL = "remove those references first"
 
 _PRINCIPALS = [

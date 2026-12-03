@@ -173,9 +173,9 @@ async def test_a_held_object_raises_the_held_error_and_deletes_nothing() -> None
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
         await manager.delete_object("dir/a.j2", standing=nullcontext())
-    assert caught.value.head == "stored template 'dir/a.j2' cannot be deleted"
+    assert caught.value.head == "file dir/a.j2 cannot be deleted"
     assert caught.value.holders == [_HOLDER]
-    assert str(caught.value) == ("stored template 'dir/a.j2' cannot be deleted\nhook 'h' names 'dir/a.j2' at condition")
+    assert str(caught.value) == ("file dir/a.j2 cannot be deleted\nhook 'h' names 'dir/a.j2' at condition")
     assert store.deleted == []
     assert store.items == {"dir/a.j2": "A"}
 
@@ -194,7 +194,7 @@ async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_f
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:
         await manager.delete_object("dir/a.j2", standing=nullcontext())
-    assert str(caught.value) == "stored template 'dir/a.j2' cannot be deleted: a holder could not be read (ValueError)"
+    assert str(caught.value) == "file dir/a.j2 cannot be deleted: a holder could not be read (ValueError)"
     assert isinstance(caught.value.__cause__, ValueError)
     assert store.deleted == []
 
