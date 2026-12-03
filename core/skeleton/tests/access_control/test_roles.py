@@ -31,6 +31,7 @@ from tai42_skeleton.access_control.roles import (
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from ..versioning.test_backup import _FakeVersioningBackupPg
@@ -643,8 +644,13 @@ _NOT_EVERYONE = "role gated names file jq/acl, which is not shared with everyone
 
 @pytest.fixture
 def acl_files(monkeypatch) -> HeldStoredFiles:
-    """The stored files' records over an empty content store: ``jq/acl`` is no stored file until a test records it."""
-    return install_held_stored_files(monkeypatch, MappedStorage({}))
+    """The stored files' records over an empty content store, access control on.
+
+    ``jq/acl`` is no stored file until a test records it.
+    """
+    files = install_held_stored_files(monkeypatch, MappedStorage({}))
+    set_ownership_gate(monkeypatch, enable=True)
+    return files
 
 
 def _share_acl(files: HeldStoredFiles, shared_with: list[str] | str | None) -> None:

@@ -225,6 +225,14 @@ async def _settings_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
     return holders
 
 
+#: The referees of the policy rows, the roles and the settings: every deployment-wide configuration's
+#: holders among their answers (a key's policy row, answered beside a principal's, is no such configuration).
+CONFIGURATION_REFEREES: tuple[TemplateDeleteReferee, ...] = (
+    _access_control_referee,
+    _role_referee,
+    _settings_referee,
+)
+
 PLATFORM_TEMPLATE_DELETE_REFEREES: tuple[TemplateDeleteReferee, ...] = (
     _preset_referee,
     _hook_referee,
@@ -233,9 +241,7 @@ PLATFORM_TEMPLATE_DELETE_REFEREES: tuple[TemplateDeleteReferee, ...] = (
     _conversation_config_referee,
     _state_declaration_referee,
     _state_template_referee,
-    _access_control_referee,
-    _role_referee,
-    _settings_referee,
+    *CONFIGURATION_REFEREES,
 )
 
 
@@ -245,4 +251,4 @@ def register_platform_template_delete_referees() -> None:
         tai42_app.storage.register_template_delete_referee(referee)
 
 
-__all__ = ["PLATFORM_TEMPLATE_DELETE_REFEREES", "register_platform_template_delete_referees"]
+__all__ = ["CONFIGURATION_REFEREES", "PLATFORM_TEMPLATE_DELETE_REFEREES", "register_platform_template_delete_referees"]

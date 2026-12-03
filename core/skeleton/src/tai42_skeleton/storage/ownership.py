@@ -15,6 +15,7 @@ from typing import ClassVar, Final, LiteralString, Protocol
 from psycopg import AsyncCursor
 from psycopg.rows import TupleRow
 from tai42_contract.ownership import (
+    EVERYONE,
     KindNoun,
     OwnedKind,
     OwnedKindRegistration,
@@ -47,6 +48,11 @@ class StoredFileOwnership(OwnedRecord):
     """A stored file's ownership fields; a stored file never fires by itself."""
 
     ownership_kind: ClassVar[OwnedKind] = FILE_KIND
+
+    @property
+    def shared_with_everyone(self) -> bool:
+        """Whether the file is shared with ``*``: the one state a deployment-wide configuration may name it in."""
+        return self.shared_with == EVERYONE
 
 
 class HeldStoredFileRecords(Protocol):

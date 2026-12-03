@@ -267,8 +267,10 @@ async def upload_resource(
     to the same checks. The stored id's render state is evicted fleet-wide. A new id is a
     create, owned by the acting principal and private; an id already a stored file is its
     owner's edit, which writes the object and leaves the record as it is; an id held by an object
-    that is no stored file is a ``409``, writing nothing. The write runs under the owner's standing
-    read; a create claims the record before its object and leaves none when the object write fails.
+    that is no stored file is a ``409``, writing nothing, as is the edit of a file shared with
+    everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
+    The write runs under the owner's standing read; a create claims the record before its object
+    and leaves none when the object write fails.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
@@ -413,7 +415,9 @@ async def share_resource(resource_id: str, share_with: ShareWith) -> SharedRecor
     """Share the stored file ``resource_id`` with the principals named, or with ``*``, its owner's act.
 
     A file whose record is not as this share read it when it writes — gone, or changed since — is a
-    ``409`` naming it, nothing written.
+    ``409`` naming it, nothing written; so is a share with named principals of a file shared with
+    everyone that a deployment-wide configuration names (``file <id> cannot be shared with named
+    principals — held by:``).
     """
     return await _share_file(resource_id, share_with)
 
@@ -428,6 +432,7 @@ async def unshare_resource(resource_id: str) -> SharedRecordView:
     """Return the stored file ``resource_id`` to private, its owner's act.
 
     A file whose record is not as this unshare read it when it writes — gone, or changed since — is
-    a ``409`` naming it, nothing written.
+    a ``409`` naming it, nothing written; so is the unshare of a file shared with everyone that a
+    deployment-wide configuration names (``file <id> cannot be unshared — held by:``).
     """
     return await _share_file(resource_id, None)

@@ -28,6 +28,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.backup import import_backup
 
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
@@ -723,13 +724,30 @@ async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_t
     "ownership", [{"owner": "owner-1"}, {"owner": "owner-1", "visibility": "shared", "shared_with": ["owner-3"]}]
 )
 async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_with_everyone_is_rejected(
-    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage, ownership: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    provider: _SpyProvider,
+    store: RecordingStorage,
+    ownership: dict[str, Any],
 ) -> None:
+    set_ownership_gate(monkeypatch, enable=True)
     result = await import_backup(_archive_with_acl(ownership), ["access_control", "storage"])
     assert result.sections["storage"].errors == []
     assert result.sections["access_control"].errors == [
-        "principal 'owner-2': principal owner-2 names file jq/acl, which is not shared with everyone"
+        "principal 'owner-2': principal owner-2 names file jq/acl, which is not shared with everyone",
+        f"token 'k-gated': {_ACL_LINE}",
     ]
     assert pg.principal("owner-2") is None
     assert pg.policy("owner-2") is None
+    assert "k-gated" not in provider.identities
+
+
+@pytest.mark.usefixtures("local_evict")
+async def test_with_access_control_off_a_restored_principal_naming_the_one_principal_s_private_file_restores(
+    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage
+) -> None:
+    result = await import_backup(_archive_with_acl({"owner": "deployment"}), ["access_control", "storage"])
+    assert result.sections["storage"].errors == []
+    assert result.sections["access_control"].errors == []
+    assert pg.policy("owner-2") is not None
     assert provider.identities["k-gated"] == "restored"

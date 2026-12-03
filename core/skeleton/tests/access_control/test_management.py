@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.storage import ownership as ownership_module
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
     HeldStoredFiles,
@@ -349,8 +350,13 @@ _NOT_EVERYONE = "principal p1 names file jq/acl, which is not shared with everyo
 
 @pytest.fixture
 def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
-    """The stored files' records over an empty content store: ``jq/acl`` is no stored file until a test records it."""
-    return install_held_stored_files(monkeypatch, MappedStorage({}))
+    """The stored files' records over an empty content store, access control on.
+
+    ``jq/acl`` is no stored file until a test records it.
+    """
+    files = install_held_stored_files(monkeypatch, MappedStorage({}))
+    set_ownership_gate(monkeypatch, enable=True)
+    return files
 
 
 def _record_acl(storage_records: HeldStoredFiles, shared_with: list[str] | str | None) -> None:

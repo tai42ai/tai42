@@ -12,7 +12,13 @@ from __future__ import annotations
 import pytest
 from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
 
-from tai42_skeleton.backup.registry import BackupRegistry, BackupSectionReportError
+from tai42_skeleton.backup.registry import (
+    BackupRegistry,
+    BackupSectionReportError,
+    defer_to_import_end,
+    import_mode,
+    take_deferred_imports,
+)
 from tai42_skeleton.backup.sections import register_core_sections
 
 
@@ -90,3 +96,37 @@ async def test_import_unknown_section_raises():
     registry = BackupRegistry()
     with pytest.raises(KeyError, match="unknown backup section"):
         await registry.import_section("nope", {})
+
+
+async def _noop(_report: BackupSectionReport) -> None:
+    return None
+
+
+async def _other(_report: BackupSectionReport) -> None:
+    return None
+
+
+def test_an_import_s_deferred_steps_are_taken_once_in_the_order_deferred():
+    with import_mode("overwrite"):
+        defer_to_import_end("alpha", _noop)
+        defer_to_import_end("beta", _other)
+        assert take_deferred_imports() == [("alpha", _noop), ("beta", _other)]
+        assert take_deferred_imports() == []
+
+
+def test_a_new_import_starts_with_no_deferred_step_and_the_outer_one_keeps_its_own():
+    with import_mode("overwrite"):
+        defer_to_import_end("alpha", _noop)
+        with import_mode("skip"):
+            assert take_deferred_imports() == []
+        assert take_deferred_imports() == [("alpha", _noop)]
+
+
+def test_a_deferral_outside_an_import_raises_naming_the_section():
+    with pytest.raises(RuntimeError, match=r"^backup section 'alpha' deferred part of its import outside an import$"):
+        defer_to_import_end("alpha", _noop)
+
+
+def test_taking_the_deferred_steps_outside_an_import_raises():
+    with pytest.raises(RuntimeError, match=r"^no backup import is in progress$"):
+        take_deferred_imports()

@@ -3,7 +3,7 @@
 Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read: the settings
 page's save and the restore (``apply_env_change``), the install (``apply_env_and_change``) and a
 profile's apply (``apply_replace_env``). The check is change-aware on the file named: a write
-that carries a setting naming the file it names now is not refused.
+beside a setting the deployment sets, naming a file not shared with everyone, is not refused.
 """
 
 from __future__ import annotations
@@ -80,20 +80,6 @@ async def test_a_save_naming_a_file_shared_with_everyone_is_written(files: Memor
     await service.apply_env_change({PROMPT_ENV: _EVERYONE})
 
     assert store.env == {PROMPT_ENV: _EVERYONE}
-
-
-async def test_a_save_carrying_the_file_the_setting_names_now_is_written_after_the_maker_s_unshare(
-    files: MemoryStoredFileOwnership,
-) -> None:
-    # The setting was admitted while the file was shared with everyone; the maker's later
-    # unshare leaves it standing, and a read-modify-write round-trip re-sends it.
-    store = FakeConfigStore(manifest={"mcp": []}, env={PROMPT_ENV: _PRIVATE})
-    service, _admin, _bus = _service(store)
-
-    await service.apply_env_change({PROMPT_ENV: _PRIVATE, "OTHER_KEY": "v"})
-    await service.apply_env_change({"THIRD_KEY": "w"})
-
-    assert store.env == {PROMPT_ENV: _PRIVATE, "OTHER_KEY": "v", "THIRD_KEY": "w"}
 
 
 async def test_every_setting_naming_such_a_file_is_named_in_one_refusal(files: MemoryStoredFileOwnership) -> None:
@@ -180,19 +166,6 @@ async def test_a_profile_apply_naming_a_private_file_is_refused_and_replaces_not
     assert str(refused.value) == _refusal(PROMPT_ENV, "x/private")
     assert store.env == {"KEPT": "1"}
     assert store.env_writes == []
-
-
-async def test_a_profile_apply_carrying_the_stored_setting_unchanged_is_applied(
-    files: MemoryStoredFileOwnership,
-) -> None:
-    store = FakeConfigStore(manifest={"mcp": []}, env={PROMPT_ENV: _PRIVATE})
-    service, _admin, _bus = _service(store)
-
-    await service.apply_replace_env(
-        {PROMPT_ENV: _PRIVATE, "NEW_KEY": "v"}, save_previous=_no_previous, build_and_swap=_no_swap
-    )
-
-    assert store.env == {PROMPT_ENV: _PRIVATE, "NEW_KEY": "v"}
 
 
 async def test_a_profile_apply_naming_a_file_shared_with_everyone_is_applied(

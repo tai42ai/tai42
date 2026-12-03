@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -10,8 +10,10 @@ from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.storage.everyone_shared import assert_all_shared_with_everyone, assert_shared_with_everyone
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 
 
@@ -68,3 +70,28 @@ async def test_every_holder_of_one_write_is_named_in_one_refusal_in_input_order(
 
 async def test_holders_naming_only_files_shared_with_everyone_pass(files: MemoryStoredFileOwnership) -> None:
     await assert_all_shared_with_everyone([("setting A", _at("x/everyone")), ("setting B", [])], LookupError)
+
+
+async def test_with_access_control_off_files_not_shared_with_everyone_pass_unread(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    reads: list[list[str]] = []
+    get_many = files.get_many
+
+    async def _recorded(resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        reads.append(sorted(resource_ids))
+        return await get_many(resource_ids)
+
+    monkeypatch.setattr(files, "get_many", _recorded)
+    await assert_all_shared_with_everyone([("setting A", _at("x/private")), ("role r", _at("x/named"))], LookupError)
+    assert reads == []
+
+
+async def test_with_access_control_off_a_file_the_records_lack_is_still_refused_with_the_existence_line(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    with pytest.raises(LookupError) as caught:
+        await assert_shared_with_everyone("setting A", _at("x/absent", "x/private"), LookupError)
+    assert str(caught.value) == "stored id 'x/absent' at condition is not a stored template"

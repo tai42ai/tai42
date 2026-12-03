@@ -31,17 +31,19 @@ from tai42_contract.storage import ObjectStat, StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app import instance
+from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
+from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.bus import FakeBus
+from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
 from .._fakes.write_span import ExclusiveWriteStore
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
@@ -1527,6 +1529,114 @@ async def test_import_storage_existing_path_skipped_by_default(monkeypatch, reco
     # Under skip the existing template is left untouched, counted as a clean skip.
     assert data["sections"]["storage"] == _report(skipped_existing=1)
     assert manager.texts() == {"greeting.j2": "old"}
+
+
+# -- a storage row lowering a file's sharing: decided after every other section ----------------
+
+_EVERYONE_SHARED = StoredFileOwnership(owner="deployment", visibility="shared", shared_with="*")
+
+
+@pytest.fixture
+def held_configurations(monkeypatch):
+    """The settings the hold reads from the process env, no policy or role store; an admin restores."""
+    register_prompted_settings(monkeypatch)
+    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+    with bound_caller(monkeypatch, admin=True):
+        yield
+
+
+def _shared_file(monkeypatch, records: MemoryStoredFileOwnership, *, registry=None) -> _FakeResourceManager:
+    manager = _FakeResourceManager({"greeting.j2": "live"})
+    records.records["greeting.j2"] = _EVERYONE_SHARED
+    _install(monkeypatch, registry=registry, storage=_storage(manager))
+    return manager
+
+
+_UNSHARING_DOCUMENT = {
+    "version": 1,
+    "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}},
+}
+
+_HELD_ROW = (
+    "template 'greeting.j2': file greeting.j2 cannot be unshared — held by:\n"
+    f"- setting '{PROMPT_ENV}' names 'greeting.j2' at prompt\n"
+    "change those configurations first"
+)
+
+
+@pytest.mark.usefixtures("held_configurations")
+async def test_a_lowering_storage_row_is_decided_against_what_every_later_section_lands(monkeypatch, records):
+    async def _names_the_file(_payload: Any) -> dict[str, Any]:
+        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "greeting.j2"}))
+        return {"created": 1}
+
+    registry = _registry()
+    registry.register_section("naming", dict, _names_the_file)
+    manager = _shared_file(monkeypatch, records, registry=registry)
+    document = {"version": 1, "sections": {**_UNSHARING_DOCUMENT["sections"], "naming": {}}}
+
+    data = _json(
+        await import_backup(_post_req({"document": document, "sections": ["storage", "naming"], "mode": "overwrite"}))
+    )["data"]
+
+    assert data["ok"] is False
+    assert data["sections"]["storage"] == {**_report(skipped=1), "errors": [_HELD_ROW]}
+    assert manager.texts() == {"greeting.j2": "live"}
+    assert records.records["greeting.j2"] == _EVERYONE_SHARED
+    assert manager.cleared == 0
+
+
+@pytest.mark.usefixtures("held_configurations")
+async def test_a_live_setting_holds_a_lowering_storage_row_with_no_configuration_section_selected(monkeypatch, records):
+    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "greeting.j2"}))
+    manager = _shared_file(monkeypatch, records)
+
+    data = _json(
+        await import_backup(_post_req({"document": _UNSHARING_DOCUMENT, "sections": ["storage"], "mode": "overwrite"}))
+    )["data"]
+
+    assert data["ok"] is False
+    assert data["sections"]["storage"]["errors"] == [_HELD_ROW]
+    assert manager.texts() == {"greeting.j2": "live"}
+
+
+@pytest.mark.usefixtures("held_configurations")
+async def test_a_lowering_storage_row_nothing_names_restores_at_the_end_and_its_eviction_fans_out(monkeypatch, records):
+    manager = _shared_file(monkeypatch, records)
+
+    data = _json(
+        await import_backup(_post_req({"document": _UNSHARING_DOCUMENT, "sections": ["storage"], "mode": "overwrite"}))
+    )["data"]
+
+    assert data["ok"] is True
+    storage_report = data["sections"]["storage"]
+    assert storage_report.pop("fanout")["mode"] == "local-only"
+    expected = _report(updated=1)
+    del expected["fanout"]
+    assert storage_report == expected
+    assert manager.cleared == 1
+    assert manager.texts() == {"greeting.j2": "new"}
+    assert records.records["greeting.j2"] == StoredFileOwnership(owner="deployment")
+
+
+async def test_a_deferred_part_that_raises_is_its_section_s_error_and_its_first_part_stands(monkeypatch):
+    async def _fails(_report: Any) -> None:
+        raise RuntimeError("the deferred part failed")
+
+    async def _first_part(_payload: Any) -> dict[str, Any]:
+        defer_to_import_end("parted", _fails)
+        return {"created": 2}
+
+    registry = BackupRegistry()
+    registry.register_section("parted", dict, _first_part)
+    _install(monkeypatch, registry=registry)
+    document = {"version": 1, "sections": {"parted": {}}}
+
+    data = _json(await import_backup(_post_req({"document": document, "sections": ["parted"]})))["data"]
+
+    assert data["ok"] is False
+    assert data["sections"]["parted"]["created"] == 2
+    assert data["sections"]["parted"]["errors"] == ["the deferred part failed"]
 
 
 async def test_import_access_control_scope_failure_is_per_token_skip(monkeypatch):

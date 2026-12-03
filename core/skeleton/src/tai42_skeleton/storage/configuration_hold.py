@@ -1,0 +1,61 @@
+"""The hold a deployment-wide configuration keeps on a stored file shared with everyone that it names.
+
+While a setting, a role or a principal's policy names a stored file shared with ``*``, the file is
+held as it is: its edit, and a write of its record that would leave it not shared with ``*``, are
+refused with the configurations naming it. A file not shared with ``*`` is held by nothing here,
+whatever names it. Each refusal is read on the file's record as its write holds it.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from tai42_contract.tools import ReferenceHolder
+
+from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
+from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.tools import holder_kinds
+
+_CONFIGURATION_KINDS: Final = frozenset(
+    {holder_kinds.SETTING.kind, holder_kinds.ROLE.kind, holder_kinds.PRINCIPAL.kind}
+)
+
+_TAIL: Final = "change those configurations first"
+
+
+async def _configuration_holders(resource_id: str) -> list[ReferenceHolder]:
+    """Every deployment-wide configuration naming ``resource_id``: its setting, role and principal holders, in order."""
+    ids = frozenset((resource_id,))
+    holders: list[ReferenceHolder] = []
+    for referee in CONFIGURATION_REFEREES:
+        holders.extend(holder for holder in await referee(ids) if holder.kind in _CONFIGURATION_KINDS)
+    return holders
+
+
+async def _refuse_held(resource_id: str, head: str) -> None:
+    # The renderer's module reads the stored files' references, which import this module.
+    from tai42_skeleton.operations.holders import holders_refusal
+
+    holders = await _configuration_holders(resource_id)
+    if holders:
+        raise await holders_refusal(head, holders, _TAIL)
+
+
+async def refuse_held_edit(resource_id: str, record: StoredFileOwnership) -> None:
+    """Refuse the edit of ``resource_id``, its record as held, with a ``409`` while a configuration holds it."""
+    if record.shared_with_everyone:
+        await _refuse_held(resource_id, f"file {resource_id} cannot be edited")
+
+
+async def refuse_held_lowering(resource_id: str, record: StoredFileOwnership, updated: StoredFileOwnership) -> None:
+    """Refuse replacing ``resource_id``'s held ``record`` with ``updated`` where that leaves it not shared with ``*``.
+
+    A ``409`` while a configuration holds the file, its head by what ``updated`` leaves: the file
+    private (``cannot be unshared``) or shared with named principals.
+    """
+    if record.shared_with_everyone and not updated.shared_with_everyone:
+        left = "unshared" if updated.shared_with is None else "shared with named principals"
+        await _refuse_held(resource_id, f"file {resource_id} cannot be {left}")
+
+
+__all__ = ["refuse_held_edit", "refuse_held_lowering"]

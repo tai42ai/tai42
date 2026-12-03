@@ -24,7 +24,8 @@ import base64
 import binascii
 import logging
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Self
+from functools import partial
+from typing import TYPE_CHECKING, Any, Final, Self
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
@@ -52,7 +53,7 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
-from tai42_skeleton.backup.registry import _empty_report, current_import_mode
+from tai42_skeleton.backup.registry import BackupMode, _empty_report, current_import_mode, defer_to_import_end
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.schedules import check_restored_schedule_definition
@@ -351,56 +352,99 @@ def _accepted_storage_row(
         return None
 
 
-async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
-    """Restore each row as a stored file, its record claimed or held through its object's write.
+_STORAGE: Final = "storage"
 
-    A key under the platform's reserved prefix is refused per row. A key with no record is the
-    stored file's create, refused per row where an object that is no stored file holds it; an
-    existing stored file is left untouched in skip mode and, outside it, takes the backup's object,
-    then its record, while its record is held, so a row refused at its object write changes nothing.
+_StorageRow = tuple[str, bytes, _StoredObjectEntry]
+
+
+async def _restore_storage_row(
+    report: BackupSectionReport, mode: BackupMode, path: str, data: bytes, entry: _StoredObjectEntry
+) -> None:
+    """Restore one row as a stored file, its record claimed or held through its object's write, counted in ``report``.
+
+    A key with no record is the stored file's create, refused where an object that is no stored
+    file holds it; an existing stored file is left untouched in skip mode and, outside it, takes
+    the backup's object, then its record, while its record is held, so a row refused at its
+    object write, or by a configuration holding the file, changes nothing.
+    A key under the platform's reserved prefix is refused.
     """
     from tai42_contract.storage import StoragePathConflictError
 
     resource_manager = tai42_app.storage.resource_manager
+
+    async def _write_object() -> None:
+        await resource_manager.upload_bytes(path, data, entry.content_type)
+
+    try:
+        if mode == "skip":
+            await create_stored_file(path, entry.ownership, _write_object, standing=nullcontext())
+            replaced = False
+        else:
+            replaced = await put_stored_file(path, entry.ownership, _write_object)
+    except StoredFileClaimedError:
+        # Skip mode: an existing stored file is left untouched.
+        report.details["skipped_existing"] += 1
+        return
+    except (BadRequestError, ConflictError) as exc:
+        # A key under the platform's reserved prefix, held by an object that is no stored file,
+        # or a file a configuration holds.
+        _reject_template(report, path, exc)
+        return
+    except StoragePathConflictError as exc:
+        # A key colliding with a directory that still holds objects.
+        _reject_template(report, path, exc)
+        return
+    except UnicodeDecodeError:
+        # A text-only store's bytes write strict-decodes UTF-8 and cannot hold this object.
+        _reject_template(report, path, "the storage provider holds text only and cannot store this object")
+        return
+    if replaced:
+        report.updated += 1
+    else:
+        report.created += 1
+
+
+async def _lowering_rows(rows: list[_StorageRow]) -> set[str]:
+    """The paths of ``rows`` that would leave an existing stored file shared with ``*`` not shared with it."""
+    if not rows:
+        return set()
+    records = await stored_file_ownership().get_many([path for path, _data, _entry in rows])
+    return {
+        path
+        for path, _data, entry in rows
+        if (record := records.get(path)) is not None
+        and record.shared_with_everyone
+        and not entry.ownership.shared_with_everyone
+    }
+
+
+async def _restore_lowering_rows(rows: list[_StorageRow], report: BackupSectionReport) -> None:
+    for path, data, entry in rows:
+        await _restore_storage_row(report, "overwrite", path, data, entry)
+
+
+async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
+    """Restore each row as a stored file (:func:`_restore_storage_row`); a row lowering a file's sharing at the end.
+
+    Outside skip mode, a row that would leave an existing stored file shared with ``*`` not shared
+    with it is deferred to the import's end, so it is decided against the configurations the
+    restore leaves standing; every other row is restored here, before the sections that name
+    stored files.
+    """
     mode = current_import_mode()
     report = _empty_report()
+    rows: list[_StorageRow] = []
     for path, raw_entry in payload.items():
         accepted = _accepted_storage_row(report, path, raw_entry)
-        if accepted is None:
-            continue
-        data, entry = accepted
-
-        async def _write_object(
-            path: str = path, data: bytes = data, content_type: str | None = entry.content_type
-        ) -> None:
-            await resource_manager.upload_bytes(path, data, content_type)
-
-        replaced = False
-        try:
-            if mode == "skip":
-                await create_stored_file(path, entry.ownership, _write_object, standing=nullcontext())
-            else:
-                replaced = await put_stored_file(path, entry.ownership, _write_object)
-        except StoredFileClaimedError:
-            # Skip mode: an existing stored file is left untouched.
-            report.details["skipped_existing"] += 1
-            continue
-        except (BadRequestError, ConflictError) as exc:
-            # A key under the platform's reserved prefix, or held by an object that is no stored file.
-            _reject_template(report, path, exc)
-            continue
-        except StoragePathConflictError as exc:
-            # A key colliding with a directory that still holds objects.
-            _reject_template(report, path, exc)
-            continue
-        except UnicodeDecodeError:
-            # A text-only store's bytes write strict-decodes UTF-8 and cannot hold this object.
-            _reject_template(report, path, "the storage provider holds text only and cannot store this object")
-            continue
-        if replaced:
-            report.updated += 1
-        else:
-            report.created += 1
+        if accepted is not None:
+            rows.append((path, *accepted))
+    lowering = set() if mode == "skip" else await _lowering_rows(rows)
+    for path, data, entry in rows:
+        if path not in lowering:
+            await _restore_storage_row(report, mode, path, data, entry)
+    deferred = [row for row in rows if row[0] in lowering]
+    if deferred:
+        defer_to_import_end(_STORAGE, partial(_restore_lowering_rows, deferred))
     return report
 
 
@@ -605,8 +649,9 @@ def register_core_sections(registry: Any) -> None:
     registry.register_section("manifest", _export_manifest, _import_manifest)
     # Before every section whose records name a stored resource by id (the env's settings,
     # access control, states, webhooks, conversations, schedules): they are checked against
-    # the objects this section restores.
-    registry.register_section("storage", _export_storage, _import_storage)
+    # the objects this section restores. Its rows lowering a file's sharing run at the import's
+    # end, against the configurations those sections leave.
+    registry.register_section(_STORAGE, _export_storage, _import_storage)
     registry.register_section("env", _export_env, _import_env, secret=True)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)

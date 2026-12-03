@@ -26,3 +26,4 @@ def set_ownership_gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None
     settings = AccessControlSettings(enable=enable)
     monkeypatch.setattr("tai42_skeleton.ownership.check.access_control_settings", lambda: settings)
     monkeypatch.setattr("tai42_skeleton.ownership.standing.access_control_settings", lambda: settings)
+    monkeypatch.setattr("tai42_skeleton.storage.everyone_shared.access_control_settings", lambda: settings)

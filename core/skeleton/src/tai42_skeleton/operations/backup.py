@@ -29,7 +29,7 @@ from tai42_contract.backup import BackupSectionReport
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import ClearTemplateCache
-from tai42_skeleton.backup.registry import BackupMode, import_mode
+from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
 from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
 from tai42_skeleton.operations.response_models.backup import BackupImportResult, BackupSectionListing
@@ -101,7 +101,8 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
 
     ``mode`` is the per-record policy (``skip`` or ``overwrite``). A ``version`` other than 1
     raises ``BadRequestError``; an unknown, absent, or failing section carries its error in
-    the report and makes ``ok`` false. A section whose restore rolled a worker recycle (a manifest
+    the report and makes ``ok`` false. The part of a section its importer defers runs after
+    every selected section, in that section's report. A section whose restore rolled a worker recycle (a manifest
     or env section changing a recycle-class key) carries the roll in its ``recycle``, also when the
     change landed but its fleet propagation failed; when that roll converged with this worker
     needing its own restart, this worker recycles itself after replying. A section whose roll was
@@ -119,7 +120,6 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
 
     registered = _registered_section_names()
     reports: dict[str, BackupSectionReport] = {}
-    ok = True
     # One mode for the whole import, read from the request-scoped context (the
     # ``import_section`` seam carries no mode arg).
     with import_mode(mode):
@@ -127,11 +127,9 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
             if name not in registered:
                 # Unknown section in a well-formed request — a report error, not a transport failure.
                 reports[name] = _absent_section_report(f"unknown section: {name!r}")
-                ok = False
                 continue
             if name not in document_sections:
                 reports[name] = _absent_section_report(f"section {name!r} is not present in the backup document")
-                ok = False
                 continue
             try:
                 report = await tai42_app.backup.import_section(name, document_sections[name])
@@ -142,20 +140,25 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
                 # code bug is visible server-side.
                 logger.warning("backup import of section %r failed: %s", name, exc, exc_info=True)
                 reports[name] = _absent_section_report(str(exc))
-                ok = False
                 continue
             reports[name] = report
-            if name == _STORAGE_SECTION and (report.created or report.updated):
-                # The storage importer wrote the store on THIS worker with a local-only
-                # evict; a restore rewriting many keys drops every worker's compiled cache
-                # in one broadcast rather than per key (cheaper, and on a forking backend
-                # it turns the prefork pool over once — matching reload semantics). The
-                # fan-out rides the section report, as the manifest/env sections do.
-                report.fanout = await _evict_templates_fleetwide()
-            if report.errors:
-                ok = False
+        for name, step in take_deferred_imports():
+            try:
+                await step(reports[name])
+            except Exception as exc:
+                # The part of the section restored before the deferral stands; the rest fails loudly.
+                logger.warning("backup import of section %r failed at its deferred part: %s", name, exc, exc_info=True)
+                reports[name].errors.append(str(exc))
+        storage = reports.get(_STORAGE_SECTION)
+        if storage is not None and (storage.created or storage.updated):
+            # The storage importer wrote the store on THIS worker with a local-only
+            # evict; a restore rewriting many keys drops every worker's compiled cache
+            # in one broadcast rather than per key (cheaper, and on a forking backend
+            # it turns the prefork pool over once — matching reload semantics). The
+            # fan-out rides the section report, as the manifest/env sections do.
+            storage.fanout = await _evict_templates_fleetwide()
 
-    return BackupImportResult(ok=ok, sections=reports)
+    return BackupImportResult(ok=not any(report.errors for report in reports.values()), sections=reports)
 
 
 async def _evict_templates_fleetwide() -> FanoutSummary:

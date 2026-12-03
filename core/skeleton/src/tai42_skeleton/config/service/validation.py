@@ -369,9 +369,9 @@ class _ValidationMixin(_ConfigServiceBase):
 
         ``after`` is the env the write produces, read against the env as the process sees it now.
         Change-aware per setting: one whose raw value the write leaves as it is is not read; one it
-        changes is read for the files ``after`` names that the current value does not, so carrying an
-        admitted setting after its file's maker unshared it is not refused. Raises ``ValueError``
-        before anything is written; a write naming no new file reads no record.
+        changes is read for the files ``after`` names that the current value does not, so carrying a
+        setting the hosting layer set naming a file not shared with everyone is not refused. Raises
+        ``ValueError`` before anything is written; a write naming no new file reads no record.
         """
         current = {setting.env_var: setting for setting in templated_settings(self.effective_env({}, ownership))}
         named: list[tuple[str, list[TemplateRef]]] = []

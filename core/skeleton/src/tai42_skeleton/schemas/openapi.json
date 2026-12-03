@@ -28822,7 +28822,7 @@
     },
     "/api/backup/import": {
       "post": {
-        "description": "Import each SELECTED section of ``document`` in registration order and return a per-section report.\n\n``mode`` is the per-record policy (``skip`` or ``overwrite``). A ``version`` other than 1\nraises ``BadRequestError``; an unknown, absent, or failing section carries its error in\nthe report and makes ``ok`` false. A section whose restore rolled a worker recycle (a manifest\nor env section changing a recycle-class key) carries the roll in its ``recycle``, also when the\nchange landed but its fleet propagation failed; when that roll converged with this worker\nneeding its own restart, this worker recycles itself after replying. A section whose roll was\ndeferred to the bus member a bounded run acts for (a dispatched job's budget, an armed turn\nbudget) — handed off, or one that may have been sent with its answer not known — carries\n``roll_deferred`` set and ``roll_deferred_to`` naming that member instead.",
+        "description": "Import each SELECTED section of ``document`` in registration order and return a per-section report.\n\n``mode`` is the per-record policy (``skip`` or ``overwrite``). A ``version`` other than 1\nraises ``BadRequestError``; an unknown, absent, or failing section carries its error in\nthe report and makes ``ok`` false. The part of a section its importer defers runs after\nevery selected section, in that section's report. A section whose restore rolled a worker recycle (a manifest\nor env section changing a recycle-class key) carries the roll in its ``recycle``, also when the\nchange landed but its fleet propagation failed; when that roll converged with this worker\nneeding its own restart, this worker recycles itself after replying. A section whose roll was\ndeferred to the bus member a bounded run acts for (a dispatched job's budget, an armed turn\nbudget) — handed off, or one that may have been sent with its answer not known — carries\n``roll_deferred`` set and ``roll_deferred_to`` naming that member instead.",
         "operationId": "post_api_backup_import",
         "requestBody": {
           "content": {
@@ -46972,7 +46972,7 @@
         ]
       },
       "post": {
-        "description": "Store text OR base64-decoded bytes under ``resource_id``: a create, or the owner's edit.\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide. A new id is a\ncreate, owned by the acting principal and private; an id already a stored file is its\nowner's edit, which writes the object and leaves the record as it is; an id held by an object\nthat is no stored file is a ``409``, writing nothing. The write runs under the owner's standing\nread; a create claims the record before its object and leaves none when the object write fails.",
+        "description": "Store text OR base64-decoded bytes under ``resource_id``: a create, or the owner's edit.\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide. A new id is a\ncreate, owned by the acting principal and private; an id already a stored file is its\nowner's edit, which writes the object and leaves the record as it is; an id held by an object\nthat is no stored file is a ``409``, writing nothing, as is the edit of a file shared with\neveryone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).\nThe write runs under the owner's standing read; a create claims the record before its object\nand leaves none when the object write fails.",
         "operationId": "post_api_storage_resources",
         "requestBody": {
           "content": {
@@ -47304,7 +47304,7 @@
     },
     "/api/storage/resources/{resource_id}/share": {
       "post": {
-        "description": "Share the stored file ``resource_id`` with the principals named, or with ``*``, its owner's act.\n\nA file whose record is not as this share read it when it writes — gone, or changed since — is a\n``409`` naming it, nothing written.",
+        "description": "Share the stored file ``resource_id`` with the principals named, or with ``*``, its owner's act.\n\nA file whose record is not as this share read it when it writes — gone, or changed since — is a\n``409`` naming it, nothing written; so is a share with named principals of a file shared with\neveryone that a deployment-wide configuration names (``file <id> cannot be shared with named\nprincipals — held by:``).",
         "operationId": "post_api_storage_resources_resource_id_share",
         "parameters": [
           {
@@ -47516,7 +47516,7 @@
     },
     "/api/storage/resources/{resource_id}/unshare": {
       "post": {
-        "description": "Return the stored file ``resource_id`` to private, its owner's act.\n\nA file whose record is not as this unshare read it when it writes — gone, or changed since — is\na ``409`` naming it, nothing written.",
+        "description": "Return the stored file ``resource_id`` to private, its owner's act.\n\nA file whose record is not as this unshare read it when it writes — gone, or changed since — is\na ``409`` naming it, nothing written; so is the unshare of a file shared with everyone that a\ndeployment-wide configuration names (``file <id> cannot be unshared — held by:``).",
         "operationId": "post_api_storage_resources_resource_id_unshare",
         "parameters": [
           {

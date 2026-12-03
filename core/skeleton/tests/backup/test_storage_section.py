@@ -13,24 +13,27 @@ from __future__ import annotations
 
 import base64
 import builtins
+import json
 import mimetypes
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Protocol
+from typing import Literal, Protocol
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.backup import BackupSectionReport
 from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError
 from tai42_contract.template import TemplateEviction
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.backup import sections
-from tai42_skeleton.backup.registry import BackupMode, import_mode
+from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.template import ResourceManager
 
+from .._fakes.caller_reach import bound_caller
 from .._fakes.listing import keys_under
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
@@ -40,6 +43,7 @@ from .._fakes.stored_file_ownership import (
 )
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
@@ -559,3 +563,162 @@ async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemorySt
     assert report.skipped == 1
     assert target.objects == {}
     assert records.records == {}
+
+
+# -- a row lowering a file's sharing: decided at the import's end, against the configurations --
+
+
+@pytest.fixture
+def configurations(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The settings the configuration referees read from the process env, no policy or role store; an admin restores."""
+    register_prompted_settings(monkeypatch)
+    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+    with bound_caller(monkeypatch, admin=True):
+        yield
+
+
+def _owned(shared_with: list[str] | Literal["*"] | None, owner: str = "alice") -> StoredFileOwnership:
+    if shared_with is None:
+        return StoredFileOwnership(owner=owner)
+    return StoredFileOwnership(owner=owner, visibility="shared", shared_with=shared_with)
+
+
+def _owned_row(text: str, ownership: StoredFileOwnership) -> dict[str, object]:
+    return {"content_text": text, "content_type": None, "ownership": ownership.model_dump(mode="json")}
+
+
+async def _run_deferred(report: BackupSectionReport) -> None:
+    for section, step in take_deferred_imports():
+        assert section == "storage"
+        await step(report)
+
+
+_LOWERED = pytest.mark.parametrize(
+    ("left", "act"), [(None, "unshared"), (["carol"], "shared with named principals")], ids=["private", "named"]
+)
+
+
+@_LOWERED
+@pytest.mark.usefixtures("configurations")
+async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s_end_then_restores_whole(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider, left: list[str] | None, act: str
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records.records["a.txt"] = _owned("*")
+    backed_up = _owned(left)
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage({"a.txt": _owned_row("from the backup", backed_up)})
+        assert (report.created, report.updated, report.errors) == (0, 0, [])
+        assert (target.objects, records.records["a.txt"]) == ({"a.txt": b"live"}, _owned("*"))
+        await _run_deferred(report)
+
+    assert (report.created, report.updated, report.errors) == (0, 1, [])
+    assert (target.objects, records.records) == ({"a.txt": b"from the backup"}, {"a.txt": backed_up})
+
+
+@_LOWERED
+@pytest.mark.usefixtures("configurations")
+async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_hold_s_text(
+    monkeypatch: pytest.MonkeyPatch,
+    records: MemoryStoredFileOwnership,
+    app_provider: _InstallProvider,
+    left: list[str] | None,
+    act: str,
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records.records["a.txt"] = _owned("*")
+    payload = {"a.txt": _owned_row("from the backup", _owned(left)), "b.txt": _row(content_text="b", content_type=None)}
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage(payload)
+        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "a.txt"}))
+        await _run_deferred(report)
+
+    assert report.errors == [
+        f"template 'a.txt': file a.txt cannot be {act} — held by:\n"
+        f"- setting '{PROMPT_ENV}' names 'a.txt' at prompt\n"
+        "change those configurations first"
+    ]
+    assert (report.created, report.updated, report.skipped) == (1, 0, 1)
+    assert target.objects == {"a.txt": b"live", "b.txt": b"b"}
+    assert records.records["a.txt"] == _owned("*")
+
+
+@pytest.mark.usefixtures("configurations")
+async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_the_end_even_while_named(
+    monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    for path in ("kept.txt", "raised.txt"):
+        await target.upload_bytes(path, b"live", "text/plain")
+    records.records["kept.txt"] = _owned("*")
+    records.records["raised.txt"] = _owned(["carol"])
+    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "kept.txt"}))
+    payload = {
+        "new.txt": _owned_row("new", _owned(None)),
+        "kept.txt": _owned_row("other content", _owned("*")),
+        "raised.txt": _owned_row("raised", _owned("*")),
+    }
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage(payload)
+        assert take_deferred_imports() == []
+
+    assert (report.created, report.updated, report.errors) == (1, 2, [])
+    assert target.objects == {"kept.txt": b"other content", "raised.txt": b"raised", "new.txt": b"new"}
+    assert records.records == {"new.txt": _owned(None), "kept.txt": _owned("*"), "raised.txt": _owned("*")}
+
+
+@pytest.mark.usefixtures("configurations")
+async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouched_and_nothing_waits(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records.records["a.txt"] = _owned("*")
+
+    with _bound(_manager(target)), import_mode("skip"):
+        report = await sections._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
+        assert take_deferred_imports() == []
+
+    assert report.details["skipped_existing"] == 1
+    assert (target.objects, records.records) == ({"a.txt": b"live"}, {"a.txt": _owned("*")})
+
+
+@pytest.mark.usefixtures("configurations")
+async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_unasked(
+    monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records.records["a.txt"] = _owned("*")
+
+    with _bound(_manager(target)), import_mode("overwrite"):
+        report = await sections._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
+        records.records["a.txt"] = _owned(["carol"])
+        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "a.txt"}))
+        await _run_deferred(report)
+
+    assert (report.updated, report.errors) == (1, [])
+    assert records.records["a.txt"] == _owned(None)
+
+
+async def test_a_lowering_row_s_records_read_failure_fails_the_section_before_any_row(
+    monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+
+    async def _unreadable(_resource_ids: object) -> dict[str, StoredFileOwnership]:
+        raise ConnectionError("records unreachable")
+
+    monkeypatch.setattr(records, "get_many", _unreadable)
+    with (
+        _bound(_manager(target)),
+        import_mode("overwrite"),
+        pytest.raises(ConnectionError, match="records unreachable"),
+    ):
+        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+    assert target.objects == {}

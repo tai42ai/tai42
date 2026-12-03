@@ -17,6 +17,7 @@ from tai42_contract.storage import directory_prefix
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.ownership_acts import owners_write, write_ownership
 from tai42_skeleton.ownership import check_act, owned_write, owned_writes, records_in_reach
+from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.ownership import (
     FILE_FEATURE,
     FILE_KIND,
@@ -110,14 +111,16 @@ async def put_stored_file(
 
     A key with no record is the create, its claim held through its key's check and its object's
     write (an object that is no stored file at it is a ``409``, nothing written); a stored file
-    takes the object, then the record, while its record is held. Runs under no standing: the
-    administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written.
+    takes the object, then the record, while its record is held, a ``409`` writing nothing where
+    that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
+    the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written.
     """
     _refuse_reserved_key(resource_id)
     async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
         if resource_id not in claim.records:
             await _claimed_write(resource_id, write_object)
             return False
+        await refuse_held_lowering(resource_id, claim.records[resource_id], ownership)
         await write_object()
         await claim.put(resource_id, ownership)
         return True
@@ -129,7 +132,8 @@ async def _edit_stored_file[T](
     """The owner's edit of the stored file ``resource_id``: its object written while its record is held as read.
 
     Its record is left as it is; a record not as read — gone, or changed since — is a ``409``,
-    nothing written; a key under the platform's reserved prefix is a ``400``, nothing held.
+    nothing written, as is a file a configuration holds; a key under the platform's reserved
+    prefix is a ``400``, nothing held.
     """
     _refuse_reserved_key(resource_id)
     async with (
@@ -137,6 +141,7 @@ async def _edit_stored_file[T](
         stored_file_ownership().held([resource_id]) as held,
     ):
         _as_read(held, [(resource_id, existing)], "store")
+        await refuse_held_edit(resource_id, existing)
         return await write_object()
 
 
@@ -176,10 +181,12 @@ async def replace_stored_file_record(
 ) -> None:
     """Replace the record of the stored file ``resource_id`` with ``updated``, held as read (``as_read``).
 
-    A record not as read — gone, or changed since — refuses ``act`` with a ``409``, nothing written.
+    A record not as read — gone, or changed since — refuses ``act`` with a ``409``, nothing written;
+    so does an ``updated`` that leaves a file a configuration holds not shared with ``*``.
     """
     async with stored_file_ownership().held([resource_id]) as held:
         _as_read(held, [(resource_id, as_read)], act)
+        await refuse_held_lowering(resource_id, as_read, updated)
         await held.put(resource_id, updated)
 
 
