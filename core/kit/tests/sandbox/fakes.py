@@ -424,7 +424,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         resolved = self._file_path(path)
         marker = posixpath.join(self.workspace_path, SESSION_MARKER_NAME)
         landed: dict[str, bytes] = {}
-        with tarfile.open(fileobj=io.BytesIO(tar_stream)) as archive:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 named = posixpath.normpath(posixpath.join(resolved, member.name.lstrip("/")))
                 if member.issym():
