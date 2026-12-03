@@ -71,8 +71,6 @@ Error text never includes the request URL — the bot token is embedded in it.
 
 from __future__ import annotations
 
-import math
-from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from pydantic import SecretStr
@@ -87,6 +85,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_contract.interactions.models import MediaItem
+from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
 from tai42_kit.settings import require, require_secret
 
 from tai42_channel_telegram.client import call_method, send_chat_action
@@ -328,10 +327,6 @@ class TelegramChannel:
         # by this numeric id, matching the numeric ``chat.id`` the inbound reader derives.
         chat_id = _result_chat_id(data, f"interaction {delivery.interaction_id}")
 
-        # Budget measured AFTER the send so the key expires at the deadline, not
-        # deadline + send duration. A budget spent mid-send makes set_correlation
-        # reject the non-positive TTL.
-        ttl_seconds = math.ceil((delivery.timeout_at - datetime.now(UTC)).total_seconds())
         entry = Correlation(
             callback_url=delivery.callback_url,
             interaction_id=delivery.interaction_id,
@@ -348,11 +343,10 @@ class TelegramChannel:
         # update's chat to resolve exactly this ask and never another chat's same-id ask.
         # The response's ``result.chat.id`` is that chat's authoritative numeric id — an
         # ``@username`` recipient never leaks into the key, so the reader's numeric-id key
-        # matches.
+        # matches. The reservation's lifetime is measured AFTER the send, so the key expires at
+        # the deadline; a budget spent mid-send, or an anchor already held, is refused.
         try:
-            await telegram_correlation_store.set_correlation(
-                scoped_correlation_key(str(chat_id), str(message_id)), entry, ttl_seconds=ttl_seconds
-            )
+            await telegram_correlation_store.reserve(scoped_correlation_key(str(chat_id), str(message_id)), entry)
         except Exception as exc:
             raise ChannelDeliveryError(
                 f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "
@@ -364,7 +358,9 @@ class TelegramChannel:
             # to the exact option text. A store failure is loud: the keyboard's taps could
             # never be routed (a typed reply would still resolve via the correlation).
             try:
-                await set_options(str(chat_id), str(message_id), records, ttl_seconds=ttl_seconds)
+                await set_options(
+                    str(chat_id), str(message_id), records, ttl_seconds=reply_lifetime_seconds(delivery.timeout_at)
+                )
             except Exception as exc:
                 raise ChannelDeliveryError(
                     f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "

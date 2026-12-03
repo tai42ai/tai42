@@ -20,26 +20,28 @@ ForceReply answer, expired by Redis at the question's deadline (TTL = remaining
 budget). Connection from :class:`TelegramCorrelationSettings`
 (``CHANNEL_TELEGRAM_REDIS_URL``).
 
-The reservation is ``SET NX``: one pending ask per ``{chat_id}:{message_id}`` anchor,
-so a delivery never silently overwrites a live reservation on the same anchor. The NX
-makes the one-pending guarantee explicit at the port.
+The store is the kit's :class:`~tai42_kit.conversations.pending_reply.RedisCorrelationStore`.
+The reservation is set-if-absent: one pending ask per ``{chat_id}:{message_id}`` anchor, so
+a delivery never silently overwrites a live reservation on the same anchor; a held anchor is
+refused with the kit's ``PendingReplyExistsError``.
 """
 
 from __future__ import annotations
 
 import json
-from typing import cast
+from contextlib import AbstractAsyncContextManager
+from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import Correlation
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.inbound_claim import claim_inbound_delivery
+from tai42_kit.conversations.pending_reply import RedisCorrelationStore
 
-from tai42_channel_telegram.settings import (
-    TelegramCorrelationSettings,
-    telegram_correlation_settings,
-    telegram_settings,
-)
+from tai42_channel_telegram.settings import telegram_correlation_settings, telegram_settings
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 
 class StoredOption(BaseModel):
@@ -76,8 +78,8 @@ _KEY_PREFIX = "channel:telegram:corr:"
 # independent of the correlation record (a notify carries options but no correlation), so
 # it is set and read on its own key.
 _OPTIONS_KEY_PREFIX = "channel:telegram:opts:"
-# A marker per handled item (a refused media's notice), so a redelivered update repeats no
-# notice; it expires after the configured dedupe window.
+# A claim per handled item (a refused media's notice), so a redelivered or overlapping update
+# repeats no notice; it expires after the configured dedupe window.
 _SEEN_KEY_PREFIX = "channel:telegram:seen:"
 
 
@@ -90,10 +92,6 @@ def scoped_correlation_key(chat_id: str, message_id: str) -> str:
     chat it delivered to; the reader passes the incoming update's chat.
     """
     return f"{chat_id}:{message_id}"
-
-
-def _key(correlation_key: str) -> str:
-    return f"{_KEY_PREFIX}{correlation_key}"
 
 
 def _options_key(chat_id: str, message_id: str) -> str:
@@ -136,72 +134,21 @@ async def get_options(chat_id: str, message_id: str) -> list[StoredOption] | Non
     return [StoredOption.model_validate(item) for item in json.loads(raw)]
 
 
-async def already_seen(key: str) -> bool:
-    """Whether the item ``key`` names was already handled (a redelivered update)."""
-    async with _redis_ctx() as r:
-        return bool(await r.exists(f"{_SEEN_KEY_PREFIX}{key}"))
+def claim_item(key: str) -> AbstractAsyncContextManager[bool]:
+    """Claim the item ``key`` names (a redelivered update finds it held) for the configured dedupe window.
 
-
-async def mark_seen(key: str) -> None:
-    """Remember the item ``key`` names as handled for the configured dedupe window."""
-    async with _redis_ctx() as r:
-        await r.set(f"{_SEEN_KEY_PREFIX}{key}", "1", ex=telegram_settings().dedupe_ttl)
-
-
-def _redis_settings() -> TelegramCorrelationSettings:
-    """The correlation-store connection, raising a clear config error when unset."""
-    settings = telegram_correlation_settings()
-    if not settings.redis_url:
-        raise ValueError("Telegram channel correlation store is not configured: set CHANNEL_TELEGRAM_REDIS_URL.")
-    return settings
-
-
-def _redis_ctx():
-    return tai42_app.clients.client_ctx(RedisClient, _redis_settings())
-
-
-class TelegramCorrelationStore:
-    """Satisfies :class:`~tai42_contract.channels.CorrelationStore` over plugin-owned Redis string keys.
-
-    The keys are ``channel:telegram:corr:{chat_id}:{message_id}`` (the ``key`` argument is the
-    chat-scoped :func:`scoped_correlation_key`).
-
-    Stateless — the Redis connection is read at each call so a live-reload picks up a
-    rotated URL with no stale per-instance snapshot.
+    Yields True when this delivery holds the claim; the claim is dropped when the body raises
+    (:func:`~tai42_kit.conversations.inbound_claim.claim_inbound_delivery`).
     """
-
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Reserve ``key`` for ``entry`` NX with a ``ttl_seconds`` expiry.
-
-        ``key`` is the chat-scoped ``{chat_id}:{message_id}`` anchor. Returns True when
-        the anchor was free and is now held; False when it is already held.
-        ``ttl_seconds`` (the question's remaining budget) must be positive — a
-        non-positive TTL would mint a key without an expiry.
-        """
-        if ttl_seconds <= 0:
-            raise ValueError(f"correlation TTL must be positive, got {ttl_seconds}")
-        async with _redis_ctx() as r:
-            stored = await r.set(_key(key), entry.model_dump_json(), nx=True, ex=ttl_seconds)
-        return bool(stored)
-
-    async def get_correlation(self, key: str) -> Correlation | None:
-        """The pending question's record under ``key``, or ``None`` (unknown/expired).
-
-        A non-destructive peek — it neither drops nor refreshes the reservation.
-        """
-        async with _redis_ctx() as r:
-            # decode_responses=True on this connection, so a hit is always ``str``.
-            raw = cast("str | None", await r.get(_key(key)))
-        if raw is None:
-            return None
-        return Correlation.model_validate_json(raw)
-
-    async def release_correlation(self, key: str) -> None:
-        """Drop any reservation under ``key``, idempotently (a no-op when free)."""
-        async with _redis_ctx() as r:
-            await r.delete(_key(key))
+    return claim_inbound_delivery(_redis_ctx, f"{_SEEN_KEY_PREFIX}{key}", ttl_seconds=telegram_settings().dedupe_ttl)
 
 
-# Module-level singleton: the store is stateless, so one instance serves the deliver
-# and inbound paths (the channel hands it to the shared ladder explicitly).
-telegram_correlation_store = TelegramCorrelationStore()
+def _redis_ctx() -> AbstractAsyncContextManager[Redis]:
+    """The plugin's pooled Redis connection for one step (``CHANNEL_TELEGRAM_REDIS_URL``)."""
+    return tai42_app.clients.client_ctx(RedisClient, telegram_correlation_settings())
+
+
+# The store is stateless — the Redis connection is read at each call, so a live-reload picks up a
+# rotated URL — and one instance serves the deliver and inbound paths (the channel hands it to the
+# shared ladder explicitly). The ``key`` argument is the chat-scoped :func:`scoped_correlation_key`.
+telegram_correlation_store = RedisCorrelationStore(_KEY_PREFIX, _redis_ctx)

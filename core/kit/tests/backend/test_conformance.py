@@ -16,6 +16,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLi
 
 from tai42_kit.backend import (
     BACKEND_TOOLS,
+    BackendDispatchSettings,
     ManagedBackend,
     check_backend_declarations,
     check_runtime_declarations,
@@ -24,6 +25,7 @@ from tai42_kit.backend import (
 
 from ._self_wiring import DelegatingBackend, SelfWiringBackend
 from .fakes import (
+    FakeDispatchSettings,
     FakeForkingBackend,
     FakeOnLoopBackend,
     FakeOnLoopWorker,
@@ -108,7 +110,7 @@ def test_a_subcommand_that_disagrees_with_the_runtime_name_is_reported() -> None
 
 
 def test_a_backend_with_no_runtimes_is_reported() -> None:
-    class _EmptyBackend(ManagedBackend):
+    class _EmptyBackend(FakeOnLoopBackend):
         label = "empty"
         runtimes: ClassVar[_Runtimes] = {}
 
@@ -120,7 +122,9 @@ def test_a_backend_missing_its_declarations_is_reported_not_raised() -> None:
     # The certifier's job is to hand a binding the full list of what it still
     # owes; an AttributeError on the first gap hides every gap after it.
     class _UndeclaredBackend(ManagedBackend):
-        pass
+        @property
+        def dispatch_settings(self) -> BackendDispatchSettings:
+            return FakeDispatchSettings()
 
     problems = check_backend_declarations(_UndeclaredBackend())
     assert problems == [
@@ -157,7 +161,7 @@ def test_a_nameless_runtime_is_not_also_reported_as_mismatched() -> None:
         def run_blocking(self) -> None:
             return None
 
-    class _NamelessBackend(ManagedBackend):
+    class _NamelessBackend(FakeOnLoopBackend):
         label = "nameless"
         runtimes: ClassVar[_Runtimes] = {"scheduler": _NamelessRuntime}
 
@@ -177,7 +181,7 @@ def test_an_instance_is_checked_as_readily_as_a_class() -> None:
 
 def test_the_certification_thought_experiment_needs_one_class() -> None:
     # A brand-new backend, written from the contract alone: one runtime class and
-    # a two-line backend, no kit edit anywhere.
+    # a backend naming its runtimes and its dispatch settings, no kit edit anywhere.
     class NewEngineWorker(BackendRuntime):
         name = "worker"
         mode = ExecutionMode.on_loop
@@ -197,6 +201,10 @@ def test_the_certification_thought_experiment_needs_one_class() -> None:
     class NewEngineBackend(ManagedBackend):
         label = "new-engine"
         runtimes: ClassVar[_Runtimes] = {"worker": NewEngineWorker}
+
+        @property
+        def dispatch_settings(self) -> BackendDispatchSettings:
+            return FakeDispatchSettings()
 
     assert check_backend_declarations(NewEngineBackend()) == []
 

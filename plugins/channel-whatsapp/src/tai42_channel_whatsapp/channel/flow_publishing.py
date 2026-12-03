@@ -15,8 +15,8 @@ from typing import Any
 
 from tai42_contract.channels import ChannelDeliveryError
 
-from tai42_channel_whatsapp.correlation import cache_flow_id, flow_resolve_lock, get_cached_flow_id
 from tai42_channel_whatsapp.flow_assets import FlowSummary, create_flow, delete_flow, list_flows, publish_flow
+from tai42_channel_whatsapp.published_flows import cache_flow_id, flow_resolve_lock, get_cached_flow_id
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
 logger = logging.getLogger(__name__)

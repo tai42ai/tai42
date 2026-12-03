@@ -9,7 +9,6 @@ client rewrites every row's keys through type reflection at about 0.4 s per 1,00
 from __future__ import annotations
 
 import asyncio
-import email.utils
 import json
 import logging
 import time
@@ -23,13 +22,14 @@ import orjson
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from tai42_contract.monitoring import (
-    PROMOTED_METADATA_KEYS,
     STEP_ROLE_METADATA_KEY,
     TIMING_METADATA_KEY,
     MonitoringError,
     SpanKind,
 )
 from tai42_kit.monitoring.otel.attributes import METADATA as PRODUCER_METADATA_ATTRIBUTE
+from tai42_kit.monitoring.otel.attributes import decode_producer_metadata
+from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 
 from tai42_monitoring_langfuse.filters import Clause
 from tai42_monitoring_langfuse.query_base import WALK_LIMIT, _LangfuseQuery
@@ -40,6 +40,10 @@ _OBSERVATIONS_PATH = "/api/public/v2/observations"
 _METRICS_PATH = "/api/public/v2/metrics"
 # The server stores a span attribute ``k`` under the flat metadata key ``attributes.k``.
 _ATTRIBUTE_KEY_PREFIX = "attributes."
+_RESOURCE_ATTRIBUTE_KEY_PREFIX = "resourceAttributes."
+_SCOPE_KEY_PREFIX = "scope."
+# The groups the server folds a span's own data into; every other metadata key is the run's trace metadata.
+_STRUCTURAL_KEY_PREFIXES = (_ATTRIBUTE_KEY_PREFIX, _RESOURCE_ATTRIBUTE_KEY_PREFIX, _SCOPE_KEY_PREFIX)
 # The metadata keys read back untruncated: the attribute catch-all and the producer keys.
 EXPAND_METADATA = ",".join(
     ("attributes", PRODUCER_METADATA_ATTRIBUTE, STEP_ROLE_METADATA_KEY, TIMING_METADATA_KEY),
@@ -47,9 +51,8 @@ EXPAND_METADATA = ",".join(
 # The field groups of a full observation.
 FULL_FIELDS = "core,basic,time,io,metadata,model,usage,metrics,trace_context"
 
-# The answers retried, and how: up to ``_MAX_RETRIES`` more requests, each after the answer's ``Retry-After``
+# A transient answer is retried up to ``_MAX_RETRIES`` more times, each after the answer's ``Retry-After``
 # (at most ``_MAX_PAUSE_SECONDS``) or else a doubling backoff from ``_FIRST_BACKOFF_SECONDS``.
-_RETRIED_STATUSES = frozenset({408, 429})
 _MAX_RETRIES = 2
 _FIRST_BACKOFF_SECONDS = 1.0
 _MAX_PAUSE_SECONDS = 60.0
@@ -108,16 +111,12 @@ class MetricsPage(_WireModel):
 def _retry_pause(response: httpx.Response, retry: int) -> float:
     """Seconds to wait before retry number ``retry`` (from 0): the answer's ``Retry-After``, else the backoff."""
     header = response.headers.get("retry-after")
-    if header is None:
+    try:
+        pause = retry_after_seconds(header)
+    except ValueError as exc:
+        raise _upstream_error(response, f"answered {response.status_code} with Retry-After {header!r}") from exc
+    if pause is None:
         return _FIRST_BACKOFF_SECONDS * 2**retry
-    text = header.strip()
-    if text.isdigit():
-        pause = float(text)
-    else:
-        try:
-            pause = max(0.0, email.utils.parsedate_to_datetime(text).timestamp() - time.time())
-        except (TypeError, ValueError) as exc:
-            raise _upstream_error(response, f"answered {response.status_code} with Retry-After {header!r}") from exc
     if pause > _MAX_PAUSE_SECONDS:
         raise _upstream_error(response, f"answered {response.status_code} with Retry-After {header!r}")
     return pause
@@ -149,7 +148,7 @@ def _get(client: httpx.Client, path: str, params: dict[str, str | int]) -> bytes
         status = response.status_code
         if response.is_success:
             return response.content
-        if not (status in _RETRIED_STATUSES or status >= 500) or retry == _MAX_RETRIES:
+        if not is_transient_status(status) or retry == _MAX_RETRIES:
             raise _upstream_error(response, f"answered {status}: {_server_message(response)}")
         pause = _retry_pause(response, retry)
         retry += 1
@@ -277,28 +276,31 @@ def total_tokens(usage: Mapping[str, Any] | None) -> int | None:
 
 
 def producer_metadata(metadata: Mapping[str, Any] | None, observation_id: str) -> dict[str, Any] | None:
-    """The record's producer metadata: the decoded ``tai42.metadata`` object plus the promoted keys.
+    """The record's producer metadata, read from the flat ``attributes.<key>`` metadata keys the server stores.
 
-    Read from the flat ``attributes.<key>`` metadata keys; ``None`` when the record carries none. A value that does
-    not decode to an object raises ``MonitoringError``.
+    ``None`` when the record carries none; a value the kit cannot decode raises ``MonitoringError`` naming the
+    observation.
     """
-    if not metadata:
-        return None
-    producer: dict[str, Any] = {}
-    encoded = metadata.get(_ATTRIBUTE_KEY_PREFIX + PRODUCER_METADATA_ATTRIBUTE)
-    if isinstance(encoded, str):
-        try:
-            encoded = orjson.loads(encoded)
-        except orjson.JSONDecodeError as exc:
-            raise MonitoringError(
-                f"undecodable {PRODUCER_METADATA_ATTRIBUTE} attribute on observation {observation_id}"
-            ) from exc
-    if encoded is not None:
-        if not isinstance(encoded, Mapping):
-            raise MonitoringError(f"malformed {PRODUCER_METADATA_ATTRIBUTE} attribute on observation {observation_id}")
-        producer.update(encoded)
-    for key in PROMOTED_METADATA_KEYS:
-        flat = _ATTRIBUTE_KEY_PREFIX + key
-        if flat in metadata:
-            producer[key] = metadata[flat]
-    return producer or None
+    attributes = {
+        key.removeprefix(_ATTRIBUTE_KEY_PREFIX): value
+        for key, value in (metadata or {}).items()
+        if key.startswith(_ATTRIBUTE_KEY_PREFIX)
+    }
+    try:
+        return decode_producer_metadata(attributes)
+    except MonitoringError as exc:
+        raise MonitoringError(f"{exc} on observation {observation_id}") from exc
+
+
+def trace_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The run's attribution metadata a record carries: its metadata keys outside the server's structural groups.
+
+    The server spreads a span's trace-level metadata into the span's metadata at top level, and returns it as it
+    stores it: values come back through its JSON-prioritised parse (a numeric-looking string reads back as a
+    number, a nested object as dotted keys), and a value over 200 characters is cut unless expanded by key.
+    ``None`` when the record carries none.
+    """
+    attribution = {
+        key: value for key, value in (metadata or {}).items() if not key.startswith(_STRUCTURAL_KEY_PREFIXES)
+    }
+    return attribution or None

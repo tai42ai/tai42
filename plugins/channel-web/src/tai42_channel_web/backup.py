@@ -12,6 +12,7 @@ from typing import Any, Final
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.payload import read_payload_version
 
 from tai42_channel_web.routes.dtos import _clean_identity
 from tai42_channel_web.routes.session_access import _store_configured
@@ -23,7 +24,7 @@ _VERSION: Final = 1
 
 
 class WordsArchiveError(ValueError):
-    """A ``channel_web_words`` document that is not a version-1 words archive; nothing is written."""
+    """A ``channel_web_words`` document whose words are not a valid archive; nothing is written."""
 
 
 async def export_words() -> dict[str, Any]:
@@ -38,15 +39,15 @@ async def export_words() -> dict[str, Any]:
 
 
 def _archive_words(payload: Any) -> dict[str, WebWords]:
-    """The validated words of a version-1 archive, or :class:`WordsArchiveError` naming the first fault."""
+    """The validated words of an archive, or an error naming the first fault.
+
+    A payload whose version this plugin does not read raises the kit's
+    :class:`~tai42_kit.backup.payload.BackupPayloadVersionError`; any other fault raises
+    :class:`WordsArchiveError`.
+    """
     if not isinstance(payload, dict):
         raise WordsArchiveError(f"the {_SECTION} backup payload is not an object")
-    version = payload.get("version")
-    # bool is an int subclass — refuse it explicitly (True would pass as 1).
-    if not isinstance(version, int) or isinstance(version, bool) or version != _VERSION:
-        raise WordsArchiveError(
-            f"the {_SECTION} backup payload version {version!r} is not one this plugin reads ({_VERSION})"
-        )
+    read_payload_version(payload, supported=_VERSION, section=_SECTION)
     entries = payload.get("words")
     if not isinstance(entries, dict):
         raise WordsArchiveError(f"the {_SECTION} backup payload carries no words map")

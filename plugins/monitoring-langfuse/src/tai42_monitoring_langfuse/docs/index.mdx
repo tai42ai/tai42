@@ -91,7 +91,9 @@ The platform tags each run's trace with generic identity at its shared
 chokepoints, and the collector maps them onto Langfuse's native trace
 dimensions: `user_id`, `session_id`, `version`, and `tags` — so runs are
 filterable and groupable by exactly those, including from the observability
-`user` / `session` / `meta.<key>` query params.
+`user` / `session` / `meta.<key>` query params. The run's attribution `metadata`
+lands as Langfuse trace metadata, on every observation of the run, and is what the
+`meta.<key>` params filter on.
 
 `user_id` is **person-id-first**: a run with a resolved person is attributed by
 that person's stable `person_id`. With no person it falls back to the raw
@@ -111,7 +113,10 @@ one deletable key.
 ## What the reader serves
 
 A run is one trace with one root observation: the run's start is its root's
-start, and its latency is its root's duration. On the runs list every sort
+start, and its latency is its root's duration. The run detail's `metadata` is the
+run's attribution metadata, read from its root as Langfuse stores it: a value over
+200 characters is cut, and values go through Langfuse's JSON-first parse (a
+numeric-looking string reads back as a number). On the runs list every sort
 combines with every filter, within these bounds:
 
 1. **Newest first** with only the name, user, session, version, tags, metadata

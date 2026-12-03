@@ -39,12 +39,13 @@ async def whatsapp_inbound(request: Request) -> Response:
     POST order is load-bearing: bounded body read (413) → X-Hub-Signature-256
     (nothing trusted before it) → parse → dispatch. A single POST batches many
     entries/changes/messages/statuses; every one is processed. Each status records
-    a delivery receipt; each message runs wamid dedupe → pending-question
+    a delivery receipt; each message runs wamid claim → pending-question
     correlation → bridge on a MISS. A correlated reply forwards to the callback
     door; a bridge message with no route is logged and skipped (the provider must
     not retry a permanently-unrouted address). A propagating (non-LookupError)
     failure surfaces as a 5xx so Meta redelivers the whole batch — safe because
-    each message dedupes on its own wamid, so already-handled ones are skipped.
+    each message claims its own wamid (a failed one releases its claim), so
+    already-handled ones are skipped.
     """
     if request.method == "GET":
         return verify_handshake(request)
@@ -66,7 +67,7 @@ async def whatsapp_inbound(request: Request) -> Response:
             first_error = error
     if first_error is not None:
         # An earlier item's failure never abandons later independent items: they
-        # commit their own dedupe/correlation above, then the batch 5xx's for the
+        # commit their own claim/correlation above, then the batch 5xx's for the
         # failed item only, which retries under its own wamid on redelivery.
         raise first_error
     return Response(status_code=200)

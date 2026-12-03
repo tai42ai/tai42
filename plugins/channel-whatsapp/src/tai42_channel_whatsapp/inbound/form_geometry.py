@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_channel_whatsapp.correlation import EndpointForm
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm
 from tai42_channel_whatsapp.flows import page_screen_id
 from tai42_channel_whatsapp.flows_resolve import form_range_merges, resolve_pages
 

@@ -36,6 +36,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.impl.curl import CurlClient
 from tai42_kit.interactions import pin_callback_url
+from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 _logger = logging.getLogger(__name__)
@@ -407,18 +408,18 @@ def _computed_backoff(attempt: int) -> float:
 
 
 def _parse_retry_after(value: str) -> float | None:
-    """Parse a ``Retry-After`` header as delta-seconds.
+    """A ``Retry-After`` header's wait in seconds, delta-seconds or HTTP-date.
 
-    Returns the value only when it is a non-negative integer at or under ``RETRY_AFTER_MAX_SECONDS``; a larger,
-    negative, non-integer, or HTTP-date value returns ``None`` so the caller falls back to the computed backoff.
+    Returns the wait only when it is at or under ``RETRY_AFTER_MAX_SECONDS``; a larger or unreadable value returns
+    ``None`` so the caller falls back to the computed backoff.
     """
     try:
-        seconds = int(value)
+        seconds = retry_after_seconds(value)
     except ValueError:
         return None
-    if seconds < 0 or seconds > RETRY_AFTER_MAX_SECONDS:
+    if seconds is None or seconds > RETRY_AFTER_MAX_SECONDS:
         return None
-    return float(seconds)
+    return seconds
 
 
 def _transient_delay(status: int, resp_headers: dict[str, str], attempt: int) -> float:
@@ -439,12 +440,6 @@ def _transient_delay(status: int, resp_headers: dict[str, str], attempt: int) ->
                 raw,
             )
     return _computed_backoff(attempt)
-
-
-def _is_transient(status: int) -> bool:
-    # 5xx is the door failing; 408 is a read timeout (says nothing about the payload); 429 is a
-    # rate limiter's "come back later". Everything else 4xx is a verdict and fails fast.
-    return status >= 500 or status in (408, 429)
 
 
 async def post_answer(callback_url: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -485,7 +480,7 @@ async def post_answer(callback_url: str, payload: dict[str, Any]) -> dict[str, A
             continue
         if 200 <= status < 300:
             return json.loads(text)
-        if not _is_transient(status):
+        if not is_transient_status(status):
             raise CallbackDoorError(status, text)
         last_status, last_error = status, None
         if attempt == _RETRY_ATTEMPTS - 1:

@@ -14,6 +14,7 @@ from tai42_contract.monitoring import (
     MONITORING_TRACE_ID_KEY,
     NON_STEP_ROLES,
     PROMOTED_METADATA_KEYS,
+    SPAN_WINDOW_SORT_FIELDS,
     STEP_ROLE_METADATA_KEY,
     TIMING_ABSENT,
     TIMING_METADATA_KEY,
@@ -140,3 +141,7 @@ def test_read_not_served_is_a_bad_input_monitoring_error():
 
     assert issubclass(MonitoringReadNotServedError, MonitoringError)
     assert MonitoringReadNotServedError.__tai_error_kind__ is ErrorKind.BAD_INPUT
+
+
+def test_span_window_sort_fields():
+    assert frozenset({"start", "end", "duration", "name", "id"}) == SPAN_WINDOW_SORT_FIELDS

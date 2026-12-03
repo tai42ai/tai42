@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -126,6 +127,15 @@ async def test_a_submit_hands_the_door_the_prepared_kwargs_the_options_and_the_c
     assert isinstance(submitted.callback, CallbackSchema)
     assert submitted.callback.tool == "follow_up"
     assert WORKER_SECRET_CAPABILITY_ARG in submitted.callback.carried_kwargs
+
+
+async def test_a_submit_hands_the_door_the_timing_options_read(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    await branch(ASYNC_TASK_EXTENSION)(1, eta="2030-01-02T03:04:05", countdown=9, expires="90")
+
+    [submitted] = door.submitted
+    assert submitted.options == {"eta": datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC), "expires": 90.0}
 
 
 async def test_a_submit_without_a_callback_hands_none(

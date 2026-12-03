@@ -2,13 +2,13 @@
 
 Two correlation surfaces, each a contract :class:`~tai42_contract.channels.CorrelationStore`
 so the shared inbound-answer ladder reads both through the same minimal port, plus the
-Events-API dedupe claim:
+Events-API delivery claim:
 
-* ``channel:slack:corr:<ts>`` -> a JSON ``{callback_url, interaction_id, timeout_at,
-  on_mismatch, wording}`` record. Written after a successful ``chat.postMessage`` (the posted ``ts`` is the
-  thread anchor every in-thread reply carries as ``thread_ts``). TTL = the question's
-  remaining budget. :class:`SlackThreadCorrelationStore` is the port over it — the
-  Events door hands it to the ladder keyed by ``thread_ts``.
+* ``channel:slack:corr:<ts>`` -> the :class:`Correlation` as JSON. Written after a successful
+  ``chat.postMessage`` (the posted ``ts`` is the thread anchor every in-thread reply carries as
+  ``thread_ts``). TTL = the question's remaining budget. ``slack_thread_correlation_store`` is the
+  kit :class:`~tai42_kit.conversations.pending_reply.RedisCorrelationStore` over it — the Events door
+  hands it to the ladder keyed by ``thread_ts``.
 * ``channel:slack:form:<interaction_id>`` -> a JSON
   ``{callback_url, schema, question, timeout_at, on_mismatch, wording?, ...}`` record. Written BEFORE a ``form``
   question's ``chat.postMessage`` (reserve-before-send: released if the send fails),
@@ -18,26 +18,34 @@ Events-API dedupe claim:
   key), while the channel keeps the rich record through :func:`get_form_record` for the
   modal open and submission decode. TTL = the question's remaining budget; keyed by the
   interaction id.
-* ``channel:slack:event:<event_id>`` -> ``"1"``. Events API dedupe claim (SET NX EX)
-  whose TTL outlives Slack's retry ladder. A handler that fails AFTER claiming releases
-  the claim before re-raising, so the retry reprocesses the event.
+* ``channel:slack:event:<event_id>`` -> ``"1"``. The Events API delivery claim
+  (:func:`claim_event`) whose TTL outlives Slack's retry ladder; it is released when the
+  processing raises, so the retry reprocesses the event.
 """
 
 from __future__ import annotations
 
 import json
-import math
-from datetime import UTC, datetime
-from typing import Any, cast
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDeliveryError, Correlation
+from tai42_contract.channels import Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.inbound_claim import claim_inbound_delivery
+from tai42_kit.conversations.pending_reply import (
+    RedisCorrelationStore,
+    reserve_pending_reply,
+    set_pending_reply,
+)
 
-from tai42_channel_slack.settings import SlackRedisSettings, slack_redis_settings
+from tai42_channel_slack.settings import slack_redis_settings
 
-_CORR_KEY = "channel:slack:corr:{key}"
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
+
 _DEDUPE_KEY = "channel:slack:event:{event_id}"
 _FORM_KEY = "channel:slack:form:{key}"
 
@@ -45,68 +53,34 @@ _FORM_KEY = "channel:slack:form:{key}"
 DEDUPE_TTL_SECONDS = 900
 
 
-def _redis_settings() -> SlackRedisSettings:
-    """The correlation-store connection, raising a clear config error when unset."""
-    settings = slack_redis_settings()
-    if not settings.redis_url:
-        raise ValueError("Slack channel correlation store is not configured: set CHANNEL_SLACK_REDIS_URL.")
-    return settings
+def _connect() -> AbstractAsyncContextManager[Redis]:
+    """The plugin's pooled Redis connection for one step."""
+    return tai42_app.clients.client_ctx(RedisClient, slack_redis_settings())
 
 
-def remaining_seconds(timeout_at: datetime) -> int:
-    """Whole seconds left in the question budget (ceil; <= 0 means expired)."""
-    return math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
-
-
-class SlackThreadCorrelationStore:
-    """Satisfies :class:`~tai42_contract.channels.CorrelationStore` over the ``channel:slack:corr:<ts>`` keys.
-
-    The thread-reply correlation surface.
-    """
-
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Reserve ``key`` (the thread ``ts``) for ``entry`` NX with a ``ttl_seconds`` expiry.
-
-        A ``ts`` is unique per posted message, so the NX just makes the one-pending guarantee
-        explicit. The record carries the ask's digression policy (``on_mismatch``) and per-send
-        ``wording`` catalogue alongside the callback/budget so the shared answer ladder, reading
-        this record on a threaded reply, honours the policy and draws the caller's refusal sentence.
-        """
-        value = json.dumps(
-            {
-                "callback_url": entry.callback_url,
-                "interaction_id": entry.interaction_id,
-                "timeout_at": entry.ttl_deadline.isoformat(),
-                "on_mismatch": entry.on_mismatch.value,
-                "wording": entry.wording.model_dump(mode="json", exclude_none=True)
-                if entry.wording is not None
-                else None,
-            }
-        )
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            stored = await redis.set(_CORR_KEY.format(key=key), value, ex=ttl_seconds, nx=True)
-        return bool(stored)
-
-    async def get_correlation(self, key: str) -> Correlation | None:
-        """The pending question's record under ``key``, or ``None`` — a non-destructive peek to forward from."""
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            raw = cast("str | None", await redis.get(_CORR_KEY.format(key=key)))
-        if raw is None:
-            return None
-        data = json.loads(raw)
-        raw_wording = data["wording"]
-        return Correlation(
-            callback_url=data["callback_url"],
-            interaction_id=data["interaction_id"],
-            ttl_deadline=datetime.fromisoformat(data["timeout_at"]),
-            on_mismatch=AnswerMismatchPolicy(data["on_mismatch"]),
-            wording=Wording.model_validate(raw_wording) if raw_wording is not None else None,
-        )
-
-    async def release_correlation(self, key: str) -> None:
-        """Drop any reservation under ``key``, idempotently (a no-op when free)."""
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            await redis.delete(_CORR_KEY.format(key=key))
+def _form_record_json(
+    callback_url: str,
+    schema: dict[str, Any] | None,
+    question: str,
+    timeout_at: datetime,
+    on_mismatch: AnswerMismatchPolicy,
+    *,
+    data: dict[str, Any] | None = None,
+    pages: list[dict[str, Any]] | None = None,
+    reactions: dict[str, Any] | None = None,
+    wording: dict[str, Any] | None = None,
+) -> str:
+    """The form record as stored; the optional parts are present only when given."""
+    record: dict[str, Any] = {
+        "callback_url": callback_url,
+        "schema": schema,
+        "question": question,
+        "timeout_at": timeout_at.isoformat(),
+        "on_mismatch": on_mismatch.value,
+    }
+    optional = {"data": data, "pages": pages, "reactions": reactions, "wording": wording}
+    record.update({name: value for name, value in optional.items() if value is not None})
+    return json.dumps(record)
 
 
 class SlackFormCorrelationStore:
@@ -129,21 +103,16 @@ class SlackFormCorrelationStore:
         ``wording`` alongside the callback/budget, so :meth:`get_correlation` projects the same
         :class:`Correlation` fields the shared answer ladder reads as the rich deliver path does.
         """
-        value = json.dumps(
-            {
-                "callback_url": entry.callback_url,
-                "schema": None,
-                "question": "",
-                "timeout_at": entry.ttl_deadline.isoformat(),
-                "on_mismatch": entry.on_mismatch.value,
-                "wording": entry.wording.model_dump(mode="json", exclude_none=True)
-                if entry.wording is not None
-                else None,
-            }
+        record = _form_record_json(
+            entry.callback_url,
+            None,
+            "",
+            entry.ttl_deadline,
+            entry.on_mismatch,
+            wording=entry.wording.model_dump(mode="json", exclude_none=True) if entry.wording is not None else None,
         )
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            stored = await redis.set(_FORM_KEY.format(key=key), value, ex=ttl_seconds, nx=True)
-        return bool(stored)
+        async with _connect() as redis:
+            return await set_pending_reply(redis, _FORM_KEY.format(key=key), record, ttl_seconds=ttl_seconds)
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """The pending form question's :class:`Correlation` under ``key``, or ``None``.
@@ -171,7 +140,7 @@ class SlackFormCorrelationStore:
 
 # Module-level singletons: the stores are stateless, so one instance of each serves the
 # deliver and inbound paths (the channel hands the matching one to the shared ladder).
-slack_thread_correlation_store = SlackThreadCorrelationStore()
+slack_thread_correlation_store = RedisCorrelationStore("channel:slack:corr:", _connect)
 slack_form_correlation_store = SlackFormCorrelationStore()
 
 
@@ -186,15 +155,12 @@ async def store_correlation(
 ) -> None:
     """Map the posted message's ``ts`` to its :class:`Correlation` record, TTL = budget.
 
-    The deliver path's front door onto :meth:`SlackThreadCorrelationStore.set_correlation`.
-    ``on_mismatch`` and ``wording`` are the ask's digression policy and per-send catalogue copied
-    from the ``ChannelDelivery``, so the shared answer ladder reads them off this record on a
-    threaded reply. Raises :class:`ChannelDeliveryError` when the budget is already spent — never a
-    non-positive-TTL write.
+    The deliver path's front door onto the thread store's reserve. ``on_mismatch`` and ``wording``
+    are the ask's digression policy and per-send catalogue copied from the ``ChannelDelivery``, so
+    the shared answer ladder reads them off this record on a threaded reply. A spent budget raises
+    ``ChannelDeliveryError``; a ``ts`` already held raises
+    :class:`~tai42_kit.conversations.pending_reply.PendingReplyExistsError`.
     """
-    ttl = remaining_seconds(timeout_at)
-    if ttl <= 0:
-        raise ChannelDeliveryError(f"question budget already expired (timeout_at={timeout_at.isoformat()})")
     entry = Correlation(
         callback_url=callback_url,
         interaction_id=interaction_id,
@@ -202,7 +168,7 @@ async def store_correlation(
         on_mismatch=on_mismatch,
         wording=wording,
     )
-    await slack_thread_correlation_store.set_correlation(ts, entry, ttl_seconds=ttl)
+    await slack_thread_correlation_store.reserve(ts, entry)
 
 
 async def store_form_record(
@@ -227,30 +193,23 @@ async def store_form_record(
     click-time open and every re-render read off the record — the modal's ``title``, ``submit``,
     ``close``, review line and per-field placeholders — and the refusal sentence the rejected
     modal submission draws; ``on_mismatch`` is the ask's digression policy the shared answer ladder
-    reads through the form store's :meth:`SlackFormCorrelationStore.get_correlation`. Raises
-    :class:`ChannelDeliveryError` when the budget is already spent — never a non-positive-TTL write.
+    reads through the form store's :meth:`SlackFormCorrelationStore.get_correlation`. A spent budget
+    raises ``ChannelDeliveryError``; a record already held for the interaction raises
+    :class:`~tai42_kit.conversations.pending_reply.PendingReplyExistsError`.
     """
-    ttl = remaining_seconds(timeout_at)
-    if ttl <= 0:
-        raise ChannelDeliveryError(f"question budget already expired (timeout_at={timeout_at.isoformat()})")
-    payload: dict[str, Any] = {
-        "callback_url": callback_url,
-        "schema": schema,
-        "question": question,
-        "timeout_at": timeout_at.isoformat(),
-        "on_mismatch": on_mismatch.value,
-    }
-    if data is not None:
-        payload["data"] = data
-    if pages is not None:
-        payload["pages"] = pages
-    if reactions is not None:
-        payload["reactions"] = reactions
-    if wording is not None:
-        payload["wording"] = wording
-    record = json.dumps(payload)
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_FORM_KEY.format(key=interaction_id), record, ex=ttl)
+    record = _form_record_json(
+        callback_url,
+        schema,
+        question,
+        timeout_at,
+        on_mismatch,
+        data=data,
+        pages=pages,
+        reactions=reactions,
+        wording=wording,
+    )
+    async with _connect() as redis:
+        await reserve_pending_reply(redis, _FORM_KEY.format(key=interaction_id), record, deadline=timeout_at)
 
 
 async def get_form_record(interaction_id: str) -> dict[str, Any] | None:
@@ -260,30 +219,22 @@ async def get_form_record(interaction_id: str) -> dict[str, Any] | None:
     reactions?, wording?}``. The adapter-private rich read the modal open, re-render and
     submission decode use, distinct from the port's projection.
     """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with _connect() as redis:
         raw = cast("str | None", await redis.get(_FORM_KEY.format(key=interaction_id)))
     return json.loads(raw) if raw is not None else None
 
 
 async def delete_form_record(interaction_id: str) -> None:
     """Drop a form record once its submission is terminally settled (forwarded or the ticket is gone)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with _connect() as redis:
         await redis.delete(_FORM_KEY.format(key=interaction_id))
 
 
-async def claim_dedupe(event_id: str) -> bool:
-    """Atomically claim ``event_id`` (SET NX EX).
+def claim_event(key: str) -> AbstractAsyncContextManager[bool]:
+    """Claim one Events API delivery (or one of its files) under ``key`` for :data:`DEDUPE_TTL_SECONDS`.
 
-    ``False`` = already processed or currently in flight — the caller acks the retry without reprocessing.
+    Yields False when another delivery holds it (already processed or in flight): the caller acks
+    without reprocessing. A body that raises releases the claim so Slack's retry reprocesses
+    (:func:`~tai42_kit.conversations.inbound_claim.claim_inbound_delivery`).
     """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        return bool(await redis.set(_DEDUPE_KEY.format(event_id=event_id), "1", ex=DEDUPE_TTL_SECONDS, nx=True))
-
-
-async def release_dedupe(event_id: str) -> None:
-    """Release a claim whose processing failed.
-
-    Slack's retry then reprocesses the event instead of hitting the duplicate ack.
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.delete(_DEDUPE_KEY.format(event_id=event_id))
+    return claim_inbound_delivery(_connect, _DEDUPE_KEY.format(event_id=key), ttl_seconds=DEDUPE_TTL_SECONDS)

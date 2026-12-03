@@ -1,5 +1,5 @@
-"""The store connection — the fail-closed redis guard fires for every store op, the
-shared-default fallback, and the timeout-stripped tail connection."""
+"""The store connection — an unset store URL fails every store op loudly through the kit
+client, the shared-default fallback, and the timeout-stripped tail connection."""
 
 from __future__ import annotations
 
@@ -22,10 +22,15 @@ from .conftest import CALLBACK, IDENTITY, SESSION_TOKEN, VISITOR_ID, FakeRedis, 
 pytestmark = pytest.mark.usefixtures("web_env")
 
 
-async def test_every_store_op_raises_when_redis_url_unset(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
+async def test_every_store_op_raises_when_redis_url_unset(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # Every store op reaches Redis through the kit client, which refuses an unset URL and names
+    # the channel's own setting.
+    from tai42_kit.clients import client_ctx
+
     monkeypatch.delenv("CHANNEL_WEB_REDIS_URL")
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     record = QuestionRecord(
         callback_url=CALLBACK, identity=IDENTITY, address=VISITOR_ID, timeout_at=_deadline(), sensitive=False
@@ -47,17 +52,21 @@ async def test_every_store_op_raises_when_redis_url_unset(fake_redis: FakeRedis,
             await call
 
 
-def test_redis_guard_passes_when_set():
-    assert connection._redis_settings().redis_url == "redis://test/0"
+def test_the_store_connects_to_the_channel_url(stub_app, fake_redis: FakeRedis):
+    connection.pooled_redis_ctx()
+    assert stub_app.clients.ctx_kwargs[-1]["settings"].client_kwargs()["url"] == "redis://test/0"
 
 
-def test_redis_url_falls_back_to_the_default_namespace(monkeypatch: pytest.MonkeyPatch):
+def test_redis_url_falls_back_to_the_default_namespace(
+    stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
     # The store connection falls back to the shared TAI_DEFAULT_REDIS_URL when the
-    # channel's own url is unset; the guard fires only when NEITHER is set.
+    # channel's own url is unset.
     monkeypatch.delenv("CHANNEL_WEB_REDIS_URL")
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared/1")
     reset_all_settings()
-    assert connection._redis_settings().redis_url == "redis://shared/1"
+    connection.pooled_redis_ctx()
+    assert stub_app.clients.ctx_kwargs[-1]["settings"].client_kwargs()["url"] == "redis://shared/1"
 
 
 def test_tail_connection_strips_the_socket_read_timeout(stub_app, fake_redis: FakeRedis):

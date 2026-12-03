@@ -1,7 +1,7 @@
 """Two engine-free backends the whole lifecycle suite runs against.
 
 The certification claim is that a binding writes ONLY its runtime classes and
-gets the entire lifecycle. These fakes are that claim, executable: no vendor
+its dispatch settings and gets the entire lifecycle. These fakes are that claim, executable: no vendor
 library, no broker, no process — one on-loop backend shaped like an engine that
 runs work in-process, and one worker-thread backend shaped like an engine whose
 worker processes persist across jobs and must therefore be turned over.
@@ -220,6 +220,10 @@ class FakeOnLoopBackend(ManagedBackend):
         "scheduler": FakeSchedulerRuntime,
         "reporter": FakeOnLoopReporter,
     }
+
+    @property
+    def dispatch_settings(self) -> BackendDispatchSettings:
+        return FakeDispatchSettings()
 
 
 class FakeForkingBackend(ManagedBackend):

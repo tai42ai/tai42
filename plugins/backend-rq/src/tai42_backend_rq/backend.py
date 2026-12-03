@@ -16,9 +16,9 @@ from typing import ClassVar, Self
 
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
-from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
+from tai42_kit.backend import ManagedBackend
 
-from tai42_backend_rq.settings import rq_settings
+from tai42_backend_rq.settings import RqSettings, rq_settings
 from tai42_backend_rq.worker import RqWorkerRuntime
 
 
@@ -113,14 +113,9 @@ class RqBackend(ManagedBackend):
     }
 
     @property
-    def drain_timeout(self) -> float:
-        """The base's drain budget, sized to THIS deployment's job budget.
-
-        Read live rather than frozen at import, so a settings epoch flip that
-        widens ``RQ_TASK_TIMEOUT`` widens the drain with it instead of leaving a
-        warm shutdown abandoning a work-horse it should have waited for.
-        """
-        return float(rq_settings().task_timeout) + DRAIN_MARGIN_SECONDS
+    def dispatch_settings(self) -> RqSettings:
+        """The ``RQ_`` env group, read live: its ``task_timeout`` sizes the base's drain budget."""
+        return rq_settings()
 
 
 # Plain call (not decorator) so ``RqBackend`` keeps its concrete class type.

@@ -3,6 +3,9 @@ and the error-notice / unhandled-type dispatch fallbacks."""
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
@@ -44,13 +47,13 @@ async def test_inbound_unknown_type_records_marker_before_type_drop(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A participant who sent an unmodelled type still opened Meta's window: the marker is
-    # written even though that message itself is dropped (no bridge turn, not seen).
+    # written even though that message itself is dropped (no bridge turn; the delivery stays claimed).
     result = await handler(signed_request(message_payload(msg_type="system")))
 
     assert result.status_code == 200
     assert _CONTACT_KEY in fake_redis.store  # marker written before the type drop
     assert stub_app.conversations.accept_calls == []  # unmodelled type dropped
-    assert _SEEN_KEY not in fake_redis.store
+    assert _SEEN_KEY in fake_redis.store  # claimed before processing, kept since nothing raised
 
 
 async def test_inbound_interactive_tap_records_known_contact_marker(
@@ -211,14 +214,14 @@ async def test_non_content_notice_type_stays_info_only(
     msg_type: str, handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # A vendor non-content notification (system / welcome-request) is not participant content:
-    # logged at INFO, never replied to, never marked seen.
+    # logged at INFO and never replied to; its delivery stays claimed so a redelivery does nothing.
     with caplog.at_level("INFO"):
         result = await handler(signed_request(message_payload(msg_type=msg_type)))
 
     assert result.status_code == 200
     assert stub_app.conversations.rejected_calls == []
     assert stub_app.conversations.accept_calls == []
-    assert _SEEN_KEY not in fake_redis.store
+    assert _SEEN_KEY in fake_redis.store
     assert any(
         record.levelname == "INFO" and msg_type in record.getMessage() and "unhandled" in record.getMessage()
         for record in caplog.records
@@ -229,7 +232,7 @@ async def test_duplicate_unsupported_delivery_sends_no_second_reply(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A Meta redelivery of the same unsupported-type notice (same wamid) is short-circuited by
-    # already_seen: exactly one reply, never a second.
+    # the wamid claim: exactly one reply, never a second.
     message = {
         "id": _WAMID,
         "from": WA_ID,
@@ -240,6 +243,40 @@ async def test_duplicate_unsupported_delivery_sends_no_second_reply(
     await handler(signed_request(_params_envelope(message)))
 
     assert len(stub_app.conversations.rejected_calls) == 1
+
+
+async def test_two_overlapping_deliveries_of_one_unsupported_message_send_one_reply(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    # Meta may redeliver a webhook while the first delivery is still sending its notice: the
+    # wamid is claimed before any side effect, so the overlapping copy sends nothing.
+    message = {
+        "id": _WAMID,
+        "from": WA_ID,
+        "type": "unsupported",
+        "errors": [{"code": 131051, "title": "Unsupported message type"}],
+    }
+    gate = asyncio.Event()
+    sent: list[dict[str, Any]] = []
+
+    async def slow_notice(**kwargs: Any) -> None:
+        sent.append(kwargs)
+        await gate.wait()
+
+    monkeypatch.setattr(stub_app.conversations, "notify_inbound_rejected", slow_notice)
+
+    async def open_gate() -> None:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+
+    await asyncio.gather(
+        handler(signed_request(_params_envelope(message))),
+        handler(signed_request(_params_envelope(message))),
+        open_gate(),
+    )
+
+    assert len(sent) == 1
 
 
 async def test_unhandled_message_type_logged_at_info_naming_the_type(

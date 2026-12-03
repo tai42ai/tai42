@@ -1,8 +1,8 @@
 """The run read surface: ``get_trace``, ``get_observation``, ``list_traces`` and ``export_traces``.
 
 A run is a trace: the observations sharing a trace id. Its root (the one observation marked
-``isRootObservation``) carries the run's start, name, tags, user, session, version, latency, input and
-output; cost, tokens, level and model come from every observation of the trace. A list reads one of three
+``isRootObservation``) carries the run's start, name, tags, metadata, user, session, version, latency, input
+and output; cost, tokens, level and model come from every observation of the trace. A list reads one of three
 ways: newest first with only run-level clauses walks the roots; a cost or token rank with only the name and
 tags clauses asks one top-N metrics query; every other sort or clause reads the roots of the time range and
 ranks them in the plugin. Each way has a bound it answers ``MonitoringReadTooBroadError`` past.
@@ -29,6 +29,7 @@ from tai42_contract.monitoring import (
     OrderBy,
     TraceNotFoundError,
 )
+from tai42_kit.utils.missing_last_sort import sort_missing_last
 
 from tai42_monitoring_langfuse.filters import (
     ROOT_CLAUSE,
@@ -53,6 +54,7 @@ from tai42_monitoring_langfuse.observation_query import (
     producer_metadata,
     token_counts,
     total_tokens,
+    trace_metadata,
 )
 from tai42_monitoring_langfuse.query_base import (
     ENRICH_MAX_OBSERVATIONS,
@@ -63,7 +65,7 @@ from tai42_monitoring_langfuse.query_base import (
     WALK_LIMIT,
     WINDOW_MAX_ROOTS,
 )
-from tai42_monitoring_langfuse.sorting import RANKED_MEASURE, _none_last_sorted, resolve_trace_sort
+from tai42_monitoring_langfuse.sorting import RANKED_MEASURE, resolve_trace_sort
 
 # The field groups of a root row: its run fields, without its input and output.
 _ROOT_FIELDS = "core,basic,metrics,trace_context"
@@ -177,7 +179,10 @@ class TraceQuery(ObservationQuery):
     """Serves the run read surface from the Langfuse observations list and Metrics v2."""
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id``; zero rows raise ``TraceNotFoundError``, any other failure propagates."""
+        """Every observation of ``trace_id``, with the root's attribution ``tags`` and ``metadata``.
+
+        Zero rows raise ``TraceNotFoundError``; any other failure propagates.
+        """
         client = await self._active_client()
         rows = await self._walk_all(
             client, fields=FULL_FIELDS, clauses=[string_clause("traceId", trace_id)], expand_metadata=True
@@ -193,7 +198,7 @@ class TraceQuery(ObservationQuery):
             tags=list(root.tags or []) if root is not None else [],
             input=decode_io(root.input) if root is not None else None,
             output=decode_io(root.output) if root is not None else None,
-            metadata=root.metadata if root is not None else None,
+            metadata=trace_metadata(root.metadata) if root is not None else None,
             total_cost=sum(costs) if costs else None,
             observations=observations,
         )
@@ -439,7 +444,7 @@ class TraceQuery(ObservationQuery):
             runs = [run for run in runs if _matches_run_wide(run, filter_)]
         reverse = sort.direction == "desc"
         runs.sort(key=lambda run: run.trace_id, reverse=reverse)
-        return _none_last_sorted(runs, lambda run: run.sort_key(sort.field), reverse)
+        return sort_missing_last(runs, lambda run: run.sort_key(sort.field), reverse)
 
     async def _detail(self, client: httpx.Client, source: str, runs: list[_Run]) -> None:
         """Fill each run's input and output from its root."""

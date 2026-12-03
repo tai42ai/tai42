@@ -282,7 +282,7 @@ async def test_inbound_video_bridges_and_dedupes_on_replay(
 
     message = {"id": _WAMID, "from": WA_ID, "type": "video", "video": {"id": "v1", "mime_type": "video/mp4"}}
     await handler(signed_request(_params_envelope(message)))
-    # A redelivery of the same wamid is short-circuited (already seen) before any fetch.
+    # A redelivery of the same wamid is short-circuited (already claimed) before any fetch.
     await handler(signed_request(_params_envelope(message)))
 
     assert len(stub_app.conversations.accept_calls) == 1
@@ -467,11 +467,11 @@ async def test_inbound_media_url_guard_reject_could_not_receive(
     assert _SEEN_KEY in fake_redis.store
 
 
-async def test_inbound_media_transient_metadata_fault_raises_and_does_not_mark_seen(
+async def test_inbound_media_transient_metadata_fault_raises_and_releases_the_claim(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
     # A Graph 5xx at metadata is transient: it RAISES so the webhook 5xx's and Meta redelivers;
-    # the wamid is NOT marked seen (a redelivery must not dedupe the still-unhandled message away).
+    # the wamid's claim is released (a redelivery must not dedupe the still-unhandled message away).
     fake_httpx.get_responses.append(response(502, text="bad gateway"))
     _stub_stream(monkeypatch)
 
@@ -505,10 +505,10 @@ async def test_fetch_media_metadata_transport_fault_carries_no_url_or_token_in_t
     assert "media-x" not in str(exc)
 
 
-async def test_inbound_media_transient_download_read_raises_and_does_not_mark_seen(
+async def test_inbound_media_transient_download_read_raises_and_releases_the_claim(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
-    # A torn body read surfaces from the seam as MediaSourceReadError: transient → RAISE, not seen.
+    # A torn body read surfaces from the seam as MediaSourceReadError: transient → RAISE, the claim released.
     fake_httpx.get_responses.append(_meta_response())
     stub_app.media.ingest_error = MediaSourceReadError("body read torn")
     _stub_stream(monkeypatch)
@@ -523,7 +523,7 @@ async def test_inbound_media_transient_download_read_raises_and_does_not_mark_se
 async def test_inbound_media_redelivery_after_permanent_reject_sends_no_second_reply(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
-    # After a permanent reject marks the wamid seen, a Meta redelivery is short-circuited: exactly
+    # After a permanent reject keeps the wamid claimed, a Meta redelivery is short-circuited: exactly
     # one rejection, never a second reply.
     fake_httpx.get_responses.append(response(404, json={"error": {"message": "gone"}}))
     _stub_stream(monkeypatch)

@@ -30,6 +30,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
+from tai42_kit.backup.payload import read_payload_version
 
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -217,11 +218,7 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
     replaced rows, ``skipped`` the per-entity REJECTIONS (each also in ``errors``). The
     full per-entity breakdown rides ``details``. A newer payload version is refused.
     """
-    version = payload.get("version")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise ValueError(f"states backup payload carries no valid version (got {version!r})")
-    if version > _VERSION:
-        raise ValueError(f"states backup payload version {version!r} is newer than this build supports ({_VERSION})")
+    read_payload_version(payload, supported=_VERSION, section=_SECTION)
     if not states_store_configured():
         raise RuntimeError(
             "cannot import the states section: bind the 'states' component's database to enable the feature"

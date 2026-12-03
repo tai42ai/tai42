@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import (
+    RUN_VERSION_METADATA_KEY,
     STEP_ROLE_METADATA_KEY,
     TIMING_METADATA_KEY,
     Measure,
@@ -100,6 +101,38 @@ async def test_trace_and_parentage(writer: OtelWriter, reader: InMemoryOtelReade
     assert trace.observations[1].parent_id == root.id
     assert (trace.input, trace.output) == ("q", "a")
     assert trace.observations[1].metadata is None
+
+
+async def test_the_trace_carries_the_run_attribution_of_its_root(writer: OtelWriter, reader: InMemoryOtelReader):
+    with (
+        writer.trace_attributes(name="t", tags=["route:a"], metadata={"channel": "sms", RUN_VERSION_METADATA_KEY: 3}),
+        writer.start_span(
+            name="root",
+            kind=SpanKind.CHAIN,
+            trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+            metadata={"k": "v"},
+        ),
+        writer.trace_attributes(tags=["preset:p"], metadata={"preset_name": "p"}),
+    ):
+        writer.open_span(name="child", kind=SpanKind.TOOL).end()
+    writer.flush()
+    trace = await reader.get_trace(_TRACE)
+    assert trace.metadata == {"channel": "sms", "preset_name": "p"}
+    assert trace.tags == ["route:a", "preset:p"]
+    assert trace.observations[0].metadata == {"k": "v"}
+
+
+async def test_a_trace_without_attribution_has_no_metadata_and_no_tags(writer: OtelWriter, reader: InMemoryOtelReader):
+    writer.open_span(
+        name="r",
+        kind=SpanKind.CHAIN,
+        trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+        metadata={"k": "v"},
+    ).end()
+    writer.flush()
+    trace = await reader.get_trace(_TRACE)
+    assert trace.metadata is None
+    assert trace.tags == []
 
 
 async def test_absent_trace_and_observation(writer: OtelWriter, reader: InMemoryOtelReader):

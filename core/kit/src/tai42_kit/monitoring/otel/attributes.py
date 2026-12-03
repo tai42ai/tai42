@@ -1,4 +1,4 @@
-"""The span attribute schema every record is written in.
+"""The span attribute schema of every record, and the read-back of its producer metadata and trace-level attribution.
 
 GenAI names are the OpenTelemetry GenAI semantic conventions as of
 ``opentelemetry-semantic-conventions`` 0.65b0 (incubating); chain and event payloads use
@@ -8,7 +8,11 @@ under ``tai42.``. Backend vocabulary is mapped by the deployment's collector, ne
 
 from __future__ import annotations
 
-from tai42_contract.monitoring import SpanKind
+from collections.abc import Mapping
+from typing import Any
+
+import orjson
+from tai42_contract.monitoring import PROMOTED_METADATA_KEYS, MonitoringError, SpanKind
 
 # The record's neutral kind, always set.
 SPAN_KIND = "tai42.span.kind"
@@ -79,3 +83,62 @@ def kind_attributes(kind: SpanKind, name: str) -> dict[str, str]:
         attributes[GEN_AI_OPERATION_NAME] = GEN_AI_OPERATION_EXECUTE_TOOL
         attributes[GEN_AI_TOOL_NAME] = name
     return attributes
+
+
+def _decoded(value: Any, name: str) -> Any:
+    """An attribute value as JSON text decoded; a value a backend already decoded, as it is."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return orjson.loads(value)
+    except orjson.JSONDecodeError as exc:
+        raise MonitoringError(f"undecodable {name} attribute") from exc
+
+
+def _decoded_object(attributes: Mapping[str, Any], name: str) -> Mapping[str, Any] | None:
+    """The JSON object attribute ``name``; ``None`` when absent; anything but an object raises ``MonitoringError``."""
+    value = attributes.get(name)
+    if value is None:
+        return None
+    decoded = _decoded(value, name)
+    if not isinstance(decoded, Mapping):
+        raise MonitoringError(f"malformed {name} attribute")
+    return decoded
+
+
+def decode_producer_metadata(attributes: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The producer metadata a record was written with: the ``tai42.metadata`` object plus the promoted keys.
+
+    ``tai42.metadata`` is read as JSON text or as the object a backend already decoded; ``None`` when the record
+    carries no producer metadata. A value that does not decode, or decodes to anything but an object, raises
+    ``MonitoringError``.
+    """
+    producer: dict[str, Any] = dict(_decoded_object(attributes, METADATA) or {})
+    for key in PROMOTED_METADATA_KEYS:
+        if key in attributes:
+            producer[key] = attributes[key]
+    return producer or None
+
+
+def decode_trace_metadata(attributes: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The run's attribution metadata a record carries: the ``tai42.trace.metadata`` object.
+
+    Read as JSON text or as the object a backend already decoded; ``None`` when absent. A value that does not
+    decode, or decodes to anything but an object, raises ``MonitoringError``.
+    """
+    metadata = _decoded_object(attributes, TRACE_METADATA)
+    return None if metadata is None else dict(metadata)
+
+
+def decode_trace_tags(attributes: Mapping[str, Any]) -> list[str]:
+    """The run's attribution tags a record carries: the ``tai42.trace.tags`` list; ``[]`` when absent.
+
+    A value that does not decode, or decodes to anything but a list, raises ``MonitoringError``.
+    """
+    value = attributes.get(TRACE_TAGS)
+    if value is None:
+        return []
+    tags = _decoded(value, TRACE_TAGS)
+    if not isinstance(tags, list):
+        raise MonitoringError(f"malformed {TRACE_TAGS} attribute")
+    return tags

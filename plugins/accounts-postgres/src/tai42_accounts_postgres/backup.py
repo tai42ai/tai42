@@ -31,13 +31,13 @@ and is idempotent, so a plugin reload cannot trip the registry's duplicate-name 
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.payload import BackupPayloadVersionError, payload_timestamp, read_payload_version
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -48,10 +48,6 @@ from tai42_accounts_postgres.db import COMPONENT, accounts_store_configured
 # any other version is refused loudly before any write.
 _SECTION = "accounts"
 _VERSION = 2
-
-
-class AccountsArchiveVersionError(ValueError):
-    """An accounts archive of a version this plugin does not read."""
 
 
 class _BackupUserStore:
@@ -142,7 +138,7 @@ class _BackupUserStore:
             user["email"],
             user.get("password_hash"),
             bool(user.get("disabled", False)),
-            _parse_ts(user.get("created_at")),
+            payload_timestamp(user.get("created_at")),
         )
         async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
@@ -152,21 +148,6 @@ class _BackupUserStore:
             )
             row = await cur.fetchone()
         return row is not None
-
-
-def _parse_ts(value: Any) -> datetime:
-    """Convert a payload timestamp (ISO string) to a ``datetime`` psycopg adapts to ``timestamptz``.
-
-    A MISSING value becomes ``now()`` — an explicit SQL ``NULL``
-    would never "defer to the column default" (Postgres raises ``NotNullViolation``
-    on a NOT NULL column); the exporter always emits a real timestamp, so this
-    branch only serves hand-edited or foreign payloads.
-    """
-    if value is None:
-        return datetime.now(tz=UTC)
-    if isinstance(value, datetime):
-        return value
-    return datetime.fromisoformat(value)
 
 
 async def export_accounts() -> dict[str, Any]:
@@ -184,20 +165,14 @@ async def export_accounts() -> dict[str, Any]:
 async def import_accounts(payload: dict[str, Any]) -> BackupSectionReport:
     """The section importer: restore absent users from ``payload`` (skip-only), returning the typed report.
 
-    Only an archive of exactly :data:`_VERSION` is read; any other version raises
-    :class:`AccountsArchiveVersionError` before any write.
+    Only an archive of exactly :data:`_VERSION` is read: an older one carries a per-user role
+    this format has not, so any other version raises :class:`BackupPayloadVersionError`
+    before any write.
     """
-    version = payload.get("version")
-    # bool is an int subclass — refuse it explicitly (True would pass as 1).
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise AccountsArchiveVersionError(f"accounts backup payload carries no valid version (got {version!r})")
-    if version > _VERSION:
-        raise AccountsArchiveVersionError(
-            f"accounts backup payload version {version!r} is newer than this plugin supports ({_VERSION})"
-        )
+    version = read_payload_version(payload, supported=_VERSION, section=_SECTION)
     if version < _VERSION:
-        raise AccountsArchiveVersionError(
-            f"accounts backup payload version {version!r} predates this plugin's archive format "
+        raise BackupPayloadVersionError(
+            f"the {_SECTION} backup payload version {version} predates this plugin's archive format "
             f"(version {_VERSION}, which carries no role); recreate the archive from a deployment on the "
             "current baseline"
         )

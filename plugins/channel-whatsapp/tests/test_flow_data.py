@@ -28,8 +28,9 @@ from tai42_contract.interactions import (
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (registers the /flow-data route on the bound stub app)
-from tai42_channel_whatsapp.correlation import EndpointForm, cache_endpoint_form, cache_flow_form
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_endpoint_form
 from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
+from tai42_channel_whatsapp.flow_form_sidecar import cache_flow_form
 from tai42_channel_whatsapp.flows import build_form_flow, form_date_bounds
 from tai42_channel_whatsapp.flows_endpoint import ENDPOINT_BODY_MAX_BYTES, echoed_screen_data_max_bytes
 from tai42_channel_whatsapp.flows_resolve import pages_without_picture_content

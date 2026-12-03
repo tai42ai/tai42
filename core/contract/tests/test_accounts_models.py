@@ -22,6 +22,7 @@ from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
     LoginMethod,
+    LoginSession,
     MemberAction,
     MemberActionCatalog,
     MemberActionDescriptor,
@@ -244,6 +245,22 @@ def test_login_attachment_defaults():
     attachment = LoginAttachment(attached=False)
     assert attachment.invite_token is None
     assert attachment.login_path is None
+
+
+def test_login_session_carries_the_token_and_user_id():
+    session = LoginSession(token="tai-sess-abc", user_id="u-1")
+    assert session.model_dump() == {"token": "tai-sess-abc", "user_id": "u-1"}
+
+
+def test_login_session_refuses_an_unknown_field():
+    with pytest.raises(ValidationError):
+        LoginSession.model_validate({"token": "tai-sess-abc", "user_id": "u-1", "extra": "x"})
+
+
+def test_login_session_is_exported_from_the_accounts_package():
+    from tai42_contract import accounts
+
+    assert accounts.LoginSession is LoginSession
 
 
 def test_session_revocation_defaults_to_no_end_session_url():

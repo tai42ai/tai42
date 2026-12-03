@@ -1,7 +1,7 @@
 """Per-message-type router: dispatch one inbound message to its handler.
 
 The type→handler dispatch table keeps ``handle_message`` a flat pipeline
-(validate id → mark known contact and advance the reply window → mark read →
+(validate id → claim the wamid → mark known contact and advance the reply window → mark read →
 extract the message context → dispatch), with the media types sharing one handler via a
 bound ``message_type``.
 """
@@ -18,7 +18,7 @@ from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
 
 from tai42_channel_whatsapp.client import mark_read
-from tai42_channel_whatsapp.correlation import mark_known_contact, mark_reply_window
+from tai42_channel_whatsapp.correlation import claim_inbound, mark_known_contact, mark_reply_window
 from tai42_channel_whatsapp.inbound.params import MessageContext, message_context
 from tai42_channel_whatsapp.inbound.rejection import notify_rejected
 from tai42_channel_whatsapp.inbound.replies import handle_button, handle_interactive, handle_text
@@ -117,13 +117,21 @@ async def _advance_reply_window(
 async def handle_message(message: dict[str, Any], value: dict[str, Any]) -> None:
     """Resolve one inbound message's pending question, or route it to the bridge.
 
-    A message lacking a string id is odd and skipped (logged).
+    A message lacking a string id is odd and skipped (logged). The message is claimed by its
+    ``wamid`` before any side effect: a redelivered or overlapping delivery of a claimed message
+    does nothing, and a raise releases the claim so Meta's redelivery processes it again.
     """
     wamid = message.get("id")
     if not isinstance(wamid, str) or not wamid:
         logger.warning("whatsapp message missing a string id; skipping: %r", message)
         return
+    async with claim_inbound(wamid) as claimed:
+        if claimed:
+            await _process_message(message, value, wamid)
 
+
+async def _process_message(message: dict[str, Any], value: dict[str, Any], wamid: str) -> None:
+    """Mark the pair, mark the message read, and dispatch it to its type's handler."""
     metadata = value.get("metadata")
     phone_number_id = metadata.get("phone_number_id", "") if isinstance(metadata, dict) else ""
     wa_id = message.get("from", "")

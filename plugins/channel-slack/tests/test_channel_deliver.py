@@ -24,6 +24,7 @@ from tai42_contract.interactions.models import (
     Wording,
 )
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.conversations.pending_reply import seconds_until
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_slack.blocks import (
@@ -31,7 +32,6 @@ from tai42_channel_slack.blocks import (
 )
 from tai42_channel_slack.channel import SlackChannel, _deliver_form
 from tai42_channel_slack.client import open_modal_view
-from tai42_channel_slack.correlation import remaining_seconds
 from tai42_channel_slack.forms import build_message_blocks
 
 from .conftest import (
@@ -147,11 +147,11 @@ async def test_ok_true_stores_correlation_with_budget_ttl(http_script, fake_redi
     await SlackChannel().deliver(delivery)
 
     key = "channel:slack:corr:123.456"
-    # The corr value is now a JSON {callback_url, interaction_id, timeout_at} record.
+    # The corr value is the contract Correlation as JSON.
     record = json.loads(fake_redis.store[key])
     assert record["callback_url"] == delivery.callback_url
     assert record["interaction_id"] == delivery.interaction_id
-    assert fake_redis.ttls[key] == remaining_seconds(delivery.timeout_at)
+    assert fake_redis.ttls[key] == seconds_until(delivery.timeout_at)
 
 
 async def test_ok_false_raises_with_slack_error_and_writes_nothing(http_script, fake_redis):
@@ -393,7 +393,7 @@ async def test_deliver_form_posts_blocks_and_stores_record(http_script, fake_red
         "timeout_at": delivery.timeout_at.isoformat(),
         "on_mismatch": "retry",
     }
-    assert fake_redis.ttls[_FORM_KEY] == remaining_seconds(delivery.timeout_at)
+    assert fake_redis.ttls[_FORM_KEY] == seconds_until(delivery.timeout_at)
     # The form path never writes a ts-correlation (its answer comes via the modal).
     assert "channel:slack:corr:1.1" not in fake_redis.store
 

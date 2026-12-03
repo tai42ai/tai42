@@ -6,6 +6,7 @@ from __future__ import annotations
 import types
 
 import pytest
+from tai42_kit.backup.payload import BackupPayloadVersionError
 
 from tai42_channel_web import backup
 from tai42_channel_web.backup import WordsArchiveError, export_words, import_words
@@ -54,9 +55,6 @@ async def test_an_export_imports_back_unchanged(web_env, fake_redis: FakeRedis):
         {"version": 1, "words": {"site:alpha": _ONE}},
         {"version": 1, "words": ["not", "a", "map"]},
         {"version": 1},
-        {"version": 2, "words": {}},
-        {"version": True, "words": {}},
-        {"words": {}},
         ["not", "a", "document"],
     ],
 )
@@ -67,6 +65,18 @@ async def test_a_document_that_is_not_a_valid_archive_is_refused_before_any_writ
     if isinstance(payload, dict) and isinstance(payload.get("words"), dict):
         payload = {**payload, "words": {OTHER_IDENTITY: _TWO, **payload["words"]}}
     with pytest.raises(WordsArchiveError):
+        await import_words(payload)
+    assert fake_redis.store == {}
+
+
+@pytest.mark.parametrize("version", [2, True, None])
+async def test_a_document_of_a_version_this_plugin_does_not_read_is_refused_before_any_write(
+    web_env, fake_redis: FakeRedis, version
+):
+    payload = (
+        {"words": {OTHER_IDENTITY: _TWO}} if version is None else {"version": version, "words": {OTHER_IDENTITY: _TWO}}
+    )
+    with pytest.raises(BackupPayloadVersionError):
         await import_words(payload)
     assert fake_redis.store == {}
 

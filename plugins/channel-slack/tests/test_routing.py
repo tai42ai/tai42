@@ -8,10 +8,11 @@ before either, so no message bridges without passing them first.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.channels import InboundAnswerOutcome
+from tai42_contract.channels import Correlation, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.settings import reset_all_settings
 
@@ -57,15 +58,9 @@ def _message(**overrides: Any) -> dict[str, Any]:
 
 
 def _seed_correlation(fake_redis) -> None:
-    fake_redis.store[_CORR_KEY] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
+    fake_redis.store[_CORR_KEY] = Correlation(
+        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
+    ).model_dump_json()
     fake_redis.ttls[_CORR_KEY] = 300
 
 

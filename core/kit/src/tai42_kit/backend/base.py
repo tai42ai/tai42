@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import threading
+from abc import abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -39,23 +40,9 @@ DEFAULT_READY_TIMEOUT_SECONDS: Final[float] = 120.0
 
 #: The margin a drain budget adds on top of the engine's job budget: the warm drain has to
 #: outlast the longest in-flight job AND the engine's own teardown, or the wait is abandoned on
-#: exactly the work it exists to protect. A binding that sizes ``drain_timeout`` from its live
-#: job budget adds this margin to it.
+#: exactly the work it exists to protect. A binding that sizes ``drain_timeout`` from its own
+#: drain window adds this margin to it.
 DRAIN_MARGIN_SECONDS: Final = 30.0
-
-# Upper bound on the wait for a run body to return after a drain was requested.
-#
-# It must sit ABOVE the longest job the engine can be running, because a warm
-# drain waits for in-flight work to finish: a bound below the job budget abandons
-# — and so severs — exactly the work the drain exists to protect. The default is
-# the dispatch surface's own ``task_timeout`` default plus ``DRAIN_MARGIN_SECONDS``.
-# A binding that knows its live job budget overrides
-# ``drain_timeout`` from settings rather than living with this default, and the
-# deployment's termination grace must be at least as long or the supervisor's kill
-# lands first.
-DEFAULT_DRAIN_TIMEOUT_SECONDS: Final[float] = (
-    float(BackendDispatchSettings.model_fields["task_timeout"].default) + DRAIN_MARGIN_SECONDS
-)
 
 # The whole-turnover budget is the apply budget the host hands the fleet-op handler,
 # less a margin, and floored, so a confirm-or-raise lands before the publisher's
@@ -86,14 +73,16 @@ class ManagedBackend(Backend):
 
     @property
     def drain_timeout(self) -> float:
-        """How long a drain may take before the wait is abandoned: :data:`DEFAULT_DRAIN_TIMEOUT_SECONDS`.
+        """How long a drain may take before the wait is abandoned: the live job budget plus a margin.
 
-        The backend's drain bound (:attr:`tai42_contract.backend.Backend.drain_timeout`).
-        A property, not a ``ClassVar``: the budget has to cover the engine's LIVE job
-        budget, which is a settings read, so a binding overrides it with a property
-        that reads its settings rather than freezing a number at import.
+        The backend's drain bound (:attr:`tai42_contract.backend.Backend.drain_timeout`): this
+        deployment's ``task_timeout`` (:attr:`dispatch_settings`, read live) plus
+        :data:`DRAIN_MARGIN_SECONDS`. A warm drain waits for in-flight work to finish, so a bound
+        below the job budget abandons, and so severs, exactly the work the drain exists to protect;
+        the deployment's termination grace must be at least as long or the supervisor's kill lands
+        first. A binding whose engine drains on a window of its own overrides this property.
         """
-        return DEFAULT_DRAIN_TIMEOUT_SECONDS
+        return float(self.dispatch_settings.task_timeout) + DRAIN_MARGIN_SECONDS
 
     # Whether THIS launch abandoned its drain wait. Set per launch (the process
     # launches once), and read only by :meth:`_release`, which uses it to tell an
@@ -101,17 +90,14 @@ class ManagedBackend(Backend):
     _drain_overran: bool = False
 
     @property
+    @abstractmethod
     def dispatch_settings(self) -> BackendDispatchSettings:
-        """This backend's env group carrying the host-agreed dispatch surface.
+        """This backend's env group carrying the host-agreed dispatch surface, read live.
 
-        Required only when a runtime declares ``pool_turnover_required``: the
-        replacement workers inherit the env, so the exported manifest is
-        refreshed under this group's ``manifest_key`` before the pool turns over.
+        Its ``task_timeout`` sizes the default :attr:`drain_timeout`; before a pool turnover
+        the exported manifest is refreshed under its ``manifest_key``, which the replacement
+        workers inherit.
         """
-        raise NotImplementedError(
-            f"{type(self).__name__} declares a runtime requiring pool turnover but exposes no dispatch_settings, "
-            "so the manifest env key the replacement workers read cannot be refreshed"
-        )
 
     async def launch(self, args: Sequence[str]) -> None:
         """Run one launch subcommand to completion.

@@ -154,9 +154,10 @@ when the accounts store is configured (the database bound by
 `TAI_DB_BINDING_TAI42_ACCOUNTS_POSTGRES` resolves a non-empty password). It NEVER
 auto-applies.
 
-The accounts kind requires access control ENABLED. If the routes are mounted while
-`ACCESS_CONTROL_ENABLE=false` (so the provider is never instantiated and the admin
-services are never injected), boot fails loudly rather than serving a broken door.
+The accounts kind requires access control ENABLED. The platform refuses to boot
+while the provider is registered and `ACCESS_CONTROL_ENABLE=false` (the provider
+would never be instantiated and its admin services never injected), rather than
+serving a broken door.
 
 ## Deployment wiring
 

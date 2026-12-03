@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.instance import app
@@ -394,3 +395,21 @@ def test_start_fails_when_kind_status_collector_raises(monkeypatch):
 
     with pytest.raises(RuntimeError, match="collector exploded"):
         asyncio.run(run())
+
+
+def test_boot_refuses_a_registered_accounts_provider_while_access_control_is_off(monkeypatch):
+    # The fixture module registers an accounts provider at import; with the gate off no
+    # provider is ever instantiated, so its sessions and routes would serve a broken door.
+    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
+    reset_all_settings()
+    manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.accounts_reg"]})
+
+    async def run():
+        async with app.app_context(manifest):
+            pass  # pragma: no cover — the startup check refuses before the body runs
+
+    try:
+        with pytest.raises(RuntimeError, match=r"fixture-accounts.*ACCESS_CONTROL_ENABLE=true"):
+            asyncio.run(run())
+    finally:
+        reset_all_settings()

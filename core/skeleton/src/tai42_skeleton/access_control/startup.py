@@ -7,7 +7,9 @@ every epoch build, and, when access control is enabled, the configured identity
 providers' OWN storage is probed; the roles the
 control plane hands out are seeded; the pre-auth surface is enumerated and guarded
 against an authenticated route on it; and a registered accounts provider left
-out of the resolution chain fails the boot rather than minting dead sessions.
+out of the resolution chain fails the boot rather than minting dead sessions. A
+registered accounts provider with access control disabled fails the boot too: no
+provider is ever instantiated then, so its login routes would serve a broken door.
 """
 
 from __future__ import annotations
@@ -525,6 +527,25 @@ async def check_accounts_providers_configured() -> None:
             "access_control: registered accounts provider(s) are missing from the resolution chain: "
             f"{missing} — add them to ACCESS_CONTROL_AUTH_PROVIDERS or their minted sessions will never "
             "authenticate"
+        )
+
+
+async def check_accounts_providers_need_access_control() -> None:
+    """Refuse to boot when an accounts provider is registered while access control is off.
+
+    Accounts providers are instantiated and handed the admin services only by the
+    access-control build, so with the gate off a registered provider's login routes
+    and sessions run against a provider that never exists. The boot fails loudly
+    naming the providers and the fix.
+    """
+    if access_control_settings().enable:
+        return
+    registered = [name for name, _factory in iter_accounts_provider_factories_staged()]
+    if registered:
+        raise RuntimeError(
+            f"access_control: accounts provider(s) {registered} are registered while access control is "
+            "disabled — set ACCESS_CONTROL_ENABLE=true and list them in ACCESS_CONTROL_AUTH_PROVIDERS, "
+            "or remove them from the manifest"
         )
 
 

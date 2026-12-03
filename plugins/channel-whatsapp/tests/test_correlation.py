@@ -1,5 +1,5 @@
 """The WhatsApp correlation store — the contract port + the adapter-private rich
-record (options/schema/question/rejections), plus the flow-id cache, dedupe set, and
+record (options/schema/question/rejections), plus the inbound claim and the
 known-contact marker.
 """
 
@@ -7,23 +7,19 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
-    PendingQuestionExistsError,
-    already_seen,
     bump_rejections,
-    cache_flow_id,
+    claim_inbound,
     correlation_key,
-    get_cached_flow_id,
     is_known_contact,
     mark_known_contact,
-    mark_seen,
     peek_pending,
     release_pending,
     reserve_pending,
@@ -183,7 +179,7 @@ async def test_reservation_ttl_is_remaining_budget(fake_redis: FakeRedis):
 async def test_double_reserve_rejected(fake_redis: FakeRedis):
     await reserve_pending(_PNID, _WA, _CALLBACK, _deadline(), interaction_id="int-1")
 
-    with pytest.raises(PendingQuestionExistsError, match="already pending"):
+    with pytest.raises(PendingReplyExistsError, match="already pending"):
         await reserve_pending(_PNID, _WA, "https://app.example/other", _deadline(), interaction_id="int-2")
 
 
@@ -339,24 +335,25 @@ async def test_bump_rejections_past_deadline_writes_nothing(fake_redis: FakeRedi
 # -- the dedupe set, flow-id cache, known-contact marker (unchanged families) ----
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis: FakeRedis):
-    assert await already_seen("wamid.ABC") is False
+async def test_a_message_is_claimed_once_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    async with claim_inbound("wamid.ABC") as claimed:
+        assert claimed is True
+    async with claim_inbound("wamid.ABC") as again:
+        assert again is False
 
-    await mark_seen("wamid.ABC")
-
-    assert await already_seen("wamid.ABC") is True
     assert fake_redis.ttls["channel:whatsapp:seen:wamid.ABC"] == 172_800
 
 
-async def test_flow_id_cache_round_trip_has_no_ttl(fake_redis: FakeRedis):
-    assert await get_cached_flow_id("WABA-1", "hash-abc") is None
+async def test_a_message_claim_is_released_when_its_processing_raises(fake_redis: FakeRedis):
+    async def process() -> None:
+        async with claim_inbound("wamid.ABC") as claimed:
+            assert claimed is True
+            raise RuntimeError("bridge failed")
 
-    await cache_flow_id("WABA-1", "hash-abc", "flow-77")
+    with pytest.raises(RuntimeError, match="bridge failed"):
+        await process()
 
-    assert await get_cached_flow_id("WABA-1", "hash-abc") == "flow-77"
-    key = "channel:whatsapp:flow:WABA-1:hash-abc"
-    assert key in fake_redis.store
-    assert key not in fake_redis.ttls  # a published Flow persists on Meta — no TTL
+    assert "channel:whatsapp:seen:wamid.ABC" not in fake_redis.store
 
 
 async def test_known_contact_marker_round_trip_uses_window_ttl(fake_redis: FakeRedis):
@@ -380,11 +377,20 @@ async def test_known_contact_window_zero_writes_nothing(fake_redis: FakeRedis, m
     assert await is_known_contact(_PNID, _WA) is False
 
 
-async def test_missing_redis_url_raises_on_every_store_function(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # Every record reaches Redis through the kit client, which refuses an unset URL and names the
+    # channel's own setting.
+    from tai42_kit.clients import client_ctx
     from tai42_kit.settings import reset_all_settings
 
+    from tai42_channel_whatsapp.endpoint_form_sidecar import get_endpoint_form
+    from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
+    from tai42_channel_whatsapp.published_flows import get_cached_flow_id
+
     monkeypatch.delenv("CHANNEL_WHATSAPP_REDIS_URL")
+    monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     question = PendingQuestion(callback_url=_CALLBACK, timeout_at=_deadline(), interaction_id="int-1")
     for call in (
@@ -395,115 +401,21 @@ async def test_missing_redis_url_raises_on_every_store_function(fake_redis: Fake
         release_pending(_PNID, _WA),
         peek_pending(_PNID, _WA),
         bump_rejections(_PNID, _WA, question),
-        already_seen("wamid.ABC"),
-        mark_seen("wamid.ABC"),
         mark_known_contact(_PNID, _WA),
         is_known_contact(_PNID, _WA),
         get_cached_flow_id("WABA-1", "hash-abc"),
-        cache_flow_id("WABA-1", "hash-abc", "flow-1"),
+        get_cached_flow_form("WABA-1", "hash-abc"),
+        get_endpoint_form("int-1"),
     ):
         with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_REDIS_URL"):
             await call
 
+    async def claim() -> None:
+        async with claim_inbound("wamid.ABC"):
+            pass
 
-# --- Endpoint-driven form sidecar (keyed by interaction id) ---------------------------
-
-
-async def test_endpoint_form_sidecar_round_trips(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import EndpointForm, cache_endpoint_form, get_endpoint_form
-
-    form = EndpointForm(
-        schema={"type": "object", "properties": {"a": {"type": "string", "format": "email"}}},
-        pages=[{"title": "T", "fields": ["a"], "kind": "input", "display": []}],
-        reactions={"field_changed": [], "page_advanced": ["T"], "submitted": False, "choices": []},
-        option_fields=["a"],
-        invalid={"a": "Use your work address"},
-        required={"a": "We need your address"},
-        lines={"error_line": "Please check the form", "update_failed": "Not refreshed: {reason}"},
-    )
-    await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
-
-    assert await get_endpoint_form("int-9") == form
-    # The TTL is the remaining answer budget.
-    assert fake_redis.ttls["channel:whatsapp:endpoint-form:int-9"] > 0
-
-
-async def test_endpoint_form_sidecar_miss_returns_none(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import get_endpoint_form
-
-    assert await get_endpoint_form("nope") is None
-
-
-async def test_endpoint_form_sidecar_not_written_past_deadline(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import EndpointForm, cache_endpoint_form, get_endpoint_form
-
-    form = EndpointForm(
-        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
-    )
-    await cache_endpoint_form("int-past", form, datetime.now(UTC) - timedelta(minutes=1))
-    assert await get_endpoint_form("int-past") is None
-
-
-async def test_endpoint_form_sidecar_bad_json_is_a_miss(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import get_endpoint_form
-
-    fake_redis.store["channel:whatsapp:endpoint-form:int-bad"] = "{not json"
-    assert await get_endpoint_form("int-bad") is None
-
-
-async def test_endpoint_form_sidecar_without_its_parts_is_a_miss(fake_redis: FakeRedis):
-    import json
-
-    from tai42_channel_whatsapp.correlation import get_endpoint_form
-
-    fake_redis.store["channel:whatsapp:endpoint-form:int-noschema"] = json.dumps({"pages": None})
-    assert await get_endpoint_form("int-noschema") is None
-    fake_redis.store["channel:whatsapp:endpoint-form:int-partial"] = json.dumps({"schema": {}, "pages": None})
-    assert await get_endpoint_form("int-partial") is None
-
-
-_WHOLE_SIDECAR = {
-    "schema": {"type": "object"},
-    "pages": None,
-    "reactions": None,
-    "option_fields": [],
-    "invalid": {},
-    "required": {},
-    "lines": {},
-}
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        {"lines": None},
-        {"required": None},
-        {"lines": {"title": "A screen title"}},
-        {"lines": {"error_line": 3}},
-        {"required": {"a": ["not", "text"]}},
-        {"invalid": {"a": None}},
-    ],
-)
-async def test_endpoint_form_sidecar_with_a_missing_or_malformed_word_map_is_a_miss(
-    fake_redis: FakeRedis, broken: dict[str, Any]
-):
-    import json
-
-    from tai42_channel_whatsapp.correlation import get_endpoint_form
-
-    stored = {**_WHOLE_SIDECAR, **broken}
-    stored = {key: value for key, value in stored.items() if value is not None}
-    fake_redis.store["channel:whatsapp:endpoint-form:int-words"] = json.dumps(stored)
-    assert await get_endpoint_form("int-words") is None
-
-
-async def test_a_whole_endpoint_form_sidecar_reads(fake_redis: FakeRedis):
-    import json
-
-    from tai42_channel_whatsapp.correlation import get_endpoint_form
-
-    fake_redis.store["channel:whatsapp:endpoint-form:int-whole"] = json.dumps(_WHOLE_SIDECAR)
-    assert await get_endpoint_form("int-whole") is not None
+    with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_REDIS_URL"):
+        await claim()
 
 
 async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redis: FakeRedis):
@@ -520,31 +432,3 @@ async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redi
     assert _KEY not in fake_redis.store
     # Nothing held: a no-op.
     assert await release_pending_for(_PNID, _WA, "int-A") is False
-
-
-async def test_drop_endpoint_form_deletes_the_sidecar_and_is_idempotent(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import (
-        EndpointForm,
-        cache_endpoint_form,
-        drop_endpoint_form,
-        get_endpoint_form,
-    )
-
-    form = EndpointForm(
-        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
-    )
-    await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
-    await drop_endpoint_form("int-9")
-    assert await get_endpoint_form("int-9") is None
-    await drop_endpoint_form("int-9")
-
-
-async def test_notify_form_sidecar_round_trips_its_pages_option_fields_and_date_bounds(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import CachedFlowForm, cache_flow_form, get_cached_flow_form
-
-    schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "T", "fields": ["a"], "kind": "input", "display": []}]
-    await cache_flow_form("waba-1", "h1", schema, {"a": "a"}, pages, ["a"], {"a": ["minDate"]})
-    assert await get_cached_flow_form("waba-1", "h1") == CachedFlowForm(
-        schema=schema, names={"a": "a"}, pages=pages, option_fields=["a"], date_bounds={"a": ["minDate"]}
-    )

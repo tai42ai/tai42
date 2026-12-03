@@ -13,11 +13,12 @@ services through ``service``. Success bodies are ``{"data": ...}``; failures are
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import get_current_user_id
 from tai42_contract.app import tai42_app
+from tai42_kit.accounts.sessions import is_session_token, session_token_hash
 
 # Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
 # router module the host imports only post-bind) and NOT in the package __init__ —
@@ -26,7 +27,7 @@ from tai42_contract.app import tai42_app
 from tai42_accounts_postgres import backup as _backup  # noqa: F401
 from tai42_accounts_postgres import service
 from tai42_accounts_postgres.hashing import HashCapacityError, hash_password_async, verify_password
-from tai42_accounts_postgres.service import SESSION_TOKEN_PREFIX
+from tai42_accounts_postgres.route_wire import error_response, parse_body
 
 
 class PasswordChangedResponse(BaseModel):
@@ -42,31 +43,14 @@ class ChangePasswordBody(BaseModel):
     new_password: str
 
 
-def _error(message: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status_code)
-
-
-async def _parse[BodyT: BaseModel](
-    request: Request, model_cls: type[BodyT]
-) -> tuple[BodyT | None, JSONResponse | None]:
-    try:
-        body = await request.json()
-    except ValueError:
-        return None, _error("invalid JSON body", 400)
-    try:
-        return model_cls.model_validate(body), None
-    except ValidationError:
-        return None, _error("invalid request body", 422)
-
-
 def _presented_session_hash(request: Request) -> str | None:
     """Hash of the session the caller authenticated with, so a self password change can spare it.
 
     Reads the credential the access-control gate verified; ``None`` when it is not a session.
     """
     credential = tai42_app.accounts.authenticated_credential(request)
-    if credential is not None and credential.startswith(SESSION_TOKEN_PREFIX):
-        return service.token_hash(credential)
+    if credential is not None and is_session_token(credential):
+        return session_token_hash(credential)
     return None
 
 
@@ -90,27 +74,28 @@ async def change_own_password(request: Request) -> Response:
     """
     caller = get_current_user_id()
     if caller is None:
-        return _error("unauthenticated", 401)
+        return error_response("unauthenticated", 401)
 
-    body, error = await _parse(request, ChangePasswordBody)
+    body, error = await parse_body(request, ChangePasswordBody)
     if error is not None:
         return error
     if body is None:
         raise AssertionError
 
-    if len(body.new_password) < service.PASSWORD_MIN_LENGTH:
-        return _error(f"Password must be at least {service.PASSWORD_MIN_LENGTH} characters", 422)
+    too_short = service.password_too_short(body.new_password)
+    if too_short is not None:
+        return error_response(too_short, 422)
 
     user = await service.users_store().get_by_user_id(caller)
     if user is None or user["password_hash"] is None:
-        return _error("no password set for this account", 400)
+        return error_response("no password set for this account", 400)
 
     try:
         matched = await verify_password(user["password_hash"], body.current_password)
     except HashCapacityError:
-        return _error("Server busy, please retry shortly", 503)
+        return error_response("Server busy, please retry shortly", 503)
     if not matched:
-        return _error("current password is incorrect", 403)
+        return error_response("current password is incorrect", 403)
 
     new_hash = await hash_password_async(body.new_password)
     await service.users_store().set_password_hash(caller, new_hash)

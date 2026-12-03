@@ -36,7 +36,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 async def test_ladder_forward_error_raises_and_does_not_dedupe(handler, channels, fake_redis: FakeRedis):
     # A door 5xx / 401 / transport fault surfaces as AnswerForwardError from the ladder
     # (which keeps the correlation for the retry); the plugin lets it propagate and does
-    # NOT mark the wamid seen, so Meta's redelivery re-runs the ladder.
+    # release the wamid claim, so Meta's redelivery re-runs the ladder.
     await _seed_pending()
     channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: oops")
 
@@ -50,7 +50,7 @@ async def test_ladder_forward_error_raises_and_does_not_dedupe(handler, channels
 async def test_ladder_bridged_text_reply_acks_and_renders_bridge_text(handler, channels, fake_redis: FakeRedis):
     # A BRIDGED outcome (the ask is gone / a hard mismatch — the ladder already bridged
     # the reply internally, carrying the text under the wamid dedupe key) acks 200 and
-    # marks the wamid seen. The channel supplies the faithful bridge text.
+    # keeps the wamid claimed. The channel supplies the faithful bridge text.
     await _seed_pending()
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
@@ -161,7 +161,7 @@ async def test_ladder_forward_error_does_not_bridge(handler, stub_app, channels,
 
 async def test_text_ask_retry_kept_acks_and_keeps_correlation(handler, channels, fake_redis: FakeRedis):
     # RETRY_KEPT on a text ask (owns_retry_notice=False, so the CORE sent the participant
-    # notice): the correlation is kept and the wamid is marked seen — redelivering the
+    # notice): the correlation is kept and the wamid stays claimed — redelivering the
     # same body would be rejected again.
     await _seed_pending()
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT

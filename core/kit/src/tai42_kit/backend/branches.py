@@ -37,7 +37,13 @@ from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.backend.job_context import assert_not_in_job
 from tai42_kit.backend.schedule_writes import check_cadence_supported
 from tai42_kit.backend.settings import BackendDispatchSettings
-from tai42_kit.backend.task_options import BACKEND_TASK_OPTS, SCHEDULE_OPTS, split_task_options, take_callback
+from tai42_kit.backend.task_options import (
+    BACKEND_TASK_OPTS,
+    SCHEDULE_OPTS,
+    read_task_timing,
+    split_task_options,
+    take_callback,
+)
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.lc.signature_util import add_signature_params
 from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
@@ -62,11 +68,11 @@ def register_task_branches(
     task_opts = {**BACKEND_TASK_OPTS, **door.task_opts}
 
     async def submit(func: Callable[..., Any], name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """Prepare the job's kwargs, split the task options out of them, and queue the job."""
+        """Prepare the job's kwargs, split the task options out of them, read their timing, and queue the job."""
         kwargs = await prepare_backend_kwargs(func, settings().tool_name_arg, name, kwargs)
         options = split_task_options(kwargs, task_opts)
         callback = take_callback(options, kwargs)
-        return await door.submit(args, kwargs, options, callback)
+        return await door.submit(args, kwargs, read_task_timing(options), callback)
 
     def sync_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
         """Branch ``func`` into ``<name>_sync_task``: queue the call and wait for its result.

@@ -8,7 +8,7 @@ owner's login for the platform setup door.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -28,6 +28,7 @@ from tai42_contract.accounts import (
     SessionRevocation,
 )
 from tai42_kit.accounts.registry import register_accounts_provider
+from tai42_kit.accounts.sessions import is_session_token, session_token_hash
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_settings
@@ -67,10 +68,10 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         expired or idle-timed-out session is deleted and reads as ``None``.
         """
         # Fast-reject non-session tokens without a DB hit so resolution moves on.
-        if not token.startswith(service.SESSION_TOKEN_PREFIX):
+        if not is_session_token(token):
             return None
 
-        token_hash = service.token_hash(token)
+        token_hash = session_token_hash(token)
         store = service.sessions_store()
         try:
             row = await store.resolve(token_hash)
@@ -231,8 +232,9 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         email = service.normalize_email(credential.email)
         store = service.users_store()
         if credential.kind == "password":
-            if len(credential.password) < service.PASSWORD_MIN_LENGTH:
-                raise LoginAttachError(f"password must be at least {service.PASSWORD_MIN_LENGTH} characters")
+            too_short = service.password_too_short(credential.password)
+            if too_short is not None:
+                raise LoginAttachError(too_short)
             password_hash = await hash_password_async(credential.password)
             await store.create_login(user_id, email, password_hash)
             return LoginAttachment(attached=True)
@@ -242,9 +244,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         # owner attach stays re-runnable rather than leaving a login with no way in.
         await store.create_login(user_id, email)
         try:
-            raw_invite = service.new_invite_token()
-            expires_at = datetime.now(UTC) + timedelta(seconds=accounts_settings().invite_ttl_seconds)
-            await service.invites_store().create(service.token_hash(raw_invite), user_id, expires_at)
+            raw_invite = await service.mint_invite(user_id)
         except Exception:
             await store.delete(user_id)
             raise
@@ -260,10 +260,10 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         A local login has no identity-provider session behind it, so a revocation carries no
         end-session URL.
         """
-        if not token.startswith(service.SESSION_TOKEN_PREFIX):
+        if not is_session_token(token):
             # Not ours — the logout dispatcher moves on.
             return None
-        deleted = await service.sessions_store().delete(service.token_hash(token))
+        deleted = await service.sessions_store().delete(session_token_hash(token))
         return SessionRevocation() if deleted else None
 
     def readiness_targets(self) -> tuple[ReadinessTarget, ReadinessTarget]:

@@ -1,9 +1,9 @@
-"""Pending-question correlation store (plugin-owned Redis).
+"""Pending-question correlation store (plugin-owned Redis), the inbound claim, and the per-pair markers.
 
 A WhatsApp reply carries no thread, so the only correlation key is the pair
 (<phone_number_id>, <wa_id>). AT MOST ONE pending question per pair — an atomic
-``SET NX`` reservation; a second concurrent question is rejected loudly with
-``PendingQuestionExistsError``. The value holds the ``callback_url`` and deadline;
+set-if-absent reservation; a second concurrent question is refused loudly with
+``PendingReplyExistsError``. The value holds the ``callback_url`` and deadline;
 the key TTL is the remaining answer budget, so an expired question cannot capture
 a later reply.
 
@@ -12,7 +12,7 @@ without claiming it, and the shared ladder (through the ``CorrelationStore``
 port's ``get_correlation``/``release_correlation``) decides when the reservation
 is released — a kept rejection leaves the record untouched, and only a terminal
 outcome deletes it. ``bump_rejections`` increments the re-ask counter in place on
-the still-held record. Exclusivity lives entirely on the ``SET NX`` reserve. When the
+the still-held record. Exclusivity lives entirely on the reservation. When the
 platform takes a delivered question down, ``release_pending_for`` drops the pair's
 record atomically ONLY while it is still held for that question's interaction id, so a
 newer ask's hold on the same pair is never released.
@@ -21,22 +21,9 @@ A select ask also carries its ``options`` and ``interaction_id`` so an inbound
 interactive tap (whose id is ``{interaction_id}:{index}``) maps back to the exact
 option text under the exact ask it was sent for.
 
-A published-Flow cache maps ``(waba_id, flow_identity)`` to a Meta flow id with NO
-TTL — a published Flow persists on Meta, so the id is reused for every form send
-sharing that Flow; a cache miss resolves the Flow on the WABA (found by name, else
-created and published) and stores it. The miss runs under a per-``(waba_id,
-flow_identity)`` redis lock so concurrent first sends resolve one Flow.
-Beside it, a schema sidecar maps ``(waba_id, schema_hash)`` to the answer
-schema itself PLUS the reverse of its schema-key → completion-payload-key map (each
-completion-payload key back to its schema key), its pages and option fields, for ask-less
-form notifications whose reply carries only the hash (inside its flow token) and no
-reservation — the map decodes the reply's payload-keyed answers back to schema keys before
-coercion, and the data endpoint checks an endpoint-driven notify form's steps with the rest.
-Each completion-payload key is the field's human-readable label (its schema ``title``, else
-the property key, disambiguated ``_2``, ``_3`` … on a collision). An endpoint-driven form
-ask keeps an :class:`EndpointForm` sidecar under its interaction id for the data endpoint.
-
-A handled-``wamid`` set is the replay guard (a redelivered webhook repeats the id).
+Each inbound message is claimed by its ``wamid`` before anything is done with it
+(:func:`claim_inbound`), so a redelivered or overlapping webhook does nothing twice; the
+claim is dropped when the processing raises, so Meta's redelivery processes it again.
 
 A KNOWN-CONTACT marker records that a ``(phone_number_id, wa_id)`` pair sent an
 inbound message within a rolling window (TTL refreshed per inbound); the
@@ -52,37 +39,28 @@ on every participant message and never moved back.
 from __future__ import annotations
 
 import json
-import logging
-import math
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 
-from redis.exceptions import LockError, LockNotOwnedError
-from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDeliveryError, Correlation, ReplyWindow
+from tai42_contract.channels import Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.inbound_claim import claim_inbound_delivery
+from tai42_kit.conversations.pending_reply import (
+    release_pending_reply_for,
+    reserve_pending_reply,
+    seconds_until,
+    set_pending_reply,
+)
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
-from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS
-from tai42_channel_whatsapp.settings import (
-    WhatsAppRedisSettings,
-    whatsapp_redis_settings,
-    whatsapp_settings,
-)
-
-logger = logging.getLogger(__name__)
+from tai42_channel_whatsapp.redis_connection import whatsapp_redis
+from tai42_channel_whatsapp.settings import whatsapp_settings
 
 # Meta's customer service window: a free-form message is allowed for 24 hours after the
 # participant's latest message. A vendor rule, so not an operator setting.
 _REPLY_WINDOW_SECONDS: Final = 86_400
-
-
-class PendingQuestionExistsError(ChannelDeliveryError):
-    """A question is already pending for this pair (one at a time)."""
 
 
 @dataclass(frozen=True)
@@ -141,24 +119,9 @@ def correlation_key(phone_number_id: str, wa_id: str) -> str:
     return f"{phone_number_id}:{wa_id}"
 
 
-def _pending_key(phone_number_id: str, wa_id: str) -> str:
-    return f"channel:whatsapp:pending:{correlation_key(phone_number_id, wa_id)}"
-
-
-def _flow_key(waba_id: str, flow_identity: str) -> str:
-    return f"channel:whatsapp:flow:{waba_id}:{flow_identity}"
-
-
-def _flow_lock_key(waba_id: str, flow_identity: str) -> str:
-    return f"channel:whatsapp:flow-lock:{waba_id}:{flow_identity}"
-
-
-def _flow_schema_key(waba_id: str, schema_hash: str) -> str:
-    return f"channel:whatsapp:flow-schema:{waba_id}:{schema_hash}"
-
-
-def _endpoint_form_key(interaction_id: str) -> str:
-    return f"channel:whatsapp:endpoint-form:{interaction_id}"
+def _pending_key(key: str) -> str:
+    """The Redis key of the pending record under the opaque correlation ``key``."""
+    return f"channel:whatsapp:pending:{key}"
 
 
 def _seen_key(wamid: str) -> str:
@@ -194,98 +157,6 @@ def _encode_pending(question: PendingQuestion) -> str:
     )
 
 
-def _redis_settings() -> WhatsAppRedisSettings:
-    """The correlation-store connection, raising a clear config error when unset."""
-    settings = whatsapp_redis_settings()
-    if not settings.redis_url:
-        raise ValueError("WhatsApp channel correlation store is not configured: set CHANNEL_WHATSAPP_REDIS_URL.")
-    return settings
-
-
-def _remaining_seconds(timeout_at: datetime) -> int:
-    """Whole seconds until the deadline, raising when it already passed."""
-    remaining = math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
-    if remaining <= 0:
-        raise ChannelDeliveryError(f"question deadline {timeout_at.isoformat()} has already passed")
-    return remaining
-
-
-async def reserve_pending(
-    phone_number_id: str,
-    wa_id: str,
-    callback_url: str,
-    timeout_at: datetime,
-    options: list[str] | None = None,
-    interaction_id: str | None = None,
-    schema: dict[str, Any] | None = None,
-    question: str | None = None,
-    form_pages: list[dict[str, Any]] | None = None,
-    form_values: dict[str, Any] | None = None,
-    form_options: dict[str, list[dict[str, Any]]] | None = None,
-    form_names: dict[str, str] | None = None,
-    form_reactions: dict[str, Any] | None = None,
-    on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY,
-    wording: Wording | None = None,
-) -> None:
-    """Atomically reserve the pair for one question, or raise ``PendingQuestionExistsError``."""
-    value = _encode_pending(
-        PendingQuestion(
-            callback_url=callback_url,
-            timeout_at=timeout_at,
-            options=options,
-            interaction_id=interaction_id,
-            schema=schema,
-            question=question,
-            form_pages=form_pages,
-            form_values=form_values,
-            form_options=form_options,
-            form_names=form_names,
-            form_reactions=form_reactions,
-            on_mismatch=on_mismatch.value,
-            wording=wording.model_dump(mode="json") if wording is not None else None,
-        )
-    )
-    ttl = _remaining_seconds(timeout_at)
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        stored = await redis.set(_pending_key(phone_number_id, wa_id), value, nx=True, ex=ttl)
-    if not stored:
-        raise PendingQuestionExistsError(
-            f"a question is already pending for the pair ({phone_number_id}, {wa_id}); "
-            "one pending question per pair — answer or let it time out first"
-        )
-
-
-async def release_pending(phone_number_id: str, wa_id: str) -> None:
-    """Drop the reservation (the send failed — the human never received the question)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.delete(_pending_key(phone_number_id, wa_id))
-
-
-# Compare-and-delete in one atomic step: the pair's record is dropped only while it is held for
-# ARGV[1], so a withdrawal never releases a hold a newer ask has taken on the same pair.
-_RELEASE_PENDING_FOR_LUA: Final[str] = (
-    "local raw = redis.call('GET', KEYS[1]) "
-    "if not raw then return 0 end "
-    "local rec = cjson.decode(raw) "
-    "if rec.interaction_id == ARGV[1] then return redis.call('DEL', KEYS[1]) end "
-    "return 0"
-)
-
-
-async def release_pending_for(phone_number_id: str, wa_id: str, interaction_id: str) -> bool:
-    """Drop the pair's reservation ONLY if it is held for ``interaction_id``; True when released.
-
-    A different ask's record, or no record at all, is left untouched and returns False. redis-py's
-    async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        released = await cast(
-            "Awaitable[int]",
-            redis.eval(_RELEASE_PENDING_FOR_LUA, 1, _pending_key(phone_number_id, wa_id), interaction_id),
-        )
-    return bool(released)
-
-
 def _decode_pending(raw: str | bytes) -> PendingQuestion:
     data = json.loads(raw)
     return PendingQuestion(
@@ -306,6 +177,73 @@ def _decode_pending(raw: str | bytes) -> PendingQuestion:
     )
 
 
+async def _read_pending(key: str) -> PendingQuestion | None:
+    """The pending record under the opaque correlation ``key``, read without claiming it; ``None`` when free."""
+    async with whatsapp_redis() as redis:
+        raw = cast("str | bytes | None", await redis.get(_pending_key(key)))
+    return None if raw is None else _decode_pending(raw)
+
+
+async def reserve_pending(
+    phone_number_id: str,
+    wa_id: str,
+    callback_url: str,
+    timeout_at: datetime,
+    options: list[str] | None = None,
+    interaction_id: str | None = None,
+    schema: dict[str, Any] | None = None,
+    question: str | None = None,
+    form_pages: list[dict[str, Any]] | None = None,
+    form_values: dict[str, Any] | None = None,
+    form_options: dict[str, list[dict[str, Any]]] | None = None,
+    form_names: dict[str, str] | None = None,
+    form_reactions: dict[str, Any] | None = None,
+    on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY,
+    wording: Wording | None = None,
+) -> None:
+    """Atomically reserve the pair for one question until ``timeout_at``.
+
+    A spent deadline raises ``ChannelDeliveryError``; a pair already holding a question raises
+    ``PendingReplyExistsError``.
+    """
+    value = _encode_pending(
+        PendingQuestion(
+            callback_url=callback_url,
+            timeout_at=timeout_at,
+            options=options,
+            interaction_id=interaction_id,
+            schema=schema,
+            question=question,
+            form_pages=form_pages,
+            form_values=form_values,
+            form_options=form_options,
+            form_names=form_names,
+            form_reactions=form_reactions,
+            on_mismatch=on_mismatch.value,
+            wording=wording.model_dump(mode="json") if wording is not None else None,
+        )
+    )
+    key = _pending_key(correlation_key(phone_number_id, wa_id))
+    async with whatsapp_redis() as redis:
+        await reserve_pending_reply(redis, key, value, deadline=timeout_at)
+
+
+async def release_pending(phone_number_id: str, wa_id: str) -> None:
+    """Drop the reservation (the send failed — the human never received the question)."""
+    await whatsapp_correlation_store.release_correlation(correlation_key(phone_number_id, wa_id))
+
+
+async def release_pending_for(phone_number_id: str, wa_id: str, interaction_id: str) -> bool:
+    """Drop the pair's reservation ONLY if it is held for ``interaction_id``; True when released.
+
+    A different ask's record, or no record at all, is left untouched and returns False.
+    """
+    async with whatsapp_redis() as redis:
+        return await release_pending_reply_for(
+            redis, _pending_key(correlation_key(phone_number_id, wa_id)), interaction_id
+        )
+
+
 async def peek_pending(phone_number_id: str, wa_id: str) -> PendingQuestion | None:
     """Read the FULL pending record WITHOUT claiming it (``GET``, no ``DEL``); ``None`` when there is none.
 
@@ -317,11 +255,7 @@ async def peek_pending(phone_number_id: str, wa_id: str) -> PendingQuestion | No
     stale/malformed reply never removes a live ask a concurrent genuine reply could
     still answer.
     """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        raw = await redis.get(_pending_key(phone_number_id, wa_id))
-    if raw is None:
-        return None
-    return _decode_pending(raw)
+    return await _read_pending(correlation_key(phone_number_id, wa_id))
 
 
 async def bump_rejections(phone_number_id: str, wa_id: str, question: PendingQuestion) -> None:
@@ -329,15 +263,15 @@ async def bump_rejections(phone_number_id: str, wa_id: str, question: PendingQue
 
     Called after the shared ladder returned RETRY_KEPT for a form ask and the channel
     re-sent a fresh Flow: the ladder kept the reservation, so this is an in-place
-    overwrite (no NX guard needed — the one-pending NX means no other reservation can
-    take the pair while ours is held). A record past its deadline is left to expire.
+    overwrite (no set-if-absent guard needed — the one-pending reservation means no other
+    reservation can take the pair while ours is held). A record past its deadline is left to expire.
     """
-    remaining = math.ceil((question.timeout_at - datetime.now(UTC)).total_seconds())
+    remaining = seconds_until(question.timeout_at)
     if remaining <= 0:
         return
     value = _encode_pending(replace(question, rejections=question.rejections + 1))
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_pending_key(phone_number_id, wa_id), value, ex=remaining)
+    async with whatsapp_redis() as redis:
+        await redis.set(_pending_key(correlation_key(phone_number_id, wa_id)), value, ex=remaining)
 
 
 class WhatsAppCorrelationStore:
@@ -350,13 +284,13 @@ class WhatsAppCorrelationStore:
     record and reads it through the adapter-private :func:`peek_pending`; this port
     projects that record down to the :class:`Correlation` fields the ladder needs
     (``callback_url``, ``interaction_id``, ``ttl_deadline`` and the digression policy
-    + per-send ``wording`` it reads at a 400). ``set_correlation`` (used for conformance and by any port-only caller)
-    writes a minimal text-ask-shaped record — the rich deliver path uses
+    + per-send ``wording`` it reads at a 400). ``set_correlation`` (used for conformance and by any
+    port-only caller) writes a minimal text-ask-shaped record — the rich deliver path uses
     :func:`reserve_pending` instead.
     """
 
     async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Reserve ``key`` for ``entry`` NX with a ``ttl_seconds`` expiry.
+        """Reserve ``key`` for ``entry`` with a ``ttl_seconds`` expiry unless it is held already.
 
         True when it was free and is now held, False when a question is already pending for the pair.
         """
@@ -369,17 +303,14 @@ class WhatsAppCorrelationStore:
                 wording=entry.wording.model_dump(mode="json") if entry.wording is not None else None,
             )
         )
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            stored = await redis.set(_pending_key_from_opaque(key), value, nx=True, ex=ttl_seconds)
-        return bool(stored)
+        async with whatsapp_redis() as redis:
+            return await set_pending_reply(redis, _pending_key(key), value, ttl_seconds=ttl_seconds)
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """Return the pending record's port fields under ``key``, or ``None`` — a non-destructive peek."""
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            raw = await redis.get(_pending_key_from_opaque(key))
-        if raw is None:
+        record = await _read_pending(key)
+        if record is None:
             return None
-        record = _decode_pending(raw)
         return Correlation(
             callback_url=record.callback_url,
             interaction_id=record.interaction_id or "",
@@ -390,12 +321,8 @@ class WhatsAppCorrelationStore:
 
     async def release_correlation(self, key: str) -> None:
         """Drop any reservation under ``key``, idempotently (a no-op when free)."""
-        async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            await redis.delete(_pending_key_from_opaque(key))
-
-
-def _pending_key_from_opaque(key: str) -> str:
-    return f"channel:whatsapp:pending:{key}"
+        async with whatsapp_redis() as redis:
+            await redis.delete(_pending_key(key))
 
 
 # Module-level singleton: the store is stateless, so one instance serves the deliver
@@ -403,261 +330,13 @@ def _pending_key_from_opaque(key: str) -> str:
 whatsapp_correlation_store = WhatsAppCorrelationStore()
 
 
-async def get_cached_flow_id(waba_id: str, flow_identity: str) -> str | None:
-    """The published flow id for this ``(waba_id, flow_identity)``, or ``None``."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        raw = await redis.get(_flow_key(waba_id, flow_identity))
-    if raw is None:
-        return None
-    return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+def claim_inbound(claim_key: str) -> AbstractAsyncContextManager[bool]:
+    """Claim one inbound message (its ``wamid``, or a notice keyed under it) for the dedupe window.
 
-
-async def cache_flow_id(waba_id: str, flow_identity: str, flow_id: str) -> None:
-    """Store the published flow id with NO TTL (a published Flow persists on Meta)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_flow_key(waba_id, flow_identity), flow_id)
-
-
-@asynccontextmanager
-async def flow_resolve_lock(waba_id: str, flow_identity: str, *, ttl_seconds: float) -> AsyncIterator[None]:
-    """Hold the redis lock that lets one send at a time resolve this Flow on this WABA.
-
-    redis-py's ``Lock`` (``SET NX PX`` acquire, compare-and-delete release) under
-    ``channel:whatsapp:flow-lock:{waba_id}:{flow_identity}``, held at most
-    ``ttl_seconds`` and waited for at most as long. A wait that runs out raises a
-    retryable ``ChannelDeliveryError`` (the other send is still publishing). Any other
-    lock failure raises ``ChannelDeliveryError``; redis connection errors propagate.
+    Yields True when this delivery holds the claim; the claim is dropped when the body raises
+    (:func:`~tai42_kit.conversations.inbound_claim.claim_inbound_delivery`).
     """
-    key = _flow_lock_key(waba_id, flow_identity)
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        lock = redis.lock(key, timeout=ttl_seconds, blocking_timeout=ttl_seconds)
-        try:
-            acquired = await lock.acquire()
-        except LockError as exc:
-            raise ChannelDeliveryError(f"acquiring the WhatsApp Flow resolve lock {key} failed: {exc}") from exc
-        if not acquired:
-            raise ChannelDeliveryError(
-                f"another send is still publishing the WhatsApp Flow for this form (waited {ttl_seconds:.0f}s)",
-                retryable=True,
-            )
-        try:
-            yield
-        finally:
-            try:
-                await lock.release()
-            except LockNotOwnedError:
-                # The lock's TTL ran out first: nothing holds it, so there is nothing to
-                # release, and the Flow resolved and cached under it stands without the release.
-                logger.exception("flow resolve lock %s expired before release", key)
-            except LockError as exc:
-                raise ChannelDeliveryError(f"releasing the WhatsApp Flow resolve lock {key} failed: {exc}") from exc
-
-
-@dataclass(frozen=True)
-class CachedFlowForm:
-    """An ask-less form's durable sidecar, keyed by ``(waba_id, schema_hash)``.
-
-    ``schema`` and ``names`` (each completion-payload label back to its schema key) decode a reply;
-    ``pages``, ``option_fields`` (the per-send option-bearing fields, which fold into the
-    schema hash) and ``date_bounds`` (the declared bound keys of each field the Flow names bound
-    carriers after, a merged range pair's under its START, whose carriers every request echoes)
-    let the data endpoint check an endpoint-driven form's steps.
-    """
-
-    schema: dict[str, Any]
-    names: dict[str, str]
-    pages: list[dict[str, Any]] | None
-    option_fields: list[str]
-    date_bounds: dict[str, list[str]]
-
-
-async def cache_flow_form(
-    waba_id: str,
-    schema_hash: str,
-    schema: dict[str, Any],
-    names: dict[str, str],
-    pages: list[dict[str, Any]] | None,
-    option_fields: list[str],
-    date_bounds: dict[str, list[str]],
-) -> None:
-    """Store an ask-less form's sidecar under ``(waba_id, schema_hash)``, with no TTL.
-
-    Beside the published-flow id it renders as. ``names`` maps each completion-payload key
-    (the field's human-readable label) back to its schema key, so the notify reply (keyed by
-    those payload keys, as Meta relays them) decodes to the schema keys and coerces by type;
-    ``pages``, ``option_fields`` and ``date_bounds`` (the declared bound keys of each field the Flow
-    names bound carriers after, the carriers a request must echo) are what the data endpoint reads
-    to check an endpoint-driven form's steps (each fixed per schema hash, which already keys the published Flow).
-    Durability is load-bearing here, not an optimization: an inbound reply carries
-    only the schema HASH (inside its flow token), never the schema, so this entry can
-    NOT be repopulated from the reply — a miss is permanent for every form already
-    sitting in a chat, and degrades each of their replies to raw (uncoerced) values.
-    The entry is content-addressed — one value per hash — so the unconditional
-    overwrite on every send is idempotent. Everything is stored as one value, so a
-    hit yields all of it or the read is a clean miss (no half-populated entry to reason about).
-    """
-    value = json.dumps(
-        {
-            "schema": schema,
-            "names": names,
-            "pages": pages,
-            "option_fields": sorted(option_fields),
-            "date_bounds": date_bounds,
-        }
-    )
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_flow_schema_key(waba_id, schema_hash), value)
-
-
-async def get_cached_flow_form(waba_id: str, schema_hash: str) -> CachedFlowForm | None:
-    """Return the :class:`CachedFlowForm` cached under ``(waba_id, schema_hash)``, or ``None``.
-
-    A miss means a reply for that schema cannot be decoded/coerced and lands with its raw
-    values (see :func:`cache_flow_form`). A stored value that is not a JSON object carrying an
-    object ``schema``, an object ``names``, a list (or null) ``pages``, a list ``option_fields`` and
-    an object ``date_bounds`` of lists is treated as a miss (never a crash on the webhook path).
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        raw = await redis.get(_flow_schema_key(waba_id, schema_hash))
-    if raw is None:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        logger.warning("cached flow form under %s is not valid JSON; treating as a miss", schema_hash)
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    schema = parsed.get("schema")
-    names = parsed.get("names")
-    pages = parsed.get("pages")
-    option_fields = parsed.get("option_fields")
-    date_bounds = parsed.get("date_bounds")
-    if (
-        not isinstance(schema, dict)
-        or not isinstance(names, dict)
-        or not (pages is None or isinstance(pages, list))
-        or not isinstance(option_fields, list)
-        or not isinstance(date_bounds, dict)
-        or not all(isinstance(keys, list) for keys in date_bounds.values())
-    ):
-        logger.warning("cached flow form under %s is not a complete form sidecar; treating as a miss", schema_hash)
-        return None
-    return CachedFlowForm(schema=schema, names=names, pages=pages, option_fields=option_fields, date_bounds=date_bounds)
-
-
-@dataclass(frozen=True)
-class EndpointForm:
-    """What the data endpoint reads of an endpoint-driven form ask, keyed by its ``interaction_id``.
-
-    ``schema`` and ``pages`` lay out its steps; ``reactions`` (the :class:`FormReactions` dump, or
-    ``None``) names the consumer reactions to run after a clean shape check; ``option_fields`` the
-    fields whose per-send option list replaced their schema enum; ``invalid`` and ``required`` the
-    caller's per-field ``wording.form.fields[<name>].invalid`` / ``.required`` sentences; ``lines``
-    the caller's form-level lines the endpoint draws, keyed by a member of
-    :data:`~tai42_channel_whatsapp.flows_endpoint.FORM_LINE_MEMBERS`.
-    """
-
-    schema: dict[str, Any]
-    pages: list[dict[str, Any]] | None
-    reactions: dict[str, Any] | None
-    option_fields: list[str]
-    invalid: dict[str, str]
-    required: dict[str, str]
-    lines: dict[str, str]
-
-
-async def cache_endpoint_form(interaction_id: str, form: EndpointForm, timeout_at: datetime) -> None:
-    """Store an endpoint-driven form ask's :class:`EndpointForm` under its ``interaction_id``, for the answer budget.
-
-    An endpoint-driven Flow's data-endpoint request carries only the ``flow_token`` (the interaction
-    id), never the schema, so this sidecar is the only place the endpoint can recover the schema
-    and pages (to coerce and check a step), the declared reactions (to run after a clean check) and
-    the caller's sentences (to word a refused field). Everything a screen carries forward rides the
-    request itself. The entry expires with the ask's own deadline, so a stale token resolves to a
-    clean miss. A record for a form past its deadline is not written (nothing left to check).
-    """
-    remaining = math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
-    if remaining <= 0:
-        return
-    value = json.dumps(
-        {
-            "schema": form.schema,
-            "pages": form.pages,
-            "reactions": form.reactions,
-            "option_fields": sorted(form.option_fields),
-            "invalid": form.invalid,
-            "required": form.required,
-            "lines": form.lines,
-        }
-    )
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_endpoint_form_key(interaction_id), value, ex=remaining)
-
-
-async def get_endpoint_form(interaction_id: str) -> EndpointForm | None:
-    """Return the :class:`EndpointForm` cached for an endpoint-driven form ask, or ``None`` on a miss.
-
-    A miss means the form's token is unknown or its budget has expired — the data endpoint
-    treats it as a no-longer-valid flow token (never a crash on the endpoint path). A stored value
-    that is not a complete sidecar is a miss too, logged: the ``invalid``, ``required`` and ``lines``
-    maps must each be a string-to-string map, and ``lines`` may key only a form-line member.
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        raw = await redis.get(_endpoint_form_key(interaction_id))
-    if raw is None:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        logger.warning("cached endpoint form for %s is not valid JSON; treating as a miss", interaction_id)
-        return None
-    if (
-        not isinstance(parsed, dict)
-        or not isinstance(parsed.get("schema"), dict)
-        or not isinstance(parsed.get("option_fields"), list)
-        or not _is_text_map(parsed.get("invalid"))
-        or not _is_text_map(parsed.get("required"))
-        or not _is_text_map(parsed.get("lines"))
-        or not set(parsed["lines"]) <= set(FORM_LINE_MEMBERS)
-    ):
-        logger.warning("cached endpoint form for %s is not a complete form sidecar; treating as a miss", interaction_id)
-        return None
-    return EndpointForm(
-        schema=parsed["schema"],
-        pages=parsed.get("pages"),
-        reactions=parsed.get("reactions"),
-        option_fields=parsed["option_fields"],
-        invalid=parsed["invalid"],
-        required=parsed["required"],
-        lines=parsed["lines"],
-    )
-
-
-def _is_text_map(value: Any) -> bool:
-    # A sidecar map of the caller's words: string keys to string values.
-    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
-
-
-async def drop_endpoint_form(interaction_id: str) -> None:
-    """Delete the endpoint-driven form's data-endpoint sidecar (keyed by the id, so it can belong to no other ask).
-
-    Idempotent: a missing sidecar is a no-op.
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.delete(_endpoint_form_key(interaction_id))
-
-
-async def already_seen(wamid: str) -> bool:
-    """Whether this ``wamid`` was already handled (webhook retry or replay)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        return bool(await redis.exists(_seen_key(wamid)))
-
-
-async def mark_seen(wamid: str) -> None:
-    """Remember a handled ``wamid`` for the configured dedupe window."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_seen_key(wamid), "1", ex=whatsapp_settings().dedupe_ttl)
+    return claim_inbound_delivery(whatsapp_redis, _seen_key(claim_key), ttl_seconds=whatsapp_settings().dedupe_ttl)
 
 
 async def mark_known_contact(phone_number_id: str, wa_id: str) -> None:
@@ -671,7 +350,7 @@ async def mark_known_contact(phone_number_id: str, wa_id: str) -> None:
     if window_days <= 0:
         return
     ttl = window_days * 86_400
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with whatsapp_redis() as redis:
         await redis.set(_contact_key(phone_number_id, wa_id), "1", ex=ttl)
 
 
@@ -683,7 +362,7 @@ async def mark_reply_window(phone_number_id: str, wa_id: str, opened_at: datetim
     closed writes nothing.
     """
     now = datetime.now(UTC)
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with whatsapp_redis() as redis:
         await advance_reply_window(
             redis,
             _reply_window_key(phone_number_id, wa_id),
@@ -698,11 +377,11 @@ async def reply_window(phone_number_id: str, wa_id: str) -> ReplyWindow:
 
     A stored value that is not an integer raises ``ValueError``.
     """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with whatsapp_redis() as redis:
         return await read_reply_window(redis, _reply_window_key(phone_number_id, wa_id), now=datetime.now(UTC))
 
 
 async def is_known_contact(phone_number_id: str, wa_id: str) -> bool:
     """Whether this pair sent an inbound message within the current window."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
+    async with whatsapp_redis() as redis:
         return bool(await redis.exists(_contact_key(phone_number_id, wa_id)))

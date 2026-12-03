@@ -18,7 +18,6 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from tai42_contract.monitoring import (
-    PROMOTED_METADATA_KEYS,
     ListCapability,
     MetricsCapability,
     MetricsQuery,
@@ -51,16 +50,6 @@ def _ts(ns: int | None) -> datetime | None:
     return None if ns is None else datetime.fromtimestamp(ns / 1e9, tz=UTC)
 
 
-def _metadata(attributes: Mapping[str, Any]) -> dict[str, Any] | None:
-    metadata: dict[str, Any] = {}
-    if attr.METADATA in attributes:
-        metadata.update(_decode(attributes[attr.METADATA]))
-    for key in PROMOTED_METADATA_KEYS:
-        if key in attributes:
-            metadata[key] = attributes[key]
-    return metadata or None
-
-
 def _int_attribute(attributes: Mapping[str, Any], key: str) -> int | None:
     value = attributes.get(key)
     return None if value is None else int(value)
@@ -85,7 +74,7 @@ def span_to_observation(span: ReadableSpan) -> MonitoringObservation:
         status_message=status_message,
         input=_decode(attributes[input_key]) if input_key in attributes else None,
         output=_decode(attributes[output_key]) if output_key in attributes else None,
-        metadata=_metadata(attributes),
+        metadata=attr.decode_producer_metadata(attributes),
         input_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_INPUT_TOKENS),
         output_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_OUTPUT_TOKENS),
         total_tokens=_int_attribute(attributes, attr.USAGE_TOTAL_TOKENS),
@@ -113,15 +102,21 @@ class InMemoryOtelReader:
         return sorted(spans, key=lambda s: s.start_time or 0)
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id``, in start order; ``TraceNotFoundError`` when absent."""
-        observations = [span_to_observation(s) for s in self._trace_spans(trace_id)]
-        root = next((o for o in observations if o.parent_id is None), observations[0])
+        """Every observation of ``trace_id`` in start order, with its root's attribution tags and metadata.
+
+        ``TraceNotFoundError`` when absent.
+        """
+        spans = self._trace_spans(trace_id)
+        observations = [span_to_observation(s) for s in spans]
+        root_index = next((i for i, o in enumerate(observations) if o.parent_id is None), 0)
+        root, root_attributes = observations[root_index], spans[root_index].attributes or {}
         return MonitoringTrace(
             id=trace_id,
             timestamp=root.start,
             input=root.input,
             output=root.output,
-            metadata=root.metadata,
+            tags=attr.decode_trace_tags(root_attributes),
+            metadata=attr.decode_trace_metadata(root_attributes),
             observations=observations,
         )
 

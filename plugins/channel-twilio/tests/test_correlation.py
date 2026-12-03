@@ -3,7 +3,7 @@
 Conformance for the contract port — a NX reserve, a non-destructive peek, and an
 idempotent release round-trip on the fake redis, the one-pending-per-pair guarantee
 the NX enforces — plus the ``reserve_pending``/``release_pending`` deliver-path front
-door and the ``MessageSid`` dedupe set.
+door and the inbound ``MessageSid`` claim.
 """
 
 from __future__ import annotations
@@ -14,12 +14,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_twilio.correlation import (
-    PendingQuestionExistsError,
-    already_seen,
+    claim_delivery,
     correlation_key,
-    mark_seen,
     release_pending,
     reserve_pending,
     twilio_correlation_store,
@@ -145,7 +144,7 @@ async def test_double_reserve_rejected(fake_redis: FakeRedis):
         _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
     )
 
-    with pytest.raises(PendingQuestionExistsError, match="already pending"):
+    with pytest.raises(PendingReplyExistsError, match="already pending"):
         await reserve_pending(
             _TWILIO,
             _HUMAN,
@@ -184,37 +183,43 @@ async def test_release_pending_frees_the_pair(fake_redis: FakeRedis):
     )
 
 
-# -- the MessageSid dedupe set (upstream replay guard) ---------------------------
+# -- the inbound MessageSid claim (upstream replay guard) ------------------------
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis: FakeRedis):
-    assert await already_seen("SM123") is False
+async def test_a_sid_is_claimed_once_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    async with claim_delivery("SM123") as claimed:
+        assert claimed is True
+    async with claim_delivery("SM123") as again:
+        assert again is False
 
-    await mark_seen("SM123")
-
-    assert await already_seen("SM123") is True
     assert fake_redis.ttls["channel:twilio:seen:SM123"] == 172_800
 
 
-async def test_missing_redis_url_raises_on_every_store_function(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
+async def test_a_claim_is_released_when_its_processing_raises(fake_redis: FakeRedis):
+    async def process_and_fail() -> None:
+        async with claim_delivery("SM123") as claimed:
+            assert claimed is True
+            raise RuntimeError("forward failed")
+
+    with pytest.raises(RuntimeError, match="forward failed"):
+        await process_and_fail()
+
+    assert "channel:twilio:seen:SM123" not in fake_redis.store
+
+
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # The plugin's store reaches Redis through the kit client, which refuses an unset URL and names
+    # the channel's own setting.
+    from tai42_kit.clients import client_ctx
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_TWILIO_REDIS_URL")
+    monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
-    for call in (
-        twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=300),
-        twilio_correlation_store.get_correlation(_KEY),
-        twilio_correlation_store.release_correlation(_KEY),
-        reserve_pending(
-            _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-        ),
-        release_pending(_TWILIO, _HUMAN),
-        already_seen("SM123"),
-        mark_seen("SM123"),
-    ):
-        with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
-            await call
+    with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
+        await twilio_correlation_store.get_correlation(_KEY)
 
 
 async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redis: FakeRedis):

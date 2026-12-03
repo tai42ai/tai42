@@ -322,15 +322,16 @@ class FakeRedis:
         """Run the Lua scripts the correlation store sends, in Python; refuse any other script."""
         import json
 
+        from tai42_kit.conversations.pending_reply import _RELEASE_PENDING_REPLY_FOR_LUA
         from tai42_kit.conversations.reply_window import _ADVANCE_REPLY_WINDOW_LUA
 
-        from tai42_channel_twilio.correlation import _FIRST_RECEIVED_LUA, _RELEASE_PENDING_FOR_LUA
+        from tai42_channel_twilio.correlation import _FIRST_RECEIVED_LUA
 
         if script == _ADVANCE_REPLY_WINDOW_LUA:
             return self._advance_reply_window(numkeys, *keys_and_args)
         if script == _FIRST_RECEIVED_LUA:
             return self._first_received(numkeys, *keys_and_args)
-        if script != _RELEASE_PENDING_FOR_LUA:
+        if script != _RELEASE_PENDING_REPLY_FOR_LUA:
             raise AssertionError(f"FakeRedis.eval was handed an unknown script: {script!r}")
         self.events.append(("redis_eval", keys_and_args[0]))
         (key,), (interaction_id,) = keys_and_args[:numkeys], keys_and_args[numkeys:]

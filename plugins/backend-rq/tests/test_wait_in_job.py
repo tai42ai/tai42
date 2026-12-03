@@ -8,18 +8,15 @@ a job the tools raise before they enqueue or wait, so a refused call leaves no j
 from __future__ import annotations
 
 import asyncio
-import base64
-import pickle
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from rq.job import JobStatus
+from rq.job import Job
 
 from tai42_backend_rq import task_door, worker_pools
-from tai42_backend_rq.settings import rq_settings
 
-from .conftest import FakeAsyncRedis, _patch_redis, backend_tools, stub_app
+from .conftest import backend_tools, finished_job, stub_app
 
 _REFUSED = "cannot wait for another job's result from inside a job: chain it with a callback instead"
 _WAITS = ("sample_tool_sync_task", "backend_task_result")
@@ -33,44 +30,28 @@ async def sample_tool(text: str) -> str:
     return text
 
 
-class _FinishedJob:
-    id = "job-1"
-
-    def refresh(self) -> None:
-        pass
-
-    def get_status(self) -> str:
-        return JobStatus.FINISHED
-
-    def return_value(self) -> Any:
-        return "done"
+@pytest.fixture
+def finished(rq_server: Any) -> Job:
+    """A job that finished with ``done``, its result readable."""
+    return finished_job(rq_server, "done")
 
 
 @pytest.fixture
-def enqueued(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Every job the tools queue, each finished at once with ``done``, its result readable."""
+def enqueued(monkeypatch: pytest.MonkeyPatch, finished: Job) -> list[dict[str, Any]]:
+    """Every job the tools queue, each the finished job."""
     calls: list[dict[str, Any]] = []
 
-    async def submit(self: Any, args: Any, kwargs: dict[str, Any], options: Any, callback: Any) -> _FinishedJob:
+    async def submit(self: Any, args: Any, kwargs: dict[str, Any], options: Any, callback: Any) -> Job:
         calls.append(kwargs)
-        return _FinishedJob()
+        return finished
 
     monkeypatch.setattr(task_door.RqTaskDoor, "submit", submit)
-    settings = rq_settings()
-
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key("job-1"): {"status": JobStatus.FINISHED.encode()}},
-        streams={
-            settings.rq_result_key("job-1"): [(b"0-1", {b"return_value": base64.b64encode(pickle.dumps("done"))})]
-        },
-    )
-    _patch_redis(monkeypatch, redis)
     return calls
 
 
-def _call(name: str) -> Callable[[], Awaitable[Any]]:
+def _call(name: str, job_id: str) -> Callable[[], Awaitable[Any]]:
     if name == "backend_task_result":
-        return lambda: tools.backend_task_result("job-1", timeout=5)
+        return lambda: tools.backend_task_result(job_id, timeout=5)
     branch = stub_app.extensions.factories["sync_task"](sample_tool, "sample_tool", "doc")
     return lambda: branch(text="hi")
 
@@ -96,23 +77,30 @@ def _in_job(pool: type[Any], call: Callable[[], Awaitable[Any]], monkeypatch: py
 @pytest.mark.parametrize("pool", _POOLS)
 @pytest.mark.parametrize("name", _WAITS)
 def test_a_wait_tool_refuses_inside_a_job(
-    app: Any, enqueued: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, pool: type[Any], name: str
+    app: Any,
+    enqueued: list[dict[str, Any]],
+    finished: Job,
+    monkeypatch: pytest.MonkeyPatch,
+    pool: type[Any],
+    name: str,
 ) -> None:
     with pytest.raises(RuntimeError) as refused:
-        _in_job(pool, _call(name), monkeypatch)
+        _in_job(pool, _call(name, finished.id), monkeypatch)
 
     assert str(refused.value) == f"{name} {_REFUSED}"
     assert enqueued == []
 
 
 @pytest.mark.parametrize("name", _WAITS)
-async def test_a_wait_tool_returns_the_result_outside_a_job(enqueued: list[dict[str, Any]], name: str) -> None:
-    assert await _call(name)() == "done"
+async def test_a_wait_tool_returns_the_result_outside_a_job(
+    enqueued: list[dict[str, Any]], finished: Job, name: str
+) -> None:
+    assert await _call(name, finished.id)() == "done"
 
 
 @pytest.mark.parametrize("pool", _POOLS)
 def test_a_job_reads_another_jobs_finished_result_without_waiting(
-    app: Any, enqueued: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, pool: type[Any]
+    app: Any, finished: Job, monkeypatch: pytest.MonkeyPatch, pool: type[Any]
 ) -> None:
     """With no ``timeout`` the tool only reads the result's current state, which a job may do."""
-    assert _in_job(pool, lambda: tools.backend_task_result("job-1"), monkeypatch) == "done"
+    assert _in_job(pool, lambda: tools.backend_task_result(finished.id), monkeypatch) == "done"

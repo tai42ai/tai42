@@ -16,6 +16,7 @@ import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net.transient_http import is_transient_status
 from tai42_kit.settings import require_secret
 
 from tai42_channel_telegram.settings import telegram_settings
@@ -119,7 +120,7 @@ async def get_file(token: str, file_id: str) -> str:
             response = await client.post(f"{settings.api_base_url}/bot{token}/getFile", json={"file_id": file_id})
     except httpx.HTTPError as exc:
         raise ChannelDeliveryError(f"telegram getFile failed for {context}: {type(exc).__name__}: {exc}") from exc
-    if response.status_code >= 500 or response.status_code in (408, 429):
+    if is_transient_status(response.status_code):
         raise ChannelDeliveryError(f"telegram getFile rejected {context}: {_error_detail(response)}")
     if response.status_code != 200:
         raise TelegramFilePermanentError(f"telegram getFile rejected {context}: {_error_detail(response)}")

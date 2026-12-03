@@ -22,7 +22,6 @@ from tai42_kit.utils.data.form_text import render_form_text
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     correlation_key,
-    mark_seen,
     whatsapp_correlation_store,
 )
 
@@ -67,10 +66,10 @@ async def resolve_answer(
       (``owns_retry_notice=True``, so the ladder sent NO participant notice): re-send a fresh
       Flow carrying the door's own reason so the participant can answer again in place.
     * ``FORWARDED`` / ``BRIDGED`` / ``RETRY_KEPT`` on a text/select ask (the ladder sent
-      the generic notice) — mark the wamid seen so a redelivery is not re-processed.
+      the generic notice) — done; the wamid's claim stays, so a redelivery is not re-processed.
 
     An :class:`AnswerForwardError` (401/413/5xx / transport fault) propagates so Meta
-    redelivers and re-runs the ladder; the wamid is NOT marked seen on that raise.
+    redelivers and re-runs the ladder; the wamid's claim is released on that raise.
     """
     # Deferred import: ``forms`` depends on this module (the ladder + bridge), so the
     # form-recovery back-edge is imported here to keep the package import graph acyclic.
@@ -116,8 +115,6 @@ async def resolve_answer(
         return
     if result.outcome is InboundAnswerOutcome.RETRY_KEPT and is_form:
         await recover_form_rejection(phone_number_id, wa_id, wamid, pending, result.retry_reason, result.retry_field)
-        return
-    await mark_seen(wamid)
 
 
 async def bridge_inbound(
@@ -179,4 +176,3 @@ async def bridge_inbound(
         )
     except LookupError as exc:
         logger.warning("unrouted whatsapp inbound %s dropped: %s", wamid, exc)
-    await mark_seen(wamid)

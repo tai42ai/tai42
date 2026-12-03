@@ -41,7 +41,7 @@ from tai42_kit.net.media_faults import (
 )
 from tai42_kit.settings import require_secret
 
-from tai42_channel_slack.correlation import claim_dedupe, release_dedupe
+from tai42_channel_slack.correlation import claim_event
 from tai42_channel_slack.inbound.routing import bridge_message, recipient_channels, resolve_answer
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
 from tai42_channel_slack.settings import slack_settings
@@ -101,23 +101,18 @@ async def slack_inbound(request: Request) -> Response:
     if not isinstance(event_id, str) or not event_id:
         return JSONResponse({"error": "event_callback without event_id"}, status_code=400)
 
-    if not await claim_dedupe(event_id):
-        # A retry of an already-processed (or in-flight) event: ack it. The
-        # callback door's single-use claim is the final guard if mid-forward.
-        logger.info(
-            "slack inbound duplicate event %s (retry-num=%s)",
-            event_id,
-            request.headers.get(_RETRY_NUM_HEADER),
-        )
-        return JSONResponse({"status": "duplicate"})
-
-    try:
-        return await _process_event(payload, event_id)
-    except BaseException:
-        # Processing failed after the dedupe claim: release it so Slack's retry
-        # reprocesses, then re-raise (the 500 is the correct signal).
-        await release_dedupe(event_id)
-        raise
+    # A processing failure releases the claim so Slack's retry reprocesses; the raise is the 500.
+    async with claim_event(event_id) as claimed:
+        if claimed:
+            return await _process_event(payload, event_id)
+    # A retry of an already-processed (or in-flight) event: ack it. The callback door's
+    # single-use claim is the final guard if mid-forward.
+    logger.info(
+        "slack inbound duplicate event %s (retry-num=%s)",
+        event_id,
+        request.headers.get(_RETRY_NUM_HEADER),
+    )
+    return JSONResponse({"status": "duplicate"})
 
 
 async def _process_event(payload: dict, event_id: str) -> Response:
@@ -261,20 +256,15 @@ async def _reject_file(
     notice itself is logged by that step and does not raise. An already-claimed key means a
     prior pass handled this rejection; it is skipped, not sent twice.
     """
-    item_key = f"{event_id}-{index}"
-    if not await claim_dedupe(item_key):
-        return
-    try:
-        await tai42_app.conversations.notify_inbound_rejected(
-            channel_id="slack",
-            recipient=channel,
-            sender_identity=our_identity,
-            kind=kind,
-            reason=reason,
-        )
-    except BaseException:
-        await release_dedupe(item_key)
-        raise
+    async with claim_event(f"{event_id}-{index}") as claimed:
+        if claimed:
+            await tai42_app.conversations.notify_inbound_rejected(
+                channel_id="slack",
+                recipient=channel,
+                sender_identity=our_identity,
+                kind=kind,
+                reason=reason,
+            )
 
 
 def _nonempty_str(value: object) -> str | None:

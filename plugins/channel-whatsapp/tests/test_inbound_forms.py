@@ -504,7 +504,7 @@ async def test_form_rejection_re_send_failure_raises_and_keeps_pending(
 ):
     # A re-send that itself fails (5xx) propagates out of the webhook so Meta
     # redelivers; the pending is kept UNCHANGED (the ladder held it, no bump) and the
-    # wamid is NOT marked seen, so the redelivery re-runs the ladder and re-enters.
+    # wamid's claim is released, so the redelivery re-runs the ladder and re-enters.
     await _seed_pending_form()
     _seed_flow_cache(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
@@ -726,7 +726,7 @@ async def test_an_unreadable_form_reply_gets_one_unreadable_notice(
     interactive, handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # A form reply whose response cannot be read carries no values and no text: the user gets
-    # one UNREADABLE notice, the warning names the message, the wamid is marked seen, the live
+    # one UNREADABLE notice, the warning names the message, the wamid stays claimed, the live
     # ask stays untouched, and nothing is forwarded or bridged.
     await _seed_pending_form()
     payload = interactive_payload(interactive=interactive)

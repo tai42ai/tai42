@@ -11,7 +11,7 @@ chokepoint, which caps, sniffs,
 stores, and mints a served ``{MEDIA_ROUTE_PREFIX}{id}`` reference. The bridged turn then carries
 BOTH the typed :class:`MediaItem` ``attachments`` entry and the parity ``media_*`` params off that
 one ingest. A transient fetch fault (a 5xx, a timeout, a torn read) raises so the webhook returns
-non-2xx and Meta redelivers (idempotent through ``already_seen``/``mark_seen``); a permanent fault
+non-2xx and Meta redelivers (the raise releases the wamid's claim); a permanent fault
 (the media is gone, over the cap, a disallowed type, or no store) rejects with a participant notice
 and, when a caption rode with it, bridges the caption as a text-only turn so no message is lost.
 Inbound LOCATION has a fully in-contract typed shape (:class:`LocationElement`) and lands on
@@ -36,7 +36,7 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 from tai42_kit.net import MediaFetchError
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 
-from tai42_channel_whatsapp.correlation import already_seen, mark_seen
+from tai42_channel_whatsapp.correlation import claim_inbound
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
 from tai42_channel_whatsapp.media_download import fetch_media_metadata, media_endpoint_host, open_media_download
@@ -61,13 +61,11 @@ async def handle_media(
     ``media_*`` params off that one ingest. The caption is the turn text (a faithful ``[kind]``
     placeholder when caption-less); the placeholder label and ``media_filename`` both use the
     seam's SANITISED ``ingested.item.filename``, never the raw vendor name. A TRANSIENT fetch
-    fault raises so Meta redelivers (the wamid is NOT marked seen); a PERMANENT fault rejects with
+    fault raises so Meta redelivers (the wamid's claim is released); a PERMANENT fault rejects with
     a participant notice via :func:`_reject_media`. Media never answers a pending ask (a photo
     cannot satisfy a text/select/form question): it always bridges, leaving any parked ask
     untouched.
     """
-    if await already_seen(wamid):
-        return
     media = message.get(message_type)
     media = media if isinstance(media, dict) else {}
     kind = InboundMediaKind(message_type)
@@ -80,8 +78,8 @@ async def handle_media(
         ingested = await _fetch_and_ingest(media, kind, wa_id, wamid)
     except MEDIA_FETCH_AND_INGEST_FAULTS as exc:
         if media_fault_is_transient(exc):
-            # Transient (a 5xx/timeout/torn read): 5xx the webhook so Meta redelivers — the wamid
-            # is NOT marked seen, so the redelivery is re-processed rather than deduped away.
+            # Transient (a 5xx/timeout/torn read): 5xx the webhook so Meta redelivers — the raise
+            # releases the wamid's claim, so the redelivery is re-processed rather than deduped away.
             raise
         reason = media_rejection_reason(exc)
         await _reject_media(
@@ -165,27 +163,26 @@ async def _reject_media(
 ) -> None:
     """Reject an inbound media the platform could not receive, notifying the participant once.
 
-    Tells the participant once via the rejection facet. The notice is guarded by its own seen
-    marker (``f"{wamid}:rejected"`` — which cannot collide with a bare wamid, as wamids carry no
-    colon), set once the chokepoint returns: a redelivery driven by a retryable fault in the
-    caption's bridge never repeats the notice. The chokepoint logs a failed send of the notice and
-    does not raise, so it is not sent again; a fault the chokepoint propagates (a route-resolution
-    store fault) leaves the marker unset, so the redelivery notifies. When a caption rode with the
+    Tells the participant once via the rejection facet. The notice is guarded by its own claim
+    (``f"{wamid}:rejected"`` — which cannot collide with a bare wamid, as wamids carry no colon),
+    taken before the chokepoint runs and kept once it returns: a redelivery driven by a retryable
+    fault in the caption's bridge never repeats the notice. The chokepoint logs a failed send of the
+    notice and does not raise, so it is not sent again; a fault the chokepoint propagates (a
+    route-resolution store fault) releases the claim, so the redelivery notifies. When a caption rode with the
     media its text is not lost — it bridges as a text-only turn carrying the generic kind +
     declared-mime params (no served id, sha, size, or filename: the media does not exist). With no
     caption the notice is the whole outcome.
-    Either way the wamid is marked seen once handled, so a later Meta redelivery is not re-processed.
     """
     notice_key = f"{wamid}:rejected"
-    if not await already_seen(notice_key):
-        await tai42_app.conversations.notify_inbound_rejected(
-            channel_id="whatsapp",
-            recipient=wa_id,
-            sender_identity=phone_number_id,
-            kind=kind.value,
-            reason=reason,
-        )
-        await mark_seen(notice_key)
+    async with claim_inbound(notice_key) as claimed:
+        if claimed:
+            await tai42_app.conversations.notify_inbound_rejected(
+                channel_id="whatsapp",
+                recipient=wa_id,
+                sender_identity=phone_number_id,
+                kind=kind.value,
+                reason=reason,
+            )
     if caption:
         media_params = build_inbound_media_params(door="whatsapp", kind=kind, mime_type=declared_mime)
         await bridge_inbound(
@@ -196,8 +193,6 @@ async def _reject_media(
             params=merged_params(base_params, media_params),
             reply_to_medium_message_id=reply_to_medium_message_id,
         )
-    else:
-        await mark_seen(wamid)
 
 
 async def handle_location(
@@ -211,8 +206,6 @@ async def handle_location(
     or out of the contract's ranges (or whose labels carry control characters) degrades to a
     text-only bridge — the reply is never lost. Location never answers a pending ask.
     """
-    if await already_seen(wamid):
-        return
     location_field = message.get("location")
     location_field = location_field if isinstance(location_field, dict) else {}
     latitude = location_field.get("latitude")
@@ -259,8 +252,6 @@ async def handle_contacts(
     JSON (dropped when it exceeds the per-value transport cap — ``contacts_count`` still
     rides). The turn text is the shared contact name(s), else a placeholder.
     """
-    if await already_seen(wamid):
-        return
     contacts = message.get("contacts")
     contacts = contacts if isinstance(contacts, list) else []
     names: list[str] = []
@@ -294,8 +285,6 @@ async def handle_reaction(
     turn text is the emoji, or a ``[reaction removed]`` placeholder. A reaction never answers a
     pending ask.
     """
-    if await already_seen(wamid):
-        return
     reaction = message.get("reaction")
     reaction = reaction if isinstance(reaction, dict) else {}
     emoji = reaction.get("emoji")

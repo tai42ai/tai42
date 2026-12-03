@@ -74,7 +74,9 @@ class _Written:
 def _write_run(backend: LangfuseMonitoring, session_id: str, cost: float, *, failed: bool) -> str:
     writer = backend.writer
     with (
-        writer.trace_attributes(name="live-run", tags=[_TAG], user_id="alice", session_id=session_id),
+        writer.trace_attributes(
+            name="live-run", tags=[_TAG], user_id="alice", session_id=session_id, metadata={"team": "blue"}
+        ),
         writer.start_span(name="run", kind=SpanKind.CHAIN, input_={"q": "ping"}) as root,
     ):
         with writer.start_span(
@@ -169,6 +171,7 @@ async def test_a_run_reads_back_with_its_producer_metadata_whole(written):
     assert (llm.kind, llm.model, llm.input_tokens, llm.output_tokens) == (SpanKind.LLM, "m-1", 3, 4)
     assert trace.total_cost == pytest.approx(0.03)
     assert trace.tags == [_TAG]
+    assert trace.metadata == {"team": "blue"}
 
 
 async def test_every_observation_carries_the_run_attribution(written):
@@ -246,8 +249,7 @@ async def test_the_step_window_lists_the_steps_with_their_metadata(written):
     [tool] = items
     assert tool.name == "echo"
     assert tool.tags == [_TAG]
-    assert tool.metadata is not None
-    assert tool.metadata["attributes.tai42.metadata"] == _LONG_METADATA
+    assert tool.metadata == {**_LONG_METADATA, TIMING_METADATA_KEY: _LONG_TIMING}
 
 
 async def test_metrics_count_runs_and_sum_usage(written):

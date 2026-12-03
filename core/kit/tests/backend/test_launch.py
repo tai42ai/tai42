@@ -17,11 +17,12 @@ from typing import ClassVar, Self
 import pytest
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
 
-from tai42_kit.backend import DEFAULT_DRAIN_TIMEOUT_SECONDS, BackendDispatchSettings, ManagedBackend
+from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
 from .fakes import (
     FakeApp,
+    FakeDispatchSettings,
     FakeForkingBackend,
     FakeOnLoopBackend,
     FakeOnLoopWorker,
@@ -140,7 +141,7 @@ class _TurnoverDecidedByAnOption(FakeOnLoopWorker):
 
 
 def _backend_for(runtime_cls: type[BackendRuntime]) -> ManagedBackend:
-    class _Backend(ManagedBackend):
+    class _Backend(FakeOnLoopBackend):
         label = "under-test"
         runtimes: ClassVar[_Runtimes] = {"worker": runtime_cls}
 
@@ -409,18 +410,14 @@ async def test_engine_resources_are_released_when_the_build_raises(app: FakeApp)
 # -- budgets ------------------------------------------------------------------
 
 
-def test_the_default_drain_budget_covers_the_default_job_budget() -> None:
+def test_the_default_drain_budget_is_the_deployments_job_budget_plus_a_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     # A warm drain waits for in-flight work to finish, so a bound below the job
     # budget abandons — and severs — exactly the work it exists to protect.
-    assert BackendDispatchSettings().task_timeout < DEFAULT_DRAIN_TIMEOUT_SECONDS
-    assert FakeOnLoopBackend().drain_timeout == DEFAULT_DRAIN_TIMEOUT_SECONDS
+    backend = FakeOnLoopBackend()
+    assert backend.drain_timeout == float(FakeDispatchSettings().task_timeout) + DRAIN_MARGIN_SECONDS
 
-
-def test_the_default_drain_budget_is_the_dispatch_job_budget_default_plus_a_margin() -> None:
-    from tai42_kit.backend import DRAIN_MARGIN_SECONDS
-
-    job_budget_default = BackendDispatchSettings.model_fields["task_timeout"].default
-    assert float(job_budget_default) + DRAIN_MARGIN_SECONDS == DEFAULT_DRAIN_TIMEOUT_SECONDS
+    monkeypatch.setenv("FAKEBACKEND_TASK_TIMEOUT", "1200")
+    assert backend.drain_timeout == 1200.0 + DRAIN_MARGIN_SECONDS
 
 
 def test_a_binding_can_read_its_drain_budget_from_live_settings() -> None:

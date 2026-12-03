@@ -1,6 +1,7 @@
 """The Celery task door: a dispatched tool queued as a ``tool_execution`` task.
 
-The task options map onto ``apply_async``'s own keywords, ``queue`` (a label) onto
+The task options map onto ``apply_async``'s own keywords of the same names (``eta`` a datetime,
+``countdown`` and ``expires`` seconds), ``queue`` (a label) onto
 ``<CELERY_QUEUE_NAME>.<label>``; a callback becomes a ``link`` signature running
 ``callback_task`` on the task's result, on the task's own queue.
 """

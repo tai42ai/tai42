@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
@@ -1281,6 +1282,38 @@ async def test_media_store_unavailable_rejects_could_not_receive(
     assert conversations.accept_calls == []
     assert conversations.rejected_calls[0].kind == "image"
     assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+
+
+async def test_two_overlapping_deliveries_of_one_rejected_media_send_one_notice(
+    http_recorder, fake_redis, conversations, media, monkeypatch: pytest.MonkeyPatch
+):
+    # Telegram may redeliver an update while the first delivery is still sending its notice: the
+    # notice is claimed before it is sent, so the overlapping copy sends nothing.
+    http_recorder.responder = _getfile_responder()
+    monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream(content_type="image/png"))
+    media.ingest_error = MediaStoreUnavailableError("no blob provider")
+    gate = asyncio.Event()
+    sent: list[dict[str, Any]] = []
+
+    async def slow_notice(**kwargs: Any) -> None:
+        sent.append(kwargs)
+        await gate.wait()
+
+    monkeypatch.setattr(conversations, "notify_inbound_rejected", slow_notice)
+
+    async def open_gate() -> None:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+
+    update = _media_update(photo=[{"file_id": "big", "file_size": 900}])
+    await asyncio.gather(
+        inbound(make_inbound_request(update, headers=_VALID_HEADERS)),
+        inbound(make_inbound_request(update, headers=_VALID_HEADERS)),
+        open_gate(),
+    )
+
+    assert len(sent) == 1
 
 
 async def test_url_guard_reject_at_open_rejects_could_not_receive(

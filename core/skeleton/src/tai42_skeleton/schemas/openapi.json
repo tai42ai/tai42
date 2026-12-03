@@ -6313,7 +6313,7 @@
       },
       "FormMethod": {
         "additionalProperties": false,
-        "description": "A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path.",
+        "description": "A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path.\n\nA successful submit answers with a :class:`LoginSession` as its ``data``: the raw\nsession token the renderer signs in with, and the user it belongs to.",
         "properties": {
           "fields": {
             "items": {
