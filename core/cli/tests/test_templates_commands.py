@@ -30,7 +30,7 @@ class _FakeStore:
             under = sorted(k for k in self.keys if k.startswith(f"{path}/"))
             if under:
                 return error_response(
-                    f"cannot upload template {path!r}: templates exist under that path: "
+                    f"cannot upload template {path!r}: it collides with stored objects: "
                     f"{', '.join(repr(k) for k in under)}; delete them first",
                     409,
                 )

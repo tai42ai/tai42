@@ -88,6 +88,7 @@ from tai42_skeleton.storage.stored_files import (
     StoredFileRecordsRemovalError,
     delete_stored_file,
     delete_stored_files,
+    path_conflict_refusal,
     replace_stored_file_record,
     store_refusal_as_bad_request,
     stored_files_in_reach,
@@ -294,10 +295,8 @@ async def upload_resource(
         )
     except StoragePathConflictError as exc:
         # An id cannot be both a file and a directory that still holds objects; the
-        # provider names the objects in the way. Surfaced as a 409, not a 500.
-        raise ConflictError(
-            f"cannot store {resource_id!r}: objects exist under that path: {exc.conflicts_summary()}; delete them first"
-        ) from exc
+        # provider names the ids in the way, beneath the id or a file above it.
+        raise path_conflict_refusal("store", resource_id, exc) from exc
     return {"id": resource_id, "stored": True}
 
 

@@ -64,6 +64,7 @@ from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.stored_files import (
     StoredFileRecordsRemovalError,
     delete_stored_file,
+    path_conflict_refusal,
     stored_files_in_reach,
     write_stored_file,
 )
@@ -187,10 +188,7 @@ async def upload_template(path: str, content: str) -> dict:
             lambda: write_stored_file(key, lambda: manager.upload_template(path=key, content=content)),
         )
     except StoragePathConflictError as exc:
-        raise ConflictError(
-            f"cannot upload template {key!r}: templates exist under that path: "
-            f"{exc.conflicts_summary()}; delete them first"
-        ) from exc
+        raise path_conflict_refusal("upload template", key, exc) from exc
     return {"path": key, "uploaded": True, "fanout": fleet_fanout(FleetResult.model_validate(report))}
 
 

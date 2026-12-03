@@ -223,6 +223,20 @@ async def test_an_upload_naming_a_directory_of_stored_files_is_refused_as_a_conf
     assert await _listed() == ["d/a.txt"]
 
 
+async def test_an_upload_beneath_a_stored_file_is_refused_naming_the_file_without_placing_it_under_the_path(
+    provider: Storage,
+) -> None:
+    await _upload("d", "a file")
+
+    upload = await _upload("d/x", "beneath")
+
+    assert (upload.status_code, json.loads(bytes(upload.body))) == (
+        409,
+        {"error": "cannot store 'd/x': it collides with stored objects: 'd'; delete them first"},
+    )
+    assert await _listed() == ["d"]
+
+
 _NESTED = "a.txt/x"
 
 _DOORS_OF_A_KEY = {

@@ -169,9 +169,24 @@ async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
     monkeypatch.setattr(manager, "upload_template", _conflict)
     resp = await router.upload_template(_req({"path": "dir", "content": "hi"}))
     assert resp.status_code == 409
-    body = _data(resp)
-    assert "dir/x.j2" in body["error"]
-    assert "delete them first" in body["error"]
+    assert _data(resp)["error"] == (
+        "cannot upload template 'dir': it collides with stored objects: 'dir/x.j2', 'dir/y.j2'; delete them first"
+    )
+
+
+async def test_upload_beneath_a_file_id_is_409_naming_the_file_without_placing_it_under_the_path(manager, monkeypatch):
+    # An object cannot be stored beneath an id held as a file: the id in the way sits above the path.
+    from tai42_contract.storage import StoragePathConflictError
+
+    async def _conflict(path, content):
+        raise StoragePathConflictError(path, ["d"])
+
+    monkeypatch.setattr(manager, "upload_template", _conflict)
+    resp = await router.upload_template(_req({"path": "d/x", "content": "hi"}))
+    assert resp.status_code == 409
+    assert (
+        _data(resp)["error"] == "cannot upload template 'd/x': it collides with stored objects: 'd'; delete them first"
+    )
 
 
 @pytest.mark.parametrize(

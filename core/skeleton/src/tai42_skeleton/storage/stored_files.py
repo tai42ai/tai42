@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequ
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
-from tai42_contract.storage import directory_prefix
+from tai42_contract.storage import StoragePathConflictError, directory_prefix
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.ownership_acts import owners_write, write_ownership
@@ -58,6 +58,17 @@ class StoredFileRecordsRemovalError(Exception):
 
 
 _TEXT_ONLY_REFUSAL = "the storage provider holds text only and cannot store this object"
+
+
+def path_conflict_refusal(act: str, resource_id: str, exc: StoragePathConflictError) -> ConflictError:
+    """The doors' ``409`` for a write of ``resource_id`` the store's shape refuses.
+
+    The ids in the way may sit beneath ``resource_id`` or above it as a file, so the text names
+    them without placing them.
+    """
+    return ConflictError(
+        f"cannot {act} {resource_id!r}: it collides with stored objects: {exc.conflicts_summary()}; delete them first"
+    )
 
 
 @asynccontextmanager
@@ -349,6 +360,7 @@ __all__ = [
     "create_stored_file",
     "delete_stored_file",
     "delete_stored_files",
+    "path_conflict_refusal",
     "put_stored_file",
     "replace_stored_file_record",
     "store_refusal_as_bad_request",
