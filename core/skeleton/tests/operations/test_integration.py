@@ -1,6 +1,6 @@
 """End-to-end: a fixture operation becomes a route + a spec entry + a projected
 MCP tool that an extension wraps and ``tai tools run`` (``app.tools.run_tool``)
-dispatches — and survives a reload with ``AuthzMiddleware`` intact."""
+dispatches — and survives a reload with its MCP tool edge intact."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_registry import load_api_routes
-from tai42_skeleton.authz.middleware import AuthzMiddleware
 from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.manifest import Manifest
@@ -48,6 +47,7 @@ def _manifest() -> Manifest:
     )
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_operation_projects_to_route_spec_and_tool():
     async def run():
         async with app.app_context(_manifest()):
@@ -78,7 +78,7 @@ def test_projection_and_authz_survive_reload():
     async def run():
         async with app.app_context(_manifest()):
             assert "sample_greet" in await app.tools.get_tools()
-            assert any(isinstance(m, AuthzMiddleware) for m in app._fast_mcp.middleware)
+            assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
 
             # A reload re-runs start() (projection + the resets); run it on a worker
             # thread through the gate exactly as production does.
@@ -87,8 +87,8 @@ def test_projection_and_authz_survive_reload():
             tools = await app.tools.get_tools()
             assert "sample_greet" in tools
             assert "sample_greet_argswrap" in tools
-            # The security middleware is not dropped by a reload cycle.
-            assert any(isinstance(m, AuthzMiddleware) for m in app._fast_mcp.middleware)
+            # The MCP tool edge is not dropped by a reload cycle.
+            assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
 
     asyncio.run(run())
 
@@ -205,9 +205,9 @@ def test_skeleton_operation_projects_at_boot():
             assert md.route_template == "/api/system/kinds"
             assert md.http_method == "GET"
 
-            # The tool-edge authorization governs the projected tool: the middleware
-            # is installed and resolves the tool name back to its operation.
-            assert any(isinstance(m, AuthzMiddleware) for m in app._fast_mcp.middleware)
+            # The tool-edge authorization governs the projected tool: the MCP edge is
+            # installed and the tool name resolves back to its operation.
+            assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
             resolved = resolve_dispatch(
                 "list_system_kinds",
                 {},
@@ -237,8 +237,8 @@ def test_skeleton_projection_survives_reload():
             # The route template survived the reload on the re-registered record, so
             # the tool-edge authorization can still synthesize the concrete path.
             assert operation_registry.get("list_system_kinds").route_template == "/api/system/kinds"
-            # The security middleware is not dropped by a reload cycle.
-            assert any(isinstance(m, AuthzMiddleware) for m in app._fast_mcp.middleware)
+            # The MCP tool edge is not dropped by a reload cycle.
+            assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
 
     asyncio.run(run())
 
@@ -250,12 +250,12 @@ def _index_of(middleware, cls) -> int:
     pytest.fail(f"{cls.__name__} middleware not found in the add-order")
 
 
-def test_dispatch_scope_middleware_registered_after_authz_on_main_and_sub_mcp(monkeypatch):
+def test_mcp_tool_edge_registered_innermost_on_main_and_sub_mcp(monkeypatch):
     """The shared dispatch scope (run-attribution stamp, turn budget, invoked-tool deposit,
     and the preset row/trace root) is armed at the MCP tool-call edge: its middleware is
-    installed on the main server AND on every sub-MCP mount, always AFTER ``AuthzMiddleware``
-    in the add-order. fastmcp runs ``reversed(self.middleware)``, so the later-added scope is
-    the innermost — a denied call arms no scope."""
+    installed on the main server AND on every sub-MCP mount, always LAST in the add-order.
+    fastmcp runs ``reversed(self.middleware)``, so the last-added edge is the innermost — a
+    rejected call arms no scope."""
     from starlette.applications import Starlette
 
     import tai42_skeleton.app.sub_mcp_app as sub_mod
@@ -273,9 +273,9 @@ def test_dispatch_scope_middleware_registered_after_authz_on_main_and_sub_mcp(mo
 
     async def run():
         async with app.app_context(_manifest()):
-            # Main server: both middlewares present, the budget added after authz.
+            # Main server: the edge added last.
             main = app._fast_mcp.middleware
-            assert _index_of(main, McpToolEdgeMiddleware) > _index_of(main, AuthzMiddleware)
+            assert _index_of(main, McpToolEdgeMiddleware) == len(main) - 1
 
             router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
             async with router.lifespan(cast("Starlette", None)):
@@ -285,10 +285,10 @@ def test_dispatch_scope_middleware_registered_after_authz_on_main_and_sub_mcp(mo
     asyncio.run(run())
 
     # Every sub-MCP mount re-adds the MCP tool edge middleware (the main server's never reach a
-    # sub-mount), after authz there too.
+    # sub-mount), last there too.
     assert instances, "no sub-MCP FastMCP was built"
     for inst in instances:
-        assert _index_of(inst.middleware, McpToolEdgeMiddleware) > _index_of(inst.middleware, AuthzMiddleware)
+        assert _index_of(inst.middleware, McpToolEdgeMiddleware) == len(inst.middleware) - 1
 
 
 def test_boot_with_no_checkpoint_store_reachable_builds_no_saver(monkeypatch):

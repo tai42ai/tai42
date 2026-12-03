@@ -102,6 +102,7 @@ async def run_index(monkeypatch: pytest.MonkeyPatch) -> runs_store.PostgresRunIn
         door="mcp",
         principal="alice",
         key="k-alice",
+        tool_name="greet",
         preset_name=None,
         preset_version=None,
         trace_id=None,

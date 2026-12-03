@@ -17,7 +17,6 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware, SessionRegistry, SessionTrackingMiddleware
 from tai42_skeleton.app.transport_stream import SessionCallAdmissionMiddleware
-from tai42_skeleton.authz.middleware import AuthzMiddleware
 from tai42_skeleton.backend.registry import BackendHolder
 from tai42_skeleton.backup import BackupRegistry, register_core_sections
 from tai42_skeleton.channels.registry import ChannelRegistry
@@ -190,12 +189,9 @@ class ServingCore:
         # A session ``tools/call`` is a run surface too: reject it with the same
         # retriable "reloading" error while a reload body holds the reload gate.
         self._fast_mcp.add_middleware(ReloadRejectionMiddleware(reload_gate))
-        # Tool-edge authorization for projected operations, on the main server AND (in
-        # ``_build_sub_app``) every sub-MCP mount.
-        self._fast_mcp.add_middleware(AuthzMiddleware(app))
         # The MCP ``tools/call`` adapter: every call goes through the ``run_tool`` seam (the
         # gate, the door admission, the runs-index row, the authorization, the retry). Added
-        # INNERMOST (after authz/reload) so a denied or rejected call reaches no seam.
+        # INNERMOST (after reload) so a rejected call reaches no seam.
         from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
         self._fast_mcp.add_middleware(McpToolEdgeMiddleware(app, door=MCP_DOOR.name))

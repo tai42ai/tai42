@@ -42,6 +42,8 @@ from tai42_skeleton.app.recycle import (
     RecycleTimeoutError,
     orchestrate_recycle,
 )
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
 from tai42_skeleton.operations import settings_profiles as profile_ops
@@ -265,8 +267,10 @@ async def test_a_stopped_roll_answers_200_with_its_report_on_every_door(monkeypa
         assert result.structuredContent is not None
         _assert_report(cast("dict[str, Any]", result.structuredContent))
 
-        # In-process door: a caller of the projected tool reads the report as its result.
-        _assert_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
+        # In-process door: a caller of the projected tool — the platform acting for itself — reads
+        # the report as its result.
+        with execution_identity_scope(INTERNAL_PRINCIPAL):
+            _assert_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
 
     assert len(applied) == 3
     assert all(outcome.self_exit_armed is False for outcome in applied)
@@ -303,7 +307,8 @@ async def test_a_bus_outage_during_the_roll_answers_200_with_the_stop_on_every_d
         assert result.structuredContent is not None
         _assert_outage_report(cast("dict[str, Any]", result.structuredContent))
 
-        _assert_outage_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
+        with execution_identity_scope(INTERNAL_PRINCIPAL):
+            _assert_outage_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
 
     assert len(applied) == 3
     assert all(outcome.self_exit_armed is False for outcome in applied)

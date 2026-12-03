@@ -202,9 +202,9 @@ async def dispatch_scope(
     chain, extras, and — at an outermost run start — the run-delivery identity and address),
     deposits the ambient invoked-tool seam (CARRYING FORWARD any door binding a prior deposit
     left on it, read-then-set), enters the run-attribution stamp and the turn budget, and, at
-    the outermost dispatch, the runs-index row: its kind the tool's declared run kind, its door
-    and the principal and key it acts as off the bound context, its preset where ``key`` is a
-    REGISTERED preset with a retained active version. The row's id is deposited on a copy of the
+    the outermost dispatch, the runs-index row: its kind the tool's declared run kind, its tool
+    ``key``, its door and the principal and key it acts as off the bound context, its preset where
+    ``key`` is a REGISTERED preset with a retained active version. The row's id is deposited on a copy of the
     door's context for the dispatch, so every write staged inside it names its run; nothing
     inside re-deposits it. The row's ``connections`` are every connection the resolver hands out
     inside the dispatch, nested dispatches and their managed requests included: only the outermost
@@ -298,6 +298,7 @@ async def _outermost_run(
         door=admitted.context.door,
         principal=acting_principal(),
         key=acting_key(),
+        tool=key,
         preset=(key, version) if version is not None else None,
         arguments=arguments,
     ) as run:

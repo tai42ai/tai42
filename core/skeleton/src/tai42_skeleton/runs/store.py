@@ -27,7 +27,7 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunIndexFilter, RunKind, RunOutcome, RunRow, RunScope, ScopedRunRow
 
 _COLUMNS = (
-    "run_id, kind, door, principal, key, preset_name, preset_version, trace_id, session_id, turn, "
+    "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
     "interaction_id, outcome, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
     "calls, connections, resumed_interactions"
 )
@@ -94,6 +94,7 @@ class PostgresRunIndexStore:
         door: str,
         principal: str | None,
         key: str | None,
+        tool_name: str,
         preset_name: str | None,
         preset_version: int | None,
         trace_id: str | None,
@@ -111,6 +112,7 @@ class PostgresRunIndexStore:
                 door=door,
                 principal=principal,
                 key=key,
+                tool_name=tool_name,
                 preset_name=preset_name,
                 preset_version=preset_version,
                 trace_id=trace_id,
@@ -129,6 +131,7 @@ class PostgresRunIndexStore:
         door: str,
         principal: str | None,
         key: str | None,
+        tool_name: str | None,
         preset_name: str | None,
         preset_version: int | None,
         trace_id: str | None,
@@ -147,15 +150,16 @@ class PostgresRunIndexStore:
         """
         await conn.execute(
             "INSERT INTO run_index "
-            "(run_id, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, "
-            "outcome, started_at, session_id, turn) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, %s)",
+            "(run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, "
+            "interaction_id, outcome, started_at, session_id, turn) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, %s)",
             (
                 run_id,
                 kind,
                 door,
                 principal,
                 key,
+                tool_name,
                 preset_name,
                 preset_version,
                 trace_id,
@@ -349,6 +353,7 @@ def _row(row: Any) -> RunRow:
         door,
         principal,
         key,
+        tool_name,
         preset_name,
         preset_version,
         trace_id,
@@ -372,6 +377,7 @@ def _row(row: Any) -> RunRow:
         door=door,
         principal=principal,
         key=key,
+        tool_name=tool_name,
         preset_name=preset_name,
         preset_version=preset_version,
         trace_id=trace_id,

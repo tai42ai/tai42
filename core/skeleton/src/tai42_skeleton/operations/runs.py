@@ -95,11 +95,12 @@ async def _list_scope() -> RunScope:
 
 
 def _facts_view(scoped: ScopedRunRow) -> dict[str, Any]:
-    """The facts of a row every reader of it reads: its kind, door, preset, outcome, cost and times."""
+    """The facts of a row every reader of it reads: its kind, door, tool, preset, outcome, cost and times."""
     row = scoped.row
     return {
         "kind": row.kind,
         "door": row.door,
+        "tool": row.tool_name,
         "preset": row.preset_name,
         "outcome": row.outcome,
         "costUsd": row.cost_usd,

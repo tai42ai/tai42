@@ -470,17 +470,10 @@ class SubMcpAppRouter:
         for name in config.tools:
             mcp.add_tool(await self._app.tools.get_tool(name))
 
-        # Tool-edge authorization: each sub-MCP mount builds its OWN FastMCP with
-        # no fastmcp middleware, so the main server's ``AuthzMiddleware`` never
-        # reaches it — re-add it here (via ``add_middleware``, a fastmcp
-        # ``on_call_tool`` middleware, NOT the Starlette ``sub_middleware`` list
-        # below, where it would never fire) so a projected op reached through the
-        # sub-mcp mount is authorized identically to the main edge.
-        from tai42_skeleton.authz.middleware import AuthzMiddleware
-
-        mcp.add_middleware(AuthzMiddleware(self._app))
-        # The sub-MCP ``tools/call`` adapter, in the same innermost position as the main
-        # server's: every call through the mount goes through the ``run_tool`` seam.
+        # The sub-MCP ``tools/call`` adapter: each mount builds its OWN FastMCP, which the main
+        # server's middleware never reaches, so every call through the mount goes through the
+        # ``run_tool`` seam by this fastmcp ``on_call_tool`` middleware, never the Starlette
+        # ``sub_middleware`` list below, where it would never fire.
         from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
         mcp.add_middleware(McpToolEdgeMiddleware(self._app, door=SUB_MCP_DOOR.name))

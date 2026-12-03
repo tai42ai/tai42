@@ -716,7 +716,7 @@ def test_owned_key_attenuation_parity_http_mcp(ac_env, bound_app):
 
     async def mcp_allows(op_meta) -> bool:
         # Runs INSIDE the bound HTTP request context, reading the identity+scopes the
-        # guard bound — exactly how AuthzMiddleware.on_call_tool resolves the caller.
+        # guard bound — exactly how the request caller's tool decision resolves the caller.
         async def inside() -> bool:
             identity = resolve_caller_identity()
             try:
@@ -809,8 +809,8 @@ def test_owned_key_owner_condition_parity_http_mcp(ac_env, bound_app):
 
     async def mcp_allows(op_meta) -> bool:
         # Runs INSIDE the bound HTTP request context, reading the identity (claims →
-        # owner reference) + scopes the guard bound — exactly how AuthzMiddleware.
-        # on_call_tool resolves the caller.
+        # owner reference) + scopes the guard bound — exactly how the request caller's
+        # tool decision resolves the caller.
         async def inside() -> bool:
             identity = resolve_caller_identity()
             try:

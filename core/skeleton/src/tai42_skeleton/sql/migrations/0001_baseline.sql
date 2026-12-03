@@ -624,7 +624,8 @@ CREATE TABLE IF NOT EXISTS tool_meta (
 --
 -- `door` is the door the run entered through; `principal` the account it acted as
 -- (NULL for the platform's own runs under the system door); `key` the minted key it
--- acted as, NULL on an account-bound run. `preset_name`/`preset_version` are set for
+-- acted as, NULL on an account-bound run. `tool_name` is the tool a dispatch's run
+-- dispatched, NULL on a turn row. `preset_name`/`preset_version` are set for
 -- a dispatch of a registered preset. `session_id`/`turn` name a turn row's session
 -- and turn. `cost_usd`, `input_tokens` and `output_tokens` are the figures the run
 -- reported; `attempts` each attempt's outcome; `calls` the nested entries of a turn;
@@ -651,6 +652,7 @@ CREATE TABLE IF NOT EXISTS run_index (
     door           TEXT         NOT NULL,
     principal      TEXT,
     key            TEXT,
+    tool_name      TEXT,
     preset_name    TEXT,
     preset_version INTEGER,
     trace_id       TEXT,

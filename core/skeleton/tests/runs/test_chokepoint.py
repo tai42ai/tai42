@@ -59,6 +59,7 @@ class _SpyStore:
         door,
         principal,
         key,
+        tool_name,
         preset_name,
         preset_version,
         trace_id,
@@ -74,6 +75,7 @@ class _SpyStore:
                 "door": door,
                 "principal": principal,
                 "key": key,
+                "tool_name": tool_name,
                 "preset_name": preset_name,
                 "preset_version": preset_version,
                 "trace_id": trace_id,
@@ -118,7 +120,7 @@ def _record(
 ) -> AbstractAsyncContextManager[RunRecord]:
     """The chokepoint around an outermost dispatch of preset ``preset`` at ``version`` through the ``mcp`` door."""
     return record_outermost_run(
-        kind="tool", door="mcp", principal=None, key=None, preset=(preset, version), arguments=arguments
+        kind="tool", door="mcp", principal=None, key=None, tool=preset, preset=(preset, version), arguments=arguments
     )
 
 
@@ -158,7 +160,7 @@ async def test_success_records_start_and_terminal(wire):
     async with _record("weather", 4, arguments={}) as run:
         run.observe("a plain result")
     assert len(store.starts) == 1
-    assert store.starts[0]["preset_name"] == "weather"
+    assert (store.starts[0]["tool_name"], store.starts[0]["preset_name"]) == ("weather", "weather")
     assert store.starts[0]["preset_version"] == 4
     assert store.starts[0]["trace_id"] == "trace-1"
     assert len(store.terminals) == 1
@@ -169,7 +171,7 @@ async def test_success_records_start_and_terminal(wire):
 async def test_the_row_carries_the_run_kind_door_principal_and_key_and_the_handle_its_id(wire):
     store = wire(store=_SpyStore())
     async with record_outermost_run(
-        kind="model-call", door="api:tools", principal="alice", key="k-1", preset=None, arguments={}
+        kind="model-call", door="api:tools", principal="alice", key="k-1", tool="summarize", preset=None, arguments={}
     ) as run:
         run.observe("ok")
     start = store.starts[0]
@@ -179,7 +181,7 @@ async def test_the_row_carries_the_run_kind_door_principal_and_key_and_the_handl
         "alice",
         "k-1",
     )
-    assert (start["preset_name"], start["preset_version"]) == (None, None)
+    assert (start["tool_name"], start["preset_name"], start["preset_version"]) == ("summarize", None, None)
     assert run.run_id == start["run_id"]
 
 

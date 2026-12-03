@@ -52,7 +52,8 @@ class _DispatchMixin(_ResolutionMixin):
         """Validate ``arguments`` against ``key``'s signature and invoke it.
 
         The one seam every tool call goes through, whichever door makes it, in this order: the
-        dispatch gate (the preset's use, the tier fence); the dispatch scope
+        dispatch gate (a caller door's call with no caller logged in, the preset's use, the tier
+        fence); the dispatch scope
         (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
         the arguments about to be fired; the resolution of the acting principal's connection of the
@@ -78,7 +79,7 @@ class _DispatchMixin(_ResolutionMixin):
         # The dispatch gate is enforced before argument work or the invoked-tool deposit, so a
         # refused run has no visible effect; a detached fire resolves its bound execution
         # identity, so its refusal is a recorded failed run.
-        await enforce_dispatch_gate(self._app, key)
+        await enforce_dispatch_gate(self._app, key, arguments)
         # A synthesized signature (an agent run tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped

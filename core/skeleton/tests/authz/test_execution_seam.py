@@ -19,6 +19,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.states import StateContext
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
@@ -29,6 +30,7 @@ from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_r
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, role_store
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.authz.execution import bind_execution_identity
@@ -38,6 +40,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.states.context import state_context
 
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from ..access_control.test_policy_store import _MemStore
@@ -301,11 +304,12 @@ def test_the_client_tool_seam_is_refused_while_the_operation_surface_rebuilds(ac
 
 
 def test_a_rebuilding_surface_leaves_an_unbound_dispatch_untouched(ac) -> None:
-    # The strict no-op holds through the window; also proves the refusals above come from
-    # the discriminator and not from the tool having become unreachable.
+    # The strict no-op holds through the window for a door that takes no caller; also proves
+    # the refusals above come from the discriminator and not from the tool having become
+    # unreachable.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _rebuilding_operation_surface():
+            with _rebuilding_operation_surface(), _through_a_door_that_takes_no_caller():
                 assert get_execution_identity() is None
                 assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
                 assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
@@ -520,32 +524,62 @@ def test_a_hook_firing_a_fenced_operation_is_denied_under_a_non_admin_key(ac, ca
 # -- the load-bearing regression: no identity bound => strict no-op ------------
 
 
+@contextmanager
+def _through_a_door_that_takes_no_caller() -> Iterator[None]:
+    """The platform's own door deposited: its dispatches take no principal from a caller."""
+    with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None)):
+        yield
+
+
 def test_with_no_execution_identity_the_seam_does_nothing(ac) -> None:
-    # Access control is ENABLED, but with nothing bound the seam short-circuits on one
-    # contextvar read: ordinary requests and in-process agent runs are this case.
+    # Access control is ENABLED, but with nothing bound on a door that takes no caller the
+    # seam short-circuits on one contextvar read.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            assert get_execution_identity() is None
-            assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
-            assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
+            with _through_a_door_that_takes_no_caller():
+                assert get_execution_identity() is None
+                assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
+                assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
 
-            [client_tool] = await app.tools.get_client_tools([_FENCED_OP])
-            assert await client_tool.invoke(_FENCED_ARGS) == "fenced:deploy:m"
+                [client_tool] = await app.tools.get_client_tools([_FENCED_OP])
+                assert await client_tool.invoke(_FENCED_ARGS) == "fenced:deploy:m"
 
-            nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
-            assert await app.tools.run_tool("nested_tools", nested) == "fenced:deploy:m"
+                nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
+                assert await app.tools.run_tool("nested_tools", nested) == "fenced:deploy:m"
 
     asyncio.run(run())
 
 
-def test_the_binding_is_released_so_later_dispatches_are_unguarded(ac) -> None:
+def test_with_no_caller_logged_in_a_caller_door_is_refused_every_projected_operation(ac) -> None:
+    # The door deposited takes its principal from the caller: bound nothing, no caller is logged
+    # in, so every dispatch of a projected operation, nested ones included, is refused.
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            assert get_execution_identity() is None
+            assert await app.tools.run_tool(_CAPABILITY_TOOL, {"text": "hi"}) == "hi"
+            with pytest.raises(PermissionDeniedError, match="no caller identity"):
+                await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS)
+
+            [client_tool] = await app.tools.get_client_tools([_FENCED_OP])
+            with pytest.raises(PermissionDeniedError, match="no caller identity"):
+                await client_tool.invoke(_FENCED_ARGS)
+
+            nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
+            with pytest.raises(PermissionDeniedError, match="no caller identity"):
+                await app.tools.run_tool("nested_tools", nested)
+
+    asyncio.run(run())
+
+
+def test_the_binding_is_released_so_a_later_dispatch_is_never_decided_as_the_key(ac) -> None:
     # A DENIED fire must not leave the identity bound for whatever runs next on this context.
     async def run() -> None:
         async with app.app_context(_manifest()):
             with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
                 await _run_as("k-scoped", _FENCED_OP, _FENCED_ARGS)
             assert get_execution_identity() is None
-            assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
+            with _through_a_door_that_takes_no_caller():
+                assert await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
 
     asyncio.run(run())
 

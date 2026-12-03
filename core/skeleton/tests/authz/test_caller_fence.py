@@ -1,22 +1,18 @@
-"""The admin-only FENCE on the MCP dispatch edge, over the real fenced/secret routes.
+"""The admin-only FENCE in the request caller's tool decision, over the real fenced/secret routes.
 
 Boots the live stack with the config router (a ``secret`` GET, a ``fenced`` POST and a
-grantable ``read`` GET on neighbouring paths) over a faked policy store and dispatches
-through the real ``AuthzMiddleware.on_call_tool``. A fenced/secret operation is admin-only
-over MCP exactly as over its route, with the same hard-fence cause; the grantable operation
-beside it still runs.
+grantable ``read`` GET on neighbouring paths) over a faked policy store and decides each
+dispatch through the real :func:`authorize_caller_tool_call`. A fenced/secret operation is
+admin-only to a dispatching caller exactly as over its route, with the same hard-fence cause;
+the grantable operation beside it is still allowed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
-from typing import Any, cast
 
 import pytest
-from fastmcp.exceptions import ToolError
-from fastmcp.server.middleware import MiddlewareContext
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 from tai42_skeleton.access_control import policy as policy_module
@@ -30,7 +26,7 @@ from tai42_skeleton.access_control.request_scopes import (
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.roles import editor_jq
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz.middleware import AuthzMiddleware
+from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -80,33 +76,11 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     return pg
 
 
-@dataclass
-class _Msg:
-    name: str
-    arguments: dict
-
-
-@dataclass
-class _Ctx:
-    message: _Msg
-
-
-class _Dispatcher:
-    """Drives a tool name through the real ``AuthzMiddleware`` with a ``call_next`` spy.
-    ``on_call_tool`` runs before the extension/transform chain, so a deny precedes the body."""
-
-    def __init__(self) -> None:
-        self._mw = next(m for m in app._fast_mcp.middleware if isinstance(m, AuthzMiddleware))
-        self.reached = 0
-
-    async def _call_next(self, _ctx: Any) -> str:
-        self.reached += 1
-        return "reached"
-
-    async def dispatch(self, name: str, arguments: dict | None = None) -> str:
-        self.reached = 0
-        ctx = cast("MiddlewareContext[Any]", _Ctx(_Msg(name, arguments or {})))
-        return await self._mw.on_call_tool(ctx, self._call_next)
+async def _decide(name: str, arguments: dict | None = None) -> None:
+    """The request caller's decision on dispatching ``name`` with ``arguments``; returns on an allow."""
+    await authorize_caller_tool_call(
+        name, arguments or {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager
+    )
 
 
 def _bind_caller(user_id: str, scopes: tuple[str, ...]):
@@ -126,26 +100,20 @@ def _bind_caller(user_id: str, scopes: tuple[str, ...]):
     return _reset
 
 
-async def _dispatch_as(user_id: str, scopes: tuple[str, ...], tool: str, arguments: dict | None = None):
+async def _decide_as(user_id: str, scopes: tuple[str, ...], tool: str, arguments: dict | None = None) -> None:
     reset = _bind_caller(user_id, scopes)
     try:
-        return await _Dispatcher().dispatch(tool, arguments)
+        await _decide(tool, arguments)
     finally:
         reset()
 
 
-async def _denied_as(user_id: str, scopes: tuple[str, ...], tool: str, arguments: dict | None = None) -> ToolError:
-    """Dispatch and assert the deny is a ``PermissionDeniedError``-backed ``ToolError`` raised
-    BEFORE ``call_next``; returns it for inspection."""
-    dispatcher = _Dispatcher()
-    reset = _bind_caller(user_id, scopes)
-    try:
-        with pytest.raises(ToolError) as excinfo:
-            await dispatcher.dispatch(tool, arguments)
-    finally:
-        reset()
-    assert isinstance(excinfo.value.__cause__, PermissionDeniedError), excinfo.value.__cause__
-    assert dispatcher.reached == 0, f"{tool} reached call_next on a deny"
+async def _denied_as(
+    user_id: str, scopes: tuple[str, ...], tool: str, arguments: dict | None = None
+) -> PermissionDeniedError:
+    """Decide and assert the deny is a ``PermissionDeniedError``; returns it for inspection."""
+    with pytest.raises(PermissionDeniedError) as excinfo:
+        await _decide_as(user_id, scopes, tool, arguments)
     return excinfo.value
 
 
@@ -158,7 +126,7 @@ def test_the_config_operations_project_as_tools_with_the_action_classes_the_matr
             for name in (_SECRET_OP, _FENCED_OP, _GRANTABLE_OP):
                 assert name in projected, f"{name} is not projected as an MCP tool"
                 assert resolve_dispatch(name, {}, tool_registry=None, preset_manager=None) is not None, (
-                    f"{name} does not resolve to an operation at the MCP edge"
+                    f"{name} does not resolve to an operation at the tool edge"
                 )
 
             from tai42_skeleton.access_control.role_gate import resolve_route_meta
@@ -176,10 +144,10 @@ def test_the_config_operations_project_as_tools_with_the_action_classes_the_matr
     asyncio.run(run())
 
 
-def test_a_secret_operation_is_denied_over_the_mcp_edge_for_a_non_admin(ac, caplog) -> None:
+def test_a_secret_operation_is_denied_to_a_non_admin_caller(ac, caplog) -> None:
     # Both base-tier terms allow for this caller, so the deny is the per-tag LEVEL pass,
     # carrying the same hard-fence cause the HTTP edge records.
-    async def run() -> ToolError:
+    async def run() -> PermissionDeniedError:
         async with app.app_context(_manifest()):
             with caplog.at_level(logging.WARNING):
                 return await _denied_as("editor-key", ("*",), _SECRET_OP)
@@ -190,30 +158,30 @@ def test_a_secret_operation_is_denied_over_the_mcp_edge_for_a_non_admin(ac, capl
     assert any("hard-fence" in record.getMessage() for record in caplog.records)
 
 
-def test_a_fenced_operation_is_denied_over_the_mcp_edge_for_a_non_admin(ac) -> None:
-    async def run() -> ToolError:
+def test_a_fenced_operation_is_denied_to_a_non_admin_caller(ac) -> None:
+    async def run() -> PermissionDeniedError:
         async with app.app_context(_manifest()):
             return await _denied_as("editor-key", ("*",), _FENCED_OP, {"env": {"A": "1"}})
 
     assert f"POST {_SECRET_PATH} is not permitted for 'editor-key'" in str(asyncio.run(run()))
 
 
-def test_a_secret_operation_runs_over_the_mcp_edge_for_an_admin(ac) -> None:
+def test_a_secret_operation_is_allowed_to_an_admin_caller(ac) -> None:
     # ALLOW parity, so the denies above are not vacuous.
-    async def run() -> str:
+    async def run() -> None:
         async with app.app_context(_manifest()):
-            return await _dispatch_as("root", ("*",), _SECRET_OP)
+            await _decide_as("root", ("*",), _SECRET_OP)
 
-    assert asyncio.run(run()) == "reached"
+    asyncio.run(run())
 
 
-def test_a_grantable_operation_the_caller_holds_still_runs(ac) -> None:
+def test_a_grantable_operation_the_caller_holds_is_still_allowed(ac) -> None:
     # The fence closes the admin-only classes and nothing else.
-    async def run() -> str:
+    async def run() -> None:
         async with app.app_context(_manifest()):
-            return await _dispatch_as("editor-key", ("*",), _GRANTABLE_OP)
+            await _decide_as("editor-key", ("*",), _GRANTABLE_OP)
 
-    assert asyncio.run(run()) == "reached"
+    asyncio.run(run())
 
 
 def test_a_caller_without_the_scope_is_still_denied_at_the_scope_layer(ac) -> None:
@@ -221,7 +189,7 @@ def test_a_caller_without_the_scope_is_still_denied_at_the_scope_layer(ac) -> No
     # level question is asked.
     ac.add_policy("narrow", scopes=["other"])
 
-    async def run() -> ToolError:
+    async def run() -> PermissionDeniedError:
         async with app.app_context(_manifest()):
             return await _denied_as("narrow", ("other",), _GRANTABLE_OP)
 

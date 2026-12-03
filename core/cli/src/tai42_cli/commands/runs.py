@@ -61,8 +61,8 @@ def list_runs(
     """List the runs you read, newest first, filtered by the given flags; ``--export`` downloads them.
 
     Your own runs come whole — their principal, key and connections among them; a run of a preset
-    you read that is another principal's comes as its facts only (kind, door, preset, outcome,
-    cost, times).
+    you read that is another principal's comes as its facts only (kind, door, tool, preset,
+    outcome, cost, times).
 
     Example: ``tai runs list --preset assistant --outcome error``
     """

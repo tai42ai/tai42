@@ -1,11 +1,10 @@
 """The caller-identity model the authorization checks decide on.
 
 An identity is either the bound execution identity a run acts as
-(:mod:`~tai42_skeleton.authz.execution_identity`) or the request-scope caller the tool-edge
-``AuthzMiddleware`` resolves on the MCP-serving transport (:func:`resolve_caller_identity`);
-a call reaching that middleware with no resolvable identity (while access control is enabled)
-is denied fail-closed. The internal principal is the platform acting for itself, bound by the
-jobs it starts for itself; every check allows it.
+(:mod:`~tai42_skeleton.authz.execution_identity`) or the request-scope caller
+(:func:`resolve_caller_identity`); a dispatch decided on a caller with no resolvable identity
+(while access control is enabled) is denied fail-closed. The internal principal is the platform
+acting for itself, bound by the jobs it starts for itself; every check allows it.
 """
 
 from __future__ import annotations

@@ -2,17 +2,18 @@
 
 Thin adapters over operations in ``tai42_skeleton.operations.tools``, all AUTHED:
 
-* ``GET /api/tools`` — the sorted list of registered tool names.
+* ``GET /api/tools`` — the sorted names of the tools in the caller's reach.
 * ``GET /api/tools/tags`` — the per-tool description, native-``tags``, visibility and badges map.
 * ``GET /api/tools/{tool_name}/schema`` — one tool's input/output JSON schema.
 * ``GET /api/tools-schema`` — the same schema view for every tool.
-
-The four reads answer the tools in the caller's reach.
 * ``POST /api/run-tool`` — execute an arbitrary registered tool with REAL side
   effects (full-execution privilege; hardcode-blocked from the MCP surface and
   admin-fenced at the HTTP edge).
 * ``POST /api/tools/reload`` — re-register one app tool from its stored definition.
 * ``POST /api/tools/remove`` — remove one app tool from the live registry.
+
+The four reads answer the tools in the caller's reach; a tool out of it is answered as one not
+registered.
 
 Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 """

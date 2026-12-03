@@ -148,6 +148,7 @@ def test_a_preset_over_a_parking_kind_records_parked_at_the_mcp_edge(
             door,
             principal,
             key,
+            tool_name,
             preset_name,
             preset_version,
             trace_id,

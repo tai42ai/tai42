@@ -55,6 +55,7 @@ async def _seed(
         door="mcp",
         principal=principal,
         key=key,
+        tool_name=preset or "greet",
         preset_name=preset,
         preset_version=version,
         trace_id=trace,
@@ -74,6 +75,7 @@ async def test_start_then_terminal_round_trip(pg, store):
         door="api:tools",
         principal="person-1",
         key="k-1",
+        tool_name="weather",
         preset_name="weather",
         preset_version=3,
         trace_id=None,
@@ -82,7 +84,7 @@ async def test_start_then_terminal_round_trip(pg, store):
     )
     # The START row is enumerable immediately: running, no ended_at.
     [row] = await _rows(store)
-    assert (row.run_id, row.preset_name, row.preset_version) == ("r1", "weather", 3)
+    assert (row.run_id, row.tool_name, row.preset_name, row.preset_version) == ("r1", "weather", "weather", 3)
     assert (row.kind, row.door, row.principal, row.key) == ("model-call", "api:tools", "person-1", "k-1")
     assert (row.session_id, row.turn, row.cost_usd) == (None, None, None)
     assert (row.attempts, row.calls, row.connections) == ([], [], [])

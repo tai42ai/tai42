@@ -204,8 +204,8 @@ class McpToolEdgeMiddleware(Middleware):
 
     The advertisement is a copy of the listed tool; an in-process listing
     (:func:`declared_schema_listing`) gets no advertisement, so every in-process reader sees the
-    tool's declared schema. Registered INNERMOST (after the authz/reload middleware) so a denied
-    or reload-rejected call reaches no seam.
+    tool's declared schema. Registered INNERMOST (after the reload middleware) so a
+    reload-rejected call reaches no seam.
 
     The call runs under the execution identity the HTTP guard bound: the run is attributed to the
     caller and the surface's door is deposited (``mcp`` at the serving core, ``sub-mcp`` at a

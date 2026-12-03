@@ -1,5 +1,5 @@
 """The marketplace's provider door as MCP tools: which of its operations the projection serves, and the
-administrator fence on the tool edge, through the real ``AuthzMiddleware`` over the marketplace router.
+administrator fence in the request caller's tool decision over the marketplace router.
 
 The look-up and the vendor app's reads are projected like the catalog reads, removing a vendor app like the
 destructive operations (withheld when ``expose_destructive`` is off), and setting a vendor app's credentials is
@@ -13,13 +13,12 @@ import asyncio
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from .test_middleware_fence import _bind_caller, _Dispatcher, ac  # noqa: F401  (ac: the policy-store fixture)
+from .test_caller_fence import _decide_as, _denied_as, ac  # noqa: F401  (ac: the policy-store fixture)
 
 _DOOR = ("marketplace_discover", "get_vendor_app", "discover_vendor_app", "delete_vendor_app", "put_vendor_app")
 _VENDOR_APP = {"item": "acme", "connector": "acme"}
@@ -64,14 +63,6 @@ def test_setting_a_vendor_app_is_projected_only_when_included(ac) -> None:  # no
     assert "put_vendor_app" in _projected(_manifest(include=["put_vendor_app"]))
 
 
-async def _dispatch(user_id: str, tool: str, arguments: dict[str, Any]) -> str:
-    reset = _bind_caller(user_id, ("*",))
-    try:
-        return await _Dispatcher().dispatch(tool, arguments)
-    finally:
-        reset()
-
-
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
@@ -85,19 +76,10 @@ async def _dispatch(user_id: str, tool: str, arguments: dict[str, Any]) -> str:
 def test_a_non_administrator_is_refused_each_door_tool_before_it_runs(ac, tool: str, arguments: dict) -> None:  # noqa: F811
     manifest = _manifest(include=["put_vendor_app"])
 
-    async def run() -> tuple[ToolError, str]:
+    async def run() -> PermissionDeniedError:
         async with app.app_context(manifest):
-            dispatcher = _Dispatcher()
-            reset = _bind_caller("editor-key", ("*",))
-            try:
-                with pytest.raises(ToolError) as denied:
-                    await dispatcher.dispatch(tool, arguments)
-            finally:
-                reset()
-            assert dispatcher.reached == 0
-            return denied.value, await _dispatch("root", tool, arguments)
+            denied = await _denied_as("editor-key", ("*",), tool, arguments)
+            await _decide_as("root", ("*",), tool, arguments)
+            return denied
 
-    denied, admitted = asyncio.run(run())
-    assert isinstance(denied.__cause__, PermissionDeniedError)
-    assert "is not permitted for 'editor-key'" in str(denied)
-    assert admitted == "reached"
+    assert "is not permitted for 'editor-key'" in str(asyncio.run(run()))

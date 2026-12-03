@@ -63,8 +63,8 @@ class PermissionDeniedError(OperationError):
     """The caller is authenticated but not authorized for this operation.
 
     The single denial type both edges share: the route adapter is never the
-    raiser (the HTTP middleware owns the route edge), but the tool-edge
-    ``AuthzMiddleware`` raises it and surfaces it as a ``ToolError`` while the
+    raiser (the HTTP middleware owns the route edge), but the tool edge's
+    decision raises it, surfaced at the MCP edge as a ``ToolError`` while the
     route edge maps it to the same ``403`` the middleware already emits.
     """
 
@@ -81,7 +81,7 @@ class ForbiddenError(OperationError):
     admin-only policy-administration door).
 
     Distinct from :class:`PermissionDeniedError`, which is the shared route-edge/tool-edge
-    denial the access-control middleware and ``AuthzMiddleware`` raise: this ``403``
+    denial the access-control middleware and the tool edge's decision raise: this ``403``
     is an in-operation business-authorization decision the operation itself makes and
     the adapter maps to a ``403`` response.
     """

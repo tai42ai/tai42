@@ -498,6 +498,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "door",
             "principal",
             "key",
+            "tool",
             "preset",
             "version",
             "outcome",

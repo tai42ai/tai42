@@ -86,6 +86,7 @@ def _row(
         door="mcp",
         principal="person-1",
         key="key-1",
+        tool_name="wx",
         preset_name="wx",
         preset_version=2,
         trace_id="trace-x",
@@ -145,6 +146,7 @@ async def test_list_returns_the_whole_row_to_its_principal(store, caller):
     assert [i["runId"] for i in items] == ["r1", "r2"]
     first = items[0]
     assert (first["kind"], first["door"], first["principal"], first["key"]) == ("tool", "mcp", "person-1", "key-1")
+    assert first["tool"] == "wx"
     assert (first["preset"], first["version"], first["traceId"], first["outcome"]) == ("wx", 2, "trace-x", "parked")
     assert (first["costUsd"], first["inputTokens"], first["outputTokens"]) == (0.25, 10, 3)
     assert first["connections"] == [{"connection_id": "c-1", "shared": False}]
@@ -160,6 +162,7 @@ async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, call
     assert item == {
         "kind": "tool",
         "door": "mcp",
+        "tool": "wx",
         "preset": "wx",
         "outcome": "success",
         "costUsd": 0.25,
@@ -281,8 +284,8 @@ async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, ca
     assert resp.status_code == 200
     assert resp.media_type == "text/csv"
     header, line = bytes(resp.body).decode().strip().splitlines()
-    assert header.startswith("runId,kind,door,preset,version,principal,key,outcome")
-    assert line.startswith("r1,tool,'=cmd,wx,2,person-1,key-1,success")
+    assert header.startswith("runId,kind,door,tool,preset,version,principal,key,outcome")
+    assert line.startswith("r1,tool,'=cmd,wx,wx,2,person-1,key-1,success")
 
 
 async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_facts_only_one(store, caller):

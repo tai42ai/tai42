@@ -40,7 +40,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 # Infra router modules that carry NO projectable operation (metrics/health/native
 # helpers). Excluded from the boot list so the stack loads only the operation-bearing

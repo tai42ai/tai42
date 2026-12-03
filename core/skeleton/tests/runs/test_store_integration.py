@@ -71,6 +71,7 @@ async def _start(store: PostgresRunIndexStore, token: str, run_id: str, **kw) ->
         door=kw.get("door", "mcp"),
         principal=kw.get("principal"),
         key=kw.get("key"),
+        tool_name=token,
         preset_name=token,
         preset_version=kw.get("version", 1),
         trace_id=kw.get("trace_id"),

@@ -16882,7 +16882,7 @@
         "type": "object"
       },
       "RunView": {
-        "description": "One platform-runs-index row as the caller reads it.\n\nEvery reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost\nfigures and the times. Its principal reads it whole; the fields only a whole read carries are\nabsent from a facts-only row. ``traceId`` deep-links the observability trace (``null`` when the\nrun opened none); ``interactionId`` joins a parked run with its resume row; ``endedAt`` is\n``null`` while the run is still running; ``resumedInteractions`` is the parked ids this run\nresumed or took across its span.",
+        "description": "One platform-runs-index row as the caller reads it.\n\nEvery reader of a row reads its facts: ``kind``, ``door``, ``tool`` (the tool a dispatch's run\ndispatched, ``null`` on a turn row), ``preset``, ``outcome``, the cost figures and the times.\nIts principal reads it whole; the fields only a whole read carries are absent from a\nfacts-only row. ``traceId`` deep-links the observability trace (``null`` when the\nrun opened none); ``interactionId`` joins a parked run with its resume row; ``endedAt`` is\n``null`` while the run is still running; ``resumedInteractions`` is the parked ids this run\nresumed or took across its span.",
         "properties": {
           "attempts": {
             "anyOf": [
@@ -17094,6 +17094,18 @@
           "startedAt": {
             "title": "Startedat",
             "type": "string"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool"
           },
           "traceId": {
             "anyOf": [
@@ -51193,7 +51205,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "List the registered tool names",
+        "summary": "List the names of the tools the caller can reach",
         "tags": [
           "tools"
         ]
@@ -51393,7 +51405,7 @@
     },
     "/api/tools-schema": {
       "get": {
-        "description": "The input/output/description view of every registered tool, keyed by name.",
+        "description": "The input/output/description view of every tool in the caller's reach, keyed by name.",
         "operationId": "get_api_tools_schema",
         "responses": {
           "200": {
@@ -51586,7 +51598,7 @@
     },
     "/api/tools/tags": {
       "get": {
-        "description": "The per-tool description and native ``tags`` plus the plugin-declared visibility and capability badges.\n\nOne ``{name, description, tags, hidden, badges, schedulable}`` entry per registered tool, ``tags`` and\n``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description\n(null when it declares none). ``hidden`` is the tool's OWN declaration, read from the\nFastMCP ``meta`` under ``TOOL_META_HIDDEN`` (a tool that never declared it is\nnot hidden); ``badges`` is likewise the tool's OWN declared INFORMATIONAL capability badges,\nread from ``meta`` under ``TOOL_META_BADGES`` (a tool that declared none carries an empty list).\nThe tool_meta overlay's tri-state override and its own badge set are merged on top\nclient-side; this read exposes only the declaration. ``schedulable`` is whether the tool's\n``<name>_schedule_task`` vehicle is registered, so a client never spells the suffix. Additive to\nthe flat names contract; a tool with no tags carries an empty list.",
+        "description": "The per-tool description and native ``tags`` plus the plugin-declared visibility and capability badges.\n\nOne ``{name, description, tags, hidden, badges, schedulable}`` entry per tool in the caller's reach, ``tags`` and\n``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description\n(null when it declares none). ``hidden`` is the tool's OWN declaration, read from the\nFastMCP ``meta`` under ``TOOL_META_HIDDEN`` (a tool that never declared it is\nnot hidden); ``badges`` is likewise the tool's OWN declared INFORMATIONAL capability badges,\nread from ``meta`` under ``TOOL_META_BADGES`` (a tool that declared none carries an empty list).\nThe tool_meta overlay's tri-state override and its own badge set are merged on top\nclient-side; this read exposes only the declaration. ``schedulable`` is whether the tool's\n``<name>_schedule_task`` vehicle is in the caller's reach, so a client never spells the suffix. Additive to\nthe flat names contract; a tool with no tags carries an empty list.",
         "operationId": "get_api_tools_tags",
         "responses": {
           "200": {
@@ -51926,7 +51938,7 @@
     },
     "/api/tools/{tool_name}/schema": {
       "get": {
-        "description": "One tool's input/output/description view (unknown name → 404).",
+        "description": "One tool's input/output/description view; a name not registered, or out of the caller's reach, is a 404.",
         "operationId": "get_api_tools_tool_name_schema",
         "parameters": [
           {

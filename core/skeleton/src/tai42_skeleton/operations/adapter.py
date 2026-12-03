@@ -7,7 +7,7 @@ flat typed parameters, calls the operation, wraps the success payload in the
 Its reload gate is declared from the operation's metadata and enforced by the
 route surface. It NEVER performs
 authorization — that is a separate consumer (the HTTP middleware at the route
-edge, ``AuthzMiddleware`` at the tool edge).
+edge, the ``run_tool`` seam at the tool edge).
 """
 
 from __future__ import annotations

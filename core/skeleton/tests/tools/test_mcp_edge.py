@@ -153,6 +153,24 @@ def test_the_tools_list_route_answers_the_callers_reach(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize(("is_admin", "listed"), [(False, False), (True, True)])
+def test_the_projected_tools_of_a_global_tool_run_door_answer_the_callers_reach(
+    monkeypatch: pytest.MonkeyPatch, is_admin: bool, listed: bool
+):
+    from tai42_skeleton.access_control.projection import _project_tools
+    from tai42_skeleton.routers.paths import TOOL_RUNS_PATH
+
+    _admin_is(monkeypatch, is_admin)
+
+    async def run() -> list[str]:
+        async with app.app_context(_manifest()):
+            return await _project_tools({("POST", TOOL_RUNS_PATH)}, [])
+
+    names = asyncio.run(run())
+    assert "plain_job" in names
+    assert ("fenced_job" in names) is listed
+
+
+@pytest.mark.parametrize(("is_admin", "listed"), [(False, False), (True, True)])
 def test_the_tags_and_schema_listings_answer_the_callers_reach(
     monkeypatch: pytest.MonkeyPatch, is_admin: bool, listed: bool
 ):

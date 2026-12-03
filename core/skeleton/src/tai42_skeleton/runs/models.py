@@ -40,7 +40,8 @@ class RunRow:
 
     ``kind`` is the run kind, ``door`` the door the run entered through, ``principal`` the account
     it acted as (``None`` for the platform's own runs under the system door) and ``key`` the minted
-    key it acted as (``None`` on an account-bound run). ``preset_name``/``preset_version`` are set
+    key it acted as (``None`` on an account-bound run). ``tool_name`` is the tool a dispatch's run
+    dispatched (``None`` on a turn row). ``preset_name``/``preset_version`` are set
     for a dispatch of a registered preset. ``session_id`` and ``turn`` name a turn row's session
     and turn. ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
     ``interaction_id`` is the lifecycle-correlation key: a row parked on a
@@ -59,6 +60,7 @@ class RunRow:
     door: str
     principal: str | None
     key: str | None
+    tool_name: str | None
     preset_name: str | None
     preset_version: int | None
     trace_id: str | None

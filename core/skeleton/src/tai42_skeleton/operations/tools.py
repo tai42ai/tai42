@@ -154,7 +154,9 @@ async def _tools_in_reach() -> dict[str, Tool]:
     return {name: tool for name, tool in tools.items() if name in reached}
 
 
-@operation(summary="List the registered tool names", tags=["tools"], response_model=StringListResponse)
+@operation(
+    summary="List the names of the tools the caller can reach", tags=["tools"], response_model=StringListResponse
+)
 async def list_tools() -> list[str]:
     """The sorted registered tool names the caller's reach admits at the tool gate."""
     return sorted(await _tools_in_reach())
@@ -201,9 +203,11 @@ async def tool_tags() -> list[dict]:
 )
 async def tool_schema(tool_name: str) -> dict:
     """One tool's input/output/description view; a name not registered, or out of the caller's reach, is a 404."""
-    tools = await _tools_in_reach()
-    tool = tools.get(tool_name)
-    if tool is None:
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
+    tool = (await tai42_app.tools.get_tools()).get(tool_name)
+    if tool is None or tool_name not in await tools_in_reach(instance.app, [tool_name]):
         raise NotFoundError(f"Tool {tool_name!r} not registered")
     return _tool_schema(tool)
 
@@ -212,11 +216,11 @@ async def tool_schema(tool_name: str) -> dict:
 async def tools_schema() -> dict:
     """The input/output/description view of every tool in the caller's reach, keyed by name."""
     tools = await _tools_in_reach()
-    # A schema view needs no callable body, so every registered tool's schema is served
-    # here — identical to the per-tool route, which 404s only an unknown name and serves
-    # any registered tool's schema. A tool whose ``fn`` is ``None`` is a registry-health
-    # signal (a registered name with no backing implementation), so it is logged once
-    # per response, never silently dropped.
+    # A schema view needs no callable body, so every tool in the caller's reach has its schema
+    # served here — identical to the per-tool route, which 404s a name not registered or out of
+    # the caller's reach. A tool whose ``fn`` is ``None`` is a registry-health signal (a
+    # registered name with no backing implementation), so it is logged once per response,
+    # never silently dropped.
     missing_impl = [name for name, tool in tools.items() if getattr(tool, "fn", None) is None]
     if missing_impl:
         logger.warning(

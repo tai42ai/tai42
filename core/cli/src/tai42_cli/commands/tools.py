@@ -60,7 +60,7 @@ _KWARGS_FILE_HELP = (
 @app.command("list")
 @covers(("GET", "/api/tools"))
 def list_tools(ctx: typer.Context) -> None:
-    """List the registered tool names.
+    """List the names of the tools you can reach.
 
     Example: ``tai tools list``
     """

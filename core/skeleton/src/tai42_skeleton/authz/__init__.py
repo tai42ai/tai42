@@ -1,10 +1,9 @@
 """Tool-edge authorization — one decision for the MCP surface and background executions.
 
-The decision is consumed at the MCP surface and by background executions at the
-shared tool-dispatch seam. The ``access_control/`` primitives are the single implementation of the
-permission decision; this package is their SECOND consumer (the HTTP middleware
-is the first). :func:`check` is the one entry point; ``AuthzMiddleware``
-installs it on every MCP-serving FastMCP instance.
+The decision is consumed at the shared tool-dispatch seam, by every door's call. The
+``access_control/`` primitives are the single implementation of the permission decision; this
+package is their SECOND consumer (the HTTP middleware is the first). :func:`check` is the one
+entry point.
 
 Every run consumes the same decision without a token: its door binds the identity it
 acts as into the dedicated ``execution_identity`` contextvar, and the shared
@@ -19,7 +18,7 @@ what makes the paired-``finally`` discipline the path of least resistance, mirro
 So the package root publishes only the tool-edge decision itself — :func:`check` and its
 ``synthesize_path`` helper, the two names a root consumer reaches through. Every other
 authz surface stays on its submodule: the identity types on ``authz.identity``, the
-middleware on ``authz.middleware``, the fire-time binding on ``authz.execution`` /
+request caller's decision on ``authz.caller``, the fire-time binding on ``authz.execution`` /
 ``authz.execution_identity`` (above), and ``authz.resolver`` — the name→operation
 resolution both edges run before the decision, and the retriable refusal it raises while
 the operation surface is mid-rebuild. Every consumer imports each from its own module,

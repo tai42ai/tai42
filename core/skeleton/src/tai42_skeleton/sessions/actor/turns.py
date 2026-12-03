@@ -227,6 +227,7 @@ async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn)
         door=turn.door,
         principal=turn.principal,
         key=turn.key,
+        tool_name=None,
         preset_name=None,
         preset_version=None,
         trace_id=None,

@@ -4,9 +4,9 @@ imported, and provide the in-memory Docker engine fakes the unit suite drives.
 The plugin registers its provider through ``tai42_app`` at import time; binding the
 stub here (at collection, before any test imports the plugin) captures that
 registration so tests can assert on it. No test in this suite needs a live Docker
-engine — the spec→payload mapping, the idempotent adopt path, the timeout→kill path,
-and the reap/destroy volume behaviour all run against the fakes below. The live-engine
-conformance leg is gated behind the ``docker`` marker (see ``test_conformance``).
+engine — the spec→payload mapping, the timeout→kill path and the reap/destroy volume
+behaviour all run against the fakes below. The live-engine conformance leg is gated
+behind the ``docker`` marker (see ``test_conformance``).
 """
 
 from __future__ import annotations
@@ -677,8 +677,6 @@ class _Containers:
             raise OSError("connection reset by the engine")
         if self._docker.create_error is not None:
             raise DockerError(self._docker.create_error, "container create failed")
-        if name is not None and name in self._docker.containers_by_name:
-            raise DockerError(409, f"conflict: container name {name!r} is already in use")
         container = FakeContainer(container_id=self._docker.next_id(), name=name, config=config)
         # A newly-created container (a session OR the readiness-probe container the
         # provider creates internally) inherits the engine's configured exec behaviour.
@@ -686,17 +684,7 @@ class _Containers:
         container.block_reads = self._docker.default_block_reads
         container.delete_error = self._docker.default_delete_error
         self._docker.store_containers.append(container)
-        if name is not None:
-            self._docker.containers_by_name[name] = container
         return container
-
-    async def get(self, ident: str) -> FakeContainer:
-        if ident in self._docker.containers_by_name:
-            return self._docker.containers_by_name[ident]
-        for container in self._docker.store_containers:
-            if container.id == ident:
-                return container
-        raise _container_not_found(ident)
 
     # ``all`` mirrors the docker-py containers.list(all, filters) signature this fake stands in for.
     async def list(self, *, all: Any = None, filters: Any = None) -> list[FakeContainer]:  # noqa: A002
@@ -789,7 +777,6 @@ class FakeDocker:
         self.images = _Images(self)
         self.networks = _Networks(self)
         self.store_containers: list[FakeContainer] = []
-        self.containers_by_name: dict[str, FakeContainer] = {}
         self.store_volumes: dict[str, FakeVolume] = {}
         self.store_images: set[str] = set()
         self.store_networks: set[str] = set()

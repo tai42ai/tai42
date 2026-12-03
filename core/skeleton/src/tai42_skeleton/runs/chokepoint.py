@@ -315,13 +315,15 @@ async def record_outermost_run(
     door: str,
     principal: str | None,
     key: str | None,
+    tool: str,
     preset: tuple[str, int] | None,
     arguments: Mapping[str, Any] | None,
 ) -> AsyncIterator[RunRecord]:
     """Write one runs-index row around an outermost dispatch.
 
     ``kind`` is the run kind, ``door`` the door the dispatch entered through, ``principal`` and
-    ``key`` the account and minted key it acts as, ``preset`` the registered preset's name and
+    ``key`` the account and minted key it acts as, ``tool`` the name it dispatched, ``preset`` the
+    registered preset's name and
     active version where the dispatch is one's, and ``arguments`` the input of the run's ``run``
     span (``None`` records none).
 
@@ -365,6 +367,7 @@ async def record_outermost_run(
                 door=door,
                 principal=principal,
                 key=key,
+                tool_name=tool,
                 preset_name=preset_name,
                 preset_version=preset_version,
                 trace_id=start_trace_id,

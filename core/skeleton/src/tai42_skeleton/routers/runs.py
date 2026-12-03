@@ -132,6 +132,7 @@ _CSV_COLUMNS = (
     "runId",
     "kind",
     "door",
+    "tool",
     "preset",
     "version",
     "principal",

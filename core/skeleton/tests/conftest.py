@@ -80,6 +80,8 @@ from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
 from tai42_skeleton.app.writer_exit import WriterExitScope
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.runs.chokepoint import RunRecord
@@ -123,6 +125,13 @@ def preset_use_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
     """A preset dispatched or listed with no record its caller may use: the use check is not what the test proves."""
     monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", admit_every_use)
     monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", every_registered_preset)
+
+
+@pytest.fixture
+def as_the_platform() -> Iterator[None]:
+    """The test's dispatches run as the platform acting for itself: what a tool does is tested, not who runs it."""
+    with execution_identity_scope(INTERNAL_PRINCIPAL):
+        yield
 
 
 @pytest.fixture

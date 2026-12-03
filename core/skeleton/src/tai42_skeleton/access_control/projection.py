@@ -82,6 +82,7 @@ from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH, agent_run_path
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
+from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
 logger = logging.getLogger(__name__)
 
@@ -575,16 +576,18 @@ async def _project_sub_mcp(
 
 
 async def _project_tools(projected_pairs: set[tuple[str, str]], sub_mcp: list[SubMcpEntry]) -> list[str]:
-    """Every registry tool iff a global tool-run door is projected; otherwise the union of allowed mounts' tools.
+    """The tools in the caller's reach at the tool gate among the doors' tools.
 
-    No per-tool ACL exists or is invented.
+    The doors' tools are every registry tool where a global tool-run door is projected, else the
+    union of the allowed mounts' tools.
     """
+    from tai42_skeleton.app import instance
+
     if any(door in projected_pairs for door in _TOOL_RUN_DOORS):
-        return await _all_registry_tools()
-    tool_names: set[str] = set()
-    for entry in sub_mcp:
-        tool_names.update(entry.tools)
-    return sorted(tool_names)
+        door_tools = await _all_registry_tools()
+    else:
+        door_tools = [name for entry in sub_mcp for name in entry.tools]
+    return sorted(await tools_in_reach(instance.app, door_tools))
 
 
 async def _project_agents(

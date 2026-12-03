@@ -56,7 +56,19 @@ class _SpyStore:
         self.terminals: list[dict] = []
 
     async def insert_start(
-        self, run_id, *, kind, door, principal, key, preset_name, preset_version, trace_id, interaction_id, started_at
+        self,
+        run_id,
+        *,
+        kind,
+        door,
+        principal,
+        key,
+        tool_name,
+        preset_name,
+        preset_version,
+        trace_id,
+        interaction_id,
+        started_at,
     ):
         self.starts.append({"run_id": run_id, "preset_name": preset_name})
 
