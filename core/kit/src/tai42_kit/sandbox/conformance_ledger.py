@@ -51,13 +51,15 @@ _IN_FLIGHT_ARGV = (
 
 async def forget_row(sandbox: ManagedSandbox, row_id: str, workspace_key: str) -> None:
     """Drop a row, its key's entry and its hold from the ledger, as a lost ledger would leave its object."""
-    store = sandbox._store
-    async with store.client() as redis:
+    sessions = sandbox.session_ledger
+    async with sandbox._store.client() as redis:
         await cast(
             "Any",
-            redis.delete(store.key("row", row_id), store.key("key", workspace_key), store.key("hold", workspace_key)),
+            redis.delete(
+                sessions._row_key(row_id), sessions._entry_key(workspace_key), sessions._hold_key(workspace_key)
+            ),
         )
-        await cast("Any", redis.srem(store.key("rows"), row_id))
+        await cast("Any", redis.srem(sessions._rows_key(), row_id))
 
 
 async def check_durable_ledger(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

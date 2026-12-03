@@ -1,26 +1,12 @@
 """The host-process compute record: how a provider whose compute is a process of the host lists it.
 
-One record per compute, :data:`RECORD_NAME` in a compute directory under a parent the provider
-names. A compute directory is named by its resolved path, one name for every worker whatever
-spelling of the parent each reads. The directory is the compute's whole footprint, made with its
-record by :func:`make_compute_directory` and removed whole, its record last. A record names the
-session's workspace key, its row's id and its durability, the host's boot id, the holder's identity
-(its pid and its start time) once the holder is up, and the provider's own fields beside them. A
-write lands whole or not at all: the record is written to a file beside it, flushed, then renamed
-over it; the directory is not flushed.
-
-A record reads in one of three states: not yet held (of this boot, naming no holder), held (of
-this boot, its holder standing with that identity) and dead (of another boot, or its holder gone or
-carrying another start time). The reading of a compute directory removes a dead one's directory,
-logged at warning, and lists nothing for it; a directory with no record is passed over.
-
-The removal and the write each hold an exclusive ``flock(2)`` on the compute directory for their
-whole act. The removal reads the record again under it and has the provider end a holder it finds
-standing before the directory goes; a write that finds its directory gone fails. A record or a
-directory gone (``ENOENT``) at a read or a removal is another worker's removal: nothing is listed
-and the removal is done. Bytes that are no record, and a removal failing for any other cause, raise;
-a removal that fails leaves the record standing, so the next reading meets it again, unless its
-write-back fails too: that is noted on the raised error, and the directory is left with no record.
+One record per compute, :data:`RECORD_NAME`, in a compute directory named by its resolved path, one
+name for every worker whatever spelling of the parent each reads. A record reads in one of three
+states: not yet held (of this boot, naming no holder), held (of this boot, its holder standing with
+that identity) and dead (of another boot, or its holder gone or carrying another start time). The
+removal and the write each hold an exclusive ``flock(2)`` on the compute directory for their whole
+act, so neither runs inside the other; a record or a directory gone (``ENOENT``) at a read or a
+removal is another worker's removal.
 """
 
 from __future__ import annotations
@@ -47,7 +33,6 @@ from tai42_kit.sandbox.base import LABEL_SESSION, LabelledObject
 logger = logging.getLogger(__name__)
 
 RECORD_NAME = "compute.json"
-# The pause between two tries of a held lock, whoever holds it: another process or another coroutine of this one.
 LOCK_WAIT_SECONDS: Final[float] = 0.05
 _STAGED_NAME = "compute.json.staged"
 _BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")

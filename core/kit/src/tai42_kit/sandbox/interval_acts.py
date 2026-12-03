@@ -1,9 +1,6 @@
 """The run of an interval act — the reap, the retention, the walk — over its items, each act it made named by its text.
 
-The act returns the texts and logs none; its caller logs them. One item's failure never keeps the
-act from the items after it: every item is tried, then the failures are raised together as one
-:class:`~tai42_contract.sandbox.SandboxActsFailedError`, the texts of the acts made carried on the
-error, so the caller that logs the error logs them too.
+The act returns the texts and logs none; its caller logs them.
 """
 
 from __future__ import annotations

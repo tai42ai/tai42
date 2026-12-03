@@ -379,9 +379,7 @@ class SessionLedger:
 
     async def read_hold(self, workspace_key: str) -> Hold | None:
         """The hold on ``workspace_key``, or ``None``."""
-        async with self._store.client() as redis:
-            value = await cast("Any", redis.get(self._hold_key(workspace_key)))
-        return Hold.decode(value) if value else None
+        return await read_hold_at(self._store, self._hold_key(workspace_key))
 
     async def list_rows(self) -> list[SessionRow]:
         """Every row of the ledger."""
@@ -396,7 +394,7 @@ class SessionLedger:
             _CREATE_TAKE_SCRIPT,
             [self._entry_key(row.workspace_key), self._hold_key(row.workspace_key), self._rows_key()],
             [
-                self._store.key("row", ""),
+                self._row_key(""),
                 row.id,
                 hold.encode(),
                 str(timeout_ms),
@@ -541,6 +539,13 @@ class SessionLedger:
                 [state, name, value, row.create_id],
             )
         )
+
+
+async def read_hold_at(store: LedgerStore, hold_key: str) -> Hold | None:
+    """The hold stored at ``hold_key``, or ``None``."""
+    async with store.client() as redis:
+        value = await cast("Any", redis.get(hold_key))
+    return Hold.decode(value) if value else None
 
 
 async def renew_hold(store: LedgerStore, hold_key: str, hold: Hold, *, timeout_ms: int) -> str:

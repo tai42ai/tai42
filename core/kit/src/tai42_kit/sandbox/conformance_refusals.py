@@ -77,8 +77,8 @@ async def check_refusals_and_failures(sandbox: ManagedSandbox, config: SandboxCo
             await _refusal(session.put_file("big.bin", b"xx"), "a put past the bound")
         reader = await peer.get_session(session.id)
         await _refusal(reader.exec(["true"], timeout_seconds=30), "a runtime act on a reader's handle")
-        for verb in sorted(config.refused_verbs & {"sleep_session"}):
-            await _refusal(sandbox.sleep_session(session.id), verb)
+        if "sleep_session" in config.refused_verbs:
+            await _refusal(sandbox.sleep_session(session.id), "sleep_session")
     finally:
         await session.destroy()
 

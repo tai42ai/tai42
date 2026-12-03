@@ -1,16 +1,7 @@
 """The periodic sandbox reap loop.
 
-Started at app start ONLY when a sandbox provider is registered (a no-op door
-otherwise, so it is never spawned without a provider), ticking at the bound
-provider's own ``reap_interval_seconds``, cancelled cleanly on
-shutdown/reload — the same run-until-cancelled discipline as the interactions
-expiry reaper. Each tick runs the provider's three interval acts — ``reap`` (every
-session past its ``expires_at``), the prepared environments' retention and
-``recover_orphans`` — and logs at INFO each act they return; a tick a cancellation cuts
-returns none. It takes no lock: every act holds the
-key it acts on. A failed act is logged LOUDLY at ERROR with its full cause and the loop
-goes on, its other acts included — never a bare swallow, and repeated consecutive
-failures keep erroring loudly rather than downgrading.
+Spawned at app start only when a sandbox provider is registered, it ticks at the bound
+provider's own ``reap_interval_seconds``. It takes no lock: every act holds the key it acts on.
 """
 
 from __future__ import annotations
@@ -27,11 +18,8 @@ logger = logging.getLogger(__name__)
 async def run_sandbox_reap_loop() -> None:
     """Run the sandbox's interval acts on a fixed cadence until cancelled.
 
-    Reads the registered provider through the ``app.sandboxes`` facade each tick; a
-    tick with no provider is a benign no-op (the task is only spawned with one, but a
-    reload could retire it). A cancellation propagates for a clean shutdown exit; a failed
-    act is logged loudly and the loop survives to its next act and tick — a silently dead
-    reaper is the exact failure mode this task removes.
+    A tick with no provider is a benign no-op: the task is only spawned with one, but a reload
+    could retire it.
     """
     interval = tai42_app.sandboxes.require_sandbox().reap_interval_seconds
     while True:

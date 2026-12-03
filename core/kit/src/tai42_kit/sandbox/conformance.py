@@ -4,28 +4,8 @@ The bar a provider must clear is "map every neutral field onto your runtime, or 
 cannot honor". That bar is only real if it is executable, so it lives here as a driveable suite
 rather than a review checklist: a provider's tests build a live
 :class:`~tai42_kit.sandbox.base.ManagedSandbox`, hand it to :func:`run_sandbox_conformance`,
-and get the same behaviour every consumer relies on — session lifecycle, ``spec.env`` as every
-exec's base env, a one-shot exec's stdin, the output its timeout counts and the output a
-process it started holds past its command's exit, read to its end, the interactive byte-stream
-seam (the output received before a ``kill()`` read after it, a read past the deadline of an exec
-ended within it, its output past what the provider's transport buffers and a reader slower than
-any grace included, a kill past the exec's deadline,
-the deadline's kill of an exec nothing reads and of one that closed its output, the output its
-timeout counts, read or not, and the timeout of an exec whose output a process it started still
-holds at its deadline included), the stop of what a command left in its process group past its
-own exit, at its deadline and by ``kill()``, workspace-path resolution, consumer-label
-round-trip, a persistent workspace's survival of a reap, TTL reap, and loud spec rejection.
-
-The suite also covers the disks (one, or two with a ``home_path``), sleep and wake, and
-``remove_workspace``; the exec output bound, the put-file bound, the containment of file paths,
-the platform's marker kept out of the files verbs, ``list_dir`` and the directory transfer; the
-three credential channels' invisibility; the prepared environment's cache, claim and retention;
-the durable ledger, the creating claim and each recovery case; the key's hold — a create over a
-held key, a wake on another worker, the races of a touch and a reap, a sleep or a destroy and of
-a walk and a create, an act whose primitive raises, two creates on one key — and two sessions at
-once; each refusal raised as a ``SandboxRefusedError`` and each failure as no refusal's kind;
-and, where the config turns them on, the tiers and the allow-list. A verb the config names
-refused is asserted refused in its item's place.
+and get the same behaviour every consumer relies on, item by item as ``_ITEMS`` lists them. A
+verb the config names refused is asserted refused in its item's place.
 
 The checks live by concern: the session-lifecycle checks — the files verbs and two sessions at
 once among them — in :mod:`~tai42_kit.sandbox.conformance_session`, the exec seam checks in

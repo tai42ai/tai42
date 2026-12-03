@@ -139,18 +139,23 @@ def _work_failure(
 ) -> BaseException | None:
     """What a work that returned no result failed with; ``None`` where the holder's cancellation ended it."""
     if lost:
-        if work_task.cancelled() or work_task.exception() is None:
+        died_with = None if work_task.cancelled() else work_task.exception()
+        if died_with is None:
             return ClaimLostError(f"the claim of {what} was lost while its work ran")
-        died_with = work_task.exception()
-        error = ClaimLostError(
-            f"the claim of {what} was lost while its work ran; the work then failed as it stopped: {died_with!r}"
+        return _lost_after(
+            f"the claim of {what} was lost while its work ran; the work then failed as it stopped: {died_with!r}",
+            died_with,
         )
-        # The work's error rides as the context, never the cause: the lost claim keeps its own kind.
-        error.__context__ = died_with
-        return error
     if work_task.cancelled():
         return None if cancelled is not None else asyncio.CancelledError()
     return work_task.exception()
+
+
+def _lost_after(message: str, error: BaseException) -> ClaimLostError:
+    """A lost claim that met ``error``: it rides as the context, never the cause, so the lost claim keeps its kind."""
+    lost = ClaimLostError(message)
+    lost.__context__ = error
+    return lost
 
 
 def _raise_failed(
@@ -168,8 +173,9 @@ def _raise_failed(
             cancelled.add_note(f"the exit of {what} failed under the cancellation: {exit_error!r}")
         raise cancelled
     if exit_error is not None:
-        # The work's failure rides as the context, never the cause: the exit's error keeps its own kind.
-        exit_error.__context__ = failure
+        if failure is not None:
+            # The work's failure rides as the context, never the cause: the exit's error keeps its own kind.
+            exit_error.__context__ = failure
         raise exit_error
     if failure is not None:
         raise failure
@@ -215,7 +221,13 @@ async def _release[T](
     *,
     what: str,
 ) -> None:
-    if not await release(result):
-        if discard is not None:
+    if await release(result):
+        return
+    reason = f"the hold of {what} was lost before its release"
+    lost = ClaimLostError(reason)
+    if discard is not None:
+        try:
             await discard(result)
-        raise ClaimLostError(f"the hold of {what} was lost before its release")
+        except Exception as error:
+            lost = _lost_after(f"{reason}; the discard of its result failed: {error!r}", error)
+    raise lost

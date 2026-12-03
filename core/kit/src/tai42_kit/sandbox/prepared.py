@@ -22,7 +22,7 @@ from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, 
 
 from tai42_kit.sandbox.claims import HOLD_WAIT_SECONDS, Hold, HoldKind, new_token, run_held, timeout_ms
 from tai42_kit.sandbox.interval_acts import act_on_each
-from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger, renew_hold
+from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger, read_hold_at, renew_hold
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
@@ -94,8 +94,15 @@ class PreparedEnvironments:
     def _hold_key(self, cache_key: str) -> str:
         return self._store.key("envhold", cache_key)
 
+    def _envs_key(self) -> str:
+        return self._store.key("envs")
+
+    async def read_hold(self, cache_key: str) -> Hold | None:
+        """The hold on ``cache_key``, or ``None``."""
+        return await read_hold_at(self._store, self._hold_key(cache_key))
+
     def _keys(self, cache_key: str) -> list[str]:
-        return [self._row_key(cache_key), self._hold_key(cache_key), self._store.key("envs")]
+        return [self._row_key(cache_key), self._hold_key(cache_key), self._envs_key()]
 
     async def _hit(self, cache_key: str) -> tuple[str, str]:
         state, ref = await self._store.eval(_HIT_SCRIPT, self._keys(cache_key), [self._now().isoformat()])
@@ -197,7 +204,7 @@ class PreparedEnvironments:
         return refs
 
     async def _rows(self) -> list[tuple[str, dict[str, str]]]:
-        return await self._store.read_hashes(self._store.key("envs"), self._row_key)
+        return await self._store.read_hashes(self._envs_key(), self._row_key)
 
     async def remove_expired(self, sandbox: ManagedSandbox) -> list[str]:
         """Remove each ``ready`` environment past the retention that no session row names; return their keys."""

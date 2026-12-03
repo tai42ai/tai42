@@ -16,8 +16,11 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import permissive_policy
-from tai42_kit.sandbox.claims import ClaimLostError
+from tai42_kit.sandbox.claims import ClaimLostError, Hold, HoldKind
 from tai42_kit.sandbox.conformance_harness import delayed, overridden_settings, raising, wrapped_primitive
+from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
+from tai42_kit.sandbox.prepared import PreparedEnvironments
+from tai42_kit.sandbox.settings import sandbox_settings
 
 from .fakes import FakeSandbox
 
@@ -48,6 +51,45 @@ async def test_a_prepare_that_raises_after_its_claim_removes_its_row_and_raises_
     assert raised.value is failure
     assert await sandbox.list_prepared_environments() == []
     assert (await sandbox.prepare_environment(_env("b"))).cache_key == _env("b").cache_key
+
+
+async def test_the_hold_of_a_prepare_reads_as_its_claim_while_it_runs_and_as_none_once_it_raised() -> None:
+    sandbox = _bound()
+    prepared = sandbox.prepared_environments
+    environment = _env("read-hold")
+    seen: list[Hold | None] = []
+
+    def reading_then_raising(_original: Callable[..., Awaitable[object]]) -> Callable[..., Awaitable[object]]:
+        async def _prepare(_environment: PreparedEnvironment) -> object:
+            seen.append(await prepared.read_hold(environment.cache_key))
+            raise SandboxError("build failed")
+
+        return _prepare
+
+    with wrapped_primitive(sandbox, "_prepare_environment", reading_then_raising), pytest.raises(SandboxError):
+        await sandbox.prepare_environment(environment)
+
+    [held] = seen
+    assert held is not None
+    assert held.kind is HoldKind.PREPARE
+    assert await prepared.read_hold(environment.cache_key) is None
+
+
+async def test_a_read_of_a_prepare_s_hold_raises_the_error_of_its_redis() -> None:
+    failure = ConnectionError("redis is down")
+
+    class _FailingClient:
+        async def __aenter__(self) -> object:
+            raise failure
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+    store = LedgerStore(settings=sandbox_settings, client=_FailingClient)  # pyright: ignore[reportArgumentType]
+    prepared = PreparedEnvironments(store, SessionLedger(store), now=FakeSandbox()._now)
+    with pytest.raises(ConnectionError) as raised:
+        await prepared.read_hold(_env("down").cache_key)
+    assert raised.value is failure
 
 
 async def test_the_retention_removes_an_unused_environment_and_keeps_one_a_row_names() -> None:
@@ -173,6 +215,24 @@ async def test_a_prepare_whose_ready_write_lost_its_claim_removes_what_it_made_a
             await sandbox.prepare_environment(_env("lost"))
 
     assert sandbox.prepared == {}
+    assert await sandbox.list_prepared_environments() == []
+
+
+async def test_a_prepare_whose_ready_write_lost_its_claim_and_whose_removal_raises_names_the_removal_s_error() -> None:
+    sandbox = _bound()
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        wrapped_primitive(sandbox, "_remove_prepared_environment", raising(SandboxError("removal failed"))),
+    ):
+        _ready_write_that_lost_its_claim(sandbox, patch)
+        with pytest.raises(
+            ClaimLostError, match=r"the hold of the prepare of .* was lost before its release"
+        ) as raised:
+            await sandbox.prepare_environment(_env("lost-unremovable"))
+
+    cache_key = _env("lost-unremovable").cache_key
+    assert str(raised.value).endswith("; the discard of its result failed: SandboxError('removal failed')")
+    assert cache_key in sandbox.prepared
     assert await sandbox.list_prepared_environments() == []
 
 
