@@ -8,7 +8,7 @@ reach, is refused; a record out of reach is never said to exist) and then the ru
 
 The gate is ONE function (:func:`enforce_dispatch_gate`) called at the one seam every door's
 tool call goes through, :meth:`~tai42_skeleton.tools.binding.ToolBinding.run_tool`; a tool listing
-answers the caller's reach through the same two checks asked once for the whole list
+answers the caller's reach through the preset-use and tier checks, asked once for the whole list
 (:func:`tools_in_reach`).
 """
 
@@ -19,10 +19,9 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.doors import UndeclaredDoorError
 from tai42_kit.doors import lookup_door
 
-from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.execution_identity import get_execution_identity
-from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.tools.run_admission import entering_door_context
 from tai42_skeleton.tools.tier import enforce_run_tier, runs_only_for_an_administrator
 
 if TYPE_CHECKING:
@@ -51,20 +50,20 @@ async def _authorize_a_caller_with_no_bound_identity(app: TaiMCP, key: str, argu
     """Decide on the request caller a dispatch through a ``caller`` door that bound no execution identity.
 
     A ``caller`` door binds an authenticated caller's execution identity, which the ``run_tool``
-    seam decides on; bound nothing, no caller is logged in, so the request caller's decision
-    refuses a projected operation. Every other dispatch, and every dispatch with access control
-    off, passes.
+    seam decides on inside the scope; bound nothing, no caller is logged in, so the request
+    caller's decision refuses a projected operation and passes a tool that is none (with access
+    control off it decides nothing). The door is the one the dispatch's context names — a nested
+    dispatch's is its outermost's. Under any other door the step decides nothing. A dispatch under
+    no door context is refused as the admission refuses it; a door the registry does not hold is
+    the admission's refusal, next and before any row, in the door check's words — the step decides
+    nothing for it.
     """
-    if get_execution_identity() is not None or not access_control_settings().enable:
+    if get_execution_identity() is not None:
         return
-    context = current_state_context()
-    if context is None:
-        return
+    context = entering_door_context(key)
     try:
         declaration = lookup_door(context.door)
     except UndeclaredDoorError:
-        # The outermost dispatch's door admission refuses an undeclared door in its own words,
-        # and a nested dispatch runs under the door its outermost one was admitted through.
         return
     if declaration.identity != "caller":
         return
@@ -74,7 +73,7 @@ async def _authorize_a_caller_with_no_bound_identity(app: TaiMCP, key: str, argu
 
 
 async def tools_in_reach(app: TaiMCP, names: Iterable[str]) -> set[str]:
-    """The names among ``names`` the dispatch gate admits for the caller.
+    """The names among ``names`` the dispatch gate's preset-use and tier checks admit for the caller.
 
     A preset (or a branch of one) the caller may not use is left out, and so is a ``fenced``/
     ``secret`` tool for a non-administrator; the presets the caller may use are read once, only

@@ -285,6 +285,23 @@ def bind_sub_mcp_router(monkeypatch: pytest.MonkeyPatch) -> Callable[[object], N
     return _bind
 
 
+@pytest.fixture
+def built_sub_mcp_servers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every sub-MCP server a mount builds, in build order."""
+    import tai42_skeleton.app.sub_mcp_app as sub_mcp_module
+
+    built: list[Any] = []
+    real_fastmcp = sub_mcp_module.FastMCP
+
+    class _Recording(real_fastmcp):  # type: ignore[valid-type, misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(sub_mcp_module, "FastMCP", _Recording)
+    return built
+
+
 class _FakeCursor:
     """Records nothing and returns no rows — the offline catalog is empty."""
 

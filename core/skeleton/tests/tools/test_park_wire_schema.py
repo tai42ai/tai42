@@ -271,6 +271,7 @@ def test_a_resume_buffered_partial_records_the_same_run_outcome_at_the_mcp_edge_
             door,
             principal,
             key,
+            tool_name,
             preset_name,
             preset_version,
             trace_id,

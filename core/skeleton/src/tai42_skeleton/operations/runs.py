@@ -95,12 +95,11 @@ async def _list_scope() -> RunScope:
 
 
 def _facts_view(scoped: ScopedRunRow) -> dict[str, Any]:
-    """The facts of a row every reader of it reads: its kind, door, tool, preset, outcome, cost and times."""
+    """The facts of a row every reader of it reads: its kind, door, preset, outcome, cost and times."""
     row = scoped.row
     return {
         "kind": row.kind,
         "door": row.door,
-        "tool": row.tool_name,
         "preset": row.preset_name,
         "outcome": row.outcome,
         "costUsd": row.cost_usd,
@@ -114,11 +113,11 @@ def _facts_view(scoped: ScopedRunRow) -> dict[str, Any]:
 def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
     """The list-row wire view: the whole row to its principal, its facts alone to any other reader.
 
-    The whole row adds its id, principal and key, the preset version, the ``traceId`` a client
-    deep-links to the observability trace view with (``None`` when the run has no trace), the
-    session and turn of a turn row, the ``interactionId`` lifecycle key joining a parked run's row
-    with its resume dispatch's row, the attempts, the nested calls, the connections the run used
-    and the parked ids it resumed or took across its span.
+    The whole row adds its id, principal and key, the tool it dispatched, the preset version, the
+    ``traceId`` a client deep-links to the observability trace view with (``None`` when the run
+    has no trace), the session and turn of a turn row, the ``interactionId`` lifecycle key joining
+    a parked run's row with its resume dispatch's row, the attempts, the nested calls, the
+    connections the run used and the parked ids it resumed or took across its span.
     """
     facts = _facts_view(scoped)
     if not scoped.whole:
@@ -129,6 +128,7 @@ def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
         **facts,
         "principal": row.principal,
         "key": row.key,
+        "tool": row.tool_name,
         "version": row.preset_version,
         "traceId": row.trace_id,
         "session": row.session_id,

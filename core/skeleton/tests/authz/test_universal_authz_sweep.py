@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import pkgutil
-import sys
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -55,6 +54,7 @@ from tai42_skeleton.access_control.request_scopes import (
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.authz import caller as caller_module
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -309,8 +309,7 @@ def test_authz_sweep_allow_when_access_control_disabled(monkeypatch: pytest.Monk
     """With ``ACCESS_CONTROL_ENABLE=false`` the decision allows everything — the
     deny-on-no-identity rule applies only when access control is enabled."""
     _seed_ac(monkeypatch)
-    check_mod = sys.modules["tai42_skeleton.authz.check"]
-    monkeypatch.setattr(check_mod, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    monkeypatch.setattr(caller_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
     async def run():
         async with app.app_context(_sweep_manifest()):

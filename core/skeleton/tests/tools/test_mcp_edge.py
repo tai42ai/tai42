@@ -19,6 +19,9 @@ import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
+
+from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
 tai42_app.bind(app)
 
@@ -213,3 +216,30 @@ def test_a_preset_the_caller_may_not_use_is_left_out_of_the_listing(monkeypatch:
             return await tools_in_reach(app, ["plain_job", "saved_plain"])
 
     assert asyncio.run(run()) == {"plain_job"}
+
+
+def test_mcp_tool_edge_middleware_installed_on_main_server() -> None:
+    # The MCP ``tools/call`` edge sends every call through the ``run_tool`` seam; the guard is
+    # that the main server carries the edge middleware, so no MCP-invoked tool can slip past
+    # the runs-index row + trace root.
+    assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
+
+
+def test_mcp_tool_edge_middleware_installed_on_sub_mcp_app(built_sub_mcp_servers: list[Any]) -> None:
+    """Every sub-MCP FastMCP built by ``_build_sub_app`` carries ``McpToolEdgeMiddleware``
+    (the main server's middleware never reaches a sub-mount), so a preset reached through
+    a mount arms the same run lifecycle."""
+    manifest = Manifest.model_validate(
+        {"tools": [{"title": "fxt", "module": "tests.app._fixtures.plain_tools", "include": ["greet"]}]}
+    )
+
+    async def run() -> None:
+        async with app.app_context(manifest):
+            await build_sub_mcp_server("http_svc", ["greet"])
+
+    asyncio.run(run())
+
+    assert built_sub_mcp_servers, "no sub-MCP FastMCP was built"
+    assert any(
+        any(isinstance(m, McpToolEdgeMiddleware) for m in server.middleware) for server in built_sub_mcp_servers
+    ), "McpToolEdgeMiddleware not installed on any sub-MCP app"

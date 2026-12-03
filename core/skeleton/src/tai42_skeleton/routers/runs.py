@@ -36,6 +36,7 @@ from tai42_skeleton.operations import (
     operation_metadata_of,
     register_operation_route,
 )
+from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
 from tai42_skeleton.operations.runs import prune_runs as _prune_runs_op
@@ -127,32 +128,6 @@ list_runs = register_operation_route(
 RunsExportFormat = Literal["csv", "json"]
 _EXPORT_FORMATS: tuple[RunsExportFormat, ...] = get_args(RunsExportFormat)
 
-# The CSV columns: every field of a row read whole; a facts-only row leaves the others empty.
-_CSV_COLUMNS = (
-    "runId",
-    "kind",
-    "door",
-    "tool",
-    "preset",
-    "version",
-    "principal",
-    "key",
-    "outcome",
-    "startedAt",
-    "endedAt",
-    "costUsd",
-    "inputTokens",
-    "outputTokens",
-    "traceId",
-    "session",
-    "turn",
-    "interactionId",
-    "attempts",
-    "calls",
-    "connections",
-    "resumedInteractions",
-)
-
 # Leading characters a spreadsheet treats as a formula; a cell starting with one is prefixed
 # with ``'`` so Excel/Sheets render it as text (CSV-injection guard).
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -213,10 +188,11 @@ async def export_runs(request: Request) -> Response:
             headers={"Content-Disposition": 'attachment; filename="runs.json"'},
         )
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=_CSV_COLUMNS, extrasaction="ignore")
+    # The columns are every field of a row read whole; a facts-only row leaves the others empty.
+    writer = csv.DictWriter(buf, fieldnames=list(RunView.model_fields), extrasaction="ignore")
     writer.writeheader()
     for view in views:
-        writer.writerow({column: _csv_cell(view.get(column)) for column in _CSV_COLUMNS})
+        writer.writerow({column: _csv_cell(view.get(column)) for column in RunView.model_fields})
     return Response(
         content=buf.getvalue(),
         media_type="text/csv",

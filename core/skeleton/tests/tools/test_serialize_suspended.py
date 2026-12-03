@@ -239,6 +239,7 @@ def _spy_runs_index(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             door,
             principal,
             key,
+            tool_name,
             preset_name,
             preset_version,
             trace_id,

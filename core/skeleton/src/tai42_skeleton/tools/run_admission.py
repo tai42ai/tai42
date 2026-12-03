@@ -1,8 +1,8 @@
 """What an outermost tool dispatch starts, and whether the door it entered through may start it.
 
-Read at the outermost dispatch alone, before its row opens: the door context the entering door
-deposited, the run kind the dispatched tool declares, and the door's ``may_start``. A nested
-dispatch reads none of it.
+Read before its row opens: the door context the entering door deposited (:func:`entering_door_context`,
+the dispatch gate's read of the door at every dispatch too), and, at the outermost dispatch alone, the
+run kind the dispatched tool declares and the door's ``may_start``.
 """
 
 from __future__ import annotations
@@ -59,6 +59,18 @@ def door_member_of(kind: ToolRunKind, *, detached_submit: bool) -> DoorRunKind:
     return "tool-submit" if detached_submit else "tool-run"
 
 
+def entering_door_context(key: str) -> StateContext:
+    """The context the door a dispatch of ``key`` entered through deposited.
+
+    Raises :class:`~tai42_contract.doors.MissingDoorContextError` where no door deposited one — a
+    code path that bypassed its door.
+    """
+    context = current_state_context()
+    if context is None:
+        raise MissingDoorContextError(f"a dispatch of tool {key!r}")
+    return context
+
+
 async def admit_outermost_dispatch(key: str, run_kind: Callable[[str], Awaitable[ToolRunKind]]) -> AdmittedRun:
     """Admit the outermost dispatch of ``key`` through the door its context names.
 
@@ -71,9 +83,7 @@ async def admit_outermost_dispatch(key: str, run_kind: Callable[[str], Awaitable
     :class:`~tai42_contract.doors.DoorMayNotStartError` where the door's ``may_start`` does not
     hold what the dispatch starts, or the registry does not hold the door.
     """
-    context = current_state_context()
-    if context is None:
-        raise MissingDoorContextError(f"a dispatch of tool {key!r}")
+    context = entering_door_context(key)
     kind = await run_kind(key)
     member = door_member_of(kind, detached_submit=_detached_submit.get())
     try:

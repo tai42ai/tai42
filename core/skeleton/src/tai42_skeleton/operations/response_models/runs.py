@@ -12,10 +12,10 @@ from tai42_skeleton.runs.models import RunKind, RunOutcome
 class RunView(BaseModel):
     """One platform-runs-index row as the caller reads it.
 
-    Every reader of a row reads its facts: ``kind``, ``door``, ``tool`` (the tool a dispatch's run
-    dispatched, ``null`` on a turn row), ``preset``, ``outcome``, the cost figures and the times.
-    Its principal reads it whole; the fields only a whole read carries are absent from a
-    facts-only row. ``traceId`` deep-links the observability trace (``null`` when the
+    Every reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost
+    figures and the times. Its principal reads it whole; ``tool`` (the tool a dispatch's run
+    dispatched, ``null`` on a turn row) and the other fields only a whole read carries are absent
+    from a facts-only row. ``traceId`` deep-links the observability trace (``null`` when the
     run opened none); ``interactionId`` joins a parked run with its resume row; ``endedAt`` is
     ``null`` while the run is still running; ``resumedInteractions`` is the parked ids this run
     resumed or took across its span.

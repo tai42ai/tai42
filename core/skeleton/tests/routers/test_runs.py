@@ -162,7 +162,6 @@ async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, call
     assert item == {
         "kind": "tool",
         "door": "mcp",
-        "tool": "wx",
         "preset": "wx",
         "outcome": "success",
         "costUsd": 0.25,
@@ -284,8 +283,8 @@ async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, ca
     assert resp.status_code == 200
     assert resp.media_type == "text/csv"
     header, line = bytes(resp.body).decode().strip().splitlines()
-    assert header.startswith("runId,kind,door,tool,preset,version,principal,key,outcome")
-    assert line.startswith("r1,tool,'=cmd,wx,wx,2,person-1,key-1,success")
+    assert header.startswith("runId,kind,door,principal,key,tool,preset,version,outcome")
+    assert line.startswith("r1,tool,'=cmd,person-1,key-1,wx,wx,2,success")
 
 
 async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_facts_only_one(store, caller):

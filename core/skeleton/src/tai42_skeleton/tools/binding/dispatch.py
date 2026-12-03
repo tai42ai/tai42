@@ -76,15 +76,15 @@ class _DispatchMixin(_ResolutionMixin):
         restores a parked run's chain); ``extras`` is set on the ``tool_call_frame`` this dispatch
         opens, ambient and read-only for that frame.
         """
-        # The dispatch gate is enforced before argument work or the invoked-tool deposit, so a
-        # refused run has no visible effect; a detached fire resolves its bound execution
-        # identity, so its refusal is a recorded failed run.
-        await enforce_dispatch_gate(self._app, key, arguments)
         # A synthesized signature (an agent run tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped
-        # here so only supplied arguments reach the tool and its own defaults apply.
+        # first so only supplied arguments reach the gate's decision, the tool and its own defaults.
         arguments = without_unset(arguments)
+        # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
+        # refused run has no visible effect — no run opens, no row; a detached fire resolves its
+        # bound execution identity inside the scope, so its refusal is a recorded failed run.
+        await enforce_dispatch_gate(self._app, key, arguments)
         async with dispatch_scope(
             self._app,
             key,
