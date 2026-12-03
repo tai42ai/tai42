@@ -50,6 +50,16 @@ class MemoryStoredFileOwnership:
         return {resource_id: record for resource_id, record in found.items() if record is not None}
 
     async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        return await self._every_record()
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        return [
+            (resource_id, record)
+            for resource_id, record in await self._every_record()
+            if resource_id.startswith(prefix)
+        ]
+
+    async def _every_record(self) -> list[tuple[str, StoredFileOwnership]]:
         return sorted(self.records.items())
 
     @asynccontextmanager
@@ -166,7 +176,7 @@ class HeldStoredFiles(MemoryStoredFileOwnership):
             return None
         return StoredFileOwnership(owner=self._owner)
 
-    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+    async def _every_record(self) -> list[tuple[str, StoredFileOwnership]]:
         held = {resource_id: StoredFileOwnership(owner=self._owner) for resource_id in await self._provider.list()}
         return sorted({**held, **self.records}.items())
 

@@ -4,6 +4,7 @@ upload, the owner's writes, the share act, the reach, and a render's use of each
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_registration
+from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.storage.stored_files import StoredFileRecordKeptError
 
 from .._fakes.bus import FakeBus
@@ -315,7 +317,7 @@ async def test_a_delete_whose_record_removal_fails_still_publishes_the_eviction_
 
 
 class _DeletedAfterListing(MemoryStoredFileOwnership):
-    """The records, with another request's delete of a key landing right after the next full read.
+    """The records, with another request's delete of a key landing right after the next read under a prefix.
 
     The read answers the records as they stood before that delete: two directory deletes that both
     list the key before either removes it.
@@ -325,8 +327,8 @@ class _DeletedAfterListing(MemoryStoredFileOwnership):
         super().__init__()
         self.deleted_after_read: str | None = None
 
-    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
-        read = sorted(self.records.items())
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        read = await super().read_under(prefix)
         resource_id, self.deleted_after_read = self.deleted_after_read, None
         if resource_id is not None:
             self.records.pop(resource_id)
@@ -387,8 +389,8 @@ class _ReclaimedAfterGet(_ReclaimedBy):
 class _ReclaimedAfterListing(_ReclaimedBy):
     """A directory delete's listing of the records, followed by the key's re-claim."""
 
-    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
-        read = await super().read_all()
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        read = await super().read_under(prefix)
         await self._reclaim_once_read()
         return read
 
@@ -745,6 +747,75 @@ async def test_a_directory_holding_none_of_the_caller_s_files_is_not_found(files
     with pytest.raises(NotFoundError, match=r"^directory 'dir' not found$"):
         await _as("alice", lambda: storage_ops.delete_dir("dir"))
     assert sorted(await _stored().list()) == ["dir/b.txt", "dir/loose.txt"]
+
+
+class _ListedByPrefix(MemoryStoredFileOwnership):
+    """The records, each read under a prefix recorded; a read of every record refused."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prefixes: list[str] = []
+
+    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
+        raise AssertionError("every record was read")
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        self.prefixes.append(prefix)
+        return await super().read_under(prefix)
+
+
+@pytest.mark.parametrize(
+    "delete_dir", [storage_ops.delete_dir, templates_ops.delete_template_dir], ids=["storage", "template"]
+)
+async def test_a_directory_delete_reads_the_records_under_the_directory_alone(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, delete_dir: Callable[[str], Awaitable[Any]]
+) -> None:
+    listed = install_stored_file_ownership(monkeypatch, _ListedByPrefix())
+    await _upload("alice", "dir/a.txt")
+    await _upload("alice", "dir-b.txt")
+    await _upload("alice", "other/c.txt")
+
+    await _as("alice", lambda: delete_dir("dir"))
+
+    assert listed.prefixes == ["dir/"]
+    assert sorted(listed.records) == ["dir-b.txt", "other/c.txt"]
+    assert sorted(await _stored().list()) == ["dir-b.txt", "other/c.txt"]
+
+
+_RESERVED_KEY = f"{STORED_FILE_RECORDS_PREFIX}a.txt"
+_RESERVED_REFUSAL = (
+    f"^key {re.escape(_RESERVED_KEY)} is under the platform's reserved prefix {re.escape(STORED_FILE_RECORDS_PREFIX)}$"
+)
+
+
+@_WRITE_DOORS
+async def test_an_upload_under_the_reserved_prefix_is_refused_writing_nothing(
+    files: MemoryStoredFileOwnership, door: Callable[..., Awaitable[Any]]
+) -> None:
+    with pytest.raises(BadRequestError, match=_RESERVED_REFUSAL):
+        await door("alice", _RESERVED_KEY)
+    assert files.records == {}
+    assert await _stored().list() == []
+
+
+@_WRITE_DOORS
+async def test_an_edit_of_a_stored_file_under_the_reserved_prefix_is_refused_writing_nothing(
+    files: MemoryStoredFileOwnership, door: Callable[..., Awaitable[Any]]
+) -> None:
+    record = files.own(_RESERVED_KEY, "alice")
+    await _stored().upload(_RESERVED_KEY, "as it was")
+
+    with pytest.raises(BadRequestError, match=_RESERVED_REFUSAL):
+        await door("alice", _RESERVED_KEY)
+
+    assert files.records == {_RESERVED_KEY: record}
+    assert await _stored().load(_RESERVED_KEY) == "as it was"
+
+
+async def test_a_key_beside_the_reserved_prefix_is_a_stored_file_as_any_other(files: MemoryStoredFileOwnership) -> None:
+    beside = STORED_FILE_RECORDS_PREFIX.rstrip("/") + "-notes/a.txt"
+    await _upload("alice", beside)
+    assert files.records[beside].owner == "alice"
 
 
 async def test_a_delete_of_a_file_whose_object_is_gone_removes_its_record(files: MemoryStoredFileOwnership) -> None:

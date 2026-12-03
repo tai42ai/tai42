@@ -54,7 +54,7 @@ from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAs
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
-from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
@@ -354,10 +354,10 @@ def _accepted_storage_row(
 async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
     """Restore each row as a stored file, its record claimed or held through its object's write.
 
-    A key with no record is the stored file's create, refused per row where an object that is no
-    stored file holds it; an existing stored file is left untouched in skip mode and, outside it,
-    takes the backup's object, then its record, while its record is held, so a row refused at its
-    object write changes nothing.
+    A key under the platform's reserved prefix is refused per row. A key with no record is the
+    stored file's create, refused per row where an object that is no stored file holds it; an
+    existing stored file is left untouched in skip mode and, outside it, takes the backup's object,
+    then its record, while its record is held, so a row refused at its object write changes nothing.
     """
     from tai42_contract.storage import StoragePathConflictError
 
@@ -385,8 +385,8 @@ async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
             # Skip mode: an existing stored file is left untouched.
             report.details["skipped_existing"] += 1
             continue
-        except ConflictError as exc:
-            # A key held by an object that is no stored file.
+        except (BadRequestError, ConflictError) as exc:
+            # A key under the platform's reserved prefix, or held by an object that is no stored file.
             _reject_template(report, path, exc)
             continue
         except StoragePathConflictError as exc:

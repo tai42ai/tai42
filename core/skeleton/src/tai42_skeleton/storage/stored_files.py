@@ -14,7 +14,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.storage import directory_prefix
 
-from tai42_skeleton.operations.errors import ConflictError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.ownership_acts import owners_write, write_ownership
 from tai42_skeleton.ownership import check_act, owned_write, owned_writes, records_in_reach
 from tai42_skeleton.storage.ownership import (
@@ -26,6 +26,7 @@ from tai42_skeleton.storage.ownership import (
     reached_file,
     stored_file_ownership,
 )
+from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 
 
 class StoredFileClaimedError(FileExistsError):
@@ -65,6 +66,12 @@ async def _holds_object(resource_id: str) -> bool:
     return True
 
 
+def _refuse_reserved_key(resource_id: str) -> None:
+    """Refuse with a ``400`` a stored file's write naming a key under the platform's reserved prefix."""
+    if resource_id.startswith(STORED_FILE_RECORDS_PREFIX):
+        raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
+
+
 async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
     """The claimed key's object write; an object that is no stored file at the key is a ``409``, nothing written."""
     if await _holds_object(resource_id):
@@ -85,8 +92,10 @@ async def create_stored_file[T](
     with its record, writing nothing; a key holding an object that is no stored file is a ``409``,
     writing nothing; a create whose object write fails leaves no record; a second create of the key
     waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record.
-    ``standing`` is entered before the claim and held through it and the object's write.
+    ``standing`` is entered before the claim and held through it and the object's write. A key
+    under the platform's reserved prefix is a ``400``, nothing entered.
     """
+    _refuse_reserved_key(resource_id)
     async with standing, stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
         existing = claim.records.get(resource_id)
         if existing is not None:
@@ -102,8 +111,9 @@ async def put_stored_file(
     A key with no record is the create, its claim held through its key's check and its object's
     write (an object that is no stored file at it is a ``409``, nothing written); a stored file
     takes the object, then the record, while its record is held. Runs under no standing: the
-    administrator's act.
+    administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written.
     """
+    _refuse_reserved_key(resource_id)
     async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
         if resource_id not in claim.records:
             await _claimed_write(resource_id, write_object)
@@ -119,8 +129,9 @@ async def _edit_stored_file[T](
     """The owner's edit of the stored file ``resource_id``: its object written while its record is held as read.
 
     Its record is left as it is; a record not as read — gone, or changed since — is a ``409``,
-    nothing written.
+    nothing written; a key under the platform's reserved prefix is a ``400``, nothing held.
     """
+    _refuse_reserved_key(resource_id)
     async with (
         owners_write(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE),
         stored_file_ownership().held([resource_id]) as held,
@@ -218,11 +229,8 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
     directory holding none of them is ``404 directory '<directory>' not found``; a file under it
     the principal may not delete is left out.
     """
-    prefix = directory_prefix(directory)
     deletable: list[tuple[str, StoredFileOwnership]] = []
-    for resource_id, record in await stored_file_ownership().read_all():
-        if not resource_id.startswith(prefix):
-            continue
+    for resource_id, record in await stored_file_ownership().read_under(directory_prefix(directory)):
         try:
             await check_act(record, OwnershipAct.DELETE, name=resource_id, feature=FILE_FEATURE)
         except RecordOutOfReachError:

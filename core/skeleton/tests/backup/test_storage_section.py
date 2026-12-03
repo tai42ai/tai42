@@ -28,6 +28,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
@@ -300,6 +301,28 @@ async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused
         "template 'loose.bin': cannot store 'loose.bin': an object that is no stored file holds that key"
     ]
     assert target.objects == {"loose.bin": b"another's", "clean.j2": b"fine"}
+    assert sorted(records.records) == ["clean.j2"]
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "skip"])
+async def test_a_row_under_the_reserved_prefix_is_refused_and_the_rest_restores(
+    records: MemoryStoredFileOwnership, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(_MemoryStorage())
+    reserved = f"{STORED_FILE_RECORDS_PREFIX}a.txt"
+    payload = {
+        reserved: _row(content_text="from the backup", content_type=None),
+        "clean.j2": _row(content_text="fine", content_type="text/plain"),
+    }
+
+    with _bound(_manager(target)), import_mode(mode):
+        report = await sections._import_storage(payload)
+
+    assert (report.created, report.skipped) == (1, 1)
+    assert report.errors == [
+        f"template {reserved!r}: key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"
+    ]
+    assert target.objects == {"clean.j2": b"fine"}
     assert sorted(records.records) == ["clean.j2"]
 
 

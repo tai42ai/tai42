@@ -223,14 +223,16 @@ def _refuse_nested_templated_text(name: str, schema: dict[str, Any], templated_t
     """Raise when a field carries a templated text in a shape other than its own type.
 
     The stored files a setting names are read only from a templated text that is the field's own
-    type; one nested in a list, a mapping or a model is refused, so it never passes as naming none.
+    type; one nested in a list, a mapping or a model, or in a union with another type, is refused, so it
+    never passes as naming none.
     """
     carried = TEMPLATED_TEXT_ANNOTATION_KEY in schema or any(
         TEMPLATED_TEXT_ANNOTATION_KEY in definition for definition in schema.get("$defs", {}).values()
     )
     if carried and not templated_text:
         raise ValueError(
-            f"field {name!r} carries a templated text nested in another shape; declare it as the field's own type"
+            f"field {name!r} carries a templated text nested in another shape or in a union with another type; "
+            "declare it as the field's own type"
         )
 
 

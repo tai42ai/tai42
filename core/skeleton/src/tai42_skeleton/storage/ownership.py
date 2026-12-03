@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import ClassVar, Final, Protocol
+from typing import ClassVar, Final, LiteralString, Protocol
 
 from psycopg import AsyncCursor
 from psycopg.rows import TupleRow
@@ -78,6 +78,13 @@ class StoredFileOwnershipStore(Protocol):
         """Every stored file's ``resource_id`` and record, in ``resource_id`` order."""
         ...
 
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        """Every stored file whose key starts with ``prefix``: its ``resource_id`` and record, in ``resource_id`` order.
+
+        A record under another key is never read.
+        """
+        ...
+
     def held(self, resource_ids: Collection[str]) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
         """Lock the records of ``resource_ids`` as they stand, in key order, through the block; land its writes at exit.
 
@@ -119,6 +126,12 @@ class _PostgresHeldRecords:
         )
 
 
+def _like_prefix(prefix: str) -> str:
+    r"""The ``LIKE`` pattern matching every text that starts with ``prefix``, under the escape ``\``."""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}%"
+
+
 class PostgresStoredFileOwnership:
     """The stored files' ownership records as rows of ``stored_file_ownership``.
 
@@ -154,12 +167,29 @@ class PostgresStoredFileOwnership:
 
     async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
         """Every stored file's ``resource_id`` and record, in ``resource_id`` order."""
+        return await self._listed("SELECT resource_id, ownership FROM stored_file_ownership ORDER BY resource_id")
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        """Every stored file whose key starts with ``prefix``: its ``resource_id`` and record, in ``resource_id`` order.
+
+        ``LIKE`` matches characters whatever the column's collation, where a range bound on the key
+        would follow the collation's order.
+        """
+        return await self._listed(
+            "SELECT resource_id, ownership FROM stored_file_ownership "
+            "WHERE resource_id LIKE %s ESCAPE '\\' ORDER BY resource_id",
+            (_like_prefix(prefix),),
+        )
+
+    async def _listed(
+        self, query: LiteralString, params: tuple[str, ...] = ()
+    ) -> list[tuple[str, StoredFileOwnership]]:
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute("SELECT resource_id, ownership FROM stored_file_ownership ORDER BY resource_id")
+            await cur.execute(query, params)
             rows = await cur.fetchall()
         return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
 
