@@ -598,7 +598,6 @@
     },
     "e2e": {
       "package-name": "tai42-e2e",
-      "release-as": "32.2.3",
       "component": "tai42-e2e",
       "skip-changelog": true,
       "exclude-paths": [
