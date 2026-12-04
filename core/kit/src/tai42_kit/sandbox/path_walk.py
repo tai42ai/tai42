@@ -67,10 +67,8 @@ async def walk_workspace_path(path: str, *, root: str, stat: PathStat) -> Walked
             if found is None or found.kind != "symlink":
                 position.step_into(candidate, found)
                 continue
-            followed = links.follow(candidate, found.link_target, position=position, rest=names)
-            if followed is not None:
-                position, names = followed
-                continue
+            position, names = links.follow(candidate, found.link_target, position=position, rest=names)
+            continue
         return WalkedPath(path=posixpath.join(candidate, *names), entry=None, existing_directory=None)
     return WalkedPath(path=position.prefix, entry=position.entry, existing_directory=position.existing)
 
@@ -118,19 +116,17 @@ class _LinkFollower:
 
     def follow(
         self, link: str, target: str | UnfollowableLink | None, *, position: _Position, rest: list[str]
-    ) -> tuple[_Position, list[str]] | None:
+    ) -> tuple[_Position, list[str]]:
         """The position and names the walk goes on from after ``link``, its ``target`` as the runtime answered it.
 
         A relative target's components go in front of ``rest`` at ``position``, the link's directory; an absolute
-        one's at the root. ``None`` where a non-directory lies on the link's way. A hop past the limit or a target
-        the runtime found never ending refuses ``path`` as following too many links, an absolute target outside the
-        root as outside the workspace; a link answered with no target is the runtime's failure.
+        one's at the root. A hop past the limit or a target the runtime found never ending refuses ``path`` as
+        following too many links, an absolute target outside the root as outside the workspace; a link answered with
+        no target is the runtime's failure.
         """
         self.hops += 1
         if self.hops > MAX_SYMBOLIC_LINK_HOPS or target is UnfollowableLink.TOO_MANY_LINKS:
             raise SandboxRefusedError(f"path {self.path!r} follows too many symbolic links")
-        if target is UnfollowableLink.CROSSES_NON_DIRECTORY:
-            return None
         if target is None:
             raise SandboxError(f"the runtime answered the symbolic link {link!r} with no target")
         if target.startswith("/"):

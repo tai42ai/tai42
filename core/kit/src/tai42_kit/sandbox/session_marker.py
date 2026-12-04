@@ -16,7 +16,7 @@ import posixpath
 import tarfile
 from collections.abc import Callable
 
-from tai42_contract.sandbox import SESSION_MARKER_NAME, SandboxDirEntry, SandboxPlatformPathError
+from tai42_contract.sandbox import SESSION_MARKER_NAME, SandboxDirEntry, SandboxError, SandboxPlatformPathError
 
 from tai42_kit.sandbox.tar_stream import tar_members
 
@@ -79,7 +79,10 @@ def entries_without_marker(entries: list[SandboxDirEntry], *, target: str, root:
 
 def without_marker(tar_stream: bytes, *, target: str, root: str) -> bytes:
     """A directory get of ``target`` as a tar stream that carries no marker entry."""
-    members = tar_members(tar_stream, verb="get_file")
+    try:
+        members = tar_members(tar_stream)
+    except tarfile.TarError as exc:
+        raise SandboxError(f"get_file: the directory transfer is not a tar stream: {exc}") from exc
     if not any(_is_marker_entry(member, target=target, root=root) for member in members):
         return tar_stream
     kept = io.BytesIO()

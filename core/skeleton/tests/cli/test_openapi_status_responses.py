@@ -617,6 +617,16 @@ def test_a_stored_object_delete_door_documents_the_held_409(
     assert "409" in _operation(spec, meta, method)["responses"]
 
 
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_the_session_files_doors_document_the_501_of_a_verb_the_provider_lacks(
+    spec: dict, api_routes: list[RouteMetadata], method: str
+) -> None:
+    path = "/api/sessions/{session_id}/files/{path:path}"
+    (meta,) = [m for m in api_routes if m.path == path and method in m.methods]
+    assert 501 in meta.error_statuses
+    assert "501" in _operation(spec, meta, method)["responses"]
+
+
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_resource_load_doors_document_the_files_extra_501(
     spec: dict, api_routes: list[RouteMetadata], method: str

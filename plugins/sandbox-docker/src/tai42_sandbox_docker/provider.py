@@ -173,8 +173,7 @@ def build_container_config(
     Hardening is stamped on EVERY container (``no-new-privileges``, all capabilities
     dropped, never privileged, a writable rootfs only so ``/workspace`` is writable),
     and the mount set is exactly the one workspace volume. The engine's init is the
-    container's main process, reaping what the execs leave behind. A ``spec.env`` value is a
-    ``SecretStr`` unwrapped ONLY here at the engine call.
+    container's main process, reaping what the execs leave behind.
     """
     _reject_vm(spec.isolation)
     _reject_home_path(spec.home_path)
@@ -204,7 +203,6 @@ def build_container_config(
         "Image": image,
         "Cmd": list(IDLE_COMMAND),
         "WorkingDir": WORKSPACE_PATH,
-        "Env": [f"{key}={value.get_secret_value()}" for key, value in spec.env.items()],
         "Labels": dict(spec.labels),
         "HostConfig": host_config,
     }

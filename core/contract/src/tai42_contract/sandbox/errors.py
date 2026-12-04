@@ -216,6 +216,17 @@ class SandboxPutFileBoundError(SandboxRefusedError):
         self.limit = limit
 
 
+class SandboxNotATarStreamError(SandboxRefusedError):
+    """A directory ``put_file`` whose ``data`` is no tar stream, refused before anything is unpacked."""
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+    def __init__(self, reason: str):
+        """Build the refusal naming the ``reason`` the stream could not be read as a tar."""
+        super().__init__(f"the directory transfer is not a tar stream: {reason}")
+        self.reason = reason
+
+
 class SandboxDiskLostError(SandboxRefusedError):
     """A wake over a disk whose marker is missing or names another id: the disk is not the session's own.
 

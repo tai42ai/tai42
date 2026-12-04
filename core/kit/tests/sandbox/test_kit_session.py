@@ -14,6 +14,7 @@ from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotATarStreamError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
@@ -364,7 +365,7 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
         unpacked.append(path)
 
     monkeypatch.setattr(held_runtime(session), "put_directory", _unpack_anything)
-    with pytest.raises(SandboxError, match=r"^put_file: the directory transfer is not a tar stream: ") as refused:
+    with pytest.raises(SandboxNotATarStreamError, match=r"^the directory transfer is not a tar stream: ") as refused:
         await session.put_file("dir", body, directory=True)
     assert isinstance(refused.value.__cause__, tarfile.TarError)
     assert unpacked == []

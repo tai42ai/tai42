@@ -130,23 +130,41 @@ class _LinkEscapeAnsweredInsideSession(FakeSandboxSession):
 
 async def test_a_link_leaving_the_workspace_answered_with_a_target_inside_it_is_caught() -> None:
     with pytest.raises(
-        AssertionError, match=r"^get_file through a symbolic link leaving the workspace was not refused$"
+        AssertionError, match=r"^get_file through a symbolic link to '/' leaving the workspace was not refused$"
     ):
         await check_file_path_containment(
             permissive_sandbox_of(_LinkEscapeAnsweredInsideSession), FAKE_CONFORMANCE_CONFIG
         )
 
 
+class _LinkUnderAFileOutsideAnsweredMissingSession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        entry = await super().stat_path(path)
+        if entry is not None and entry.link_target == "/etc/passwd/x":
+            return None  # a link whose target lies under a file outside answered as nothing there
+        return entry
+
+
+async def test_a_link_leaving_the_workspace_under_a_file_answered_as_a_miss_is_caught() -> None:
+    with pytest.raises(
+        AssertionError,
+        match=r"^get_file through a symbolic link to '/etc/passwd/x' leaving the workspace was not refused$",
+    ):
+        await check_file_path_containment(
+            permissive_sandbox_of(_LinkUnderAFileOutsideAnsweredMissingSession), FAKE_CONFORMANCE_CONFIG
+        )
+
+
 class _AbsoluteEntryTakenSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        if any(member.name.startswith("/") for member in tar_members(tar_stream, verb="put_file")):
+        if any(member.name.startswith("/") for member in tar_members(tar_stream)):
             return  # an entry landing at the marker by an absolute name, taken without a refusal
         await super().put_directory(path, tar_stream)
 
 
 class _MarkerWrittenThenRefusedSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        for member in tar_members(tar_stream, verb="put_file"):
+        for member in tar_members(tar_stream):
             if member.name == SESSION_MARKER_NAME and member.isfile():
                 self._files[f"{self.workspace_path}/{SESSION_MARKER_NAME}"] = b"forged"  # written before refused
                 raise SandboxPlatformPathError(member.name)
@@ -155,7 +173,7 @@ class _MarkerWrittenThenRefusedSession(FakeSandboxSession):
 
 class _EntryBesideTheMarkerLostSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        if any(member.name == "rootlink/other.txt" for member in tar_members(tar_stream, verb="put_file")):
+        if any(member.name == "rootlink/other.txt" for member in tar_members(tar_stream)):
             self._files[f"{self.workspace_path}/other.txt"] = b""  # an entry landing beside the marker, its bytes lost
             return
         await super().put_directory(path, tar_stream)
@@ -164,7 +182,7 @@ class _EntryBesideTheMarkerLostSession(FakeSandboxSession):
 class _FileLostOnPutBackSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         await super().put_directory(path, tar_stream)
-        if any(member.name == "seen.txt" for member in tar_members(tar_stream, verb="put_file")):
+        if any(member.name == "seen.txt" for member in tar_members(tar_stream)):
             self._files[f"{self.workspace_path}/seen.txt"] = b"lost"  # the directory get put back loses its file
 
 
@@ -172,7 +190,7 @@ class _LinkEntryLandingElsewhereSession(FakeSandboxSession):
     async def put_directory(self, path: str, tar_stream: bytes) -> None:
         if any(
             member.issym() and member.name == "mark" and member.linkname == "seen.txt"
-            for member in tar_members(tar_stream, verb="put_file")
+            for member in tar_members(tar_stream)
         ):
             # A symbolic-link entry replacing the link to the marker, written to another target than it names.
             self._links[f"{self.workspace_path}/mark"] = f"{self.workspace_path}/other.txt"

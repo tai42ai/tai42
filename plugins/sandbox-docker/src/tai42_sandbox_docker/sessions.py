@@ -66,6 +66,10 @@ PATH_STAT_HEADER = "X-Docker-Container-Path-Stat"
 _GO_MODE_DIR = 1 << 31
 _GO_MODE_SYMLINK = 1 << 27
 _GO_MODE_TYPE = 0x8F280000
+# The engine's error text where its lstat of a path met a non-directory on the way: Go's ``*fs.PathError`` of
+# ``lstat``, the path between the two.
+_LSTAT_ERROR_PREFIX = "lstat "
+_NOT_A_DIRECTORY_SUFFIX = ": not a directory"
 
 # How long the engine keeps the stream of an exited exec open, at most, before it closes it.
 _ENGINE_STREAM_CLOSE_SECONDS = 2.0
@@ -319,7 +323,8 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def stat_path(self, path: str) -> PathEntry | None:
         """What is at the container ``path``: the engine's stat of its archive, the archive closed unread.
 
-        A link's target is the one the engine evaluates; a link the engine cannot follow is answered with why.
+        A link's target is the one the engine evaluates — as far as it evaluated it where its evaluation met a
+        non-directory; a link whose evaluation never ends is answered with why.
         """
         async with self._archive(path) as archive:
             if archive is None or isinstance(archive, PathEntry):
@@ -353,8 +358,8 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def _archive(self, target: str) -> AsyncIterator[tuple[int, str, Any] | PathEntry | None]:
         """The engine's archive GET of ``target``: its stat's mode and link target with the open response.
 
-        ``None`` where nothing is at ``target``; a link with why it cannot be followed where the engine evaluated a
-        link there and found no path at its end. Any other engine error raises.
+        ``None`` where nothing is at ``target``; a link with its target as far as the engine evaluated it where its
+        evaluation met a non-directory, and with why where the evaluation never ended. Any other engine error raises.
         """
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -364,11 +369,16 @@ class DockerSandboxSession(ManagedSandboxSession):
                     )
                 )
             except DockerError as exc:
-                # The engine reports each of these facts by its message alone, no structured code.
+                # The engine reports each of these facts by its message alone, no structured code; the path its
+                # evaluation of a link reached, by its lstat's error alone.
                 if exc.status == 404 and exc.message.startswith("Could not find the file "):
                     yield None
-                elif exc.status == 500 and exc.message.endswith(": not a directory"):
-                    yield PathEntry("symlink", UnfollowableLink.CROSSES_NON_DIRECTORY)
+                elif (
+                    exc.status == 500
+                    and exc.message.startswith(_LSTAT_ERROR_PREFIX)
+                    and exc.message.endswith(_NOT_A_DIRECTORY_SUFFIX)
+                ):
+                    yield PathEntry("symlink", exc.message[len(_LSTAT_ERROR_PREFIX) : -len(_NOT_A_DIRECTORY_SUFFIX)])
                 elif exc.status == 500 and exc.message.startswith("evalSymlinksInScope: too many links in "):
                     yield PathEntry("symlink", UnfollowableLink.TOO_MANY_LINKS)
                 else:
@@ -382,7 +392,9 @@ class DockerSandboxSession(ManagedSandboxSession):
         """The archive of the regular file at the resolved ``target``.
 
         A workspace changed since the kit read it is refused unread: nothing there now, a non-directory on its way
-        among them, is a miss, a directory there now :class:`SandboxIsADirectoryError`, a link there now a failure.
+        among them (the engine's answer is then a link's target as far as it evaluated it, where its evaluation met
+        a non-directory), is a miss, a directory there now :class:`SandboxIsADirectoryError`, a link there now a
+        failure.
         """
         async with self._archive(target) as archive:
             if isinstance(archive, PathEntry) and archive.link_target is UnfollowableLink.TOO_MANY_LINKS:

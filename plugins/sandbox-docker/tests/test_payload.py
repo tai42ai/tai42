@@ -98,9 +98,9 @@ def test_the_container_runs_an_init_as_its_main_process() -> None:
     assert build_container_config(_spec())["HostConfig"]["Init"] is True
 
 
-def test_env_secrets_unwrapped_only_in_payload() -> None:
-    config = build_container_config(_spec(env={"TOKEN": SecretStr("s3cr3t")}))
-    assert "TOKEN=s3cr3t" in config["Env"]
+def test_spec_env_is_on_no_container_config() -> None:
+    # The spec's env reaches each exec's own environment; the container's config is readable from its inspect.
+    assert "Env" not in build_container_config(_spec(env={"TOKEN": SecretStr("s3cr3t")}))
 
 
 def test_vm_isolation_rejected() -> None:

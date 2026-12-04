@@ -153,7 +153,9 @@ class SessionSandbox(ABC):
         Refused before the transfer starts: past the put-file bound with
         :class:`SandboxPutFileBoundError`, a path outside the workspace with
         :class:`SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
-        as a tar entry — with :class:`SandboxPlatformPathError`. A put at a directory is refused with
+        as a tar entry — with :class:`SandboxPlatformPathError`. With ``directory``, ``data`` that
+        is no tar stream is refused with :class:`SandboxNotATarStreamError` before anything is
+        unpacked. A put at a directory is refused with
         :class:`SandboxIsADirectoryError`; a path under a file, or at something that is not a regular
         file — with ``directory``, not a directory — with :class:`SandboxRefusedError`. A put at a
         symbolic link writes what it resolves to.

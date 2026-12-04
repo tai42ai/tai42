@@ -62,6 +62,7 @@ from tai42_contract.sandbox.errors import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotATarStreamError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
@@ -147,6 +148,7 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (SandboxPlatformPathError(".tai42-session"), ErrorKind.BAD_INPUT),
     (SandboxIsADirectoryError("skills"), ErrorKind.BAD_INPUT),
     (SandboxPutFileBoundError(2, 1), ErrorKind.BAD_INPUT),
+    (SandboxNotATarStreamError("truncated header"), ErrorKind.BAD_INPUT),
     # agent
     (AgentInterruptedError([]), ErrorKind.CANCELLED),
     # versioned-document store

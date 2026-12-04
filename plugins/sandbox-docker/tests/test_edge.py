@@ -230,13 +230,36 @@ async def test_stat_path_answers_a_link_to_a_link_with_the_end_the_engine_evalua
     assert container.docker.requested == ["/workspace/one"]
 
 
-async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_as_crossing_a_non_directory() -> None:
+async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_with_the_path_the_engine_reached() -> None:
     container = bare_container()
     container.files["/workspace/note.txt"] = b"bytes"
     container.links["/workspace/dlink"] = "/workspace/note.txt/y"
     session = _session(container)
-    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", UnfollowableLink.CROSSES_NON_DIRECTORY)
+    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", "/workspace/note.txt/y")
     assert container.docker.requested == ["/workspace/dlink"]
+
+
+async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_outside_with_that_path() -> None:
+    container = bare_container()
+    container.files["/etc/passwd"] = b"root"
+    container.links["/workspace/elink"] = "/etc/passwd/x"
+    session = _session(container)
+    assert await session.stat_path("/workspace/elink") == PathEntry("symlink", "/etc/passwd/x")
+    assert container.docker.requested == ["/workspace/elink"]
+
+
+async def test_stat_path_failing_not_a_directory_by_no_lstat_raises_the_engine_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = bare_container()
+
+    def a_failure(path: str) -> FakeArchiveResponse:
+        raise DockerError(500, f"open {path}: not a directory")
+
+    monkeypatch.setattr(container, "archive_response", a_failure)
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"^docker engine error \[500\]: open /workspace/x: not a directory$"):
+        await session.stat_path("/workspace/x")
 
 
 async def test_stat_path_answers_a_looping_link_as_too_many_links_in_one_request() -> None:

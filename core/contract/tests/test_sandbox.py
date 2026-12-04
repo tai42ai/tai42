@@ -349,6 +349,7 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxExecTimeoutError,
         SandboxFileNotFoundError,
         SandboxIsADirectoryError,
+        SandboxNotATarStreamError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
@@ -374,6 +375,7 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
+        SandboxNotATarStreamError,
         SandboxDiskLostError,
     )
     for cls in refusals:
@@ -408,6 +410,7 @@ def test_the_refusal_texts_are_the_contract_s_words():
     from tai42_contract.sandbox import (
         SandboxDiskLostError,
         SandboxIsADirectoryError,
+        SandboxNotATarStreamError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
@@ -434,6 +437,9 @@ def test_the_refusal_texts_are_the_contract_s_words():
     bound = SandboxPutFileBoundError(2, 1)
     assert str(bound) == "put_file of 2 bytes is refused: the put-file bound is 1 bytes"
     assert (bound.size, bound.limit) == (2, 1)
+    not_a_tar = SandboxNotATarStreamError("truncated header")
+    assert str(not_a_tar) == "the directory transfer is not a tar stream: truncated header"
+    assert not_a_tar.reason == "truncated header"
     assert str(SandboxDiskLostError("workspace", None)) == "workspace lost: no marker"
     assert str(SandboxDiskLostError("workspace", "k2")) == "workspace lost: marker of k2"
     assert str(SandboxDiskLostError("home", None)) == "home lost: no marker"

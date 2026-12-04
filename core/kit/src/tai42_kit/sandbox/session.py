@@ -33,11 +33,8 @@ if TYPE_CHECKING:
 
 
 class UnfollowableLink(Enum):
-    """Why a runtime whose filesystem followed a symbolic link for it found no path at its end."""
+    """Why a runtime whose filesystem followed a symbolic link for it found no path at its end: the links never end."""
 
-    # A non-directory lies on the way: nothing is or can be at or under the link.
-    CROSSES_NON_DIRECTORY = auto()
-    # The links never end.
     TOO_MANY_LINKS = auto()
 
 
@@ -47,8 +44,8 @@ class PathEntry:
 
     ``kind`` is the entry's kind. ``link_target`` is, for a symbolic link, where it points as the runtime reads it:
     the link's own target path, relative to the link's directory or absolute; a runtime that can read only the path
-    its filesystem evaluates the link to answers that path, or, where that evaluation found none, why
-    (:class:`UnfollowableLink`). ``None`` on any other kind.
+    its filesystem evaluates the link to answers that path — as far as the evaluation got where it met a
+    non-directory — or, where the links never ended, why (:class:`UnfollowableLink`). ``None`` on any other kind.
     """
 
     kind: SandboxDirEntryKind

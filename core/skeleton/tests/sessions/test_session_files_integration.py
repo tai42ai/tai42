@@ -11,8 +11,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_contract.errors import UnavailableError
+from tai42_contract.sandbox import SandboxError
+from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.sandbox.session import PathEntry
 
-from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.sessions import close_session, open_session, session_files
 from tai42_skeleton.operations.sessions.session_files import (
     WorkspaceRead,
@@ -24,7 +28,8 @@ from tai42_skeleton.sessions.actor.compute import ComputeState, compute_state
 from tai42_skeleton.sessions.reaper import walk_session
 from tai42_skeleton.sessions.store import read_record, sessions_transaction
 
-from .conftest import SessionWorld, moment_past, walked
+from ..sandbox.in_memory_provider import InMemorySandbox
+from .conftest import PreparingSandbox, SessionWorld, TarringSession, moment_past, walked
 
 pytestmark = pytest.mark.integration
 
@@ -150,6 +155,67 @@ async def test_the_door_reads_the_provider_s_refusals_by_class(world: SessionWor
         await get_session_file(session_id, "afile/inner.txt")
     with pytest.raises(BadRequestError, match=r"^path leaves the workspace$"):
         await put_session_file(session_id, "../outside.txt", b"o", directory=False)
+
+
+async def test_the_door_answers_every_other_refusal_by_its_kind_with_its_own_text(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    await put_session_file(session_id, "skills/a.md", b"a", directory=False)
+    await put_session_file(session_id, "afile", b"x", directory=False)
+    with pytest.raises(BadRequestError, match=r"^path 'skills' is a directory$"):
+        await put_session_file(session_id, "skills", b"bytes", directory=False)
+    with pytest.raises(ConflictError, match=r"^path 'afile/inner\.txt' lies under a file$"):
+        await put_session_file(session_id, "afile/inner.txt", b"i", directory=False)
+    with pytest.raises(ConflictError, match=r"^path 'afile' is not a directory$"):
+        await list_session_files(session_id, "afile")
+    for body in (b"hello", b""):
+        with pytest.raises(BadRequestError, match=r"^the directory transfer is not a tar stream: "):
+            await put_session_file(session_id, "skills", body, directory=True)
+
+
+async def test_the_door_refuses_a_file_verb_at_another_kind_than_a_regular_file(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answered = TarringSession.stat_path
+
+    async def a_pipe(self: TarringSession, path: str) -> PathEntry | None:
+        return PathEntry("other", None) if path.endswith("/pipe") else await answered(self, path)
+
+    monkeypatch.setattr(TarringSession, "stat_path", a_pipe)
+    session_id = await world.opened()
+    with pytest.raises(ConflictError, match=r"^path 'pipe' is not a regular file$"):
+        await get_session_file(session_id, "pipe")
+    with pytest.raises(ConflictError, match=r"^path 'pipe' is not a regular file$"):
+        await put_session_file(session_id, "pipe", b"p", directory=False)
+
+
+async def test_the_door_answers_a_directory_verb_the_provider_lacks_as_not_supported(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def a_runtime_without_directory_verbs(self: PreparingSandbox, spec: Any) -> ManagedSandboxSession:
+        return await InMemorySandbox._create_session_resources(self, spec)
+
+    monkeypatch.setattr(PreparingSandbox, "_create_session_resources", a_runtime_without_directory_verbs)
+    session_id = await world.opened()
+    await put_session_file(session_id, "skills/a.md", b"a", directory=False)
+    with pytest.raises(NotSupportedError, match=r"^get_file\(directory=True\): not supported by "):
+        await get_session_file(session_id, "skills")
+    with pytest.raises(NotSupportedError, match=r"^list_dir: not supported by "):
+        await list_session_files(session_id, "skills")
+    with pytest.raises(NotSupportedError, match=r"^put_file\(directory=True\): not supported by "):
+        await put_session_file(session_id, "skills", b"tar", directory=True)
+
+
+async def test_a_failure_of_the_runtime_is_the_interrupted_transfer(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def a_failing_read(self: TarringSession, path: str) -> bytes:
+        raise SandboxError("boom")
+
+    monkeypatch.setattr(TarringSession, "get_file", a_failing_read)
+    session_id = await world.opened()
+    await put_session_file(session_id, "notes.txt", b"n", directory=False)
+    with pytest.raises(UnavailableError, match=r"^the transfer was interrupted: boom$"):
+        await get_session_file(session_id, "notes.txt")
 
 
 async def test_a_directory_moves_as_a_tar(world: SessionWorld) -> None:

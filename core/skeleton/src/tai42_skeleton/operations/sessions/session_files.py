@@ -20,7 +20,7 @@ from typing import Any
 
 from psycopg.errors import ForeignKeyViolation
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import UnavailableError
+from tai42_contract.errors import ErrorKind, OperationError, UnavailableError, error_kind
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
@@ -28,12 +28,19 @@ from tai42_contract.sandbox import (
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
+    SandboxRefusedError,
     SandboxSession,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import SessionRecord
 
-from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, PayloadTooLargeError
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    NotSupportedError,
+    PayloadTooLargeError,
+)
 from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -45,6 +52,15 @@ from tai42_skeleton.sessions.writes import session_write
 
 #: The ``error`` codes a ``wake`` that failed on an ``expired`` session ends with.
 _WAKE_FAILURE_CODES = frozenset({"wake_failed", "prepare_refused", "create_refused"})
+
+#: The door's answer to a refusal of the sandbox contract by the kind its class carries; the four refusals the spine
+#: texts are read by class in ``_transfer`` before it.
+_REFUSAL_ANSWERS: dict[ErrorKind, type[OperationError]] = {
+    ErrorKind.BAD_INPUT: BadRequestError,
+    ErrorKind.NOT_FOUND: NotFoundError,
+    ErrorKind.CONFLICT: ConflictError,
+    ErrorKind.UNAVAILABLE: NotSupportedError,
+}
 
 
 def _now() -> datetime:
@@ -148,7 +164,11 @@ def transfer_over_bound(limit: int) -> str:
 
 
 async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> T:
-    """Run one transfer under the files clock, each refusal of the provider read by its class."""
+    """Run one transfer under the files clock: a refusal of the provider is answered by its class.
+
+    The spine's texts answer the four refusals it names, the refusal's own text under the status of its kind every
+    other; a failure is the interrupted transfer.
+    """
     async with _files_clock(record):
         try:
             return await work
@@ -160,6 +180,8 @@ async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> 
             raise PayloadTooLargeError(transfer_over_bound(exc.limit)) from exc
         except SandboxFileNotFoundError as exc:
             raise NotFoundError(f"{path} is not in the workspace") from exc
+        except SandboxRefusedError as exc:
+            raise _REFUSAL_ANSWERS[error_kind(exc)](str(exc)) from exc
         except SandboxError as exc:
             raise UnavailableError(f"the transfer was interrupted: {exc}") from exc
 

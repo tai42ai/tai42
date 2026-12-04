@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     SandboxError,
@@ -76,6 +77,26 @@ async def test_create_ephemeral_session(fake_docker: FakeDocker) -> None:
     assert container.running
 
 
+async def test_spec_env_reaches_each_exec_of_the_session_and_not_the_container_config(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = _sandbox(fake_docker)
+    session = await sandbox.create_session(_spec(workspace_key="wsV", env={"TOKEN": SecretStr("s3cr3t")}))
+    container = _container_of(fake_docker, session)
+    assert "Env" not in container.config
+    created = container.exec
+    environments: list[dict[str, str]] = []
+
+    async def recorded(**kwargs: Any) -> Any:
+        environments.append(kwargs["environment"])
+        return await created(**kwargs)
+
+    monkeypatch.setattr(container, "exec", recorded)
+    await session.exec(["true"], timeout_seconds=5)
+    assert environments == [{"TOKEN": "s3cr3t"}]
+
+
 async def test_missing_image_is_pulled_under_missing_policy(fake_docker: FakeDocker) -> None:
     sandbox = _sandbox(fake_docker, pull_policy="missing")
     await sandbox.create_session(_spec(workspace_key="wsP"))
@@ -113,6 +134,7 @@ async def test_a_persistent_create_over_a_container_an_earlier_create_left_stand
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_docker.seed_image("img:1")
+    fake_docker.seed_image("img:2")
     sandbox = _sandbox(fake_docker)
     started = FakeContainer.start
 
@@ -121,17 +143,17 @@ async def test_a_persistent_create_over_a_container_an_earlier_create_left_stand
 
     monkeypatch.setattr(FakeContainer, "start", _start_reply_lost)
     with pytest.raises(SandboxError):
-        await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent", env={"RUN": "first"}))
+        await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent"))
     [leftover] = fake_docker.store_containers
     monkeypatch.setattr(FakeContainer, "start", started)
 
-    session = await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent", env={"RUN": "second"}))
+    session = await sandbox.create_session(_spec(workspace_key="wsA", durability="persistent", image="img:2"))
 
     own = held_runtime(session).id
     assert own != leftover.id
     [made] = [container for container in fake_docker.store_containers if container.id == own]
     assert made.running
-    assert made.config["Env"] == ["RUN=second"]
+    assert made.config["Image"] == "img:2"
     assert not leftover.running
     await sandbox.recover_orphans()
     assert leftover.deleted

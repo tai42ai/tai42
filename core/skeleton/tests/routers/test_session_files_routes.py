@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.sessions.session_files import WorkspaceRead
 from tai42_skeleton.routers import sessions as router
 
@@ -31,6 +31,8 @@ def files(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {"path": path, "bytes": len(data)}
 
     async def get(session_id: str, path: str) -> WorkspaceRead:
+        if seen["raise"] is not None:
+            raise seen["raise"]
         directory = not path.endswith(".txt")
         return WorkspaceRead(content=b"tar" if directory else b"file", directory=directory)
 
@@ -57,6 +59,24 @@ async def test_a_refusal_answers_its_status(files: dict[str, Any]) -> None:
     files["raise"] = ConflictError("session s1 is closed")
     response = await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"a"))
     assert (response.status_code, json.loads(bytes(response.body))) == (409, {"error": "session s1 is closed"})
+
+
+async def test_a_directory_verb_the_provider_lacks_answers_501_with_its_text(files: dict[str, Any]) -> None:
+    files["raise"] = NotSupportedError("get_file(directory=True): not supported by SomeSandbox")
+    response = await router.get_session_file(make_request("GET", path_params={**_PARAMS, "path": "dir"}))
+    assert (response.status_code, json.loads(bytes(response.body))) == (
+        501,
+        {"error": "get_file(directory=True): not supported by SomeSandbox"},
+    )
+
+
+async def test_a_put_under_a_file_answers_409_with_its_text(files: dict[str, Any]) -> None:
+    files["raise"] = ConflictError("path 'dir/a.txt' lies under a file")
+    response = await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"a"))
+    assert (response.status_code, json.loads(bytes(response.body))) == (
+        409,
+        {"error": "path 'dir/a.txt' lies under a file"},
+    )
 
 
 async def test_a_get_answers_a_file_a_directory_s_tar_or_a_listing(files: dict[str, Any]) -> None:

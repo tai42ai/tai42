@@ -139,8 +139,8 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
 async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A file verb's path resolving outside the workspace is refused, an absolute one included.
 
-    So is one a symbolic link on it resolves outside the workspace, on a get, a put and a listing, and one whose
-    links loop, on a get and a put, nothing written.
+    So is one a symbolic link on it resolves outside the workspace — a link whose target lies under a file there
+    included — on a get, a put and a listing, and one whose links loop, on a get and a put, nothing written.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-contain"))
     try:
@@ -150,23 +150,24 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
             except SandboxPathOutsideWorkspaceError:
                 continue
             raise AssertionError(f"a file path outside the workspace was not refused: {path!r}")
-        await make_symbolic_link(session, "/", "outside")
-        through: dict[str, Callable[[], Awaitable[object]]] = {
-            "get_file": lambda: session.get_file("outside/x"),
-            "put_file": lambda: session.put_file("outside/x", b"escape"),
-        }
-        if "list_dir" not in config.refused_verbs:
-            through["list_dir"] = lambda: session.list_dir("outside")
-        for verb, call in through.items():
-            failure = f"{verb} through a symbolic link leaving the workspace was not refused"
-            try:
-                await call()
-            except SandboxPathOutsideWorkspaceError:
-                continue
-            except SandboxFileNotFoundError as missing:
-                # A miss is the answer of a walk that stayed inside: the link was not refused.
-                raise AssertionError(failure) from missing
-            raise AssertionError(failure)
+        for target, link in (("/", "outside"), ("/etc/passwd/x", "outside-under-file")):
+            await make_symbolic_link(session, target, link)
+            through: dict[str, Callable[[], Awaitable[object]]] = {
+                "get_file": lambda link=link: session.get_file(f"{link}/x"),
+                "put_file": lambda link=link: session.put_file(f"{link}/x", b"escape"),
+            }
+            if "list_dir" not in config.refused_verbs:
+                through["list_dir"] = lambda link=link: session.list_dir(link)
+            for verb, call in through.items():
+                failure = f"{verb} through a symbolic link to {target!r} leaving the workspace was not refused"
+                try:
+                    await call()
+                except SandboxPathOutsideWorkspaceError:
+                    continue
+                except SandboxFileNotFoundError as missing:
+                    # A miss is the answer of a walk that stayed inside: the link was not refused.
+                    raise AssertionError(failure) from missing
+                raise AssertionError(failure)
         await make_symbolic_link(session, "loop-b", "loop-a")
         await make_symbolic_link(session, "loop-a", "loop-b")
         # The put first: the get after it, refused the same, shows the put wrote nothing over the link.

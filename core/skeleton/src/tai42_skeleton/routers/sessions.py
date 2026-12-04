@@ -157,7 +157,7 @@ def _error(message: str, status_code: int) -> JSONResponse:
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 404, 409, 413, 503),
+        error_statuses=(400, 401, 404, 409, 413, 501, 503),
         success_status=200,
         max_body_bytes=_PUT_FILE_MAX_BYTES,
         max_body_refusal=files.transfer_over_bound(_PUT_FILE_MAX_BYTES),
@@ -189,7 +189,7 @@ async def put_session_file(request: Request) -> Response:
     no_body_reason="Session files get: raw bytes, a tar stream, or with Accept application/json the listing",
     success_media_types={"GET": ("application/octet-stream", _TAR, "application/json")},
     declared=DeclaredRouteMetadata(
-        reload_gated=False, reads_body=False, error_statuses=(400, 401, 404, 409, 503), success_status=200
+        reload_gated=False, reads_body=False, error_statuses=(400, 401, 404, 409, 501, 503), success_status=200
     ),
     action="read",
 )

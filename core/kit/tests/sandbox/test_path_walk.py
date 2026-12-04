@@ -177,9 +177,12 @@ async def test_a_link_target_s_current_and_empty_components_are_skipped() -> Non
     assert asked == ["/ws/l", "/ws/a", "/ws/a/b"]
 
 
-async def test_a_link_the_runtime_found_crossing_a_non_directory_is_a_dead_end() -> None:
-    walked, _ = await _walk("l/x.txt", {"/ws/l": _link(UnfollowableLink.CROSSES_NON_DIRECTORY)})
-    assert walked == WalkedPath(path="/ws/l/x.txt", entry=None, existing_directory=None)
+async def test_a_link_target_evaluated_to_under_a_file_outside_the_root_is_refused_with_no_further_ask() -> None:
+    stat = _ScriptedStat({"/ws/l": _link("/etc/passwd/x")})
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
+        await walk_workspace_path("l/y.txt", root=_ROOT, stat=stat)
+    assert (refused.value.path, refused.value.root) == ("l/y.txt", _ROOT)
+    assert stat.asked == ["/ws/l"]
 
 
 async def test_a_link_answered_with_no_target_fails_naming_the_link() -> None:
