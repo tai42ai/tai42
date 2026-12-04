@@ -19,13 +19,7 @@ from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 from tai42_e2e.manifests.auth import build_owned_keys_stack
 from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER
 from tai42_e2e.manifests.core import build_minimal_stack
-from tai42_e2e_kinds.names import (
-    DOUBLED_KIND_MODULE,
-    FAKE_KIND_MODULE,
-    SIGNIN_KIND,
-    SIGNIN_KIND_MODULE,
-    UNSHIPPED_KIND_MODULE,
-)
+from tai42_e2e_kinds.names import FAKE_KIND_MODULE, SIGNIN_KIND, SIGNIN_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e.topology import StackConfig, StackResources
@@ -131,30 +125,12 @@ def build_fake_kinds_stack(res: StackResources, variants: Variants) -> StackConf
     return replace(base, name="fake-kinds", manifest=manifest)
 
 
-def _refused_kind_stack(res: StackResources, variants: Variants, *, name: str, module: str) -> StackConfig:
-    base = build_minimal_stack(res, variants)
-    manifest = {**base.manifest, "agents": [*base.manifest.get("agents", []), agent_kind_row(module)]}
-    return replace(base, name=name, manifest=manifest)
-
-
-def build_doubled_kind_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The minimal stack loading the fake kind that names its sign-in fall-back among its credential settings."""
-    return _refused_kind_stack(res, variants, name="doubled-kind", module=DOUBLED_KIND_MODULE)
-
-
-def build_unshipped_kind_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The minimal stack loading the fake kind that names a connector its item does not ship."""
-    return _refused_kind_stack(res, variants, name="unshipped-kind", module=UNSHIPPED_KIND_MODULE)
-
-
 __all__ = [
     "TEMPLATES_DEFAULT_TOOLS",
     "TEMPLATES_NETWORK_CEILING",
     "agent_kind_row",
     "build_agent_templates_stack",
-    "build_doubled_kind_stack",
     "build_fake_kinds_stack",
-    "build_unshipped_kind_stack",
     "signin_kind_connector",
     "with_fake_kinds",
 ]

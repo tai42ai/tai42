@@ -13,11 +13,6 @@ SIGNIN_KIND: Final = "e2e-signin-kind"
 SIGNIN_CONNECTOR: Final = "e2e_kind_signin"
 SIGNIN_FALLBACK_SETTING: Final = "E2E_FAKE_SIGNIN_FALLBACK"
 
-DOUBLED_KIND: Final = "e2e-doubled-kind"
-DOUBLED_SETTING: Final = "E2E_DOUBLED_KEY"
-
-UNSHIPPED_KIND: Final = "e2e-unshipped-kind"
-
 HOSTLESS_KIND: Final = "e2e-hostless-kind"
 LATE_HOSTS_KIND: Final = "e2e-late-hosts-kind"
 SHORT_STATE_KIND: Final = "e2e-short-state-kind"
@@ -38,7 +33,5 @@ LONG_STATE_SECONDS: Final = 30 * 24 * 3600
 #: Each fake kind's item module, the manifest's ``agents`` row that loads it.
 FAKE_KIND_MODULE: Final = "tai42_e2e_kinds.fake_kind"
 SIGNIN_KIND_MODULE: Final = "tai42_e2e_kinds.signin_kind"
-DOUBLED_KIND_MODULE: Final = "tai42_e2e_kinds.doubled_kind"
-UNSHIPPED_KIND_MODULE: Final = "tai42_e2e_kinds.unshipped_kind"
 DECLARING_KINDS_MODULE: Final = "tai42_e2e_kinds.declaring_kinds"
 TRANSIENT_KIND_MODULE: Final = "tai42_e2e_kinds.transient_kind"

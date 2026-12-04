@@ -5,10 +5,9 @@ from __future__ import annotations
 from tai42_e2e.manifests.agent_templates import (
     TEMPLATES_DEFAULT_TOOLS,
     TEMPLATES_NETWORK_CEILING,
+    agent_kind_row,
     build_agent_templates_stack,
-    build_doubled_kind_stack,
     build_fake_kinds_stack,
-    build_unshipped_kind_stack,
     with_fake_kinds,
 )
 from tai42_e2e.manifests.agents import (
@@ -142,6 +141,7 @@ from tai42_e2e.manifests.feature_env import (
     _redis_feature_env,
 )
 from tai42_e2e.manifests.hook_runs import build_hook_runs_replicas_stack, build_hook_runs_stack
+from tai42_e2e.manifests.laid_plugin import with_laid_plugin
 from tai42_e2e.manifests.limits import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS, build_limits_stack
 from tai42_e2e.manifests.manifest_mcp import (
     MISBEHAVING_MCP_TITLE,
@@ -298,6 +298,7 @@ __all__ = [
     "_probe_tools_entry",
     "_redis_feature_env",
     "_toolbox_tools_entry",
+    "agent_kind_row",
     "build_access_controlled_doors_stack",
     "build_accounts_fresh_stack",
     "build_accounts_stack",
@@ -324,7 +325,6 @@ __all__ = [
     "build_default_router_stack",
     "build_discovered_connectors_stack",
     "build_doors_stack",
-    "build_doubled_kind_stack",
     "build_embed_prefix_stack",
     "build_embed_stack",
     "build_extensions_stack",
@@ -379,7 +379,6 @@ __all__ = [
     "build_stripe_stack",
     "build_studio_setup_stack",
     "build_studio_stack",
-    "build_unshipped_kind_stack",
     "build_web_media_expiry_stack",
     "build_web_media_no_store_stack",
     "build_web_media_stack",
@@ -396,4 +395,5 @@ __all__ = [
     "shipped_vendor_app",
     "stripe_connection_fields",
     "with_fake_kinds",
+    "with_laid_plugin",
 ]

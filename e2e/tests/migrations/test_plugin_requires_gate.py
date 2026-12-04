@@ -18,17 +18,15 @@ matches the store a starting server verifies it against:
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
-from tai42_skeleton.marketplace.environments.layout import BuildInput
 
 from tai42_e2e import StackConfig, StackResources
-from tai42_e2e.manifests import build_bare_stack
-from tai42_e2e.pkgsource import build_fixture_wheel
-from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, record_install_row
+from tai42_e2e.manifests import build_bare_stack, with_laid_plugin
+from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
 
@@ -39,33 +37,19 @@ pytestmark = [
 
 _FIXTURE_SOURCE = Path(__file__).resolve().parents[2] / "fixtures" / "requiring_plugin"
 _PLUGIN_REF = "tai42/e2e-requiresprobe"
-_PLUGIN_PACKAGE = "tai-e2e-requiresprobe"
 _TOOLS_MODULE = "tai_e2e_requiresprobe.tools"
 _TOOL = "e2e_requiresprobe_ping"
 _ENABLING_VAR = "TAI_DATABASE_DEFAULT_PG_PASSWORD"
 _DATABASE_ENV_PREFIX = "TAI_DATABASE_DEFAULT_"
 
 
-@dataclass(frozen=True)
-class _LaidPlugin:
-    """The plugins directory holding the requiring plugin, and what its install recorded."""
-
-    directory: Path
-    built_from: BuildInput
-    plugin_yml: str
-
-
 @pytest.fixture(scope="module")
-def laid_plugin(tmp_path_factory: pytest.TempPathFactory) -> _LaidPlugin:
+def laid_plugin(tmp_path_factory: pytest.TempPathFactory) -> LaidPlugin:
     """A plugins directory whose current layer build holds the requiring plugin, from its built wheel.
 
     Its one dependency, ``tai42-contract``, is the image's own.
     """
-    wheel = build_fixture_wheel(_FIXTURE_SOURCE, "1.0.0", tmp_path_factory.mktemp("requiring-wheel"))
-    directory = tmp_path_factory.mktemp("requiring-plugins")
-    built_from = BuildInput(ref=_PLUGIN_REF, package=_PLUGIN_PACKAGE, version="1.0.0", source="pypi", sha256=None)
-    lay_wheel_as_current_layer(directory, wheel.path, built_from)
-    return _LaidPlugin(directory=directory, built_from=built_from, plugin_yml=wheel.plugin_yml)
+    return lay_fixture_plugin(_FIXTURE_SOURCE, "1.0.0", tmp_path_factory.mktemp("requiring-plugin"))
 
 
 def _loading_the_plugin(manifest: dict[str, object]) -> dict[str, object]:
@@ -76,21 +60,22 @@ def _loading_the_plugin(manifest: dict[str, object]) -> dict[str, object]:
 
 
 def _layered_stack(
-    laid_plugin: _LaidPlugin, *, database: bool, load_plugin: bool
+    laid_plugin: LaidPlugin, *, database: bool, load_plugin: bool
 ) -> Callable[[StackResources, Variants], StackConfig]:
-    """A bare-stack builder with ``laid_plugin``'s directory as the plugins directory, the default database on
-    or off, and the plugin's tools module in the manifest or not. With the database on, the
-    builder records the plugin's install row in the stack's own database before the stack boots."""
+    """A bare-stack builder over ``laid_plugin``, the default database on or off, and the plugin's tools module
+    in the manifest or not."""
 
     def builder(res: StackResources, variants: Variants) -> StackConfig:
         base = build_bare_stack(res, variants)
-        env = {**base.env, "TAI_PLUGINS_DIR": str(laid_plugin.directory)}
-        if database:
-            record_install_row(res, laid_plugin.built_from, laid_plugin.plugin_yml)
-        else:
-            env = {key: value for key, value in env.items() if not key.startswith(_DATABASE_ENV_PREFIX)}
+        env = (
+            base.env
+            if database
+            else {key: value for key, value in base.env.items() if not key.startswith(_DATABASE_ENV_PREFIX)}
+        )
         manifest = _loading_the_plugin(base.manifest) if load_plugin else base.manifest
-        return replace(base, name="plugin-requires-gate", env=env, manifest=manifest)
+        return with_laid_plugin(
+            replace(base, name="plugin-requires-gate", env=env, manifest=manifest), res, laid_plugin
+        )
 
     return builder
 
@@ -106,7 +91,7 @@ async def _tool_names(stack: TaiStack) -> set[str]:
 
 
 async def test_boot_refuses_a_plugin_requiring_an_off_feature(
-    fresh_stack: Callable[..., TaiStack], laid_plugin: _LaidPlugin
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
     # The serve process exits before it serves, and the readiness wait surfaces its
     # refusal from the log tail.
@@ -116,7 +101,7 @@ async def test_boot_refuses_a_plugin_requiring_an_off_feature(
 
 
 async def test_boot_serves_a_plugin_whose_required_feature_is_on(
-    fresh_stack: Callable[..., TaiStack], laid_plugin: _LaidPlugin
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
     stack = fresh_stack(_layered_stack(laid_plugin, database=True, load_plugin=True))
     async with stack.mcp() as mcp:
@@ -126,7 +111,7 @@ async def test_boot_serves_a_plugin_whose_required_feature_is_on(
 
 @pytest.mark.needs("mutable")
 async def test_a_reload_loading_a_plugin_requiring_an_off_feature_is_refused(
-    fresh_stack: Callable[..., TaiStack], laid_plugin: _LaidPlugin
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
     stack = fresh_stack(_layered_stack(laid_plugin, database=False, load_plugin=False))
     before = await _tool_names(stack)

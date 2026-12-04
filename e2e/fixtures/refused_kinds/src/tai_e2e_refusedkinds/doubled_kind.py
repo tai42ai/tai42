@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_e2e_kinds.engine import ScriptedKind
-from tai42_e2e_kinds.names import DOUBLED_KIND, DOUBLED_SETTING
+from tai_e2e_refusedkinds.kind import RefusedKind
 
 tai42_app.agent_kinds.register(
-    ScriptedKind(DOUBLED_KIND, credential_settings=[DOUBLED_SETTING], signin_fallback_setting=DOUBLED_SETTING)
+    RefusedKind("e2e-doubled-kind", credential_settings=["E2E_DOUBLED_KEY"], signin_fallback_setting="E2E_DOUBLED_KEY")
 )

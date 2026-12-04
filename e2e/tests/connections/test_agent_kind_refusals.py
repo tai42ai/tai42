@@ -1,0 +1,70 @@
+"""The two registration refusals a kind's declaration may meet, each aborting the boot that loads it.
+
+A real wheel, built from the ``fixtures/refused_kinds`` source tree, is laid into the current
+plugin layer build of every stack here. A kind naming its fall-back setting among its credential
+settings, and one naming as its sign-in a connector its item does not ship, fail their
+registration: the import of the item's module, so the boot aborts naming the module and the reason.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from tai42_e2e import StackConfig, StackResources
+from tai42_e2e.manifests import agent_kind_row, build_minimal_stack, with_laid_plugin
+from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
+from tai42_e2e.stack import TaiStack
+from tai42_e2e.variants import Variants
+from tai42_e2e_kinds.names import SIGNIN_CONNECTOR
+
+_FIXTURE_SOURCE = Path(__file__).resolve().parents[2] / "fixtures" / "refused_kinds"
+_DOUBLED_KIND = "e2e-doubled-kind"
+_DOUBLED_SETTING = "E2E_DOUBLED_KEY"
+_DOUBLED_KIND_MODULE = "tai_e2e_refusedkinds.doubled_kind"
+_UNSHIPPED_KIND = "e2e-unshipped-kind"
+_UNSHIPPED_KIND_MODULE = "tai_e2e_refusedkinds.unshipped_kind"
+
+
+@pytest.fixture(scope="module")
+def laid_plugin(tmp_path_factory: pytest.TempPathFactory) -> LaidPlugin:
+    """A plugins directory whose current layer build holds the refused kinds' plugin, from its built wheel.
+
+    Its dependencies, ``tai42-contract`` and ``tai42-e2e``, are the image's own."""
+    return lay_fixture_plugin(_FIXTURE_SOURCE, "1.0.0", tmp_path_factory.mktemp("refused-kinds"))
+
+
+def _refused_kind_stack(laid_plugin: LaidPlugin, module: str) -> Callable[[StackResources, Variants], StackConfig]:
+    """A minimal-stack builder over ``laid_plugin`` whose manifest loads the refused kind item ``module``."""
+
+    def builder(res: StackResources, variants: Variants) -> StackConfig:
+        base = build_minimal_stack(res, variants)
+        manifest = {**base.manifest, "agents": [*base.manifest.get("agents", []), agent_kind_row(module)]}
+        return with_laid_plugin(replace(base, name="refused-kind", manifest=manifest), res, laid_plugin)
+
+    return builder
+
+
+@pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-doubled-kind")
+async def test_a_kind_naming_its_fallback_among_its_credential_settings_aborts_the_boot(
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
+) -> None:
+    refusal = f"agent kind {_DOUBLED_KIND}: {_DOUBLED_SETTING} is both a credential setting and its sign-in fall-back"
+    with pytest.raises(RuntimeError) as aborted:
+        fresh_stack(_refused_kind_stack(laid_plugin, _DOUBLED_KIND_MODULE))
+    assert _DOUBLED_KIND_MODULE in str(aborted.value)
+    assert refusal in str(aborted.value)
+
+
+@pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-unshipped-kind")
+async def test_a_kind_naming_a_connector_its_item_does_not_ship_aborts_the_boot(
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
+) -> None:
+    refusal = f"agent kind {_UNSHIPPED_KIND}: signin_connector {SIGNIN_CONNECTOR} names no connector its item ships"
+    with pytest.raises(RuntimeError) as aborted:
+        fresh_stack(_refused_kind_stack(laid_plugin, _UNSHIPPED_KIND_MODULE))
+    assert _UNSHIPPED_KIND_MODULE in str(aborted.value)
+    assert refusal in str(aborted.value)

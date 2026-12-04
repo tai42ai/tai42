@@ -266,7 +266,7 @@ class FixtureArtifacts:
     delta_v2: BuiltTarball
 
 
-def _workspace_contract_range() -> str:
+def workspace_contract_range() -> str:
     """The tai42-contract version specifier the running tai42-skeleton declares.
 
     The fixture plugins import ``tai42_contract`` and install into the plugin layer,
@@ -301,7 +301,7 @@ def _workspace_contract_range() -> str:
 def contract_facet_probe_versions() -> tuple[str, str]:
     """A contract version INSIDE the workspace contract band and one BELOW its
     lower bound, both derived from the SAME band the forge stamps onto every
-    fixture (:func:`_workspace_contract_range`).
+    fixture (:func:`workspace_contract_range`).
 
     The forge stamps each fixture's declared contract range to the workspace band,
     so a registry ``contract=`` facet probe is window-dependent: the inside probe
@@ -313,7 +313,7 @@ def contract_facet_probe_versions() -> tuple[str, str]:
     from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
-    band = _workspace_contract_range()
+    band = workspace_contract_range()
     spec = SpecifierSet(band)
     lowers = [Version(s.version) for s in spec if s.operator in (">=", ">", "~=", "==")]
     if not lowers:
@@ -342,13 +342,13 @@ def forge_fixture_artifacts(out_dir: Path, fixtures_dir: Path | None = None) -> 
 
     Every CONTRACT-BEARING fixture's declared contract range (and its built
     ``Requires-Dist`` specifier) is stamped to the workspace's own contract band
-    (:func:`_workspace_contract_range`), so the install resolves against the
+    (:func:`workspace_contract_range`), so the install resolves against the
     environment's contract at every release-version window. The eta fixture is the
     lone exception: its one item is kind ``mcp-server``, so its spec declares no
     ``contract`` and its package depends on no tai42-contract — it is forged with NO
     contract stamp (passing a range would fail its all-mcp-server spec validation)."""
     src = _resolve_fixtures_dir(fixtures_dir)
-    contract_range = _workspace_contract_range()
+    contract_range = workspace_contract_range()
     return FixtureArtifacts(
         alpha_v1=build_fixture_wheel(src / "alpha", "0.1.0", out_dir, contract_range=contract_range),
         alpha_v2=build_fixture_wheel(src / "alpha", "0.2.0", out_dir, contract_range=contract_range),
