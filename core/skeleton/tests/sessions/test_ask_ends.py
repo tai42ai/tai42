@@ -21,8 +21,9 @@ from tai42_contract.secrets import SecretValue
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
-from tai42_skeleton.sessions.actor.ask_ends import answer_outcome, execute_withdraw
+from tai42_skeleton.sessions.actor.ask_ends import answer_outcome, close_if_ended, execute_withdraw
 from tai42_skeleton.sessions.actor.asks import call_answer
+from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.queue import Command
 
 _ANSWER = {"answer": "withdrawn", "reply_to": None, "params": None}
@@ -166,3 +167,34 @@ async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pyt
     with pytest.raises(RuntimeError, match="refused the close"):
         await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False))
     assert held.acts == [("take", 7, "hold-1")]
+
+
+@pytest.mark.parametrize(
+    ("end", "data", "closed", "ended"),
+    [
+        (None, None, [], False),
+        ("ask.withdrawn", {"ask_id": "a1", "cause": "worker lost"}, [("close", "a1", "worker lost")], True),
+        ("ask.answered", {"ask_id": "a1", "by": "alice"}, [], True),
+        ("ask.expired", {"ask_id": "a1"}, [], True),
+    ],
+)
+async def test_a_persisted_ask_s_end_is_read_and_a_withdrawal_closes_it(
+    closes: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+    end: str | None,
+    data: dict[str, Any] | None,
+    closed: list[tuple[Any, ...]],
+    ended: bool,
+) -> None:
+    asked = LoggedEvent(session_id="s1", seq=1, turn=1, at=datetime.now(UTC), event="ask", data={"ask_id": "a1"})
+
+    async def ask_ended(of: LoggedEvent) -> LoggedEvent | None:
+        assert of is asked
+        if end is None or data is None:
+            return None
+        return LoggedEvent(session_id="s1", seq=2, turn=1, at=datetime.now(UTC), event=end, data=data)
+
+    monkeypatch.setattr(ask_ends, "ask_ended", ask_ended)
+
+    assert await close_if_ended(asked) is ended
+    assert closes == closed

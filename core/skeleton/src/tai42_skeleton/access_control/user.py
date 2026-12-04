@@ -13,8 +13,7 @@ if TYPE_CHECKING:
 # The one principal with access control off: the deployment's own account.
 DEPLOYMENT_PRINCIPAL = "deployment"
 
-# The namespace of the provenances the platform reads back off ``answered_by`` to tell its own acts from a principal's:
-# no principal id lies in it.
+# The namespace of the provenances the platform records on ``answered_by`` for its own acts: no principal id lies in it.
 PLATFORM_PROVENANCE_PREFIX = "system:"
 
 

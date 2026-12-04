@@ -64,7 +64,7 @@ async def _answer_first_add(fake_redis, store: InteractionStore, answer) -> None
         InteractionResponse(
             interaction_id=iid,
             answer=answer,
-            answered_by="external-callback",
+            answered_by="system:external-callback",
             answered_at=datetime.now(UTC),
         ),
         gid,
@@ -341,7 +341,7 @@ async def test_author_bound_verifier_lands_in_format_payload(monkeypatch, fake_r
         await store.record_answer(
             fake_redis,
             InteractionResponse(
-                interaction_id=iid, answer="ok", answered_by="external-callback", answered_at=datetime.now(UTC)
+                interaction_id=iid, answer="ok", answered_by="system:external-callback", answered_at=datetime.now(UTC)
             ),
             gid,
             reply_ttl=60,

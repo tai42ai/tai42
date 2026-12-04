@@ -427,7 +427,7 @@ async def _answer_bound(wired, *, answer=None, ticket="TKT", iid="i1", gid="g1")
     prior = InteractionResponse(
         interaction_id=iid,
         answer={"x": 1} if answer is None else answer,
-        answered_by="external-callback",
+        answered_by="system:external-callback",
         answered_at=datetime.now(UTC),
     )
     await wired.store.record_answer(wired.fake, prior, gid, reply_ttl=60, ticket=ticket, ticket_ttl=86400)

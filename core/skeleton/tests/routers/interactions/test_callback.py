@@ -77,7 +77,7 @@ async def test_post_valid_body_wakes_caller(wired):
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
     assert state.response is not None
-    assert state.response.answered_by == "external-callback"
+    assert state.response.answered_by == "system:external-callback"
 
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
@@ -156,7 +156,7 @@ async def test_post_state_missing_after_resolve_404(wired):
 async def test_post_answered_idempotent_200_and_ticket_survives(wired):
     await _seed(wired)
     prior = InteractionResponse(
-        interaction_id="i1", answer={"x": 1}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={"x": 1}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 
@@ -297,7 +297,7 @@ async def test_get_pending_confirm_page_no_state_change(wired):
 async def test_get_answered_done_page(wired):
     await _seed(wired)
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -335,7 +335,7 @@ async def test_get_answered_form_ticket_returns_done_page(wired):
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
     await _seed_form(wired, schema=schema)
     prior = InteractionResponse(
-        interaction_id="i1", answer={"x": 1}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={"x": 1}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -889,7 +889,7 @@ async def test_get_answered_done_page_draws_the_caller_copy(wired):
     )
     await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
     prior = InteractionResponse(
-        interaction_id="t1", answer=True, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="t1", answer=True, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "tg1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -1115,7 +1115,7 @@ async def _seed_broken_wording(wired, fmt: AnswerFormat, *, answered: bool) -> N
     await wired.fake.hset(wired.store.state_key("t1"), "request", json.dumps(stored))
     if answered:
         prior = InteractionResponse(
-            interaction_id="t1", answer=True, answered_by="external-callback", answered_at=datetime.now(UTC)
+            interaction_id="t1", answer=True, answered_by="system:external-callback", answered_at=datetime.now(UTC)
         )
         await wired.store.record_answer(wired.fake, prior, "tg1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 

@@ -3,7 +3,8 @@
 A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the owner, stored toward
 ``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
 pending ask — then persists it, so no answer reaches an ask the log does not hold, and delivers it to the address of
-the route its turn came through. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, where
+the route its turn came through where the log holds no end of it by then; an ask withdrawn meanwhile is closed instead,
+never delivered. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, where
 the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by the ``answer`` command or
 by its withdrawal.
 """
@@ -29,7 +30,7 @@ from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_a
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
-from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
+from tai42_skeleton.sessions.actor.ask_ends import close_if_ended, new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError, session_identity, turn_bind
 from tai42_skeleton.sessions.actor.turns import turn_run_id
@@ -178,7 +179,8 @@ async def raise_session_ask(
                     prepared = await draft.persist()
             finally:
                 persisted.set()
-            await deliver_session_ask(prepared, held.session_id)
+            if not await close_if_ended(logged):
+                await deliver_session_ask(prepared, held.session_id)
         except Exception:
             async with held.fenced() as write:
                 await withdraw_failed_ask(held, write, logged)

@@ -403,6 +403,7 @@ async def test_form_resume_records_and_delivers_the_effective_answer(store, fake
     delivered = await store.wait_for_reply(fake_redis, store.reply_key("i1"), timeout_seconds=1, grace_seconds=5)
     assert delivered is not None
     assert delivered.answer == {"mode": "b"}
+    assert delivered.answered_by == "system:caller"
 
 
 # --- the resumed-interaction record note -----------------------------------------------

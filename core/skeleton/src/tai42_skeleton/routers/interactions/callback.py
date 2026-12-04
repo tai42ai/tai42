@@ -49,7 +49,11 @@ from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
-from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
+from tai42_skeleton.interactions.continuation_dispatch import (
+    EXTERNAL_CALLBACK_ANSWERED_BY,
+    continuation_due_timing,
+    fire_continuation_after_claim,
+)
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     enforce_submitted_check,
@@ -84,9 +88,6 @@ logger = logging.getLogger(__name__)
 # mid-reload. The seam symbols (``client_ctx``/``interactions_settings``/
 # ``interactions_store_configured``) are read through it at call time.
 _pkg = sys.modules["tai42_skeleton.routers.interactions"]
-
-# The free-form label recorded on an answer delivered through the callback door.
-_EXTERNAL_ANSWERED_BY = "external-callback"
 
 # A ``post_only`` (body-signature) verifier authenticates the raw body only, so an
 # empty-body POST carries no signed answer — the query string is unauthenticated
@@ -169,7 +170,7 @@ async def _record_callback_answer(
     response = InteractionResponse(
         interaction_id=interaction_id,
         answer=answer,
-        answered_by=_EXTERNAL_ANSWERED_BY,
+        answered_by=EXTERNAL_CALLBACK_ANSWERED_BY,
         answered_at=datetime.now(UTC),
         params=params,
         medium_message_id=medium_message_id,

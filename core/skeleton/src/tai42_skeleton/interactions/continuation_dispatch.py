@@ -49,9 +49,11 @@ logger = logging.getLogger(__name__)
 # ``EXPIRY_ANSWER`` is re-exported from the contract so callers reach the fire seam
 # and the expiry marker from one place.
 __all__ = [
+    "CALLER_RESUMED_BY",
     "CANCEL_ANSWERED_BY",
     "EXPIRY_ANSWER",
     "EXPIRY_ANSWERED_BY",
+    "EXTERNAL_CALLBACK_ANSWERED_BY",
     "continuation_due_timing",
     "dispatch_continuation",
     "fire_continuation_after_claim",
@@ -65,6 +67,12 @@ EXPIRY_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}expiry"
 # Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
 # (a session's ask): in the same namespace, so no principal id can equal it.
 CANCEL_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}cancel"
+
+# Recorded as the answerer of an answer delivered through the callback door.
+EXTERNAL_CALLBACK_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}external-callback"
+
+# Recorded as the answerer of a caller resume: the resolving run, not a human.
+CALLER_RESUMED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}caller"
 
 # Strong references to in-flight detached continuation tasks. The event loop holds
 # only a WEAK reference to a bare ``create_task`` result, so without this a

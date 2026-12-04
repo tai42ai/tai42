@@ -61,7 +61,8 @@ _UNANSWERED_CALLS_SQL: Final = (
     "AND answered.data ->> 'call_id' = made.data ->> 'call_id') ORDER BY seq"
 )
 
-# An ask's end: answered, expired or withdrawn.
+# An ask's end: answered, expired or withdrawn. It is logged under the ask's own turn, so it is read from that turn's
+# events alone.
 _ASK_ENDS: Final = "('ask.answered', 'ask.expired', 'ask.withdrawn')"
 
 _ASK_SQL: Final = (
@@ -70,12 +71,11 @@ _ASK_SQL: Final = (
 )
 
 _ASK_END_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND turn = %s "  # noqa: S608 -- constant fragment
     f"AND event IN {_ASK_ENDS} AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
 )
 
-# A pending ask: an ``ask`` event of the scope with no end of its ``ask_id``. An ask's end is logged under the ask's own
-# turn, so its end is read from that turn's events alone.
+# A pending ask: an ``ask`` event of the scope with no end of its ``ask_id``.
 _PENDING_ASKS_OF: Final = (
     f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
     "WHERE {scope} AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
@@ -211,9 +211,10 @@ async def ask_raised(session_id: str, ask_id: str, *, conn: Any | None = None) -
     return next(iter(await _events(_ASK_SQL, (session_id, ask_id), conn)), None)
 
 
-async def ask_ended(session_id: str, ask_id: str, *, conn: Any | None = None) -> LoggedEvent | None:
-    """The end of ``ask_id`` the log holds — ``ask.answered``, ``ask.expired`` or ``ask.withdrawn`` — or ``None``."""
-    return next(iter(await _events(_ASK_END_SQL, (session_id, ask_id), conn)), None)
+async def ask_ended(asked: LoggedEvent, *, conn: Any | None = None) -> LoggedEvent | None:
+    """The end of ``asked`` the log holds — ``ask.answered``, ``ask.expired`` or ``ask.withdrawn`` — or ``None``."""
+    params = (asked.session_id, asked.turn, str(asked.data["ask_id"]))
+    return next(iter(await _events(_ASK_END_SQL, params, conn)), None)
 
 
 async def pending_asks(session_id: str) -> list[LoggedEvent]:

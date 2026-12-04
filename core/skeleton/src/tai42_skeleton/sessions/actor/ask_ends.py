@@ -10,8 +10,9 @@ wrote the end: it is handed again. One that finds its ask ended by another is do
 A withdrawal is written to the log in the write that ends what the ask waited on, with one ``withdraw {ask_id, cause}``
 command per ask: executed when read, it hands a bridge call waiting on the ask the withdrawal and has the machinery
 close the interaction, once a raise of the ask still in flight has ended its persist. A close that failed or was lost
-leaves the command not done, and the next holder executes it. A raise that fails withdraws its ask only where the log
-holds no end of it, so an ask ends once.
+leaves the command not done, and the next holder executes it. A raise reads the log once its persist ended and closes
+an ask withdrawn meanwhile itself, so a persist that lands after its close is closed too. A raise that fails withdraws
+its ask only where the log holds no end of it, so an ask ends once.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -103,8 +104,21 @@ async def _withdraw_asks(
 
 async def withdraw_failed_ask(held: HeldSession, write: SessionWrite, asked: LoggedEvent) -> None:
     """Withdraw, in ``write``, the ask a raise logged and could not persist or deliver, ``failed``, unless it ended."""
-    if await ask_ended(held.session_id, str(asked.data["ask_id"]), conn=write.conn) is None:
+    if await ask_ended(asked, conn=write.conn) is None:
         await _withdraw_asks(held, write, [asked], "failed")
+
+
+async def close_if_ended(asked: LoggedEvent) -> bool:
+    """Whether the log holds an end of the persisted ask ``asked``, closing the ask where that end is a withdrawal.
+
+    An answer or an expiry is written off the interaction itself, which has resolved already.
+    """
+    ended = await ask_ended(asked)
+    if ended is None:
+        return False
+    if ended.event == "ask.withdrawn":
+        await withdraw_session_ask(str(asked.data["ask_id"]), str(ended.data["cause"]))
+    return True
 
 
 async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
@@ -142,7 +156,7 @@ async def execute_answer(holder: Holder, command: Command) -> None:
         raise LookupError(f"session {held.session_id}: the answer command {command.id} names no ask {ask_id}")
     if command.taken_at is None:
         async with held.fenced() as write:
-            ended = await ask_ended(held.session_id, ask_id, conn=write.conn)
+            ended = await ask_ended(asked, conn=write.conn)
             await write.take(command.id, held.token)
             if ended is not None:
                 await write.done_answer(command.id)
@@ -207,6 +221,7 @@ def new_waiter() -> asyncio.Future[AskOutcome]:
 __all__ = [
     "ASK_EXPIRED_STOP_CAUSE",
     "answer_outcome",
+    "close_if_ended",
     "execute_answer",
     "execute_withdraw",
     "new_waiter",

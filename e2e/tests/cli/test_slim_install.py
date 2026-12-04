@@ -15,13 +15,13 @@ with the server installed; this leg is the standalone-install contract.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 
 pytestmark = pytest.mark.needs("cli", "setting:slim-venv")
 
@@ -69,45 +69,37 @@ def slim_tai(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tai
 
 
-def _run(tai: Path, stack: TaiStack, *args: str, json_flag: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run the slim ``tai --server <url> [--json] <args...>`` against the stack, auth
-    over ``TAI_API_KEY``. A clean child env keeps only the slim venv on PATH."""
+def _run(tai: Path, stack: TaiStack, cwd: Path, *args: str, json_flag: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run the slim ``tai`` against the stack as its root token's caller, in ``cwd``."""
     assert stack.auth_token is not None, "the CLI stack must be seeded with a root token"
-    env = {
-        "PATH": os.pathsep.join([str(tai.parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": os.environ.get("HOME", str(tai.parent)),
-        "TAI_API_KEY": stack.auth_token,
-    }
-    server = stack.origin(stack.port_a)
-    argv = [str(tai), "--server", server, *(["--json"] if json_flag else []), *args]
-    return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=90)
+    return run_tai(stack.origin(stack.port_a), stack.auth_token, cwd, *args, json_flag=json_flag, tai=tai)
 
 
 @pytest.mark.needs("kind:identity", "setting:seeded-access-control", "setting:tool:generate_uuid")
-def test_slim_client_reads_remote(slim_tai: Path, cli_stack: TaiStack) -> None:
-    tools = _run(slim_tai, cli_stack, "tools", "list", json_flag=False)
+def test_slim_client_reads_remote(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
+    tools = _run(slim_tai, cli_stack, tmp_path, "tools", "list", json_flag=False)
     assert tools.returncode == 0, tools.stderr
     assert "generate_uuid" in tools.stdout, tools.stdout
 
 
 @pytest.mark.needs("kind:identity", "setting:seeded-access-control")
-def test_slim_client_auth_whoami_answers(slim_tai: Path, cli_stack: TaiStack) -> None:
-    whoami = _run(slim_tai, cli_stack, "auth", "whoami")
+def test_slim_client_auth_whoami_answers(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
+    whoami = _run(slim_tai, cli_stack, tmp_path, "auth", "whoami")
     assert whoami.returncode == 0, whoami.stderr
     assert whoami.stdout.strip(), whoami.stdout
 
 
 @pytest.mark.needs("kind:identity", "setting:seeded-access-control")
-def test_slim_client_pure_remote_config_works(slim_tai: Path, cli_stack: TaiStack) -> None:
+def test_slim_client_pure_remote_config_works(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
     # A pure-remote config command works against the stack (contrast with the absent
     # offline ``config lint`` below).
-    env_get = _run(slim_tai, cli_stack, "config", "env", "get")
+    env_get = _run(slim_tai, cli_stack, tmp_path, "config", "env", "get")
     assert env_get.returncode == 0, env_get.stderr
 
 
 @pytest.mark.needs("no-stack")
-def test_slim_version_lists_cli_not_skeleton(slim_tai: Path, cli_stack: TaiStack) -> None:
-    result = _run(slim_tai, cli_stack, "version")
+def test_slim_version_lists_cli_not_skeleton(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
+    result = _run(slim_tai, cli_stack, tmp_path, "version")
     assert result.returncode == 0, result.stderr
     packages = {row["package"] for row in json.loads(result.stdout)}
     assert "tai42-cli" in packages
@@ -115,14 +107,14 @@ def test_slim_version_lists_cli_not_skeleton(slim_tai: Path, cli_stack: TaiStack
 
 
 @pytest.mark.needs("no-stack")
-def test_slim_client_lacks_server_command(slim_tai: Path, cli_stack: TaiStack) -> None:
-    serve = _run(slim_tai, cli_stack, "serve", "--help")
+def test_slim_client_lacks_server_command(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
+    serve = _run(slim_tai, cli_stack, tmp_path, "serve", "--help")
     assert serve.returncode != 0
     assert "No such command" in serve.stderr
 
 
 @pytest.mark.needs("no-stack")
-def test_slim_client_lacks_offline_config_lint(slim_tai: Path, cli_stack: TaiStack) -> None:
-    lint = _run(slim_tai, cli_stack, "config", "lint", "--help")
+def test_slim_client_lacks_offline_config_lint(slim_tai: Path, cli_stack: TaiStack, tmp_path: Path) -> None:
+    lint = _run(slim_tai, cli_stack, tmp_path, "config", "lint", "--help")
     assert lint.returncode != 0
     assert "No such command" in lint.stderr

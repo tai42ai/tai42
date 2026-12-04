@@ -7,6 +7,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -102,6 +103,17 @@ async def test_deliver_reserves_no_record_for_an_external_question(fake_redis: F
     await WebChannel().deliver(make_delivery(answer_format="external"))
     assert _QUESTION_KEY not in fake_redis.store
     assert _only_entry(fake_redis)["interaction_id"] == "int-1"
+
+
+@pytest.mark.parametrize("answer_format", ["text", "external"])
+async def test_deliver_refuses_a_question_past_its_deadline_and_appends_nothing(
+    fake_redis: FakeRedis, answer_format: str
+):
+    passed = datetime.now(UTC) - timedelta(seconds=1)
+    with pytest.raises(ChannelDeliveryError, match="already passed"):
+        await WebChannel().deliver(make_delivery(answer_format=answer_format, timeout_at=passed))
+    assert _TRANSCRIPT_KEY not in fake_redis.streams
+    assert _QUESTION_KEY not in fake_redis.store
 
 
 _FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}

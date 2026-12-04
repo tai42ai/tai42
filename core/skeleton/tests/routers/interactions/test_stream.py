@@ -313,7 +313,7 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
     last_seen = await _events_cursor(wired)
     # The answer lands during the disconnect gap.
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     # Reconnect carrying the last-seen id as Last-Event-ID.
@@ -330,7 +330,7 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
 async def _seed_add_and_gap_answer(wired) -> None:
     await _seed(wired, iid="i1", gid="g1")
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 

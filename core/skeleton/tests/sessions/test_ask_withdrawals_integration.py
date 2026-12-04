@@ -7,7 +7,7 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -239,14 +239,17 @@ async def test_a_close_of_an_ask_answered_meanwhile_is_done_and_writes_nothing(
 
 
 async def _withdrawn_while_persisting(
-    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+    world: SessionWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    persisted_by: Callable[[AskDraft], Awaitable[Any]] = AskDraft.persist,
 ) -> tuple[str, asyncio.Event, asyncio.Task[str]]:
-    """The kind's ask raised with its persist held, and the session stopped so its withdrawal is logged meanwhile.
+    """The kind's ask raised with its persist ``persisted_by`` held, and the session stopped so its withdrawal is logged
+    meanwhile.
 
     The session, the event that releases the persist, and the raise.
     """
     persisting, persist = asyncio.Event(), asyncio.Event()
-    monkeypatch.setattr(AskDraft, "persist", call_held_between(persisting, persist, AskDraft.persist))
+    monkeypatch.setattr(AskDraft, "persist", call_held_between(persisting, persist, persisted_by))
     session_id = await world.opened(keep_running=True)
     await world.turn_held(session_id, "deploy")
     raising = asyncio.create_task(
@@ -259,14 +262,29 @@ async def _withdrawn_while_persisting(
     return session_id, persist, raising
 
 
+def _deliveries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The session of each ask the raise hands its delivery, recorded before it is delivered."""
+    delivered: list[str] = []
+    deliver = asks.deliver_session_ask
+
+    async def recorded(prepared: Any, session_id: str) -> None:
+        delivered.append(session_id)
+        await deliver(prepared, session_id)
+
+    monkeypatch.setattr(asks, "deliver_session_ask", recorded)
+    return delivered
+
+
 async def test_a_withdrawal_logged_while_its_ask_persists_closes_it_once_persisted(
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
+    delivered = _deliveries(monkeypatch)
     session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
 
     persist.set()
     ask_id = await raising
+    assert delivered == []
 
     await until_commands_done(world, session_id, "withdraw")
     assert await interaction_status(ask_id) == ("withdrawn", "stopped")
@@ -278,15 +296,31 @@ async def test_a_raise_that_fails_after_its_ask_was_withdrawn_logs_no_second_end
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
-    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
 
-    async def delivery_refused(prepared: Any, session_id: str) -> None:
-        raise RuntimeError("the channel refused the ask")
+    async def persist_refused(draft: AskDraft) -> Any:
+        raise RuntimeError("the store refused the ask")
 
-    monkeypatch.setattr(asks, "deliver_session_ask", delivery_refused)
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch, persist_refused)
     persist.set()
-    with pytest.raises(RuntimeError, match="the channel refused the ask"):
+    with pytest.raises(RuntimeError, match="the store refused the ask"):
         await raising
 
     await until_commands_done(world, session_id, "withdraw")
     assert [event.data["cause"] for event in await world.events_named(session_id, "ask.withdrawn")] == ["stopped"]
+
+
+async def test_a_persist_landing_after_its_ask_s_close_closed_nothing_is_closed_by_its_raise(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    delivered = _deliveries(monkeypatch)
+    _close_lost(monkeypatch)
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+    (asked,) = await world.events_named(session_id, "ask")
+    assert await withdraw_session_ask(str(asked.data["ask_id"]), "stopped") is False
+
+    persist.set()
+    ask_id = await raising
+
+    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert delivered == []

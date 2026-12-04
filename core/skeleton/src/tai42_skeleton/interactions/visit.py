@@ -65,7 +65,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.continuation import drive_and_deliver
-from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing
+from tai42_skeleton.interactions.continuation_dispatch import CALLER_RESUMED_BY, continuation_due_timing
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
@@ -84,9 +84,6 @@ if TYPE_CHECKING:
     from tai42_contract.states import SubjectCandidates
     from tai42_contract.states.binding import StateBinding
 
-
-# The answerer recorded for a caller resume: the resolving run, not a human.
-_RESUMED_BY_CALLER = "caller"
 
 # What ``visit`` classifies a start/resume return into (the ``VisitOutcome.kind`` values).
 _Kind = Literal["result", "asks", "parked", "none"]
@@ -396,7 +393,7 @@ async def _resume_one(
         response = InteractionResponse(
             interaction_id=item.id,
             answer=answer,
-            answered_by=_RESUMED_BY_CALLER,
+            answered_by=CALLER_RESUMED_BY,
             answered_at=_now(),
         )
         due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())

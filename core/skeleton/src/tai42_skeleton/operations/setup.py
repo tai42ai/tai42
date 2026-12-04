@@ -106,7 +106,9 @@ async def setup_deployment(
     BEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away
     without ever comparing; a wrong/absent token is a generic 403 (no oracle for the
     initialized state). Under one mint mutex: 409 "Already initialized" when ANY principal
-    exists, and 409 for an owner id that is the deployment's own; else the owner principal
+    exists, 409 for an owner id that is the deployment's own or lies in the platform's reserved
+    ``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created
+    before it is compensated); else the owner principal
     (``kind=human``) is created, granted the admin role,
     its first key (owned by the owner) is minted and returned ONCE, and — when a configured
     accounts provider can attach a login and the request carries one — the owner's login is
