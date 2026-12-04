@@ -9,7 +9,7 @@ commands it wrote their wake entries, only after it commits.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final, LiteralString
 
@@ -48,6 +48,7 @@ _JSON_COLUMNS: Final = frozenset({"open_work", "tool_reach"})
 _INSERT_COMMAND_SQL: Final = "INSERT INTO session_commands (session_id, kind, payload) VALUES (%s, %s, %s) RETURNING id"
 _TAKE_SQL: Final = "UPDATE session_commands SET taken_at = now(), taken_by = %s WHERE id = %s"
 _DONE_SQL: Final = "UPDATE session_commands SET done_at = now() WHERE id = %s"
+_DONE_ANSWER_SQL: Final = "UPDATE session_commands SET done_at = now(), payload = payload - 'answer' WHERE id = %s"
 _INPUT_TURN_SQL: Final = "UPDATE session_inputs SET turn = %s WHERE input_id = %s"
 _NOW_SQL: Final = "SELECT now()"
 _TOOL_REACH_SQL: Final = "SELECT tool_reach FROM sessions WHERE id = %s"
@@ -70,7 +71,6 @@ class SessionWrite:
         self._conn = conn
         self.logged: list[LoggedEvent] = []
         self.commands: list[tuple[str, int]] = []
-        self.committed_acts: list[Callable[[], Awaitable[None]]] = []
 
     @property
     def conn(self) -> Any:
@@ -102,10 +102,6 @@ class SessionWrite:
         self.logged.append(logged)
         return logged
 
-    def on_commit(self, act: Callable[[], Awaitable[None]]) -> None:
-        """Run ``act`` once the write committed, after its fan-out; what it raises the write's block raises."""
-        self.committed_acts.append(act)
-
     async def set(self, session_id: str, **fields: Any) -> None:
         """Set the record's ``fields``."""
         assignments: list[str] = []
@@ -131,6 +127,10 @@ class SessionWrite:
     async def done(self, command_id: int) -> None:
         """Mark the command done."""
         await self._conn.execute(_DONE_SQL, (command_id,))
+
+    async def done_answer(self, command_id: int) -> None:
+        """Mark the ``answer`` command done, its answer released: the row carries the answer only until it is handed."""
+        await self._conn.execute(_DONE_ANSWER_SQL, (command_id,))
 
     async def kept_tool_reach(self, session_id: str) -> list[str] | None:
         """The tool reach the session's row keeps, ``None`` before the open computed one."""
@@ -171,12 +171,6 @@ async def _after_commit(write: SessionWrite) -> None:
             )
 
 
-async def _committed_acts(write: SessionWrite) -> None:
-    """Run the acts the write left for its commit, each in turn: the first that raises stops the rest."""
-    for act in write.committed_acts:
-        await act()
-
-
 @asynccontextmanager
 async def session_write() -> AsyncIterator[SessionWrite]:
     """One transaction a door writes in, unfenced: the open's insert, an input, a command."""
@@ -184,7 +178,6 @@ async def session_write() -> AsyncIterator[SessionWrite]:
         write = SessionWrite(conn)
         yield write
     await _after_commit(write)
-    await _committed_acts(write)
 
 
 @asynccontextmanager
@@ -199,7 +192,6 @@ async def fenced_write(token: str, session_ids: Sequence[str]) -> AsyncIterator[
         write = SessionWrite(conn)
         yield write
     await _after_commit(write)
-    await _committed_acts(write)
 
 
 __all__ = ["LeaseLostError", "SessionWrite", "fenced_write", "session_write"]

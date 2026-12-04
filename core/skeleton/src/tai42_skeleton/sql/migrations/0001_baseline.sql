@@ -386,7 +386,7 @@ CREATE TABLE IF NOT EXISTS session_commands (
     PRIMARY KEY (id),
     CONSTRAINT session_commands_kind_check CHECK (
         kind IN ('open', 'input', 'answer', 'stop', 'close', 'agent_version', 'fork', 'rewind', 'engine_turn',
-                 'fail', 'wake', 'sleep', 'expire', 'remove')
+                 'fail', 'wake', 'sleep', 'expire', 'remove', 'withdraw')
     )
 );
 CREATE INDEX IF NOT EXISTS session_commands_pending_idx

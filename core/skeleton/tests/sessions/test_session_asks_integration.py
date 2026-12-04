@@ -27,13 +27,15 @@ from tai42_skeleton.sessions.actor.opening import logged_acknowledgement
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.queue import pending_commands
-from tai42_skeleton.sessions.store import sessions_read
 
 from .conftest import (
     SessionWorld,
+    command_payloads,
+    commands_taken_and_done,
     holder_lost,
     notifications_on_the_real_redis,
     taken_by_the_next_holder,
+    until_commands_done,
 )
 
 pytestmark = pytest.mark.integration
@@ -52,14 +54,6 @@ async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> As
 
 async def _asked(world: SessionWorld, session_id: str, *, count: int = 1) -> list[Any]:
     return await world.until_event(session_id, "ask", count=count)
-
-
-async def _commands(session_id: str, kind: str) -> list[dict[str, Any]]:
-    async with sessions_read() as conn:
-        cursor = await conn.execute(
-            "SELECT payload FROM session_commands WHERE session_id = %s AND kind = %s ORDER BY id", (session_id, kind)
-        )
-        return [dict(row[0]) for row in await cursor.fetchall()]
 
 
 async def _end_fired(session_id: str, ask_id: str, answered_by: str, answer: Any = None) -> None:
@@ -102,6 +96,8 @@ async def test_the_kind_s_ask_is_logged_waiting_and_its_answer_reaches_the_kind(
     assert outcome.answer.answer is True
     assert await world.state(session_id) == "running"
     assert [command.kind for command in await pending_commands(session_id) if command.kind == "answer"] == []
+    await until_commands_done(world, session_id, "answer")
+    assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": end.data["by"]}]
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended")
 
@@ -117,9 +113,8 @@ async def test_a_redelivered_end_writes_one_answer_command(asks_world: SessionWo
     await _end_fired(session_id, ask_id, "alice", "yes")
     await _end_fired(session_id, ask_id, "alice", "yes")
 
-    assert await _commands(session_id, "answer") == [
-        {"ask_id": ask_id, "answer": {"answer": "yes", "reply_to": None, "params": None}, "answered_by": "alice"}
-    ]
+    await until_commands_done(world, session_id, "answer")
+    assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": "alice"}]
     world.kind.hold_turn.set()
 
 
@@ -175,6 +170,7 @@ async def test_an_expiry_with_kill_stops_the_turn_and_withdraws_its_other_asks(a
     assert withdrawn.data == {"ask_id": second, "cause": "stopped"}
     assert "interrupt" in world.kind.calls
     assert world.kind.answers == []
+    await until_commands_done(world, session_id, "withdraw")
     with pytest.raises(ConflictError, match=f"ask {second} was withdrawn \\(stopped\\)"):
         await answer_interaction(second, "late")
 
@@ -214,6 +210,7 @@ async def test_a_stop_withdraws_the_turn_s_pending_asks(asks_world: SessionWorld
     (withdrawn,) = await world.until_event(session_id, "ask.withdrawn")
     assert withdrawn.data == {"ask_id": asked.data["ask_id"], "cause": "stopped"}
     await world.until_event(session_id, "turn.ended")
+    await until_commands_done(world, session_id, "withdraw")
     with pytest.raises(ConflictError, match="was withdrawn \\(stopped\\)"):
         await answer_interaction(asked.data["ask_id"], True)
 
@@ -258,6 +255,10 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
 
     del world.kind.answer
     await holder_lost(session_id)
+    assert await commands_taken_and_done(session_id, "answer") == [(True, False)]
+    assert await command_payloads(session_id, "answer") == [
+        {"ask_id": ask_id, "answer": {"answer": True, "reply_to": None, "params": None}, "answered_by": "alice"}
+    ]
     await taken_by_the_next_holder(session_id)
 
     async def handed_again() -> bool:
@@ -265,6 +266,8 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
 
     await world.until(handed_again)
     assert len(await world.events_named(session_id, "ask.answered")) == 1
+    await until_commands_done(world, session_id, "answer")
+    assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": "alice"}]
 
 
 async def test_a_bridge_call_s_ask_waits_for_its_answer(

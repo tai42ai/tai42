@@ -33,6 +33,7 @@ CommandKind = Literal[
     "sleep",
     "expire",
     "remove",
+    "withdraw",
 ]
 
 _TAKE_HOLD_SQL: Final = (

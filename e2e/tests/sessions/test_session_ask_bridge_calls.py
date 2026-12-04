@@ -21,6 +21,7 @@ from tai42_e2e.session_driving import (
     close,
     event,
     events_named,
+    left_the_inbox,
     lose_the_holder,
     opened,
     person_key,
@@ -149,6 +150,7 @@ async def test_a_bridge_call_s_ask_is_withdrawn_worker_lost_with_its_lost_call(
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}
+    await left_the_inbox(api, ask_id)
     result = await event(api, session_id, "bridge.result", deadline=TAKE_OVER_DEADLINE)
     assert result["data"] == {
         "call_id": call_id,
@@ -186,6 +188,7 @@ async def test_a_lost_call_s_ask_is_withdrawn_alone_and_the_turn_s_own_ask_besid
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": call_ask_id, "cause": "worker lost"}
+    await left_the_inbox(api, call_ask_id)
     lost = f"call {call_id} was lost with its worker"
     result = await event(api, session_id, "bridge.result", deadline=TAKE_OVER_DEADLINE)
     assert result["data"] == {"call_id": call_id, "name": ASK_TOOL, "ok": False, "error": lost}

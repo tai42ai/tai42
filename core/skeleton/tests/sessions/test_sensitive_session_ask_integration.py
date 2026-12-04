@@ -1,4 +1,4 @@
-"""A sensitive ask raised inside a session, on a REAL Postgres and Redis: its answer returned wrapped.
+"""A sensitive ask raised inside a session, on a REAL Postgres and Redis: its answer returned wrapped, kept nowhere.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -19,7 +19,7 @@ from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
-from .conftest import SessionWorld, notifications_on_the_real_redis
+from .conftest import SessionWorld, command_payloads, notifications_on_the_real_redis, until_commands_done
 
 pytestmark = pytest.mark.integration
 
@@ -35,7 +35,7 @@ async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> As
     tai42_app.tools.remove_tool(SESSION_ANSWER_TOOL)
 
 
-async def test_a_bridge_call_s_sensitive_ask_returns_its_answer_wrapped(
+async def test_a_bridge_call_s_sensitive_ask_returns_its_answer_wrapped_and_its_command_releases_it(
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
@@ -75,6 +75,10 @@ async def test_a_bridge_call_s_sensitive_ask_returns_its_answer_wrapped(
         (answer,) = received
         assert isinstance(answer, SecretValue)
         assert answer.reveal() == "s3cr3t"
+        await until_commands_done(world, session_id, "answer")
+        (payload,) = await command_payloads(session_id, "answer")
+        assert set(payload) == {"ask_id", "answered_by"}
+        assert payload["ask_id"] == asked.data["ask_id"]
         world.kind.hold_turn.set()
     finally:
         tai42_app.tools.remove_tool(_ASKS)

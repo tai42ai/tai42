@@ -63,7 +63,7 @@ logger = logging.getLogger(__name__)
 _AFTER_TURN = frozenset({"input", "agent_version", "fork", "rewind", "wake", "remove", "engine_turn", "sleep"})
 
 #: The commands executed when read, during the turn they act on.
-_AT_ONCE = frozenset({"stop", "answer", "expire"})
+_AT_ONCE = frozenset({"stop", "answer", "withdraw", "expire"})
 
 
 def new_holder_token() -> str:
@@ -464,6 +464,7 @@ class Holder:
             "input": turns.execute_input,
             "stop": turns.execute_stop,
             "answer": ask_ends.execute_answer,
+            "withdraw": ask_ends.execute_withdraw,
             "engine_turn": engine_turns.execute_engine_turn,
             "close": endings.execute_close,
             "expire": endings.execute_expire,

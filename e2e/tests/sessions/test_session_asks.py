@@ -25,6 +25,7 @@ from tai42_e2e.session_driving import (
     engine_acts,
     event,
     events_named,
+    left_the_inbox,
     lose_the_holder,
     opened,
     person,
@@ -144,6 +145,7 @@ async def test_a_stop_withdraws_the_turn_s_pending_ask(sessions_stack: TaiStack,
 
     withdrawn = await event(api, session_id, "ask.withdrawn")
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "stopped"}
+    await left_the_inbox(api, ask_id)
     assert await refusal_of(api, "POST", f"/api/interactions/{ask_id}/answer", json={"answer": "main"}) == (
         409,
         f"ask {ask_id} was withdrawn (stopped)",

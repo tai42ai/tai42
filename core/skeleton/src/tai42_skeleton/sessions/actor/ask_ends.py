@@ -4,11 +4,12 @@ The ``answer`` command takes the one order every send takes: the ask's end is wr
 the command — ``ask.answered {ask_id, by}``, ``ask.expired {ask_id, on_expiry?}`` or ``ask.withdrawn {ask_id, cause}``,
 read off the command's ``answered_by`` alone — then handed — to the kind's ``answer``, or to the bridge call waiting on
 it, or, for the kind's ask that expired with ``kill``, as the stop of its turn — and the command marked done after the
-hand-off. A command taken and not done was taken by a lost hold that wrote the end: it is handed again. One that finds
-its ask ended by another is done and hands nothing.
+hand-off, the done releasing the answer from its payload. A command taken and not done was taken by a lost hold that
+wrote the end: it is handed again. One that finds its ask ended by another is done and hands nothing.
 
-A withdrawal is written to the log in the write that ends what the ask waited on; once that write commits, the
-machinery closes the interaction and a bridge call waiting on the ask is handed the withdrawal.
+A withdrawal is written to the log in the write that ends what the ask waited on, with one ``withdraw {ask_id, cause}``
+command per ask: executed when read, it hands a bridge call waiting on the ask the withdrawal and has the machinery
+close the interaction. A close that failed or was lost leaves the command not done, and the next holder executes it.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -83,13 +84,11 @@ async def _turn_goes_on(held: HeldSession, write: SessionWrite, ended: Sequence[
 async def _log_withdrawals(
     held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
 ) -> None:
-    """Log each of ``asks`` withdrawn for ``cause`` in ``write``; the rest is done once it commits."""
+    """Log each of ``asks`` withdrawn for ``cause`` in ``write``, each with the ``withdraw`` command that closes it."""
     for asked in asks:
         data = {"ask_id": asked.data["ask_id"], "cause": cause}
         await write.append(held.session_id, asked.turn, "ask.withdrawn", data)
-    if asks:
-        ask_ids = [str(asked.data["ask_id"]) for asked in asks]
-        write.on_commit(lambda: settle_withdrawals(held, ask_ids, cause))
+        await write.write_command(held.session_id, "withdraw", data)
 
 
 async def withdraw_asks(
@@ -98,16 +97,6 @@ async def withdraw_asks(
     """Withdraw ``asks`` for ``cause`` in ``write`` while what they waited on ends and their turn goes on."""
     await _log_withdrawals(held, write, asks, cause)
     await _turn_goes_on(held, write, asks)
-
-
-async def settle_withdrawals(held: HeldSession, ask_ids: Sequence[str], cause: WithdrawCause) -> None:
-    """Hand each withdrawn ask's waiting call its withdrawal, then close each ask in the machinery."""
-    for ask_id in ask_ids:
-        waiter = held.ask_waiters.pop(ask_id, None)
-        if waiter is not None and not waiter.done():
-            waiter.set_result(AskWithdrawn(cause=cause))
-    for ask_id in ask_ids:
-        await withdraw_session_ask(ask_id, cause)
 
 
 async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
@@ -148,13 +137,32 @@ async def execute_answer(holder: Holder, command: Command) -> None:
             ended = await ask_ended(held.session_id, ask_id, conn=write.conn)
             await write.take(command.id, held.token)
             if ended is not None:
-                await write.done(command.id)
+                await write.done_answer(command.id)
                 return
             event, data = _end_event(asked, outcome, answered_by)
             await write.append(held.session_id, asked.turn, event, data)
             await _turn_goes_on(held, write, [asked])
         await held.reread()
     await _hand(holder, asked, outcome)
+    async with held.fenced() as write:
+        await write.done_answer(command.id)
+
+
+async def execute_withdraw(holder: Holder, command: Command) -> None:
+    """Take the command, hand the withdrawn ask's waiting call its withdrawal, close the ask, then mark it done.
+
+    The machinery's close is idempotent: a ``withdraw`` a lost hold left not done is executed again.
+    """
+    held = holder.held
+    ask_id = str(command.payload["ask_id"])
+    cause: WithdrawCause = command.payload["cause"]
+    if command.taken_at is None:
+        async with held.fenced() as write:
+            await write.take(command.id, held.token)
+    waiter = held.ask_waiters.pop(ask_id, None)
+    if waiter is not None and not waiter.done():
+        waiter.set_result(AskWithdrawn(cause=cause))
+    await withdraw_session_ask(ask_id, cause)
     async with held.fenced() as write:
         await write.done(command.id)
 
@@ -187,8 +195,8 @@ __all__ = [
     "ASK_EXPIRED_STOP_CAUSE",
     "answer_outcome",
     "execute_answer",
+    "execute_withdraw",
     "new_waiter",
-    "settle_withdrawals",
     "withdraw_asks",
     "withdraw_call_asks",
     "withdraw_turn_asks",

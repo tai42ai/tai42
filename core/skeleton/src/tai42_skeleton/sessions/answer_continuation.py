@@ -3,7 +3,8 @@
 The machinery runs it at least once for each end of a session's ask — an answer, its expiry, a person's cancel —
 bound to the session's own identity, in the context the ask was raised in, whose thread is the session. It writes
 the ``answer`` command ``{ask_id, answer, answered_by}`` under the record's row lock, once per ask: a redelivery finds
-the command written and writes nothing.
+the command written and writes nothing. The command carries the answer until the holder handed it: its done releases
+the answer from its payload.
 """
 
 from __future__ import annotations

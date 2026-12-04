@@ -248,6 +248,16 @@ async def refusal_of(
     return answer.status_code, answer.json()["error"]
 
 
+async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSION_DEADLINE) -> None:
+    """Wait up to ``deadline`` seconds for the ask ``ask_id`` to leave the pending list: the machinery closed it."""
+
+    async def gone() -> bool:
+        items = (await api.get("/api/interactions?page=1&pageSize=200"))["items"]
+        return all(item["interaction_id"] != ask_id for item in items)
+
+    await wait_for_async(gone, deadline=deadline, message=f"ask {ask_id} never left the pending list")
+
+
 async def send_abandoned(sending: asyncio.Future[Any]) -> None:
     """Let go of a send its worker's end leaves unanswered."""
     sending.cancel()

@@ -18,6 +18,7 @@ from tai42_e2e.session_driving import (
     close,
     event,
     events_named,
+    left_the_inbox,
     opened,
     person,
     refusal_of,
@@ -92,6 +93,7 @@ async def test_an_ask_of_open_work_is_withdrawn_work_ended_when_its_work_ends_be
 
     withdrawn = await event(api, session_id, "ask.withdrawn")
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "work ended"}
+    await left_the_inbox(api, ask_id)
     (finished,) = await events_named(api, session_id, "background.finished")
     assert finished["data"]["work_id"] == work_id
     withdrawn_text = f"ask {ask_id} was withdrawn (work ended)"
@@ -146,6 +148,7 @@ async def test_a_work_s_end_withdraws_its_own_ask_and_leaves_a_second_work_s_ask
     assert finished == [ending]
     work_ended = [frame["data"] for frame in await events_named(api, session_id, "ask.withdrawn")]
     assert work_ended == [{"ask_id": asks[ending], "cause": "work ended"}]
+    await left_the_inbox(api, asks[ending])
     ended_acts = await _work_acts(api, session_id, ending)
     assert ended_acts["bridge.call"]["error"] == f"ask {asks[ending]} was withdrawn (work ended)"
     pending = [item["interaction_id"] for item in (await api.get("/api/interactions?page=1&pageSize=200"))["items"]]

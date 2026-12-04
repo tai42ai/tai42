@@ -1,6 +1,15 @@
-"""A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it."""
+"""A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it; a
+withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery."""
 
 from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fastmcp.exceptions import ToolError
@@ -10,8 +19,10 @@ from tai42_contract.secrets import SecretValue
 
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
-from tai42_skeleton.sessions.actor.ask_ends import answer_outcome
+from tai42_skeleton.sessions.actor import ask_ends
+from tai42_skeleton.sessions.actor.ask_ends import answer_outcome, execute_withdraw
 from tai42_skeleton.sessions.actor.asks import call_answer
+from tai42_skeleton.sessions.queue import Command
 
 _ANSWER = {"answer": "withdrawn", "reply_to": None, "params": None}
 
@@ -51,3 +62,88 @@ def test_a_bridge_call_s_expired_ask_fails_with_the_machinery_s_timeout_text() -
 def test_a_bridge_call_s_withdrawn_ask_fails_with_the_withdrawal() -> None:
     with pytest.raises(ToolError, match=r"^ask a1 was withdrawn \(cancelled\)$"):
         call_answer("a1", AskWithdrawn(cause="cancelled"), 60, sensitive=False)
+
+
+@dataclass
+class _Held:
+    """The holder's view of its session a ``withdraw`` reads: its token, its waiters, its fenced writes."""
+
+    acts: list[tuple[Any, ...]] = field(default_factory=list)
+    ask_waiters: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    token: str = "hold-1"
+
+    @asynccontextmanager
+    async def fenced(self) -> AsyncIterator[Any]:
+        acts = self.acts
+
+        class _Write:
+            async def take(self, command_id: int, token: str) -> None:
+                acts.append(("take", command_id, token))
+
+            async def done(self, command_id: int) -> None:
+                acts.append(("done", command_id))
+
+        yield _Write()
+
+
+def _withdraw(*, taken: bool) -> Command:
+    now = datetime.now(UTC)
+    return Command(
+        id=7,
+        session_id="s1",
+        kind="withdraw",
+        payload={"ask_id": "a1", "cause": "work ended"},
+        written_at=now,
+        taken_at=now if taken else None,
+        taken_by="lost-hold" if taken else None,
+    )
+
+
+@pytest.fixture
+def closes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """The machinery closes the ``withdraw`` makes, recorded in order."""
+    made: list[tuple[Any, ...]] = []
+
+    async def close(interaction_id: str, cause: str) -> bool:
+        made.append(("close", interaction_id, cause))
+        return True
+
+    monkeypatch.setattr(ask_ends, "withdraw_session_ask", close)
+    return made
+
+
+async def test_a_withdraw_hands_the_waiting_call_its_withdrawal_then_closes_the_ask(
+    closes: list[tuple[Any, ...]],
+) -> None:
+    held = _Held(acts=closes)
+    waiter: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    held.ask_waiters["a1"] = waiter
+
+    await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False))
+
+    assert waiter.result() == AskWithdrawn(cause="work ended")
+    assert held.ask_waiters == {}
+    assert closes == [("take", 7, "hold-1"), ("close", "a1", "work ended"), ("done", 7)]
+
+
+async def test_a_withdraw_a_lost_hold_took_is_closed_again_with_no_waiter_to_hand(
+    closes: list[tuple[Any, ...]],
+) -> None:
+    held = _Held(acts=closes)
+
+    await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=True))
+
+    assert closes == [("close", "a1", "work ended"), ("done", 7)]
+
+
+async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = _Held()
+
+    async def refused(interaction_id: str, cause: str) -> bool:
+        raise RuntimeError("the interactions store refused the close")
+
+    monkeypatch.setattr(ask_ends, "withdraw_session_ask", refused)
+
+    with pytest.raises(RuntimeError, match="refused the close"):
+        await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False))
+    assert held.acts == [("take", 7, "hold-1")]

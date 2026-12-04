@@ -29,6 +29,8 @@ from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, 
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
@@ -41,6 +43,8 @@ from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import SessionAsker
+from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
@@ -531,6 +535,33 @@ async def commands_taken_and_done(session_id: str, kind: str) -> list[tuple[bool
             (session_id, kind),
         )
         return [(bool(taken), bool(done)) for taken, done in await cursor.fetchall()]
+
+
+async def command_payloads(session_id: str, kind: str) -> list[dict[str, Any]]:
+    """The payload of each ``kind`` command of ``session_id``, in the order they were written."""
+    async with sessions_transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT payload FROM session_commands WHERE session_id = %s AND kind = %s ORDER BY id", (session_id, kind)
+        )
+        return [dict(payload) for (payload,) in await cursor.fetchall()]
+
+
+async def until_commands_done(world: SessionWorld, session_id: str, kind: str, *, count: int = 1) -> None:
+    """Wait for ``session_id`` to have ``count`` or more ``kind`` commands, each done."""
+
+    async def done() -> bool:
+        commands = await commands_taken_and_done(session_id, kind)
+        return len(commands) >= count and all(done for _, done in commands)
+
+    await world.until(done)
+
+
+async def interaction_status(interaction_id: str) -> tuple[str, str | None] | None:
+    """The machinery's status of ``interaction_id`` and its withdrawal's cause; ``None`` where its state is gone."""
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        state = await store.get_state(r, interaction_id)
+    return None if state is None else (state.status, state.withdrawn_cause)
 
 
 async def turn_row(session_id: str, number: int) -> RunRow:
