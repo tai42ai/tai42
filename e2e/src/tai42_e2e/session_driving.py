@@ -49,7 +49,7 @@ ACCOUNT_PASSWORD = "session-owner-password-1"
 
 
 def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
-    """An editor-role account's seeded key of its own."""
+    """An editor-role account no accounts provider claims, and a seeded key of its own."""
     owner = uniq("session-owner").replace("_", "-")
     return seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
 
@@ -256,14 +256,14 @@ async def close(api: ApiClient, session_id: str) -> None:
     await api.post(f"/api/sessions/{session_id}/close", json={"force": True})
 
 
-def _stored(stack: TaiStack, query: LiteralString, session_id: str) -> list[tuple[Any, ...]]:
-    """The rows ``query`` reads for the session from the stack's Postgres."""
+def _stored(stack: TaiStack, query: LiteralString, session_id: str, *more: str) -> list[tuple[Any, ...]]:
+    """The rows ``query`` reads for the session, and the further parameters ``more``, from the stack's Postgres."""
     res = stack.resources
     with (
         connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
-        cur.execute(query, (session_id,))
+        cur.execute(query, (session_id, *more))
         return cur.fetchall()
 
 
@@ -295,6 +295,24 @@ def stored_events(stack: TaiStack, session_id: str) -> list[str]:
     no worker serves."""
     rows = _stored(stack, "SELECT event FROM session_events WHERE session_id = %s ORDER BY seq", session_id)
     return [str(name) for (name,) in rows]
+
+
+def stored_events_named(stack: TaiStack, session_id: str, name: str) -> list[dict[str, Any]]:
+    """The data of each event ``name`` of the session's log of record, in order, read from the stack's Postgres:
+    readable once its owner reads nothing."""
+    query = "SELECT data FROM session_events WHERE session_id = %s AND event = %s ORDER BY seq"
+    return [dict(data) for (data,) in _stored(stack, query, session_id, name)]
+
+
+async def stored_expiry(stack: TaiStack, session_id: str) -> dict[str, Any]:
+    """The data of the session's ``session.expired`` of record once it is written, its state ``expired`` then."""
+
+    async def expired() -> list[dict[str, Any]] | None:
+        return stored_events_named(stack, session_id, "session.expired") or None
+
+    (data,) = await wait_for_async(expired, deadline=SESSION_DEADLINE, message=f"session {session_id} never expired")
+    assert stored_state(stack, session_id) == "expired"
+    return data
 
 
 def stored_state(stack: TaiStack, session_id: str) -> str:
@@ -409,6 +427,8 @@ __all__ = [
     "session_file",
     "state",
     "stored_events",
+    "stored_events_named",
+    "stored_expiry",
     "stored_state",
     "switch_image",
     "template",

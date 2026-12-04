@@ -13,13 +13,18 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.keys import mint_owned, provision_human
+from tai42_e2e.manifests import OWNERSHIP_MEMBERS
+from tai42_e2e.principals import create_principal
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_kinds.names import FAKE_KIND
 
 # A cadence far enough out that a schedule the table creates never fires during a case.
 _IDLE_INTERVAL_SECONDS = 3600
@@ -83,6 +88,7 @@ async def notifications_with_message(reader: ApiClient, message: str) -> list[di
 class OwnedKindDoors:
     """One owned kind as its routes serve it.
 
+    ``kind_key`` is the key the kind is registered under, the one the administrator's door names it by;
     ``create`` writes the record ``name`` (naming ``runs_as`` where given, and the extra body
     fields given), answering the reply of the status ``expect`` names; ``reads_whole_body`` is
     whether the create validates every field of its body (the stored file's upload reads its own
@@ -92,6 +98,7 @@ class OwnedKindDoors:
     ``/unshare`` acts sit.
     """
 
+    kind_key: str
     noun: str
     fires_later: bool
     reads_whole_body: bool
@@ -161,11 +168,14 @@ async def _listed_files(api: ApiClient) -> dict[str, dict[str, Any]]:
     return {row["id"]: row for row in (await api.get("/api/storage/resources"))["resources"]}
 
 
-SCHEDULES = OwnedKindDoors("schedule", True, True, _create_schedule, _listed_schedules, lambda n: f"/api/schedules/{n}")
+SCHEDULES = OwnedKindDoors(
+    "schedules", "schedule", True, True, _create_schedule, _listed_schedules, lambda n: f"/api/schedules/{n}"
+)
 HOOKS = OwnedKindDoors(
-    "hook", True, True, _create_hook, lambda api: listed_rows(api, "/api/hooks"), lambda n: f"/api/hooks/{n}"
+    "hooks", "hook", True, True, _create_hook, lambda api: listed_rows(api, "/api/hooks"), lambda n: f"/api/hooks/{n}"
 )
 TRIGGER_LINKS = OwnedKindDoors(
+    "trigger-links",
     "trigger link",
     True,
     True,
@@ -174,6 +184,7 @@ TRIGGER_LINKS = OwnedKindDoors(
     lambda n: f"/api/hooks/trigger-links/{n}",
 )
 ROUTES = OwnedKindDoors(
+    "routes",
     "route",
     True,
     True,
@@ -181,8 +192,12 @@ ROUTES = OwnedKindDoors(
     lambda api: listed_rows(api, "/api/conversations", key="route_name"),
     lambda n: f"/api/conversations/{n}",
 )
-PRESETS = OwnedKindDoors("preset", False, True, _create_preset, _listed_presets, lambda n: f"/api/presets/{n}")
-FILES = OwnedKindDoors("file", False, False, _create_file, _listed_files, lambda n: f"/api/storage/resources/{n}")
+PRESETS = OwnedKindDoors(
+    "presets", "preset", False, True, _create_preset, _listed_presets, lambda n: f"/api/presets/{n}"
+)
+FILES = OwnedKindDoors(
+    "files", "file", False, False, _create_file, _listed_files, lambda n: f"/api/storage/resources/{n}"
+)
 
 #: Every core owned kind the set drives, by the id its parametrized cases carry.
 OWNED_KINDS = {
@@ -215,3 +230,72 @@ async def create_owned(
 async def run_tool(api: ApiClient, tool: str, arguments: dict[str, Any], *, expect: int = 200) -> Any:
     """Run ``tool`` through the run-tool door and answer its reply."""
     return await api.post("/api/run-tool", json={"tool_name": tool, "arguments": arguments}, expect=expect)
+
+
+#: The fixture plugin's team-thing kind and its personal kind, by the key each is registered under.
+BOARD_KIND_KEY = "e2e-boards"
+NOTEBOOK_KIND_KEY = "e2e-notebooks"
+
+#: The template's kind key: a team thing the agents family serves.
+TEMPLATE_KIND_KEY = "agents"
+
+#: Every registered team-thing kind the set drives, by its key: the core's six, the template and the plugin's board.
+TEAM_THING_KEYS = [*(kind.kind_key for kind in OWNED_KINDS.values()), TEMPLATE_KIND_KEY, BOARD_KIND_KEY]
+
+
+async def create_plugin_record(api: ApiClient, noun: str, name: str) -> dict[str, Any]:
+    """Create the fixture plugin's ``noun`` (``board`` or ``notebook``) ``name`` through its create tool."""
+    answer = await run_tool(api, f"e2e_{noun}_create", {"name": name, "title": f"{noun} {name}"})
+    assert answer["kind"] == "result", answer
+    return answer["result"]
+
+
+async def plugin_records_listed(api: ApiClient, noun: str) -> dict[str, dict[str, Any]]:
+    """The fixture plugin's ``noun`` records in the caller's reach, by name."""
+    answer = await run_tool(api, f"e2e_{noun}_list", {})
+    assert answer["kind"] == "result", answer
+    return {row["name"]: row for row in answer["result"]}
+
+
+async def create_team_thing(stack: TaiStack, kind_key: str, maker: SeededKey, name: str) -> None:
+    """Create a record ``name`` of the team-thing kind ``kind_key`` as ``maker``'s key, private to its account."""
+    api = as_key(stack, maker)
+    if kind_key == TEMPLATE_KIND_KEY:
+        await api.post("/api/agents", json={"name": name, "kind": FAKE_KIND, "instructions": "Answer in one line."})
+    elif kind_key == BOARD_KIND_KEY:
+        await create_plugin_record(api, "board", name)
+    else:
+        (kind,) = [kind for kind in OWNED_KINDS.values() if kind.kind_key == kind_key]
+        await create_owned(stack, kind, maker, name)
+
+
+async def told_once(reader: ApiClient, message: str, *, deadline: float) -> dict[str, Any]:
+    """The one record of ``reader``'s feed whose message is ``message``, waited for up to ``deadline`` seconds."""
+
+    async def landed() -> list[dict[str, Any]]:
+        return await notifications_with_message(reader, message)
+
+    (record,) = await wait_for_async(landed, deadline=deadline, message=f"the feed never held {message!r}")
+    return record
+
+
+def transfer_told(by: str, whose: str, noun: str, name: str, receiver: str, transferred_at: str) -> str:
+    """The former owner's notification of a transfer, ``transferred_at`` as the route answers it.
+
+    ``whose`` is ``your`` to a person and ``<name>'s`` for a service principal; the text carries the time in the
+    form the transfer's record writes it, whatever form the route serialised it in."""
+    at = datetime.fromisoformat(transferred_at).isoformat()
+    return f"{by} transferred {whose} {noun} {name} to {receiver} at {at}."
+
+
+async def two_principals_of_a_member(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, str]:
+    """The ownership stack's member of two principals: both principals, each created through the principals door
+    unless it stands, an editor."""
+    root = stack.api()
+    principals = OWNERSHIP_MEMBERS["e2e-own-two"]
+    standing = {row["user_id"] for row in await root.get("/api/auth/principals")}
+    for principal in principals:
+        if principal not in standing:
+            await create_principal(root, uniq, kind="human", user_id=principal)
+    first, second = principals
+    return first, second

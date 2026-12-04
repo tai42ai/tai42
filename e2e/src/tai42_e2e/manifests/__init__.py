@@ -170,6 +170,12 @@ from tai42_e2e.manifests.marketplace import (
 from tai42_e2e.manifests.memory import build_memory_stack
 from tai42_e2e.manifests.monitoring import build_dead_collector_monitoring_stack, build_monitoring_stack
 from tai42_e2e.manifests.off import build_off_stack
+from tai42_e2e.manifests.ownership import (
+    OWNERSHIP_COMPLETE_INTERVAL_SECONDS,
+    OWNERSHIP_MEMBERS,
+    OWNERSHIP_VIEW_PAGE_SIZE,
+    build_ownership_stack,
+)
 from tai42_e2e.manifests.projection import build_projection_authz_stack, build_projection_stack
 from tai42_e2e.manifests.routers import build_api_router_stack, build_default_router_stack, build_router_merge_stack
 from tai42_e2e.manifests.sandbox import (
@@ -247,6 +253,9 @@ __all__ = [
     "NOAUTH_ALPHA_CONNECTOR",
     "NOAUTH_BETA_CONNECTOR",
     "NOAUTH_MULTI_CONNECTOR",
+    "OWNERSHIP_COMPLETE_INTERVAL_SECONDS",
+    "OWNERSHIP_MEMBERS",
+    "OWNERSHIP_VIEW_PAGE_SIZE",
     "PAIR_CONNECTOR",
     "PERSON_FEED_MEMBERS",
     "POSTGRES_MCP_PROBE_ROW_NAME",
@@ -349,6 +358,7 @@ __all__ = [
     "build_monitoring_stack",
     "build_off_stack",
     "build_owned_keys_stack",
+    "build_ownership_stack",
     "build_person_feed_stack",
     "build_plugin_doors_users_stack",
     "build_postgres_mcp_stack",

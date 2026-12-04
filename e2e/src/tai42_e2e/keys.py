@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.principals import create_principal
 from tai42_e2e.stack import TaiStack
 
 # The catch-all scope the auth seed (``seed_bootstrap_key``) registers and maps every
@@ -75,11 +76,8 @@ async def mint_owned(
 async def create_service_owner(root: ApiClient, uniq: Callable[[str], str], *, role: str = "editor") -> str:
     """Create a SERVICE principal (a keys-only owner that never logs in) and return its
     ``user_id``; keys minted for it attenuate under its ``role``."""
-    created = await root.post(
-        "/api/auth/principals",
-        json={"kind": "service", "display_name": uniq("svc"), "role": role},
-    )
-    return created["user_id"]
+    principal, _display_name = await create_principal(root, uniq, kind="service", role=role)
+    return principal
 
 
 async def mint_key_for(

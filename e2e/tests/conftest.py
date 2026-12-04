@@ -65,6 +65,7 @@ from tai42_e2e.manifests import (
     build_monitoring_stack,
     build_off_stack,
     build_owned_keys_stack,
+    build_ownership_stack,
     build_postgres_mcp_stack,
     build_projection_authz_stack,
     build_projection_stack,
@@ -353,6 +354,25 @@ def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth
         infra,
         tmp_path_factory.mktemp("sessions"),
         build_sessions_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+    """The sessions take-over stack with the ownership door, the conversation routes and the fixture's owned kinds:
+    the home of the administrator's acts and of an ended principal's. Its connections are signed in through the stub
+    sign-in service. Seeded with a root key (``seed_auth=True``)."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("ownership"),
+        build_ownership_stack,
         resource_kwargs=resource_kwargs,
         seed_auth=True,
     )

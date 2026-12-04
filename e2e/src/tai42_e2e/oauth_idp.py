@@ -4,6 +4,8 @@ full OAuth connect + refresh flow against a stub instead of a live vendor."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,6 +28,9 @@ class _OAuthState:
     # Every token ``/revoke`` was asked to revoke, and whether it refuses the next request.
     revoked_tokens: list[str] = field(default_factory=list)
     refuse_revocation: bool = False
+    # While set, each ``/revoke`` waits for it before it answers; the calls waiting on it now.
+    revocation_gate: threading.Event | None = None
+    waiting_revocations: int = 0
 
 
 class OAuthIdp:
@@ -34,11 +39,11 @@ class OAuthIdp:
     ``/authorize`` redirects back to the connector callback with a code, ``/token``
     grants and refreshes access tokens, refresh grants are counted for the
     refresh-lock test, and ``/revoke`` records each revoked token (its refusal scriptable,
-    :meth:`set_refuse_revocation`). Access tokens are opaque; the lifetime ``/token`` reports is
-    controllable so a test can force the next-issued token already expired. The
-    authorization decision is scriptable (:meth:`set_deny`, or the ``/_deny`` /
-    ``/_allow`` control endpoints over HTTP) so a test can drive the refused-consent
-    negative in which ``/authorize`` redirects back with ``error=access_denied``."""
+    :meth:`set_refuse_revocation`, or its answer held until released, :meth:`hold_revocations`).
+    Access tokens are opaque; the lifetime ``/token`` reports is controllable so a test can
+    force the next-issued token already expired. The authorization decision is scriptable
+    (:meth:`set_deny`, or the ``/_deny`` / ``/_allow`` control endpoints over HTTP) so a test
+    can drive the refused-consent negative in which ``/authorize`` redirects back with ``error=access_denied``."""
 
     def __init__(self, host: str = "127.0.0.1", port: int | None = None) -> None:
         self.host = host
@@ -83,6 +88,21 @@ class OAuthIdp:
         """Script ``/revoke``: when ``refuse`` is true it answers ``503`` (the revocation fails)."""
         self._state.refuse_revocation = refuse
 
+    def hold_revocations(self) -> None:
+        """Hold every ``/revoke`` from now on open, its token recorded, until :meth:`release_revocations`."""
+        self._state.revocation_gate = threading.Event()
+
+    def release_revocations(self) -> None:
+        """Let every held ``/revoke`` answer, and stop holding the next."""
+        gate, self._state.revocation_gate = self._state.revocation_gate, None
+        if gate is not None:
+            gate.set()
+
+    @property
+    def waiting_revocations(self) -> int:
+        """How many ``/revoke`` calls are held open now."""
+        return self._state.waiting_revocations
+
     def start(self) -> None:
         self._server.start()
 
@@ -124,6 +144,13 @@ class OAuthIdp:
         async def revoke(request: Request) -> JSONResponse:
             body = await _form_or_json(request)
             self._state.revoked_tokens.append(str(body.get("token", "")))
+            gate = self._state.revocation_gate
+            if gate is not None:
+                self._state.waiting_revocations += 1
+                try:
+                    await asyncio.to_thread(gate.wait)
+                finally:
+                    self._state.waiting_revocations -= 1
             if self._state.refuse_revocation:
                 return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
             return JSONResponse({})

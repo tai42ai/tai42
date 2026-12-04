@@ -430,8 +430,9 @@ def build_discovered_connectors_stack(res: StackResources, variants: Variants) -
     """REPLICAS, access control ON — servers installed from their address against the OAuth MCP fixture.
 
     The connections and marketplace routers over a live store (the look-up, the install from an
-    address, the vendor app), the probe tools and the core routers, and the fake channel item's
-    ``many`` connector with the fake tool item using it, so two principals' connections meet. The
+    address, the vendor app), the principals door (a connection's owner ended and enabled again), the
+    probe tools and the core routers, and the fake channel item's ``many`` connector with the fake tool
+    item using it, so two principals' connections meet. The
     redirect allow-list carries both replicas' origins and :data:`DOCUMENT_ORIGIN`; the failed-MCP
     re-probe runs at the fixed cadence :data:`DISCOVERED_REPROBE_INTERVAL_SECONDS`.
     ``res.oauth_mcp_base_url`` is the profile's own OAuth MCP fixture, which the fixture items
@@ -452,6 +453,7 @@ def build_discovered_connectors_stack(res: StackResources, variants: Variants) -
             "tai42_skeleton.routers.connections",
             "tai42_skeleton.routers.marketplace",
             "tai42_skeleton.routers.api_keys",
+            "tai42_skeleton.routers.principals",
         ],
         "lifecycle_modules": [variants.identity.lifecycle_module],
         "extensions_modules": _EXTENSION_MODULES,

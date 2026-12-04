@@ -1,88 +1,344 @@
-"""The ended principal: a disable and a removal pass what it holds to the acting administrator.
+"""An ended principal (R24 d): a disable and a removal each work on what the principal holds, under one record.
 
-Over ``owned_keys_stack`` (access control on): a service principal holding a private preset is
-disabled through ``PUT /api/auth/principals/{user_id}`` by an administrator — the preset passes
-to that administrator, who reads the one notification of the end — and the principal, enabled
-again, reads who disabled it and what passed; a removal through ``DELETE`` passes the same; an
-administrator principal disabling itself passes nothing.
+Over ``ownership_stack`` (access control on, the ownership completer every ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS``),
+an administrator ends a principal through the principals door, the member actions or by its own act:
+
+- its sessions expire with ``cause: "account_ended"`` — a turn in flight stopped by the act's ``expire`` —, its
+  private connections are revoked (a removal's going with the account), its team things of every registered kind,
+  the plugin's board among them, pass to the acting administrator, who reads one notification naming each;
+- a passed record that fires later fails its fire, its key its former owner's, until its new owner re-keys it;
+- a removal removes the plugin's personal records through the registration and names them;
+- a service principal's removal through ``DELETE /api/auth/principals/{user_id}`` and a member's end through the
+  member actions are the same act;
+- an administrator removing their own principal with things held is refused, and disabling it passes nothing;
+- a repeated disable writes no second record, and a removal after a disable names nothing the disable did;
+- a removal whose worker is lost in the middle of its steps is completed by the ownership completer from its record,
+  the notification written once.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
 
+import httpx
 import pytest
 
+from tai42_e2e import wait_absent_async, wait_for_async
+from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
+from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
+from tai42_e2e.member_admin import handle_for_user, remove_member_raw, update_member
+from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.principals import (
+    create_principal,
+    disable_principal,
+    display_name_of,
+    remove_principal,
+)
+from tai42_e2e.seeding import SeededKey
+from tai42_e2e.session_driving import event, opened, stored_expiry, template
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.team_things import team_things_rows
+from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
-from ._ownership_support import PRESETS, notifications_with_message, sign_in_person, slug
+from ._ownership_support import (
+    HOOKS,
+    PRESETS,
+    as_key,
+    create_owned,
+    create_plugin_record,
+    notifications_with_message,
+    plugin_records_listed,
+    seed_principal,
+    sign_in_person,
+    slug,
+)
 
-pytestmark = pytest.mark.needs("kind:identity", "kind:interactions", "kind:accounts", "setting:seeded-access-control")
+pytestmark = pytest.mark.needs(
+    "kind:identity",
+    "kind:interactions",
+    "kind:accounts",
+    "kind:versioning",
+    "setting:seeded-access-control",
+    "setting:agent-kind:e2e-fake-kind",
+    "probe-tools",
+)
+
+EndAct = Literal["disabled", "removed"]
+
+#: The completer takes an owed act within one interval; the wait allows two and the reads around them.
+_COMPLETER_DEADLINE = 2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS + 15.0
 
 
-async def _service_holding_a_preset(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, str, str, ApiClient]:
-    root = stack.api(port=stack.port_a)
-    display = uniq("svc")
-    service = (
-        await root.post("/api/auth/principals", json={"kind": "service", "display_name": display, "role": "editor"})
-    )["user_id"]
-    key = root.with_token((await mint_key_for(root, uniq, service))[1])
-    name = slug(uniq, "held")
-    await PRESETS.create(key, name, None, {}, 200)
-    return service, display, name, key
+@dataclass(frozen=True)
+class Holdings:
+    """What a principal holds before its end: a session with a turn in flight, a private connection, a preset, a
+    hook that fires later, the plugin's board and notebook."""
+
+    session: str
+    connection: str
+    preset: str
+    hook: str
+    board: str
+    notebook: str
+
+
+async def _holding_everything(stack: TaiStack, uniq: Callable[[str], str], holder: SeededKey) -> Holdings:
+    api = as_key(stack, holder)
+    agent = await template(api, uniq, kind_settings={"hold": True})
+    session = await opened(api, agent)
+    await api.post(f"/api/sessions/{session}/input", json={"text": "hold"})
+    await event(api, session, "turn.started")
+    connection = str(
+        (await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-ended-token"}))["connection_id"]
+    )
+    preset, hook = slug(uniq, "held-preset"), slug(uniq, "held-hook")
+    await create_owned(stack, PRESETS, holder, preset)
+    await create_owned(stack, HOOKS, holder, hook)
+    board, notebook = slug(uniq, "held-board"), slug(uniq, "held-notebook")
+    await create_plugin_record(api, "board", board)
+    await create_plugin_record(api, "notebook", notebook)
+    return Holdings(session, connection, preset, hook, board, notebook)
+
+
+async def _end(api: ApiClient, principal: str, act: EndAct) -> None:
+    if act == "disabled":
+        await disable_principal(api, principal)
+    else:
+        await remove_principal(api, principal)
+
+
+async def _end_notification(reader: ApiClient, ended_name: str, act: EndAct) -> str:
+    """The one notification of the end ``act`` of ``ended_name`` on ``reader``'s feed, waited for."""
+    opening = f"{ended_name}'s account was {act}."
+
+    async def landed() -> list[str]:
+        listing = (await reader.get("/api/notifications"))["notifications"]
+        return [note["message"] for note in listing if note["message"].startswith(opening)]
+
+    (message,) = await wait_for_async(landed, deadline=_COMPLETER_DEADLINE, message=f"nobody was told {opening!r}")
+    return message
+
+
+def _end_rows(stack: TaiStack, principal: str) -> list[tuple[Any, ...]]:
+    """The ``principal_ends`` rows of ``principal``: their kind and whether their act is done."""
+    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT kind, done_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
+            (principal,),
+        )
+        return cur.fetchall()
 
 
 @pytest.mark.parametrize("act", ["disabled", "removed"])
-async def test_an_ended_service_principal_s_preset_passes_to_the_acting_administrator(
-    owned_keys_stack: TaiStack, uniq: Callable[[str], str], act: str
+async def test_an_end_expires_revokes_passes_and_tells_the_acting_administrator(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], act: EndAct
 ) -> None:
-    stack = owned_keys_stack
+    stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    service, display, name, _ = await _service_holding_a_preset(stack, uniq)
+    holder = seed_principal(stack, uniq)
+    held = await _holding_everything(stack, uniq, holder)
+    ended_name = await display_name_of(stack.api(), holder.owner_id)
 
-    if act == "disabled":
-        await admin.key.put(f"/api/auth/principals/{service}", json={"disabled": True})
+    await _end(admin.key, holder.owner_id, act)
+
+    assert (await stored_expiry(stack, held.session))["cause"] == "account_ended"
+    assert (await PRESETS.listed(admin.key))[held.preset]["owner"] == admin.principal
+    assert (await HOOKS.listed(admin.key))[held.hook]["owner"] == admin.principal
+    assert (await plugin_records_listed(admin.key, "board"))[held.board]["owner"] == admin.principal
+    message = await _end_notification(admin.account, ended_name, act)
+    assert "Expired: 1 sessions." in message, message
+    assert f"Revoked: 1 connections ({held.connection})." in message, message
+    passed = message.split("Passed to you: ", 1)[1]
+    for counted in ("1 presets", "1 hooks", "1 boards", held.preset, held.hook, held.board):
+        assert counted in passed, message
+    assert held.notebook not in passed, message
+    assert f"Need a key of yours to run as: {held.hook} " in message, message
+    if act == "removed":
+        assert "Removed with the account: " in message, message
+        assert f"1 notebooks ({held.notebook})" in message, message
+        assert f"1 connections ({held.connection})" in message.split("Removed with the account: ", 1)[1], message
     else:
-        await admin.key.delete(f"/api/auth/principals/{service}")
+        assert "Removed with the account" not in message, message
+    assert _end_rows(stack, holder.owner_id) == [(act, True)]
+
+
+async def test_a_passed_hook_fails_its_fire_until_its_new_owner_re_keys_it(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    admin = await sign_in_person(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    hook = slug(uniq, "passed-hook")
+    await create_owned(stack, HOOKS, holder, hook)
+    public = ApiClient(stack.origin())
+
+    await disable_principal(admin.key, holder.owner_id)
+
+    refused = await public.request_raw("POST", f"/universal_webhook/{hook}", json={})
+    assert refused.status_code == 503, refused.text
+    assert refused.json() == {
+        "status": "rejected",
+        "topic": hook,
+        "error": "the hook door's identity cannot be bound: runs_as names a key the owner does not hold",
+    }, refused.text
+    await HOOKS.create(admin.key, hook, admin.key_id, {}, 200)
+    fired = await public.request_raw("POST", f"/universal_webhook/{hook}", json={})
+    assert fired.status_code == 200, fired.text
+
+
+async def test_a_service_principal_s_removal_through_the_principals_door_passes_its_things(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    service, display = await create_principal(root, uniq, kind="service")
+    key = root.with_token((await mint_key_for(root, uniq, service))[1])
+    name = slug(uniq, "service-preset")
+    await PRESETS.create(key, name, None, {}, 200)
+
+    await remove_principal(admin.key, service)
 
     assert (await PRESETS.listed(admin.key))[name]["owner"] == admin.principal
-    told = f"{display}'s account was {act}. Passed to you: 1 presets ({name})."
+    told = f"{display}'s account was removed. Passed to you: 1 presets ({name})."
     assert len(await notifications_with_message(admin.account, told)) == 1
 
 
-async def test_a_re_enabled_principal_reads_who_disabled_it_and_what_passed(
-    owned_keys_stack: TaiStack, uniq: Callable[[str], str]
+@pytest.mark.parametrize("act", ["disabled", "removed"])
+async def test_a_member_s_end_through_the_member_actions_is_the_same_act(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], act: EndAct
 ) -> None:
-    stack = owned_keys_stack
+    stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    service, display, name, _ = await _service_holding_a_preset(stack, uniq)
-    await admin.key.put(f"/api/auth/principals/{service}", json={"disabled": True})
-    await admin.key.put(f"/api/auth/principals/{service}", json={"disabled": False})
-    root = stack.api(port=stack.port_a)
-    key = root.with_token((await mint_key_for(root, uniq, service))[1])
+    member = await sign_in_person(stack, uniq, role="editor")
+    name = slug(uniq, "member-preset")
+    await PRESETS.create(member.key, name, None, {}, 200)
+    member_name = await display_name_of(stack.api(), member.principal)
+    handle = await handle_for_user(admin.account, member.principal)
 
-    listing = (await key.get("/api/notifications"))["notifications"]
-    texts = [record["message"] for record in listing if record["message"].endswith(f"1 presets ({name}).")]
-    assert len(texts) == 1
-    assert f"disabled {display}'s account at " in texts[0]
+    if act == "disabled":
+        await update_member(admin.account, handle, disabled=True)
+    else:
+        removed = await remove_member_raw(admin.account, handle)
+        assert removed.status_code == 200, removed.text
+
+    assert (await PRESETS.listed(admin.key))[name]["owner"] == admin.principal
+    told = f"{member_name}'s account was {act}. Passed to you: 1 presets ({name})."
+    assert len(await notifications_with_message(admin.account, told)) == 1
 
 
-async def test_an_administrator_disabling_their_own_principal_passes_nothing(
-    owned_keys_stack: TaiStack, uniq: Callable[[str], str]
+async def test_an_administrator_s_own_removal_with_things_held_is_refused_and_their_own_disable_passes_nothing(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    stack = owned_keys_stack
+    stack = ownership_stack
+    root = stack.api()
     await sign_in_person(stack, uniq, role="admin")
-    root = stack.api(port=stack.port_a)
-    own = (
-        await root.post("/api/auth/principals", json={"kind": "service", "display_name": uniq("svc"), "role": "admin"})
-    )["user_id"]
+    own, _display = await create_principal(root, uniq, kind="service", role="admin")
     key = root.with_token((await mint_key_for(root, uniq, own, scopes=["*"]))[1])
     name = slug(uniq, "own")
     await PRESETS.create(key, name, None, {}, 200)
 
-    await key.put(f"/api/auth/principals/{own}", json={"disabled": True})
+    refused = await remove_principal(key, own, expect=409)
+    assert refused["error"] == (
+        f"principal {own} holds 1 things and they would pass to nobody: another administrator removes it"
+    ), refused
+    assert (await PRESETS.listed(key))[name]["owner"] == own
 
-    view = await root.get(f"/api/ownership/team-things?owner={own}&kind=presets")
-    assert {"name": name, "kind": "presets", "owner": own, "enabled": True} in view["items"]
+    await disable_principal(key, own)
+
+    rows = await team_things_rows(root, owners=[own], kind=PRESETS.kind_key)
+    assert {"name": name, "kind": PRESETS.kind_key, "owner": own, "enabled": True} in rows
+
+
+async def test_a_repeated_disable_writes_no_second_record(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    admin = await sign_in_person(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    name = slug(uniq, "disabled-twice")
+    await create_owned(stack, PRESETS, holder, name)
+    ended_name = await display_name_of(stack.api(), holder.owner_id)
+
+    await disable_principal(admin.key, holder.owner_id)
+    await _end_notification(admin.account, ended_name, "disabled")
+    await disable_principal(admin.key, holder.owner_id)
+
+    assert _end_rows(stack, holder.owner_id) == [("disabled", True)]
+    await _end_notification(admin.account, ended_name, "disabled")
+
+
+async def test_a_removal_after_a_disable_names_what_went_with_the_account_and_nothing_the_disable_did(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    admin = await sign_in_person(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    preset, notebook = slug(uniq, "passed-at-disable"), slug(uniq, "removed-notebook")
+    await create_owned(stack, PRESETS, holder, preset)
+    await create_plugin_record(as_key(stack, holder), "notebook", notebook)
+    ended_name = await display_name_of(stack.api(), holder.owner_id)
+    await disable_principal(admin.key, holder.owner_id)
+    await _end_notification(admin.account, ended_name, "disabled")
+
+    await remove_principal(admin.key, holder.owner_id)
+
+    message = await _end_notification(admin.account, ended_name, "removed")
+    assert message == f"{ended_name}'s account was removed. Removed with the account: 1 notebooks ({notebook})."
+    assert notebook not in await plugin_records_listed(admin.key, "notebook")
+
+
+async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_record_and_told_once(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], oauth_idp: OAuthIdp
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    holder_api = as_key(stack, holder)
+    preset = slug(uniq, "lost-worker")
+    await create_owned(stack, PRESETS, holder, preset)
+    ended_name = await display_name_of(root, holder.owner_id)
+    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
+    try:
+        connection = await connect_oauth(holder_api, holder_api, SIGNIN_CONNECTOR, way="signin")
+        oauth_idp.hold_revocations()
+        try:
+            # The administrator's key is a client of the first replica, the one the loss takes.
+            ending = asyncio.ensure_future(remove_principal(admin.key, holder.owner_id))
+            await wait_for_async(
+                lambda: _waiting(oauth_idp), deadline=30.0, message="the removal never reached the vendor's revoke"
+            )
+            stack.kill("serve-a")
+            with contextlib.suppress(httpx.HTTPError):
+                await ending
+        finally:
+            oauth_idp.release_revocations()
+        stack.restart("serve-a")
+
+        message = await _end_notification(admin.account, ended_name, "removed")
+        assert f"Revoked: 1 connections ({connection})." in message, message
+        assert f"Passed to you: 1 presets ({preset})." in message, message
+        assert _end_rows(stack, holder.owner_id) == [("removed", True)]
+
+        async def told_twice() -> list[str] | None:
+            listing = (await admin.account.get("/api/notifications"))["notifications"]
+            found = [note["message"] for note in listing if note["message"] == message]
+            return found if len(found) > 1 else None
+
+        await wait_absent_async(
+            told_twice, window=2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS, message="the administrator was told twice"
+        )
+    finally:
+        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
+
+
+async def _waiting(idp: OAuthIdp) -> bool:
+    return idp.waiting_revocations > 0

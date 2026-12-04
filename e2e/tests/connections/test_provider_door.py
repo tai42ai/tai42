@@ -13,7 +13,8 @@ On the discovered-servers profile (access control on), against the OAuth MCP fix
 * the uninstall refused while a ``connected`` connection of its connector exists, and going through
   beside one in ``error`` (its refresh refused for good), which stays its owner's record: listed with
   its state, refused by the resolver as not installed, keeping the name taken, and ended by its
-  owner's disconnect.
+  owner's disconnect; and going through beside one ``revoked`` by its owner's end, the owner enabled again
+  holding it the same.
 """
 
 from __future__ import annotations
@@ -25,8 +26,10 @@ import pytest
 
 from tai42_e2e.connections import connect_oauth, connections_of, connector_directory, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import DECLARED_CONNECTOR, KEYED_CONNECTOR
 from tai42_e2e.marketplace_installed import installed_refs
+from tai42_e2e.principals import create_principal, disable_principal, enable_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
@@ -46,8 +49,10 @@ async def _status(api: ApiClient, method: str, path: str, json_body: Any = None)
     return response.status_code, response.json()
 
 
-async def _call_text(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> tuple[bool, str]:
-    async with stack.mcp(port=stack.port_a, auth=stack.auth_token) as mcp:
+async def _call_text(
+    stack: TaiStack, tool: str, arguments: dict[str, Any], *, auth: str | None = None
+) -> tuple[bool, str]:
+    async with stack.mcp(port=stack.port_a, auth=auth or stack.auth_token) as mcp:
         result = await mcp.call_tool(tool, arguments, raise_on_error=False)
     return result.is_error, "".join(getattr(part, "text", "") for part in result.content)
 
@@ -202,3 +207,36 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
 
     await api.delete(f"/api/connections/{connection_id}")
     assert await connections_of(api, name) == []
+
+
+# An install, a first connect, the owner's end and enable, and an uninstall: the test carries its own bound.
+@pytest.mark.timeout(300)
+async def test_the_uninstall_goes_through_beside_a_revoked_connection_its_owner_still_holds(
+    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str]
+) -> None:
+    stack = discovered_connectors_stack
+    root = stack.api(port=stack.port_a)
+    name = uniq("srv")
+    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
+    owner, _display = await create_principal(root, uniq, kind="service")
+    token = (await mint_key_for(root, uniq, owner))[1]
+    owner_api = root.with_token(token)
+    connection_id = await connect_oauth(owner_api, owner_api, name)
+    revocations = len(server.counters().revocations)
+
+    # The owner's end revokes the connection at the vendor and writes it ``revoked``; the owner, enabled again,
+    # still holds the record.
+    await disable_principal(root, owner)
+    await enable_principal(root, owner)
+    assert len(server.counters().revocations) == revocations + 1
+
+    await root.post("/api/marketplace/uninstall", json={"ref": name})
+    assert name not in await installed_refs(root)
+    (kept,) = await connections_of(owner_api, name)
+    assert (kept["connection_id"], kept["state"]) == (connection_id, "revoked"), kept
+    is_error, text = await _call_text(stack, "e2e_resolve_connection", {"connector_id": name}, auth=token)
+    assert is_error, text
+    assert f"connector {name} is not installed" in text, text
+
+    await owner_api.delete(f"/api/connections/{connection_id}")
+    assert await connections_of(owner_api, name) == []
