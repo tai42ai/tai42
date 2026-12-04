@@ -54,7 +54,7 @@ from tai42_skeleton.sessions.writes import session_write
 _WAKE_FAILURE_CODES = frozenset({"wake_failed", "prepare_refused", "create_refused"})
 
 #: The door's answer to a refusal of the sandbox contract by the kind its class carries; the outside-the-workspace,
-#: platform-path, put-bound and not-found refusals keep their own texts in ``_transfer`` before it.
+#: platform-path, put-bound and not-found refusals are answered with the door's own texts in ``_transfer`` before it.
 _REFUSAL_ANSWERS: dict[ErrorKind, type[OperationError]] = {
     ErrorKind.BAD_INPUT: BadRequestError,
     ErrorKind.NOT_FOUND: NotFoundError,

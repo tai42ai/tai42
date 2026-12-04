@@ -358,8 +358,9 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def _archive(self, target: str) -> AsyncIterator[tuple[int, str, Any] | PathEntry | None]:
         """The engine's archive GET of ``target``: its stat's mode and link target with the open response.
 
-        ``None`` where nothing is at ``target``; a link with its target as far as the engine evaluated it where its
-        evaluation met a non-directory, and with why where the evaluation never ended. Any other engine error raises.
+        ``None`` where nothing is at ``target``; where the engine's lstat met a non-directory, a link to the path it
+        reached — through a link's target, or ``target`` itself — and a link with why where the evaluation never
+        ended. Any other engine error raises.
         """
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -391,10 +392,9 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def _read_archive(self, target: str) -> bytes:
         """The archive of the regular file at the resolved ``target``.
 
-        A workspace changed since the kit read it is refused unread: nothing there now, a non-directory on its way
-        among them (the engine's answer is then a link's target as far as it evaluated it, where its evaluation met
-        a non-directory), is a miss, a directory there now :class:`SandboxIsADirectoryError`, a link there now a
-        failure.
+        A workspace changed since the kit read it is refused unread: nothing there now, or a non-directory on its way
+        (the engine's answer is then a link to the path its lstat reached), is a miss, a directory there now
+        :class:`SandboxIsADirectoryError`, a link there now a failure.
         """
         async with self._archive(target) as archive:
             if isinstance(archive, PathEntry) and archive.link_target is UnfollowableLink.TOO_MANY_LINKS:
