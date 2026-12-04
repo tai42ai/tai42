@@ -12,11 +12,12 @@ one code.
 
 The kind's failure outside a turn is a ``fail`` command on the session's queue, executed by the holder in one fenced
 write that takes and marks it done: its ``session.failed`` with the step's ending, or nothing on a session that has
-ended. A step reads a kind call outside a turn through the kind-call door, whose exit reads the call's whole outcome:
-a ``fail`` pending at the exit, whoever of the kind's wrote it, is executed there with the step's ending and ends the
-step whatever the kind does after; a raise with none pending is read as the caller says, the kind's failure read so
-writing nothing on a session that has ended; a return with none pending goes on. The exit reads the worker's stop
-first: a stop told by then ends the hold there, writing nothing more.
+ended. A step reads a kind call outside a turn through the kind-call door, whose exit reads the call's whole outcome: a
+``fail`` pending at the exit, whoever of the kind's wrote it, is executed there and, on a session that has not ended,
+writes its failure with the step's ending and ends the step whatever the kind does after; a raise with no failure
+written there is read as the caller says, the kind's failure read so writing nothing on a session that has ended; a
+return with none pending goes on. The exit reads the worker's stop first: a stop told by then ends the hold there,
+writing nothing more.
 """
 
 from __future__ import annotations
@@ -47,8 +48,8 @@ RaiseReading = Callable[[Exception], Awaitable[bool]]
 class KindCall:
     """One kind call outside a turn: ``ended`` where the step ends at it.
 
-    The step ends there where the kind's pending ``fail`` was executed at the call's exit, or its raise was read as the
-    session's failure or the kind's refusal.
+    The step ends there where the kind's pending ``fail`` wrote the session's failure at the call's exit, or its raise
+    was read as the session's failure or the kind's refusal.
     """
 
     ended: bool = False
@@ -186,14 +187,14 @@ def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
 async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -> AsyncIterator[KindCall]:
     """The kind-call door, refused once the hold has ended; its exit reads the call's whole outcome.
 
-    A worker's stop told by the exit raises ``WorkerStoppedError`` there, a raise of the call logged beside it: the
-    next holder redoes the step. A ``fail`` pending at the exit, written during the call or before it, is executed
-    there with ``ending`` and ends the step whatever the kind does beside it, so a raise beside it is logged; a raise
-    with none pending is read through ``on_raise``, whose own raise propagates: the step ends where the reading wrote
-    the session's failure or the kind's refusal; on a session that has ended the kind's failure is nothing (an ended
-    session fails no more, wanting no engine and starting no turn), so the raise is logged here and the step goes on
-    to meet the ended state at its next read, as it does after a ``fail`` executed there. A return with none pending
-    goes on.
+    A worker's stop told by the exit raises ``WorkerStoppedError`` there, a raise of the call logged beside it: the next
+    holder redoes the step. A ``fail`` pending at the exit, written during the call or before it, is executed there; on
+    a session that has not ended it writes the failure with ``ending`` and ends the step whatever the kind does beside
+    it, so a raise beside it is logged; a raise with no failure written there is read through ``on_raise``, whose own
+    raise propagates: the step ends where the reading wrote the session's failure or the kind's refusal; on a session
+    that has ended the kind's failure is nothing (an ended session fails no more, wanting no engine and starting no
+    turn), so the raise is logged here and the step goes on to meet the ended state at its next read, as it does after a
+    ``fail`` executed there. A return with none pending goes on.
     """
     held.require_hold()
     call = KindCall()
