@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, running_handle, sleep_compute, wake_compute
-from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, shutdown_engine, start_engine
+from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
+from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
 from tai42_skeleton.sessions.actor.failure import command_done, fail_session, kind_call, leave_unapplied, refuses_as
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import ended_detail, has_ended, state_read
@@ -68,9 +69,7 @@ async def execute_agent_version(holder: Holder, command: Command) -> None:
         await leave_unapplied(held, command, "agent_version_refused", refused.message)
         return
     if await running_handle(held):
-        failure = await shutdown_engine(held, holder.runtime)
-        if failure is not None:
-            await fail_session(held, "shutdown_failed", failure, command_done(command, held.token))
+        if not await shutdown_engine_between_turns(holder, command_done(command, held.token)):
             return
         await sleep_compute(held)
     previous = record.agent_version

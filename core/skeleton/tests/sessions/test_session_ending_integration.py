@@ -1,4 +1,5 @@
-"""A session's end met by its holder on a REAL Postgres and Redis: the deadline read first, an expiry, a forced close.
+"""A session's end met by its holder on a REAL Postgres and Redis: the deadline read first, an expiry, a forced close,
+and a deadline that passes during a kind's call outside a turn.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -10,17 +11,21 @@ import logging
 
 import pytest
 from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult, TurnRuntime
+from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.operations.sessions import close_session, stop_session
+from tai42_skeleton.operations.sessions import close_session, move_session_version, stop_session
+from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here
-from tai42_skeleton.sessions.store import sessions_transaction
+from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import LeaseLostError, SessionWrite
 
 from .conftest import (
     SessionWorld,
     commands_taken_and_done,
     hold_ended,
+    holder_lost,
     moment_past,
     notifications_on_the_real_redis,
     owner_notices,
@@ -402,3 +407,124 @@ async def test_a_close_whose_hold_ends_during_the_shutdown_destroys_no_compute_a
     assert "error" not in names
     assert _holder_warnings(caplog) == [f"session {session_id}: the lease is no longer this holder's; it stops"]
     assert await _row(session_id) == ("another-worker", "closing")
+
+
+async def _expired_asleep(session_id: str) -> None:
+    """``session_id`` is ``expired``, its compute asleep."""
+    record = await read_record(session_id)
+    assert record is not None
+    assert record.state == "expired"
+    assert await compute_state(record.sandbox_session_id) == "asleep"
+
+
+async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expired_and_fails_nothing(
+    world: SessionWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    session_id = await world.opened()
+    await world.released(session_id)
+    world.kind.hold_start.clear()
+    await world.send(session_id, "hi")
+    await world.until_kind_called("start held")
+    await moment_past(session_id, "expires_at")
+    world.kind.start_raises = "engine down"
+    world.kind.hold_start.set()
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    events = await world.events(session_id)
+    names = [event.event for event in events]
+    assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["expired"]
+    assert "session.failed" not in names
+    assert "turn.started" not in names
+    assert names.index("input.dropped") < names.index("session.expired")
+    assert [
+        warning for warning in _holder_warnings(caplog) if "the kind raised on a session that has ended" in warning
+    ] == [
+        f"session {session_id}: the kind raised on a session that has ended; nothing written: "
+        "RuntimeError('engine down')"
+    ]
+    await _expired_asleep(session_id)
+
+
+async def test_a_take_over_of_a_keep_running_session_past_its_deadline_starts_no_engine(world: SessionWorld) -> None:
+    session_id = await world.opened(keep_running=True)
+    await holder_lost(session_id)
+    starts = world.kind.calls.count("start")
+    await moment_past(session_id, "expires_at")
+    await walked(session_id)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    assert world.kind.calls.count("start") == starts
+    await _expired_asleep(session_id)
+
+
+def _first_shutdown_held_then_failing(world: SessionWorld, cause: str) -> tuple[asyncio.Event, list[str]]:
+    """Have the kind's first ``kind.shutdown`` wait for the event returned and fail with ``cause``, every later one
+    succeed; the list records each call."""
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def shutdown(rt: SessionRuntime) -> ShutdownResult:
+        calls.append("shutdown")
+        if len(calls) > 1:
+            return ShutdownResult(failure=None)
+        await release.wait()
+        return ShutdownResult(failure=cause)
+
+    world.kind.shutdown = shutdown  # type: ignore[method-assign]
+    return release, calls
+
+
+async def _deadline_passed_during_the_first_shutdown(
+    world: SessionWorld, session_id: str, release: asyncio.Event, calls: list[str]
+) -> None:
+    """Once the first ``kind.shutdown`` runs, ``session_id``'s deadline passes and the shutdown returns its failure."""
+
+    async def shutting_down() -> bool:
+        return bool(calls)
+
+    await world.until(shutting_down)
+    await moment_past(session_id, "expires_at")
+    release.set()
+
+
+async def _expired_with_the_shutdown_s_failure_told(world: SessionWorld, session_id: str, cause: str) -> None:
+    """``session_id`` expired, asleep, failed by nothing, its shutdown's failure told once before its expiry."""
+    events = await world.events(session_id)
+    names = [event.event for event in events]
+    assert [event.data for event in events if event.event == "kind.shutdown_failed"] == [{"cause": cause}]
+    assert "session.failed" not in names
+    assert names.index("kind.shutdown_failed") < names.index("session.expired")
+    (notice,) = await owner_notices(session_id)
+    assert f"its engine's shutdown failed: {cause}" in notice
+    await _expired_asleep(session_id)
+
+
+async def test_an_engine_s_end_between_turns_whose_shutdown_fails_past_the_deadline_tells_the_owner_and_fails_nothing(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notifications_on_the_real_redis(monkeypatch)
+    session_id = await world.opened()
+    await world.released(session_id)
+    release, calls = _first_shutdown_held_then_failing(world, "boom")
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    await _deadline_passed_during_the_first_shutdown(world, session_id, release, calls)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    await _expired_with_the_shutdown_s_failure_told(world, session_id, "boom")
+
+
+async def test_a_version_move_whose_shutdown_fails_once_the_deadline_passed_notifies_the_owner_and_fails_nothing(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notifications_on_the_real_redis(monkeypatch)
+    session_id = await world.opened()
+    await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
+    await world.released(session_id)
+    release, calls = _first_shutdown_held_then_failing(world, "boom")
+    await move_session_version(session_id)
+    await _deadline_passed_during_the_first_shutdown(world, session_id, release, calls)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    await _expired_with_the_shutdown_s_failure_told(world, session_id, "boom")

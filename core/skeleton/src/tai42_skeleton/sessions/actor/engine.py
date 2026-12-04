@@ -2,9 +2,8 @@
 
 A start or a placement that raises fails the session, ``start_failed`` or ``placement_failed``,
 with the step's ending; one the kind fails on its own terms is its ``rt.fail``, written through the
-holder with the same ending. A shutdown's failure is read by whether the session has ended. While
-the engine stays up between turns, the credentials are resolved and placed again before the first
-connection's token expires.
+holder with the same ending. While the engine stays up between turns, the credentials are resolved
+and placed again before the first connection's token expires.
 """
 
 from __future__ import annotations
@@ -31,7 +30,6 @@ from tai42_skeleton.connectors.runtime.resolver import (
 from tai42_skeleton.runs.connections_used import connection_used_record
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
-    fail_session,
     fails_under,
     kind_step,
     nothing_more,
@@ -57,13 +55,6 @@ def engine_down_between_turns(held: HeldSession) -> bool:
     engine is brought down by the command that ends it.
     """
     return not has_ended(held.record, datetime.now(UTC)) and not _work_holds_engine(held)
-
-
-async def bring_engine_down_between_turns(held: HeldSession, runtime: SessionRuntime) -> None:
-    """Shut the engine down with no turn running and nothing wanting it; a failed shutdown fails the session."""
-    failure = await shutdown_engine(held, runtime)
-    if failure is not None:
-        await fail_session(held, "shutdown_failed", failure)
 
 
 async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Ending) -> bool:
@@ -180,7 +171,6 @@ async def shutdown_engine(held: HeldSession, runtime: SessionRuntime) -> str | N
 
 
 __all__ = [
-    "bring_engine_down_between_turns",
     "engine_down_between_turns",
     "engine_wanted_between_turns",
     "place_credentials",

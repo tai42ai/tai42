@@ -36,7 +36,6 @@ from tai42_skeleton.sessions.actor import endings, engine_turns, forking, moves,
 from tai42_skeleton.sessions.actor.bridge import end_calls_with_the_hold
 from tai42_skeleton.sessions.actor.compute import drop_exec_handle, end_compute
 from tai42_skeleton.sessions.actor.engine import (
-    bring_engine_down_between_turns,
     engine_down_between_turns,
     engine_wanted_between_turns,
     refresh_credentials,
@@ -352,7 +351,7 @@ class Holder:
         if self.held.compute_to_end:
             return None, self._end_failed_compute()
         if self._engine_unwanted():
-            return None, bring_engine_down_between_turns(self.held, self.runtime)
+            return None, endings.shutdown_engine_between_turns(self, nothing_more)
         command = self._next(commands)
         if command is not None:
             return command.id, self._execute(command)

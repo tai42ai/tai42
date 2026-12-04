@@ -17,7 +17,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_digest, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle
-from tai42_skeleton.sessions.actor.engine import start_engine
+from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
 from tai42_skeleton.sessions.actor.failure import close_open_work, command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
@@ -131,7 +131,12 @@ async def take_over(holder: Holder) -> None:
                 {"code": "engine_gone", "message": "the engine ended before its open work did"},
             )
     await held.reread()
-    if engine_state == "gone" and held.record.keep_running and held.sandbox is not None and held.record.state == "idle":
+    if (
+        engine_state == "gone"
+        and held.sandbox is not None
+        and held.record.state == "idle"
+        and engine_wanted_between_turns(held)
+    ):
         await start_engine(held, holder.runtime, nothing_more)
 
 

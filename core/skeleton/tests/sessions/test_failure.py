@@ -502,6 +502,25 @@ async def test_a_kind_call_that_raises_fails_the_session_under_the_step_s_code_o
     ]
 
 
+async def test_a_kind_call_that_raises_on_a_session_that_ended_writes_nothing_logs_the_raise_and_the_call_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _Session(monkeypatch, state="closed")
+    held = held_session(Hold("t-1"))
+
+    async def start() -> None:
+        raise RuntimeError("the engine went away")
+
+    with caplog.at_level(logging.WARNING):
+        assert await kind_step(held, nothing_more, start(), fails_under(held, "start_failed", nothing_more)) is True
+    assert session.acts == ["write opened", "write committed"]
+    assert held.compute_to_end is False
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "session s-1: the kind raised on a session that has ended; nothing written: "
+        "RuntimeError('the engine went away')"
+    ]
+
+
 async def test_a_kind_that_fails_and_then_raises_is_one_failure_its_raise_logged_beside_it(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -629,7 +648,7 @@ class _RaisingReading:
         self.seen: list[Exception] = []
         self._raised = raised
 
-    async def __call__(self, exc: Exception) -> None:
+    async def __call__(self, exc: Exception) -> bool:
         self.seen.append(exc)
         raise self._raised
 

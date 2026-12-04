@@ -2,8 +2,9 @@
 
 A shutdown's failure on a session that has ended is the owner's notification and then
 ``kind.shutdown_failed``, both written before the step that takes the compute down; on a session
-that has not ended (a sleep) it fails the session. A provider's, a kind's or the sink's error on one
-of these commands is the ``error`` event alone, the session left as it was for the next walk.
+that has not ended (a sleep, a version move, the engine's end between turns) it fails the session.
+A provider's, a kind's or the sink's error on one of these commands is the ``error`` event alone,
+the session left as it was for the next walk.
 """
 
 from __future__ import annotations
@@ -18,14 +19,15 @@ from tai42_skeleton.channels.notifications_sink import NotificationSubject, reco
 from tai42_skeleton.sessions.actor.compute import end_compute, running_handle, sleep_compute
 from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.failure import (
+    Ending,
     close_open_work,
     command_done,
-    fail_session,
     leave_unapplied,
     write_error,
+    write_kind_failure,
 )
 from tai42_skeleton.sessions.actor.turns import stop_turn
-from tai42_skeleton.sessions.ended import ENDED_STATES, state_read
+from tai42_skeleton.sessions.ended import ENDED_STATES
 from tai42_skeleton.sessions.idle import is_idle
 from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input, release_input_media
 from tai42_skeleton.sessions.log import newest_event
@@ -62,6 +64,24 @@ async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
     await record_notification(text, subject=subject, notification_id=notification_id)
     async with holder.held.fenced() as write:
         await write.append(holder.held.session_id, 0, "kind.shutdown_failed", {"cause": cause})
+
+
+async def shutdown_engine_between_turns(holder: Holder, ending: Ending) -> bool:
+    """``kind.shutdown`` with no turn running, its failure read by the one predicate; ``True`` where the step goes on.
+
+    On a session that has not ended a failure fails the session with ``ending``, ``False``; on one that has ended it is
+    the owner's notification and ``kind.shutdown_failed``, written before the step that takes the compute down, and the
+    step goes on as after a clean shutdown.
+    """
+    held = holder.held
+    failure = await shutdown_engine(held, holder.runtime)
+    if failure is None:
+        return True
+    async with held.fenced() as write:
+        if await write_kind_failure(held, write, "shutdown_failed", failure, ending):
+            return False
+    await _owner_notified(holder, "expired", failure)
+    return True
 
 
 async def _failure_found_written(holder: Holder, since: datetime | None) -> bool:
@@ -193,12 +213,8 @@ async def execute_sleep(holder: Holder, command: Command) -> None:
             await write.done(command.id)
         return
     try:
-        failure = await shutdown_engine(held, holder.runtime)
-        if failure is not None:
-            if state_read(held.record, _now()) != "expired":
-                await fail_session(held, "shutdown_failed", failure, command_done(command, held.token))
-                return
-            await _owner_notified(holder, "expired", failure)
+        if not await shutdown_engine_between_turns(holder, command_done(command, held.token)):
+            return
         await sleep_compute(held)
     except Exception as exc:
         await leave_unapplied(held, command, "sleep_failed", str(exc) or type(exc).__name__)
@@ -258,4 +274,11 @@ async def execute_remove(holder: Holder, command: Command) -> None:
     await holder.run_lease_ending_write(lambda write: _delete_record(write, held.session_id))
 
 
-__all__ = ["delete_held_session_streams", "execute_close", "execute_expire", "execute_remove", "execute_sleep"]
+__all__ = [
+    "delete_held_session_streams",
+    "execute_close",
+    "execute_expire",
+    "execute_remove",
+    "execute_sleep",
+    "shutdown_engine_between_turns",
+]

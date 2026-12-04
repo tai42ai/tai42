@@ -14,8 +14,9 @@ The kind's failure outside a turn is a ``fail`` command on the session's queue, 
 write that takes and marks it done: its ``session.failed`` with the step's ending, or nothing on a session that has
 ended. A step reads a kind call outside a turn through the kind-call door, whose exit reads the call's whole outcome:
 a ``fail`` pending at the exit, whoever of the kind's wrote it, is executed there with the step's ending and ends the
-step whatever the kind does after; a raise with none pending is read as the caller says; a return with none pending
-goes on. The exit reads the worker's stop first: a stop told by then ends the hold there, writing nothing more.
+step whatever the kind does after; a raise with none pending is read as the caller says, the kind's failure read so
+writing nothing on a session that has ended; a return with none pending goes on. The exit reads the worker's stop
+first: a stop told by then ends the hold there, writing nothing more.
 """
 
 from __future__ import annotations
@@ -37,15 +38,17 @@ logger = logging.getLogger(__name__)
 #: What the failing step served, ended in the failure's write.
 Ending = Callable[[SessionWrite], Awaitable[None]]
 
-#: How a kind call's raise is read where no failure of the kind's is pending at the call's exit.
-RaiseReading = Callable[[Exception], Awaitable[None]]
+#: How a kind call's raise is read where no failure of the kind's is pending at the call's exit; ``True`` where the
+#: step ends on it.
+RaiseReading = Callable[[Exception], Awaitable[bool]]
 
 
 @dataclass
 class KindCall:
     """One kind call outside a turn: ``ended`` where the step ends at it.
 
-    The step ends there where the kind's pending ``fail`` was executed at the call's exit, or its raise was read.
+    The step ends there where the kind's pending ``fail`` was executed at the call's exit, or its raise was read as the
+    session's failure or the kind's refusal.
     """
 
     ended: bool = False
@@ -114,6 +117,19 @@ async def _write_failure(held: HeldSession, write: SessionWrite, code: str, mess
     held.compute_to_end = True
 
 
+async def write_kind_failure(held: HeldSession, write: SessionWrite, code: str, message: str, ending: Ending) -> bool:
+    """Write the kind's failure outside a turn in ``write``; ``True`` where it failed the session.
+
+    On a session that has not ended: ``session.failed {code, message}`` with ``ending``, its compute's end posted. On
+    one that has ended, read in this write: nothing — an ended session fails no more.
+    """
+    record = await held.reread(write)
+    if has_ended(record, await write.now()):
+        return False
+    await _write_failure(held, write, code, message, ending)
+    return True
+
+
 async def fail_session(held: HeldSession, code: str, message: str, ending: Ending = nothing_more) -> None:
     """Write ``session.failed {code, message}`` and ``ending`` in one fenced write; it posts its compute's end.
 
@@ -128,11 +144,10 @@ async def execute_fail(held: HeldSession, write: SessionWrite, command: Command,
 
     On a session that has ended it writes nothing more; on any other its ``session.failed`` with ``ending``.
     """
-    record = await held.reread(write)
     await write.take(command.id, held.token)
-    failed = not has_ended(record, await write.now())
-    if failed:
-        await _write_failure(held, write, str(command.payload["code"]), str(command.payload["message"]), ending)
+    failed = await write_kind_failure(
+        held, write, str(command.payload["code"]), str(command.payload["message"]), ending
+    )
     await write.done(command.id)
     return failed
 
@@ -148,10 +163,11 @@ def _raise_text(exc: Exception) -> str:
 
 
 def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
-    """A kind call's raise read as the session's failure under ``code``, with ``ending``."""
+    """A kind call's raise read as the kind's failure under ``code``, with ``ending``; nothing on an ended session."""
 
-    async def reading(exc: Exception) -> None:
-        await fail_session(held, code, _raise_text(exc), ending)
+    async def reading(exc: Exception) -> bool:
+        async with held.fenced() as write:
+            return await write_kind_failure(held, write, code, _raise_text(exc), ending)
 
     return reading
 
@@ -159,8 +175,9 @@ def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
 def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
     """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
 
-    async def reading(exc: Exception) -> None:
+    async def reading(exc: Exception) -> bool:
         await leave_unapplied(held, command, code, _raise_text(exc))
+        return True
 
     return reading
 
@@ -172,8 +189,11 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
     A worker's stop told by the exit raises ``WorkerStoppedError`` there, a raise of the call logged beside it: the
     next holder redoes the step. A ``fail`` pending at the exit, written during the call or before it, is executed
     there with ``ending`` and ends the step whatever the kind does beside it, so a raise beside it is logged; a raise
-    with none pending ends the step through ``on_raise``, whose own raise propagates; a return with none pending goes
-    on.
+    with none pending is read through ``on_raise``, whose own raise propagates: the step ends where the reading wrote
+    the session's failure or the kind's refusal; on a session that has ended the kind's failure is nothing (an ended
+    session fails no more, wanting no engine and starting no turn), so the raise is logged here and the step goes on
+    to meet the ended state at its next read, as it does after a ``fail`` executed there. A return with none pending
+    goes on.
     """
     held.require_hold()
     call = KindCall()
@@ -197,7 +217,11 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
         return
     if raised is not None:
         call.ended = True
-        await on_raise(raised)
+        if not await on_raise(raised):
+            call.ended = False
+            logger.warning(
+                "session %s: the kind raised on a session that has ended; nothing written: %r", held.session_id, raised
+            )
 
 
 async def kind_step(
@@ -248,4 +272,5 @@ __all__ = [
     "nothing_more",
     "refuses_as",
     "write_error",
+    "write_kind_failure",
 ]
