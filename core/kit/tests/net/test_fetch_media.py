@@ -577,13 +577,13 @@ async def test_fetch_media_error_text_never_contains_url_or_token(
 
 @pytest.mark.parametrize(
     ("status", "transient"),
-    [(503, True), (408, True), (429, True), (404, False), (410, False)],
+    [(503, True), (408, True), (429, True), (404, False), (410, False), (600, False)],
 )
 async def test_fetch_media_status_error_transience(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, status: int, transient: bool
 ) -> None:
     """A 5xx, a 408 (Request Timeout) or a 429 (Too Many Requests, a vendor throttle) is transient
-    (redeliver); every other 4xx is permanent (notify)."""
+    (redeliver); every other status, a 4xx or one past the 5xx range, is permanent (notify)."""
     _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"boom", status=status, content_type="text/plain")
     with pytest.raises(MediaFetchError) as ei:

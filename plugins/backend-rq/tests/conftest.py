@@ -10,11 +10,12 @@ fixture resets per-test knobs.
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,10 @@ from typing import Any
 
 import pytest
 from redis import Redis
+from rq import Queue
 from rq.exceptions import NoSuchJobError
+from rq.job import Job, JobStatus
+from rq.results import Result
 from tai42_contract.access_control import caller_may_read_secrets
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import VisitOutcome
@@ -423,19 +427,17 @@ def make_client_ctx(client: Any) -> Callable[..., Any]:
 
 
 class FakeAsyncRedis:
-    """Minimal async Redis stand-in over in-memory hash/stream/zset/kv maps."""
+    """Minimal async Redis stand-in over in-memory hash/set/zset/list/kv maps."""
 
     def __init__(
         self,
         hashes: dict[str, dict[Any, Any]] | None = None,
-        streams: dict[str, list[Any]] | None = None,
         sets: dict[str, set[Any]] | None = None,
         zsets: dict[str, dict[str, float]] | None = None,
         lists: dict[str, list[Any]] | None = None,
         kv: dict[str, str] | None = None,
     ) -> None:
         self.hashes = hashes or {}
-        self.streams = streams or {}
         self.sets = sets or {}
         self.zsets = zsets or {}
         self.lists = lists or {}
@@ -449,10 +451,6 @@ class FakeAsyncRedis:
 
     async def smembers(self, key: str) -> set[Any]:
         return self.sets.get(key, set())
-
-    async def xrevrange(self, key: str, count: int | None = None) -> list[Any]:
-        entries = list(reversed(self.streams.get(key, [])))
-        return entries[:count] if count is not None else entries
 
     async def zrange(self, key: str, start: int, end: int, withscores: bool = False) -> list[Any]:
         items = sorted(self.zsets.get(key, {}).items(), key=lambda kv: kv[1])
@@ -648,6 +646,80 @@ def rq_server(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(inspection, "client_ctx", _ctx)
     return clients[SyncRedisClient]
+
+
+# -- RQ jobs put into each state the way RQ itself records it ---------------------------
+
+#: Seconds a result written by these builders stays readable.
+_RESULT_TTL = 60
+
+
+def queued_job(conn: Any) -> Job:
+    """A job enqueued on ``conn`` and not yet claimed."""
+    from tai42_backend_rq.settings import rq_settings
+
+    return Queue(rq_settings().queue_name, connection=conn).enqueue("os.getpid")
+
+
+def job_in(conn: Any, status: JobStatus) -> Job:
+    """A queued job whose stored status is ``status``, with no result written."""
+    job = queued_job(conn)
+    job.set_status(status)
+    return job
+
+
+def finish(job: Job, value: Any) -> None:
+    """Record a successful run of ``job`` returning ``value``."""
+    Result.create(job, Result.Type.SUCCESSFUL, ttl=_RESULT_TTL, return_value=value)
+    job.set_status(JobStatus.FINISHED)
+
+
+def finished_job(conn: Any, value: Any) -> Job:
+    """A job whose one run returned ``value``."""
+    job = queued_job(conn)
+    finish(job, value)
+    return job
+
+
+def finished_job_result_gone(conn: Any) -> Job:
+    """A finished job whose stored results RQ no longer holds (as once their ttl has passed)."""
+    job = finished_job(conn, "dropped")
+    Result.delete_all(job)
+    return job
+
+
+def failed_job(conn: Any, exc_string: str) -> Job:
+    """A job whose run failed with the traceback text ``exc_string``."""
+    job = queued_job(conn)
+    Result.create_failure(job, ttl=_RESULT_TTL, exc_string=exc_string)
+    job.set_status(JobStatus.FAILED)
+    return job
+
+
+def count_job_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the id of every job read (each ``Job.refresh``) from now on."""
+    reads: list[str] = []
+    refresh = Job.refresh
+
+    def _counting_refresh(self: Job) -> None:
+        reads.append(self.id)
+        refresh(self)
+
+    monkeypatch.setattr(Job, "refresh", _counting_refresh)
+    return reads
+
+
+async def cancel_mid_wait(wait: Awaitable[Any], reads: list[str]) -> None:
+    """Start ``wait``, cancel it once it has read the job twice, and check no read starts afterwards."""
+    task = asyncio.ensure_future(wait)
+    while len(reads) < 2:
+        await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    reads_at_cancel = len(reads)
+    await asyncio.sleep(1)
+    assert len(reads) == reads_at_cancel
 
 
 # -- The real Redis of the live tests ---------------------------------------------------

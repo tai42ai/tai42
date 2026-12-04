@@ -34,11 +34,10 @@ from tai42_channel_whatsapp.client import send_message, send_outcome
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
-    get_cached_flow_form,
-    mark_seen,
     peek_pending,
     release_pending,
 )
+from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import split_range_values
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
@@ -192,8 +191,8 @@ async def handle_form_reply(
     values ride keyed as the Flow submitted them: the schema that would map them back to
     the ask's property names is gone with the ask. A ``response_json`` that is not a JSON
     object carries no values to bridge and no text the intake would take: it is logged with a
-    warning, the participant gets one ``UNREADABLE`` rejection notice, and its ``wamid`` is
-    marked seen, so a redelivery sends no second notice.
+    warning and the participant gets one ``UNREADABLE`` rejection notice; the ``wamid``'s claim
+    stays, so a redelivery sends no second notice.
     ``params`` are the message-level referral entries, carried onto a bridged turn (the
     correlated-answer path takes none); ``reply_to_medium_message_id`` is the ``wamid`` the
     reply quotes, carried on both the answer and the bridged turn. The pending ask is peeked
@@ -372,14 +371,13 @@ async def recover_form_rejection(
 
     * Under the cap — re-send a fresh Flow (same ``flow_token`` = ``interaction_id``,
       the SAME published Flow reproduced from the pending record's inputs, re-created if
-      the cache was lost), then count the rejection on the STILL-HELD record and mark the
-      wamid seen. A re-send that itself fails does NOT mark the wamid seen and leaves the
-      counter unchanged, then raises — so Meta's redelivery re-runs the ladder, re-hits
-      the 400, and re-enters this path (the counter is spent only by a re-send that
-      reached the participant).
+      the cache was lost), then count the rejection on the STILL-HELD record. A re-send that
+      itself fails leaves the counter unchanged and raises, releasing the wamid's claim — so
+      Meta's redelivery re-runs the ladder, re-hits the 400, and re-enters this path (the
+      counter is spent only by a re-send that reached the participant).
     * At the cap — tell the participant once the form could not be processed (the caller's
       ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence)
-      and mark the wamid seen; the ask times out on its side.
+      and the ask times out on its side.
     """
     if pending.interaction_id is None or pending.schema is None or pending.question is None:
         raise AnswerForwardError(
@@ -425,7 +423,6 @@ async def recover_form_rejection(
             content=AnswerPart(message=final),
             send=send_final,
         )
-        await mark_seen(wamid)
         return
 
     rejected_template = answer.rejected if answer is not None else None
@@ -436,7 +433,7 @@ async def recover_form_rejection(
     )
     body_text = _rejection_body(pending.question, tail)
 
-    # A re-send that fails must NOT mark the wamid seen and must NOT count the rejection:
+    # A re-send that fails must NOT count the rejection, and its raise releases the wamid's claim:
     # the record is still held (the ladder kept it), so letting the error propagate is
     # enough — Meta's redelivery re-runs the ladder and re-enters this path. The one
     # sender reproduces the SAME Flow from the pending record's inputs (re-creating it if
@@ -469,7 +466,6 @@ async def recover_form_rejection(
         send=resend_flow,
     )
     await bump_rejections(phone_number_id, wa_id, pending)
-    await mark_seen(wamid)
 
 
 def _rejection_body(question: str, tail: str) -> str:

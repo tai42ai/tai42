@@ -77,7 +77,7 @@ async def test_one_item_per_step_newest_first(fake, reader):
     assert tool.tags_available is True
     assert tool.input == {"x": 1}
     assert tool.output == "ok"
-    assert tool.metadata == {"attributes.tai42.metadata": {"k": "v" * 300}}
+    assert tool.metadata == {"k": "v" * 300}
     assert tool.end == T0 + timedelta(seconds=2)
 
 

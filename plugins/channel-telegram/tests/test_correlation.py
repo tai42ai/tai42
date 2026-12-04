@@ -2,21 +2,22 @@
 
 Conformance for the contract port: a NX reserve, a non-destructive peek, and an
 idempotent release round-trip on the fake redis, plus the one-pending-per-anchor
-guarantee the ``set_correlation`` NX enforces.
+guarantee the ``set_correlation`` NX enforces, and the per-item inbound claim.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tai42_contract.channels import Correlation
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_telegram.correlation import (
     StoredOption,
-    already_seen,
+    claim_item,
     get_options,
-    mark_seen,
     scoped_correlation_key,
     set_options,
 )
@@ -79,19 +80,27 @@ async def test_set_is_nx_one_pending_per_anchor(fake_redis):
     assert held.interaction_id == "first"
 
 
-@pytest.mark.parametrize("ttl", [0, -5])
-async def test_non_positive_ttl_raises(fake_redis, ttl: int):
-    with pytest.raises(ValueError, match="TTL must be positive"):
-        await store.set_correlation("42", _entry(), ttl_seconds=ttl)
-    assert fake_redis.data == {}
+async def test_reserve_refuses_an_anchor_already_held(fake_redis):
+    # The channel reserves through ``reserve``: a second question on a held anchor raises
+    # instead of being dropped, and the first reservation stays.
+    await store.reserve("42", _entry(interaction_id="first"))
+    with pytest.raises(PendingReplyExistsError, match="already pending"):
+        await store.reserve("42", _entry(interaction_id="second"))
+    held = await store.get_correlation("42")
+    assert held is not None
+    assert held.interaction_id == "first"
 
 
-async def test_missing_redis_url_raises_on_every_store_method(monkeypatch: pytest.MonkeyPatch):
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # The store reaches Redis through the kit client, which refuses an unset URL and names the
+    # channel's own setting.
+    from tai42_kit.clients import client_ctx
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_TELEGRAM_REDIS_URL")
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_REDIS_URL"):
         await store.set_correlation("42", _entry(), ttl_seconds=600)
@@ -146,21 +155,42 @@ async def test_set_options_non_positive_ttl_raises(fake_redis, ttl: int):
     assert fake_redis.data == {}
 
 
-async def test_default_namespace_redis_url_configures_the_store(fake_redis, monkeypatch: pytest.MonkeyPatch):
+async def test_default_namespace_redis_url_configures_the_store(fake_redis, stub_app, monkeypatch: pytest.MonkeyPatch):
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_TELEGRAM_REDIS_URL")
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared:6379/0")
     reset_all_settings()
+    urls: list[str] = []
+    stub_ctx = stub_app.clients.client_ctx
 
-    # The resolved setting falls back to the default namespace, so the gate passes.
+    def recording_ctx(client_cls: type, settings: Any = None, **kwargs: Any) -> Any:
+        urls.append(settings.client_kwargs()["url"])
+        return stub_ctx(client_cls, settings, **kwargs)
+
+    monkeypatch.setattr(stub_app.clients, "client_ctx", recording_ctx)
+
+    # The resolved setting falls back to the default namespace.
     assert await store.get_correlation("99") is None
+    assert urls == ["redis://shared:6379/0"]
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis):
-    assert await already_seen("4242:rejected") is False
+async def test_an_item_is_claimed_once_for_the_dedupe_ttl(fake_redis):
+    async with claim_item("4242:rejected") as claimed:
+        assert claimed is True
+    async with claim_item("4242:rejected") as again:
+        assert again is False
 
-    await mark_seen("4242:rejected")
-
-    assert await already_seen("4242:rejected") is True
     assert fake_redis.ttls["channel:telegram:seen:4242:rejected"] == 172_800
+
+
+async def test_an_item_claim_is_released_when_its_processing_raises(fake_redis):
+    async def process_and_fail() -> None:
+        async with claim_item("4242:rejected") as claimed:
+            assert claimed is True
+            raise RuntimeError("notice failed")
+
+    with pytest.raises(RuntimeError, match="notice failed"):
+        await process_and_fail()
+
+    assert "channel:telegram:seen:4242:rejected" not in fake_redis.data

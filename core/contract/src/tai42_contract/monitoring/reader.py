@@ -98,7 +98,10 @@ class MonitoringReader(Protocol):
         ...
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Fetch one COMPLETE trace (top-level attrs + every observation, with full input/output).
+        """Fetch one COMPLETE trace with every observation (full input/output).
+
+        Its top-level attributes are the root record's attribution tags and metadata, its input and output, and the
+        run's total cost.
 
         Used for replay / evaluation / normalization. Always returns a trace or raises — never ``None``. An absent trace
         raises ``TraceNotFoundError``; a transient/backend failure (e.g. a timeout)

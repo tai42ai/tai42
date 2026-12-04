@@ -23,14 +23,9 @@ from tai42_channel_whatsapp.client import (
     SentMessage,
     send_flow,
 )
-from tai42_channel_whatsapp.correlation import (
-    EndpointForm,
-    cache_endpoint_form,
-    cache_flow_form,
-    drop_endpoint_form,
-    release_pending,
-    reserve_pending,
-)
+from tai42_channel_whatsapp.correlation import release_pending, reserve_pending
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_endpoint_form, drop_endpoint_form
+from tai42_channel_whatsapp.flow_form_sidecar import cache_flow_form
 from tai42_channel_whatsapp.flow_pictures import embed_page_pictures
 from tai42_channel_whatsapp.flows import (
     FALSE_LABEL,
@@ -406,7 +401,7 @@ async def deliver_form(
     data-source), never a new Flow. An ENDPOINT-DRIVEN form (one carrying ``reactions`` triggers
     or a shape no Meta control checks natively) publishes the Flow endpoint-driven and refuses
     loudly, before any reservation, when the data-endpoint key material is missing
-    (:func:`_require_reaction_settings`); its :class:`~tai42_channel_whatsapp.correlation.EndpointForm`
+    (:func:`_require_reaction_settings`); its :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm`
     (schema, pages, reactions, option fields, the caller's ``invalid`` and ``required`` sentences and
     its ``error_line`` / ``update_failed`` lines) is cached under the ``interaction_id`` so the data
     endpoint can check its steps. A caller ``invalid`` or ``required`` sentence over its control's

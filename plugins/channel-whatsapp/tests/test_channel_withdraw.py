@@ -7,15 +7,11 @@ import json
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.channels import ChannelDeliveryError, ChannelWithdrawal
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
-from tai42_channel_whatsapp.correlation import (
-    EndpointForm,
-    PendingQuestionExistsError,
-    cache_endpoint_form,
-    get_endpoint_form,
-    reserve_pending,
-)
+from tai42_channel_whatsapp.correlation import reserve_pending
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_endpoint_form, get_endpoint_form
 from tai42_channel_whatsapp.flows import build_form_flow
 
 from .conftest import (
@@ -76,7 +72,7 @@ async def test_withdraw_frees_the_pair_so_a_second_form_is_accepted(
     await channel.deliver(_form_delivery("int-A"))
     assert _held_by(fake_redis) == "int-A"
     # While A holds the pair, a second form to the same person is refused.
-    with pytest.raises(PendingQuestionExistsError):
+    with pytest.raises(PendingReplyExistsError):
         await channel.deliver(_form_delivery("int-B"))
 
     await channel.withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))

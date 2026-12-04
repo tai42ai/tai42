@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.access_control.context import set_request_user_id
+from tai42_kit.accounts.sessions import new_session_token, session_token_hash
 
-from tai42_accounts_postgres import routes_users, service
+from tai42_accounts_postgres import routes_users
 from tai42_accounts_postgres.hashing import hash_password
 
 from .conftest import build_request, future, gate_verified
@@ -36,8 +37,8 @@ def _add_user(wire, user_id, *, email=None, disabled=False, password_hash=None):
 
 
 async def test_change_own_password_keeps_presented_session(wire, as_user):
-    raw = service.new_session_token()
-    presented_hash = service.token_hash(raw)
+    raw = new_session_token()
+    presented_hash = session_token_hash(raw)
     _add_user(wire, "usr-1", password_hash=hash_password("old-password-1"))
     wire.sessions.rows[presented_hash] = {
         "user_id": "usr-1",
@@ -64,8 +65,8 @@ async def test_change_own_password_keeps_presented_session(wire, as_user):
 async def test_change_own_password_spares_the_session_the_gate_verified(wire, as_user):
     # A stale session in Authorization and the live one in X-Api-Key: the gate verified the
     # live one, so it is the session spared; the stale one is revoked with the rest.
-    stale, live = service.new_session_token(), service.new_session_token()
-    stale_hash, live_hash = service.token_hash(stale), service.token_hash(live)
+    stale, live = new_session_token(), new_session_token()
+    stale_hash, live_hash = session_token_hash(stale), session_token_hash(live)
     _add_user(wire, "usr-1", password_hash=hash_password("old-password-1"))
     for token_hash in (stale_hash, live_hash):
         wire.sessions.rows[token_hash] = {

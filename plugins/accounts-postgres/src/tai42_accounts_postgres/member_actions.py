@@ -19,7 +19,6 @@ surfaced on the action's result model, the only place it is ever shown.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel, Field
@@ -34,7 +33,6 @@ from tai42_contract.accounts.errors import (
 from tai42_contract.template import TemplatedText
 
 from tai42_accounts_postgres import service
-from tai42_accounts_postgres.settings import accounts_settings
 from tai42_accounts_postgres.stores import EmailTakenError
 
 if TYPE_CHECKING:
@@ -194,9 +192,7 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
         raise MemberActionConflictError("email already registered") from exc
 
     try:
-        raw_invite = service.new_invite_token()
-        expires_at = datetime.now(UTC) + timedelta(seconds=accounts_settings().invite_ttl_seconds)
-        await service.invites_store().create(service.token_hash(raw_invite), user_id, expires_at)
+        raw_invite = await service.mint_invite(user_id)
     except Exception:
         await _cleanup()
         raise
@@ -218,9 +214,7 @@ async def _resend_invite(target: str | None) -> InviteLinkResult:
     if existing["password_hash"] is not None:
         raise MemberActionConflictError("user already has a password")
 
-    raw_invite = service.new_invite_token()
-    expires_at = datetime.now(UTC) + timedelta(seconds=accounts_settings().invite_ttl_seconds)
-    await service.invites_store().create(service.token_hash(raw_invite), target, expires_at)
+    raw_invite = await service.mint_invite(target)
     return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
 
 

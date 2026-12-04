@@ -2,8 +2,10 @@
 
 Two concerns: resolving the CURRENT epoch's injected provider services (``.admin``)
 from the live provider instance the epoch recorded — no module holder, so a failed
-epoch build never leaks; and token/id minting and email normalization (tokens are
-distinctly prefixed, stored only as SHA-256).
+epoch build never leaks; and minting sessions and invites, the password-length rule and
+email normalization. Session tokens carry the kit's shared session-token identity
+(:mod:`tai42_kit.accounts.sessions`); invite tokens carry their own prefix. Both are
+stored only as SHA-256.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 
+from tai42_kit.accounts.sessions import new_session_token, session_token_hash
 from tai42_kit.db import component_store_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
@@ -30,8 +33,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Distinct prefixes let validate_token fast-reject non-session tokens without a DB hit.
-SESSION_TOKEN_PREFIX = "tai-sess-"  # noqa: S105 constant identifier, not a secret value
 INVITE_TOKEN_PREFIX = "tai-inv-"  # noqa: S105 constant identifier, not a secret value
 
 # Minimum password length (no composition rules — NIST 800-63B stance).
@@ -62,13 +63,6 @@ def provider_settings() -> AccountsProviderSettings:
     return cast("PostgresAccountsProvider", provider).settings
 
 
-def provider_settings_populated() -> bool:
-    """Whether an accounts-postgres provider is active this epoch — the boot guard's input."""
-    from tai42_contract.app import tai42_app
-
-    return tai42_app.accounts.active_provider("accounts-postgres") is not None
-
-
 # -- store accessors (tests swap these for in-memory fakes) ---------------------
 
 
@@ -92,16 +86,19 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def new_session_token() -> str:
-    return f"{SESSION_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+def password_too_short(password: str) -> str | None:
+    """The refusal message when ``password`` is under :data:`PASSWORD_MIN_LENGTH`, else ``None``."""
+    if len(password) < PASSWORD_MIN_LENGTH:
+        return f"Password must be at least {PASSWORD_MIN_LENGTH} characters"
+    return None
 
 
 def new_invite_token() -> str:
     return f"{INVITE_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
 
 
-def token_hash(token: str) -> str:
-    """SHA-256 at rest — the same primitive api keys use, uniform across types."""
+def invite_token_hash(token: str) -> str:
+    """The at-rest form of an invite token: its SHA-256 digest, the same primitive API keys use."""
     return hash_api_key(token)
 
 
@@ -110,7 +107,15 @@ async def mint_session(user_id: str) -> str:
     settings = accounts_settings()
     raw = new_session_token()
     absolute_expires_at = datetime.now(UTC) + timedelta(seconds=settings.session_absolute_seconds)
-    await sessions_store().create(token_hash(raw), user_id, absolute_expires_at)
+    await sessions_store().create(session_token_hash(raw), user_id, absolute_expires_at)
+    return raw
+
+
+async def mint_invite(user_id: str) -> str:
+    """Create a one-time invite for ``user_id`` and return the RAW token (shown once)."""
+    raw = new_invite_token()
+    expires_at = datetime.now(UTC) + timedelta(seconds=accounts_settings().invite_ttl_seconds)
+    await invites_store().create(invite_token_hash(raw), user_id, expires_at)
     return raw
 
 

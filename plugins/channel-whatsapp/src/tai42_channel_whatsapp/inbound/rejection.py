@@ -7,8 +7,6 @@ import logging
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import InboundRejectionReason
 
-from tai42_channel_whatsapp.correlation import already_seen, mark_seen
-
 logger = logging.getLogger(__name__)
 
 
@@ -19,16 +17,14 @@ async def notify_rejected(
 
     Replies only from a known receiving ``phone_number_id`` (the identity to reply from) to a
     present participant ``wa_id``; with either missing there is no reply to send, and a WARNING
-    names the ``wamid`` and the missing field. Deduped per ``wamid`` so a Meta redelivery never
-    sends a second reply.
+    names the ``wamid`` and the missing field. The caller holds the ``wamid``'s inbound claim, so a
+    Meta redelivery never sends a second reply.
     """
     missing = "phone_number_id" if not phone_number_id else "from" if not wa_id else None
     if missing is not None:
         logger.warning(
             "whatsapp inbound %s: cannot reply (no %s); %s %s not answered", wamid, missing, reason.value, kind
         )
-        return
-    if await already_seen(wamid):
         return
     await tai42_app.conversations.notify_inbound_rejected(
         channel_id="whatsapp",
@@ -37,4 +33,3 @@ async def notify_rejected(
         kind=kind,
         reason=reason,
     )
-    await mark_seen(wamid)

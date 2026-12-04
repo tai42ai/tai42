@@ -65,10 +65,6 @@ class RqSettings(BackendDispatchSettings, TaiBaseSettings):
         """The dependency-set key for job ``name``."""
         return f"{self.rq_prefix}job::{name}:dependencies"
 
-    def rq_result_key(self, name: str) -> str:
-        """The result key for job ``name``."""
-        return f"{self.rq_prefix}results:{name}"
-
     def rq_worker_key(self, name: str) -> str:
         """The registration key for worker ``name``."""
         return f"{self.rq_prefix}worker:{name}"

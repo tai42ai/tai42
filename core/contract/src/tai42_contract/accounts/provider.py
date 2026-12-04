@@ -110,10 +110,11 @@ class AccountsProvider(IdentityProvider):
     same seam every credential passes through — so installing an accounts
     provider never adds a second enforcement pathway.
 
-    Session tokens are opaque strings minted and stored by the provider
-    (recommended prefix ``tai-sess-`` to distinguish them from ``sk-`` API
-    keys at a glance); the contract never parses token contents. Storage,
-    hashing, and lifetime are provider-owned.
+    Session tokens are opaque strings minted and stored by the provider; the
+    contract never parses token contents. The kit's
+    ``tai42_kit.accounts.sessions`` holds the shared token identity — the
+    prefix that sets them apart from ``sk-`` API keys, the mint, and the
+    at-rest hash. Storage and lifetime are provider-owned.
 
     Login/lifecycle HTTP routes (submit endpoints, redirect flows) are
     shipped by the provider plugin as ordinary router modules; the contract

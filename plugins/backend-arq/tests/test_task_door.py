@@ -58,19 +58,20 @@ async def test_countdown_becomes_defer_by(arq: _RecordingArq) -> None:
     assert kwargs["_defer_by"] == 30
 
 
-async def test_eta_becomes_defer_until_and_wins_over_countdown(arq: _RecordingArq) -> None:
-    await ArqTaskDoor().submit((), {}, {"eta": "2030-01-02T03:04:05+00:00", "countdown": 30}, None)
+async def test_eta_becomes_defer_until(arq: _RecordingArq) -> None:
+    eta = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    await ArqTaskDoor().submit((), {}, {"eta": eta}, None)
 
     [(_args, kwargs)] = arq.calls
-    assert kwargs["_defer_until"] == datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert kwargs["_defer_until"] == eta
     assert "_defer_by" not in kwargs
 
 
-async def test_expires_becomes_whole_second_expires(arq: _RecordingArq) -> None:
+async def test_expires_becomes_expires_in_seconds(arq: _RecordingArq) -> None:
     await ArqTaskDoor().submit((), {}, {"expires": 90.5}, None)
 
     [(_args, kwargs)] = arq.calls
-    assert kwargs["_expires"] == 90
+    assert kwargs["_expires"] == 90.5
 
 
 async def test_a_callback_rides_as_the_jobs_callback_kwargs(arq: _RecordingArq) -> None:

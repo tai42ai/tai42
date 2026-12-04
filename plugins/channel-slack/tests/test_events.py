@@ -7,10 +7,11 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
+from tai42_contract.channels import AnswerForwardError, Correlation, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_contract.interactions import (
     MediaSourceReadError,
@@ -73,16 +74,10 @@ def _reply_event(**overrides: Any) -> dict[str, Any]:
 
 
 def _seed_correlation(fake_redis) -> None:
-    # The corr record is a JSON {callback_url, interaction_id, timeout_at, on_mismatch, wording}.
-    fake_redis.store[_CORR_KEY] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
+    # The corr record is the contract Correlation as JSON.
+    fake_redis.store[_CORR_KEY] = Correlation(
+        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
+    ).model_dump_json()
     fake_redis.ttls[_CORR_KEY] = 300
 
 

@@ -33,6 +33,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Self, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -62,6 +63,9 @@ from tai42_kit.settings import not_configured_message
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+
+type RedisConnect = Callable[[], AbstractAsyncContextManager[AsyncRedis]]
+"""Opens the caller's async Redis connection for one step (a plugin's own pooled client)."""
 
 # Connection kwargs a Redis client accepts — the JSON-serializable kwargs produced by
 # ``RedisConnectionSettings.client_kwargs``. Every one but ``env_prefix`` is part of the

@@ -5,9 +5,6 @@ states, cancel, and the queue and worker statistics.
 from __future__ import annotations
 
 import asyncio
-import base64
-import pickle
-import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,6 +22,13 @@ from .conftest import (
     FakeAsyncRedis,
     _patch_redis,
     backend_tools,
+    cancel_mid_wait,
+    count_job_reads,
+    failed_job,
+    finish,
+    finished_job,
+    finished_job_result_gone,
+    job_in,
 )
 
 tools = backend_tools()
@@ -62,133 +66,67 @@ async def test_task_status(monkeypatch):
     assert await tools.backend_task_status("missing") == "unknown"
 
 
-def _finished_result_redis(task_id: str, return_value: Any) -> FakeAsyncRedis:
-    settings = rq_settings()
-    encoded = base64.b64encode(pickle.dumps(return_value))
-    return FakeAsyncRedis(
-        hashes={settings.rq_job_key(task_id): {"status": JobStatus.FINISHED.encode()}},
-        streams={settings.rq_result_key(task_id): [(b"0-1", {b"return_value": encoded})]},
-    )
+async def test_task_result_returns_the_finished_value(rq_server):
+    job = finished_job(rq_server, {"answer": 42})
+    assert await tools.backend_task_result(job.id) == {"answer": 42}
 
 
-async def test_task_result_returns_decoded_value(monkeypatch):
-    """A well-formed stored result decodes to its original value."""
-    _patch_redis(monkeypatch, _finished_result_redis("task-ok", {"answer": 42}))
-    assert await tools.backend_task_result("task-ok") == {"answer": 42}
+async def test_task_result_returns_the_latest_run(rq_server):
+    """A recurring job reuses its id; the newest run's result is the task's result."""
+    job = finished_job(rq_server, "old")
+    finish(job, "new")
+    assert await tools.backend_task_result(job.id) == "new"
 
 
-async def test_task_result_returns_the_latest_run(monkeypatch):
-    """A recurring job re-uses its id, appending one stream entry per run; the
-    NEWEST entry is the task's result."""
-    settings = rq_settings()
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key("t-multi"): {"status": JobStatus.FINISHED.encode()}},
-        streams={
-            settings.rq_result_key("t-multi"): [
-                (b"0-1", {b"return_value": base64.b64encode(pickle.dumps("old"))}),
-                (b"0-2", {b"return_value": base64.b64encode(pickle.dumps("new"))}),
-            ]
-        },
-    )
-    _patch_redis(monkeypatch, redis)
+async def test_task_result_states(rq_server):
+    stopped = job_in(rq_server, JobStatus.STOPPED)
+    started = job_in(rq_server, JobStatus.STARTED)
 
-    assert await tools.backend_task_result("t-multi") == "new"
+    assert await tools.backend_task_result("missing") == "Task missing not found"
+    assert await tools.backend_task_result(stopped.id) == f"Task {stopped.id} did not complete (status: stopped)"
+    # No timeout: one read, no wait.
+    assert "is not ready" in await tools.backend_task_result(started.id)
 
 
-async def test_task_result_raises_on_corrupt_result(monkeypatch):
-    """A corrupt stored result raises loudly instead of returning a string."""
-    settings = rq_settings()
-    task_id = "task-corrupt"
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key(task_id): {"status": JobStatus.FINISHED.encode()}},
-        streams={settings.rq_result_key(task_id): [(b"0-1", {b"return_value": b"!!!not-base64-or-pickle!!!"})]},
-    )
-    _patch_redis(monkeypatch, redis)
-
-    with pytest.raises(ValueError, match=f"Failed to decode result for task {task_id}"):
-        await tools.backend_task_result(task_id)
+async def test_task_result_failed_raises_the_stored_failure(rq_server):
+    """A failed task raises its stored traceback text, never returns an error string."""
+    job = failed_job(rq_server, "Traceback ...\nValueError: boom")
+    with pytest.raises(RuntimeError, match=rf"^Task {job.id} failed: Traceback ...\nValueError: boom$"):
+        await tools.backend_task_result(job.id)
 
 
-async def test_task_result_states(monkeypatch):
-    settings = rq_settings()
-    redis = FakeAsyncRedis(
-        hashes={
-            settings.rq_job_key("t-stopped"): {"status": JobStatus.STOPPED.encode()},
-            settings.rq_job_key("t-started"): {"status": JobStatus.STARTED.encode()},
-            settings.rq_job_key("t-empty"): {"status": JobStatus.FINISHED.encode()},
-        },
-    )
-    _patch_redis(monkeypatch, redis)
-
-    assert "not found" in await tools.backend_task_result("missing")
-    assert "did not complete" in await tools.backend_task_result("t-stopped")
-    # No timeout: snapshot without waiting.
-    assert "is not ready" in await tools.backend_task_result("t-started")
-    # Finished but no stream entry.
-    assert "No result found" in await tools.backend_task_result("t-empty")
+async def test_task_result_finished_with_no_return_value_is_none(rq_server):
+    job = finished_job(rq_server, None)
+    assert await tools.backend_task_result(job.id) is None
 
 
-async def test_task_result_failed_raises_the_stored_failure(monkeypatch):
-    """A FAILED task raises the persisted traceback text — never an error
-    string return."""
-    settings = rq_settings()
-    exc_string = base64.b64encode(zlib.compress(b"Traceback ...\nValueError: boom"))
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key("t-failed"): {"status": JobStatus.FAILED.encode()}},
-        streams={settings.rq_result_key("t-failed"): [(b"0-1", {b"exc_string": exc_string})]},
-    )
-    _patch_redis(monkeypatch, redis)
-
-    with pytest.raises(RuntimeError, match="ValueError: boom"):
-        await tools.backend_task_result("t-failed")
+async def test_task_result_finished_with_its_result_no_longer_retained_says_so(rq_server):
+    job = finished_job_result_gone(rq_server)
+    assert await tools.backend_task_result(job.id) == f"No result found for task {job.id}"
 
 
-async def test_task_result_failed_without_details_still_raises(monkeypatch):
-    settings = rq_settings()
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key("t-failed"): {"status": JobStatus.FAILED.encode()}},
-    )
-    _patch_redis(monkeypatch, redis)
+async def test_task_result_waits_until_finished(rq_server):
+    """With a timeout, a running task is re-read until it finishes."""
+    job = job_in(rq_server, JobStatus.STARTED)
 
-    with pytest.raises(RuntimeError, match="no failure details retained"):
-        await tools.backend_task_result("t-failed")
+    async def _finish_later() -> None:
+        await asyncio.sleep(0.1)
+        finish(job, "done")
 
-
-async def test_task_result_finished_with_empty_payload_is_none(monkeypatch):
-    settings = rq_settings()
-    redis = FakeAsyncRedis(
-        hashes={settings.rq_job_key("t-none"): {"status": JobStatus.FINISHED.encode()}},
-        streams={settings.rq_result_key("t-none"): [(b"0-1", {})]},
-    )
-    _patch_redis(monkeypatch, redis)
-
-    assert await tools.backend_task_result("t-none") is None
+    finisher = asyncio.create_task(_finish_later())
+    assert await tools.backend_task_result(job.id, timeout=5) == "done"
+    await finisher
 
 
-async def test_task_result_polls_until_finished(monkeypatch):
-    """With a timeout, a running task is polled until it finishes."""
-    settings = rq_settings()
-    redis = _finished_result_redis("t-poll", "done")
-    statuses = iter([JobStatus.STARTED.encode(), JobStatus.FINISHED.encode()])
-    real_hget = redis.hget
-
-    async def hget(key: str, field: str) -> Any:
-        if key == settings.rq_job_key("t-poll") and field == "status":
-            return next(statuses)
-        return await real_hget(key, field)
-
-    redis.hget = hget  # type: ignore[method-assign]
-    _patch_redis(monkeypatch, redis)
-
-    assert await tools.backend_task_result("t-poll", timeout=5) == "done"
+async def test_a_cancelled_task_result_wait_reads_the_job_no_more(rq_server, monkeypatch):
+    reads = count_job_reads(monkeypatch)
+    job = job_in(rq_server, JobStatus.STARTED)
+    await cancel_mid_wait(tools.backend_task_result(job.id, timeout=3), reads)
 
 
-async def test_task_result_timeout_elapses(monkeypatch):
-    settings = rq_settings()
-    redis = FakeAsyncRedis(hashes={settings.rq_job_key("t-slow"): {"status": JobStatus.STARTED.encode()}})
-    _patch_redis(monkeypatch, redis)
-
-    assert "is not ready" in await tools.backend_task_result("t-slow", timeout=0.3)
+async def test_task_result_timeout_elapses(rq_server):
+    job = job_in(rq_server, JobStatus.STARTED)
+    assert "is not ready" in await tools.backend_task_result(job.id, timeout=0.3)
 
 
 async def test_reserved_scheduled_and_queues(monkeypatch):

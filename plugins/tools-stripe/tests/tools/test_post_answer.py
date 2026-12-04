@@ -8,6 +8,8 @@ import asyncio
 import random
 import socket
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import pytest
@@ -81,8 +83,22 @@ def test_retry_after_longer_than_budget_honoured_in_full(door: Any, recorded_sle
 
 
 @pytest.mark.usefixtures("curl_app")
-@pytest.mark.parametrize("retry_after", ["100000", "-5", "not-a-number", "Wed, 21 Oct 2099 07:28:00 GMT"])
-def test_unusable_retry_after_falls_back_to_computed_backoff(
+def test_retry_after_http_date_within_the_cap_honoured(door: Any, recorded_sleeps: list[float]) -> None:
+    when = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    door.set_responder(_sequence((429, {"Retry-After": when}, "slow"), (200, {}, _OK_BODY)))
+    _run(door.base_url)
+    assert len(recorded_sleeps) == 1
+    # The HTTP-date has whole-second resolution, so the wait is just under 30 s.
+    assert 28.0 <= recorded_sleeps[0] <= 30.0
+
+
+@pytest.mark.usefixtures("curl_app")
+@pytest.mark.parametrize(
+    "retry_after",
+    ["100000", "Wed, 21 Oct 2099 07:28:00 GMT", "-5", "not-a-number"],
+    ids=["seconds-over-the-cap", "http-date-over-the-cap", "negative", "unreadable"],
+)
+def test_retry_after_over_the_cap_or_unreadable_falls_back_to_computed_backoff(
     door: Any, recorded_sleeps: list[float], retry_after: str
 ) -> None:
     door.set_responder(_sequence((429, {"Retry-After": retry_after}, "slow"), (200, {}, _OK_BODY)))

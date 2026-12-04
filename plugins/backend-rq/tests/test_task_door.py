@@ -7,7 +7,6 @@ from typing import Any
 
 import fakeredis
 import pytest
-from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
 from tai42_contract.backend import TaskWaitTimeoutError
 from tai42_kit.backend import CallbackSchema
@@ -16,83 +15,68 @@ from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_AR
 
 from tai42_backend_rq import task_door
 from tai42_backend_rq.queue import TaskBudgetQueue
-from tai42_backend_rq.task_door import RqTaskDoor, _poll_job_result
+from tai42_backend_rq.task_door import RqTaskDoor
 from tai42_backend_rq.tasks import callback_job, tool_execution
 
-from .conftest import make_client_ctx
+from .conftest import (
+    cancel_mid_wait,
+    count_job_reads,
+    failed_job,
+    finished_job,
+    finished_job_result_gone,
+    job_in,
+    make_client_ctx,
+    queued_job,
+)
 
 
-class FakeJob:
-    def __init__(self, statuses: list[str], result: Any = None, job_id: str = "job-1") -> None:
-        self._statuses = iter(statuses)
-        self._status: Any = None
-        self._result = result
-        self.id = job_id
-        self.refresh_error: Exception | None = None
-
-    def refresh(self) -> None:
-        if self.refresh_error is not None:
-            raise self.refresh_error
-        # The last status holds once the scripted ones run out, as a stored job status does.
-        self._status = next(self._statuses, self._status)
-
-    def get_status(self) -> str:
-        return self._status
-
-    def return_value(self) -> Any:
-        return self._result
-
-    def latest_result(self) -> str:
-        return "stack trace"
+@pytest.fixture
+def conn() -> fakeredis.FakeRedis:
+    return fakeredis.FakeRedis(server=fakeredis.FakeServer())
 
 
-def test_wait_returns_finished_result() -> None:
-    job = FakeJob([JobStatus.FINISHED], result={"done": True})
-    assert _poll_job_result(job, timeout=5) == {"done": True}  # type: ignore[arg-type]
+async def test_a_cancelled_wait_reads_the_job_no_more(conn: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = count_job_reads(monkeypatch)
+    await cancel_mid_wait(RqTaskDoor().wait(job_in(conn, JobStatus.STARTED), timeout=3), reads)
 
 
-def test_wait_polls_until_finished() -> None:
-    job = FakeJob([JobStatus.STARTED, JobStatus.FINISHED], result="late")
-    assert _poll_job_result(job, timeout=5) == "late"  # type: ignore[arg-type]
+async def test_wait_returns_the_finished_result(conn: Any) -> None:
+    assert await RqTaskDoor().wait(finished_job(conn, {"done": True}), timeout=5) == {"done": True}
 
 
-def test_wait_raises_on_failed_job() -> None:
-    job = FakeJob([JobStatus.FAILED])
-    with pytest.raises(RuntimeError, match="Job job-1 failed: stack trace"):
-        _poll_job_result(job, timeout=5)  # type: ignore[arg-type]
+async def test_wait_on_a_finished_job_whose_result_is_no_longer_retained_raises(conn: Any) -> None:
+    job = finished_job_result_gone(conn)
+    with pytest.raises(RuntimeError, match=rf"^Job {job.id} finished, but its result is no longer retained\.$"):
+        await RqTaskDoor().wait(job, timeout=5)
 
 
-def test_wait_failed_job_raises_with_the_stored_exc_string() -> None:
-    """A failed job's persisted traceback text is what the raised error carries."""
-
-    class _Result:
-        exc_string = "Traceback ...\nValueError: boom"
-
-    job = FakeJob([JobStatus.FAILED])
-    job.latest_result = lambda: _Result()  # type: ignore[method-assign,assignment,return-value]
-    with pytest.raises(RuntimeError, match="ValueError: boom"):
-        _poll_job_result(job, timeout=5)  # type: ignore[arg-type]
+async def test_wait_on_a_failed_job_raises_with_the_stored_traceback(conn: Any) -> None:
+    job = failed_job(conn, "Traceback ...\nValueError: boom")
+    with pytest.raises(RuntimeError, match=rf"^Job {job.id} failed: Traceback ...\nValueError: boom$"):
+        await RqTaskDoor().wait(job, timeout=5)
 
 
-def test_wait_raises_on_vanished_job() -> None:
-    job = FakeJob([JobStatus.STARTED])
-    job.refresh_error = NoSuchJobError("gone")
-    with pytest.raises(RuntimeError, match="Job job-1 not found"):
-        _poll_job_result(job, timeout=5)  # type: ignore[arg-type]
+async def test_wait_on_a_vanished_job_raises(conn: Any) -> None:
+    job = queued_job(conn)
+    job.delete()
+    with pytest.raises(RuntimeError, match=rf"^Job {job.id} not found\.$"):
+        await RqTaskDoor().wait(job, timeout=5)
 
 
 @pytest.mark.parametrize("status", [JobStatus.STOPPED, JobStatus.CANCELED])
-def test_wait_on_a_job_ended_without_a_result_raises_at_once_naming_its_status(status: JobStatus) -> None:
+async def test_wait_on_a_job_ended_without_a_result_raises_at_once_naming_its_status(
+    conn: Any, status: JobStatus
+) -> None:
     """A stopped or cancelled job has ended: the wait raises its status, never the wait timeout."""
-    job = FakeJob([JobStatus.STARTED, status])
-    with pytest.raises(RuntimeError, match=rf"^Job job-1 did not complete \(status: {status.value}\)$"):
-        _poll_job_result(job, timeout=2)  # type: ignore[arg-type]
+    job = job_in(conn, status)
+    with pytest.raises(RuntimeError, match=rf"^Job {job.id} did not complete \(status: {status.value}\)$"):
+        await RqTaskDoor().wait(job, timeout=5)
 
 
-def test_wait_running_out_on_an_unfinished_job_raises_the_wait_timeout() -> None:
-    job = FakeJob([JobStatus.STARTED, JobStatus.STARTED])
-    with pytest.raises(TaskWaitTimeoutError, match="job job-1 still started after 0 seconds"):
-        _poll_job_result(job, timeout=0)  # type: ignore[arg-type]
+async def test_wait_running_out_on_an_unfinished_job_raises_the_wait_timeout(conn: Any) -> None:
+    job = job_in(conn, JobStatus.STARTED)
+    with pytest.raises(TaskWaitTimeoutError, match=rf"^job {job.id} still started after 0 seconds$"):
+        await RqTaskDoor().wait(job, timeout=0)
 
 
 @pytest.fixture
@@ -125,7 +109,7 @@ async def test_a_tool_argument_named_like_an_rq_job_option_stays_a_tool_argument
 
 
 async def test_expires_becomes_the_jobs_ttl(redis: Any) -> None:
-    job = await RqTaskDoor().submit((), {"backend_tool_name": "t"}, {"expires": "90.5"}, None)
+    job = await RqTaskDoor().submit((), {"backend_tool_name": "t"}, {"expires": 90.5}, None)
 
     assert Job.fetch(job.id, connection=redis).ttl == 90
 

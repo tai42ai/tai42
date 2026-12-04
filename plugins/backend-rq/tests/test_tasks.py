@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import fakeredis
 import pytest
-from rq.exceptions import NoSuchJobError
+from rq.job import JobStatus
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.utils.schedule_subject import (
@@ -18,7 +19,7 @@ from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_AR
 from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import make_client_ctx
+from .conftest import failed_job, finished_job, finished_job_result_gone, job_in, make_client_ctx
 
 _SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
 _FORWARDED = {
@@ -68,55 +69,20 @@ async def test_tool_execution_raises_the_tool_s_error(app):
 # --- callback_job ------------------------------------------------------------
 
 
-class FakeResult:
-    """Result-shaped: its str() is a repr, the failure text lives in exc_string."""
-
-    def __init__(self, exc_string: str | None) -> None:
-        if exc_string is not None:
-            self.exc_string = exc_string
-
-    def __repr__(self) -> str:
-        return "Result(id=r-1, type=FAILED)"
+@pytest.fixture
+def conn(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeRedis:
+    """The Redis the callback job leases, holding the primary jobs the tests put there."""
+    redis = fakeredis.FakeRedis(server=fakeredis.FakeServer())
+    monkeypatch.setattr(tasks, "client_ctx", make_client_ctx(redis))
+    return redis
 
 
-class FakeFetchedJob:
-    def __init__(
-        self,
-        *,
-        failed: bool = False,
-        finished: bool = True,
-        value: Any = None,
-        exc_string: str | None = "job failed hard",
-    ) -> None:
-        self.is_failed = failed
-        self.is_finished = finished
-        self._value = value
-        self._exc_string = exc_string
-
-    def latest_result(self) -> FakeResult:
-        return FakeResult(self._exc_string)
-
-    def return_value(self) -> Any:
-        return self._value
-
-    def get_status(self) -> str:
-        return "started"
+def _callback() -> CallbackSchema:
+    return CallbackSchema(tool="t", carried_kwargs=_CARRIED)
 
 
-def _patch_job_fetch(monkeypatch, job: FakeFetchedJob | Exception) -> None:
-    class FakeJobClass:
-        @staticmethod
-        def fetch(job_id: str, connection: Any = None) -> FakeFetchedJob:
-            if isinstance(job, Exception):
-                raise job
-            return job
-
-    monkeypatch.setattr(tasks, "Job", FakeJobClass)
-    monkeypatch.setattr(tasks, "client_ctx", make_client_ctx(object()))
-
-
-async def test_callback_job_runs_callback_on_success(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(value={"n": 3}))
+async def test_callback_job_runs_callback_on_success(conn, monkeypatch):
+    job = finished_job(conn, {"n": 3})
     seen: list[tuple[Any, Any]] = []
 
     async def fake_callback_execution(result: Any, callback: Any, *, settings: Any) -> str:
@@ -126,47 +92,66 @@ async def test_callback_job_runs_callback_on_success(monkeypatch):
     monkeypatch.setattr(tasks, "callback_execution", fake_callback_execution)
 
     callback = CallbackSchema(tool="next_tool", carried_kwargs=_CARRIED)
-    assert await tasks.callback_job("job-1", callback) == "chained"
+    assert await tasks.callback_job(job.id, callback) == "chained"
     assert seen == [({"n": 3}, callback)]
 
 
-async def test_callback_job_raises_on_a_failed_primary_with_exc_string(monkeypatch):
-    """The raised error carries the Result's persisted traceback text, not the
-    Result object's repr."""
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(failed=True))
-    with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 failed: job failed hard$"):
-        await tasks.callback_job("job-1", CallbackSchema(tool="t", carried_kwargs=_CARRIED))
+async def test_callback_job_raises_on_a_failed_primary_with_its_stored_traceback(conn):
+    job = failed_job(conn, "job failed hard")
+    with pytest.raises(RuntimeError, match=rf"^callback predecessor job {job.id} failed: job failed hard$"):
+        await tasks.callback_job(job.id, _callback())
 
 
-async def test_callback_job_failed_primary_without_exc_string_names_the_result(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(failed=True, exc_string=None))
-    with pytest.raises(RuntimeError, match=r"failed: Result\(id=r-1, type=FAILED\)$"):
-        await tasks.callback_job("job-1", CallbackSchema(tool="t", carried_kwargs=_CARRIED))
+async def test_callback_job_failed_primary_without_a_stored_traceback_says_so(conn):
+    job = job_in(conn, JobStatus.FAILED)
+    with pytest.raises(RuntimeError, match=rf"^callback predecessor job {job.id} failed: no failure details retained$"):
+        await tasks.callback_job(job.id, _callback())
 
 
-async def test_callback_job_raises_on_an_unfinished_primary(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(finished=False))
-    with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 is still started$"):
-        await tasks.callback_job("job-1", CallbackSchema(tool="t", carried_kwargs=_CARRIED))
+async def test_callback_job_raises_on_an_unfinished_primary(conn):
+    job = job_in(conn, JobStatus.STARTED)
+    with pytest.raises(RuntimeError, match=rf"^callback predecessor job {job.id} is still started$"):
+        await tasks.callback_job(job.id, _callback())
 
 
-async def test_callback_job_missing_primary_raises(monkeypatch):
-    _patch_job_fetch(monkeypatch, NoSuchJobError("gone"))
-    with pytest.raises(NoSuchJobError):
-        await tasks.callback_job("job-1", CallbackSchema(tool="t", carried_kwargs=_CARRIED))
+async def test_callback_job_raises_on_a_primary_ended_without_a_result(conn):
+    job = job_in(conn, JobStatus.STOPPED)
+    expected = rf"^callback predecessor job {job.id} did not complete \(status: stopped\)$"
+    with pytest.raises(RuntimeError, match=expected):
+        await tasks.callback_job(job.id, _callback())
+
+
+async def test_callback_job_missing_primary_raises(conn):
+    with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 not found$"):
+        await tasks.callback_job("job-1", _callback())
+
+
+async def test_callback_job_never_runs_the_callback_on_a_result_no_longer_retained(conn, monkeypatch):
+    job = finished_job_result_gone(conn)
+    ran: list[Any] = []
+
+    async def fake_callback_execution(result: Any, callback: Any, *, settings: Any) -> None:
+        ran.append(result)
+
+    monkeypatch.setattr(tasks, "callback_execution", fake_callback_execution)
+    with pytest.raises(
+        RuntimeError, match=rf"^callback predecessor job {job.id} finished, but its result is no longer retained$"
+    ):
+        await tasks.callback_job(job.id, _callback())
+    assert ran == []
 
 
 # --- the callback runs under the followed run's door context ---------------
 
 
-async def test_callback_job_that_asks_parks_under_the_forwarded_identity(app, monkeypatch):
+async def test_callback_job_that_asks_parks_under_the_forwarded_identity(app, conn):
     # A dequeued callback whose tool asks parks under the carried identity + subject and hands back the
     # re-park sentinel — the ask is never returned as the callback's value.
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(value={"value": 3}))
+    job = finished_job(conn, {"value": 3})
     sentinel = SuspendedInteraction(interaction_id="i-1", caller_interaction_ids=["i-1"])
     app.interactions.park_sentinel = sentinel
 
-    out = await tasks.callback_job("job-1", CallbackSchema(tool="follow", carried_kwargs={**_FORWARDED, **_CARRIED}))
+    out = await tasks.callback_job(job.id, CallbackSchema(tool="follow", carried_kwargs={**_FORWARDED, **_CARRIED}))
 
     assert out is sentinel
     assert app.interactions.binds == [("svc", "fp-1")]

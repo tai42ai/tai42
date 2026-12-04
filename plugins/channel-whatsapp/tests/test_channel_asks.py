@@ -14,10 +14,10 @@ from tai42_contract.interactions.models import (
     LineWording,
     Wording,
 )
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.client import send_message
-from tai42_channel_whatsapp.correlation import PendingQuestionExistsError
 
 from .conftest import (
     _MESSAGES_URL,
@@ -289,7 +289,7 @@ async def test_second_concurrent_question_rejected_loudly(fake_redis: FakeRedis,
     fake_httpx.responses.append(_accepted())
     await WhatsAppChannel().deliver(make_delivery())
 
-    with pytest.raises(PendingQuestionExistsError) as excinfo:
+    with pytest.raises(PendingReplyExistsError) as excinfo:
         await WhatsAppChannel().deliver(make_delivery(interaction_id="int-2"))
 
     assert isinstance(excinfo.value, ChannelDeliveryError)
@@ -645,9 +645,13 @@ async def test_notify_rejection_raises_delivery_error(fake_redis: FakeRedis, fak
         pytest.param(
             response(429, json={"error": {"code": 130429}}, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
             True,
-            None,
-            id="429-http-date",
+            0.0,
+            id="429-past-http-date",
         ),
+        pytest.param(
+            response(503, text="<html>down</html>", headers={"Retry-After": "soon"}), True, None, id="503-unreadable"
+        ),
+        pytest.param(response(408, text="<html>timeout</html>"), True, None, id="408"),
         pytest.param(response(429, json={"error": {"code": 130429}}), True, None, id="429-no-header"),
         pytest.param(response(400, json={"error": {"code": 80007, "message": "rate limit"}}), True, None, id="80007"),
         pytest.param(

@@ -4,7 +4,9 @@
 refuses an accounts provider whose declared display name is not one non-blank line, and
 awaits each ``healthcheck()`` (any failure fails the boot loudly);
 ``check_accounts_providers_configured`` refuses to boot when a registered accounts
-provider is left out of the resolution chain; ``check_always_public_routes`` enumerates
+provider is left out of the resolution chain;
+``check_accounts_providers_need_access_control`` refuses to boot when an accounts
+provider is registered while access control is off; ``check_always_public_routes`` enumerates
 the always-public login surface and refuses an authed mount beneath it.
 """
 
@@ -24,6 +26,7 @@ from tai42_kit.settings import reset_all_settings
 import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control.startup import (
     check_accounts_providers_configured,
+    check_accounts_providers_need_access_control,
     check_always_public_routes,
     check_fenced_routes_resolvable,
     check_raw_path_routes_resolvable,
@@ -159,6 +162,29 @@ async def test_configured_accounts_provider_passes(monkeypatch: pytest.MonkeyPat
     reset_all_settings()
     try:
         await check_accounts_providers_configured()  # no raise
+    finally:
+        accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
+        reset_all_settings()
+
+
+@pytest.mark.parametrize(
+    ("enable", "registered", "refuses"),
+    [("false", True, True), ("true", True, False), ("false", False, False)],
+)
+async def test_accounts_provider_needs_access_control(
+    monkeypatch: pytest.MonkeyPatch, enable: str, registered: bool, refuses: bool
+) -> None:
+    if registered:
+        accounts_registry._PROVIDERS._generation.committed()["acct"] = _FakeAccountsProvider
+    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", enable)
+    monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["acct"]')
+    reset_all_settings()
+    try:
+        if refuses:
+            with pytest.raises(RuntimeError, match=r"\['acct'\].*ACCESS_CONTROL_ENABLE=true"):
+                await check_accounts_providers_need_access_control()
+        else:
+            await check_accounts_providers_need_access_control()  # no raise
     finally:
         accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
         reset_all_settings()

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.channels import InboundAnswerOutcome
+from tai42_contract.channels import Correlation, InboundAnswerOutcome
 from tai42_contract.interactions.models import MediaKind
 
 from tai42_channel_slack.blocks import SELECT_ACTION_PREFIX
@@ -67,15 +67,9 @@ def _thread_reply(**overrides: Any) -> dict[str, Any]:
 
 def _seed_correlation(fake_redis, thread_ts: str = _PARENT_TS) -> None:
     key = f"channel:slack:corr:{thread_ts}"
-    fake_redis.store[key] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
+    fake_redis.store[key] = Correlation(
+        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
+    ).model_dump_json()
     fake_redis.ttls[key] = 300
 
 

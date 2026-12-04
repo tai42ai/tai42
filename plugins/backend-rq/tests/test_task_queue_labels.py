@@ -106,7 +106,7 @@ async def test_a_labelled_countdown_job_waits_in_its_queues_scheduled_registry(r
 async def test_a_labelled_eta_job_waits_in_its_queues_scheduled_registry(redis) -> None:
     eta = datetime.now(UTC) + timedelta(hours=1)
 
-    job = await _submit(queue="gpu", eta=eta.isoformat())
+    job = await _submit(queue="gpu", eta=eta)
 
     assert _queue(redis, _GPU).scheduled_job_registry.get_job_ids() == [job.id]
 

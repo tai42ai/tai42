@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.entry_params import put_entry_param
 
-from tai42_channel_whatsapp.correlation import PendingQuestion, already_seen, peek_pending
+from tai42_channel_whatsapp.correlation import PendingQuestion, peek_pending
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.forms import handle_form_reply
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
@@ -111,8 +111,8 @@ async def _route_words(
     malformed tap, a tap against a text ask): the words are then bridged and the ask is left
     untouched. With nothing pending the words are bridged. The bridged turn carries the
     message-level ``context`` params merged with the words' own; both paths carry the quoted
-    message's ``wamid``. One-pending is enforced on reserve and the ``wamid`` dedupe guards a
-    redelivery, so the peek-then-resolve needs no destructive claim.
+    message's ``wamid``. One-pending is enforced on reserve and the ``wamid`` claim guards a
+    redelivery, so the peek-then-resolve needs no destructive claim of the ask.
     """
     params = merged_params(context.params, words.params)
     pending = await peek_pending(phone_number_id, wa_id)
@@ -150,8 +150,6 @@ async def handle_text(
     A text with no or a blank body gets the one unreadable notice (kind ``text``), deduped per
     ``wamid``, with or without a question pending (the question stays open).
     """
-    if await already_seen(wamid):
-        return
     words = _read_text(message)
     if words is None:
         await _refuse_unreadable(phone_number_id, wa_id, wamid, "text")
@@ -202,8 +200,6 @@ async def handle_interactive(
     or ``interactive`` when the message names none) and leaves a pending question untouched.
     Every notice is deduped per ``wamid``.
     """
-    if await already_seen(wamid):
-        return
     raw_interactive = message.get("interactive")
     interactive: dict[str, Any] = raw_interactive if isinstance(raw_interactive, dict) else {}
     subtype = _interactive_subtype(interactive)
@@ -252,8 +248,6 @@ async def handle_button(
     outer whitespace answers the ask. A button with no or a blank text gets the one unreadable
     notice (kind ``button``), deduped per ``wamid``, and leaves a pending question open.
     """
-    if await already_seen(wamid):
-        return
     words = _read_button(message)
     if words is None:
         await _refuse_unreadable(phone_number_id, wa_id, wamid, "button")

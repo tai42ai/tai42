@@ -104,11 +104,13 @@ The platform attributes a run's trace with generic identity dimensions at its
 shared chokepoints: a **user** (`user_id`), a **session** (`session_id`), route
 `tags`, and free-form `metadata` (plus a preset's `preset:`/`preset-v:` tags and
 a root `version` when a registered preset is dispatched). This writer forwards
-them as `user.id` / `session.id` / `tai42.run.version` / `tai42.trace.tags`
-attributes, which the collector maps onto Langfuse's native `user_id` /
-`session_id` / `version` / `tags` trace dimensions, so a run is filterable and groupable in
-Langfuse by exactly those dimensions — including from the `/api/observability/runs`
-door's `user` / `session` / `meta.<key>` query params.
+them as `user.id` / `session.id` / `tai42.run.version` / `tai42.trace.tags` /
+`tai42.trace.metadata` attributes, which the collector maps onto Langfuse's native
+`user_id` / `session_id` / `version` / `tags` / `metadata` trace dimensions, so a
+run is filterable and groupable in Langfuse by exactly those dimensions — including
+from the `/api/observability/runs` door's `user` / `session` / `meta.<key>` query
+params. Langfuse copies the trace `metadata` onto each observation's metadata,
+which is where the `meta.<key>` filters and `get_trace` read it.
 
 Because that identity lands in your Langfuse project, it is **your** data to
 govern. Two operator responsibilities:
@@ -150,7 +152,14 @@ govern. Two operator responsibilities:
   root's duration. `list_traces` returns row SUMMARIES, never trace bodies.
   `get_trace` is the only trace body door; it returns the trace or raises
   `TraceNotFoundError`, and a failed read (e.g. a timeout) raises
-  `MonitoringError` — it is never mapped to "not found". `get_observation` reads one
+  `MonitoringError` — it is never mapped to "not found". The trace's `metadata` is
+  the run's attribution metadata as its root observation carries it — never
+  Langfuse's `attributes.*` / `resourceAttributes.*` / `scope.*` groups, never a
+  record's producer metadata. Langfuse returns it as it stores it:
+  - a value goes through Langfuse's JSON-first parse, so a numeric-looking string
+    reads back as a number and a nested object as dotted keys;
+  - a value over 200 characters is cut by Langfuse.
+  `get_observation` reads one
   observation (`TraceNotFoundError` when the trace is absent,
   `ObservationNotFoundError` when the trace holds no such observation); an
   observation's `metadata` is the producer metadata the writer recorded (the
@@ -158,7 +167,8 @@ govern. Two operator responsibilities:
   `tai42.timing`), read whole however long. Each observation's `kind` maps the
   Langfuse type: `GENERATION` / `EMBEDDING` → `LLM`, `TOOL` / `RETRIEVER` →
   `TOOL`, `EVENT` → `EVENT`, every other type → `CHAIN`; its token counts come
-  from the usage keys `input` / `output` / `total`.
+  from the usage keys `input` / `output` / `total`. `list_spans_in_window` items
+  carry the producer metadata the same way observations do.
 - **The runs list**: every sort combines with every filter, within these bounds:
   1. Newest first (`timestamp` desc) with only run-level filters (name, user,
      session, version, tags, metadata, the latency range): Langfuse filters and

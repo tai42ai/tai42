@@ -14,9 +14,9 @@ from typing import ClassVar, Self
 import pytest
 from tai42_contract.backend.runtime import PROCESS_PRELUDE_ENV, BackendRuntime, ProcessPreludeRequired
 
-from tai42_kit.backend import ManagedBackend, check_runtime_declarations, future_chaining_bound
+from tai42_kit.backend import check_runtime_declarations, future_chaining_bound
 
-from .fakes import FakeApp, FakeOnLoopWorker, FakeSchedulerRuntime
+from .fakes import FakeApp, FakeOnLoopBackend, FakeOnLoopWorker, FakeSchedulerRuntime
 
 _Runtimes = Mapping[str, type[BackendRuntime]]
 
@@ -43,7 +43,7 @@ class _PreludeScheduler(FakeSchedulerRuntime):
         return runtime
 
 
-class _PreludeBackend(ManagedBackend):
+class _PreludeBackend(FakeOnLoopBackend):
     label = "prelude"
     runtimes: ClassVar[_Runtimes] = {"worker": _PreludeWorker, "scheduler": _PreludeScheduler}
 
@@ -130,7 +130,7 @@ async def test_a_consuming_runtime_started_with_its_prelude_reaches_its_build(
 async def test_a_runtime_that_declares_no_prelude_launches_whatever_the_marker(
     monkeypatch: pytest.MonkeyPatch, marker: str | None
 ) -> None:
-    class _Plain(ManagedBackend):
+    class _Plain(FakeOnLoopBackend):
         label = "plain"
         runtimes: ClassVar[_Runtimes] = {"scheduler": FakeSchedulerRuntime}
 
@@ -150,7 +150,7 @@ async def test_a_runtime_that_declares_no_prelude_launches_whatever_the_marker(
 async def test_a_runtime_that_declares_no_prelude_is_refused_in_a_prelude_process_its_host_left_unbound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _Plain(ManagedBackend):
+    class _Plain(FakeOnLoopBackend):
         label = "plain"
         runtimes: ClassVar[_Runtimes] = {"scheduler": FakeSchedulerRuntime}
 
@@ -190,7 +190,7 @@ async def test_a_malformed_prelude_refuses_the_launch_as_any_unhonored_declarati
     class _Malformed(FakeSchedulerRuntime):
         process_prelude = "not a name"
 
-    class _Backend(ManagedBackend):
+    class _Backend(FakeOnLoopBackend):
         label = "malformed"
         runtimes: ClassVar[_Runtimes] = {"scheduler": _Malformed}
 

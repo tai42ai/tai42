@@ -1,8 +1,9 @@
 """The RQ worker inspection: RQ's raw Redis structures, read directly.
 
-The views read the worker hashes, the queue lists, the job hashes and the result streams RQ
-keeps in Redis, over the pooled async client; a cancel goes through RQ's blocking job, scheduler
-and command APIs on a thread. A worker is alive when its ``last_heartbeat`` is fresh
+The views read the worker hashes, the queue lists and the job hashes RQ keeps in Redis, over
+the pooled async client; a task's result is read through RQ's blocking job API
+(:mod:`tai42_backend_rq.job_outcome`) and a cancel goes through RQ's blocking job, scheduler and
+command APIs, each on a thread. A worker is alive when its ``last_heartbeat`` is fresh
 (:mod:`tai42_backend_rq.liveness`). RQ keeps no index of the task names its workers can run nor
 a queryable record of failed tasks, so ``registered_tasks`` and ``failed_tasks`` keep the base's
 refusal. A cancel is RQ's own ``Job.cancel`` for a job no worker has claimed. A job a worker
@@ -14,12 +15,8 @@ says when the job ends on it).
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import json
-import pickle
 import time
-import zlib
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any
@@ -33,12 +30,21 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
+from tai42_backend_rq.job_outcome import (
+    JobEnded,
+    JobFailed,
+    JobFinished,
+    JobNotFound,
+    JobResultGone,
+    JobRunning,
+    wait_for_job_outcome,
+)
 from tai42_backend_rq.job_status import ENDED_STATUSES
 from tai42_backend_rq.liveness import heartbeat_fresh
 from tai42_backend_rq.schedules import scheduler_for
 from tai42_backend_rq.settings import RqSettings, rq_client_kwargs, rq_settings
 
-#: How often a ``task_result`` with a timeout re-reads the task's status.
+#: How often a cancel re-reads the status of the job it waits on.
 _POLL_SECONDS = 0.25
 
 
@@ -80,38 +86,6 @@ async def _queue_names(r: Any, settings: RqSettings) -> list[str]:
 
 async def _workers(r: Any, settings: RqSettings, worker_name: str | None) -> list[str]:
     return [worker_name] if worker_name is not None else await _worker_names(r, settings)
-
-
-async def _read_failure_reason(r: Any, settings: RqSettings, task_id: str) -> str:
-    """The failed task's stored traceback text (its newest result).
-
-    RQ persists a failed job's exception only as the compressed ``exc_string`` of the result
-    stream; when absent, no details are retained.
-    """
-    entries = await r.xrevrange(settings.rq_result_key(task_id), count=1)
-    if entries:
-        raw = entries[0][1].get(b"exc_string")
-        if raw:
-            return zlib.decompress(base64.b64decode(raw)).decode()
-    return "no failure details retained"
-
-
-async def _read_result(r: Any, settings: RqSettings, task_id: str) -> Any:
-    """A finished task's stored result, the newest entry of its result stream.
-
-    A recurring job reuses its id, so only the latest entry is the result.
-    """
-    stream_key = settings.rq_result_key(task_id)
-    stream_entries = await r.xrevrange(stream_key, count=1)
-    if not stream_entries:
-        return f"No result found for task {task_id} in stream {stream_key}"
-    result_bytes = stream_entries[0][1].get(b"return_value")
-    if result_bytes:
-        try:
-            return pickle.loads(base64.b64decode(result_bytes))  # noqa: S301 deserializes this worker's own result payload, not external input
-        except (binascii.Error, pickle.UnpicklingError) as e:
-            raise ValueError(f"Failed to decode result for task {task_id}: {e}") from e
-    return None
 
 
 def _cancel_unclaimed(r: Any, job: Job) -> tuple[bool, JobStatus | None]:
@@ -257,29 +231,28 @@ class RqInspection(BackendInspection):
         return "unknown" if status_raw is None else _text(status_raw)
 
     async def task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]:
-        """The task's ``(ready, status, value)``, re-reading its status until ``timeout`` elapses.
+        """The task's ``(ready, status, value)``, re-reading the job until ``timeout`` elapses.
 
-        A job RQ does not hold is ready with the text ``Task <id> not found``; a stopped or
+        A job RQ does not hold is ready with the text ``Task <id> not found``; a finished one whose
+        result RQ no longer retains is ready with ``No result found for task <id>``; a stopped or
         cancelled one is ready with ``Task <id> did not complete (status: <status>)``. A failed
         task raises ``RuntimeError`` carrying its stored traceback text.
         """
-        settings = rq_settings()
-        deadline = None if timeout is None else time.monotonic() + timeout
-        async with _async_redis() as r:
-            while True:
-                status_raw = await r.hget(settings.rq_job_key(task_id), "status")
-                if status_raw is None:
-                    return True, "unknown", f"Task {task_id} not found"
-                status = _text(status_raw)
-                if status == JobStatus.FINISHED:
-                    return True, status, await _read_result(r, settings, task_id)
-                if status == JobStatus.FAILED:
-                    raise RuntimeError(f"Task {task_id} failed: {await _read_failure_reason(r, settings, task_id)}")
-                if status in ENDED_STATUSES:
-                    return True, status, f"Task {task_id} did not complete (status: {status})"
-                if deadline is None or time.monotonic() >= deadline:
-                    return False, status, None
-                await asyncio.sleep(_POLL_SECONDS)
+        async with _sync_redis() as conn:
+            outcome = await wait_for_job_outcome(Job(task_id, connection=conn), timeout)
+        match outcome:
+            case JobFinished(value=value):
+                return True, JobStatus.FINISHED.value, value
+            case JobResultGone():
+                return True, JobStatus.FINISHED.value, f"No result found for task {task_id}"
+            case JobFailed(reason=reason):
+                raise RuntimeError(f"Task {task_id} failed: {reason}")
+            case JobEnded(status=status):
+                return True, status.value, f"Task {task_id} did not complete (status: {status.value})"
+            case JobNotFound():
+                return True, "unknown", f"Task {task_id} not found"
+            case JobRunning(status=status):
+                return False, status.value, None
 
     @property
     def terminates(self) -> bool:

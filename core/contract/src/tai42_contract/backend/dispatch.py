@@ -50,9 +50,11 @@ class TaskDoor[HandleT](Protocol):
 
         ``kwargs`` are the prepared job kwargs (the tool name and the reserved stamps inside).
         ``options`` are the task options the caller gave, ``None`` values already dropped and the
-        callback taken out: the door maps each onto its queue's API and raises on one it cannot
-        honour. ``callback``, when given, already carries what its follow-up job needs; the door
-        chains it to run on the job's result.
+        callback taken out, with the timing ones already read: ``eta`` an aware ``datetime``,
+        ``countdown`` and ``expires`` seconds as a ``float``, never ``countdown`` beside ``eta``.
+        The door maps each onto its queue's API and raises on one it cannot honour. ``callback``,
+        when given, already carries what its follow-up job needs; the door chains it to run on the
+        job's result.
         """
         ...
 

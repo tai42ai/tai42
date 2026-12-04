@@ -8,11 +8,11 @@ import types
 from datetime import UTC, datetime
 
 import pytest
+from tai42_kit.backup.payload import BackupPayloadVersionError
 from tai42_kit.clients import PostgresConnectionSettings
 
 from tai42_accounts_postgres import backup
 from tai42_accounts_postgres.backup import (
-    AccountsArchiveVersionError,
     _BackupUserStore,
     export_accounts,
     import_accounts,
@@ -37,6 +37,11 @@ def _row(user_id: str, email: str) -> dict:
         "disabled": False,
         "created_at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
     }
+
+
+def _payload_user(user_id: str, email: str) -> dict:
+    """One user as an exported payload carries it: the timestamp as an ISO string."""
+    return _row(user_id, email) | {"created_at": "2026-01-02T03:04:05+00:00"}
 
 
 async def test_export_users_shape(monkeypatch):
@@ -69,7 +74,9 @@ async def test_restore_creates_absent_and_skips_existing(monkeypatch):
     # user-a absent (RETURNING yields a row) → created; user-b present (DO NOTHING → None) → skipped.
     pg = ScriptedPg(fetches=[{"user_id": "usr-a"}, None])
     _pg(monkeypatch, pg)
-    report = await _BackupUserStore(_settings()).restore_users([_row("usr-a", "a@x.io"), _row("usr-b", "b@x.io")])
+    report = await _BackupUserStore(_settings()).restore_users(
+        [_payload_user("usr-a", "a@x.io"), _payload_user("usr-b", "b@x.io")]
+    )
     assert (report.created, report.details["skipped_existing"], report.errors) == (1, 1, [])
     assert all("ON CONFLICT (user_id) DO NOTHING" in sql for sql, _ in pg.executed)
 
@@ -77,17 +84,17 @@ async def test_restore_creates_absent_and_skips_existing(monkeypatch):
 async def test_restore_email_collision_is_a_per_user_error(monkeypatch):
     pg = ScriptedPg(errors=[FakeUniqueViolation("accounts_users_email_unique")])
     _pg(monkeypatch, pg)
-    report = await _BackupUserStore(_settings()).restore_users([_row("usr-a", "taken@x.io")])
+    report = await _BackupUserStore(_settings()).restore_users([_payload_user("usr-a", "taken@x.io")])
     assert report.created == 0
     assert report.details["skipped_existing"] == 0
     assert report.errors == ["user 'usr-a': accounts_users_email_unique"]
 
 
 async def test_import_refuses_a_newer_version():
-    with pytest.raises(AccountsArchiveVersionError, match="newer than this plugin supports"):
+    with pytest.raises(BackupPayloadVersionError, match="newer than this build supports"):
         await import_accounts({"version": 99, "users": []})
     # A missing version is its own refusal.
-    with pytest.raises(AccountsArchiveVersionError, match="no valid version"):
+    with pytest.raises(BackupPayloadVersionError, match="no valid version"):
         await import_accounts({"users": []})
 
 
@@ -98,21 +105,17 @@ async def test_import_refuses_a_version_1_archive_before_any_write(monkeypatch):
     _pg(monkeypatch, pg)
     monkeypatch.setattr(backup, "accounts_store_configured", lambda: True)
     monkeypatch.setattr(backup, "component_store_settings", lambda _c: _settings())
-    with pytest.raises(AccountsArchiveVersionError, match="version 1 predates") as raised:
-        await import_accounts({"version": 1, "users": [_row("usr-a", "a@x.io") | {"role": "admin"}]})
+    with pytest.raises(BackupPayloadVersionError, match="version 1 predates") as raised:
+        await import_accounts({"version": 1, "users": [_payload_user("usr-a", "a@x.io") | {"role": "admin"}]})
     assert "recreate the archive from a deployment on the current baseline" in str(raised.value)
     assert pg.executed == []
-
-
-def test_the_version_error_is_a_value_error():
-    assert issubclass(AccountsArchiveVersionError, ValueError)
 
 
 async def test_import_refused_when_unconfigured(monkeypatch):
     # A valid-version payload still refuses loudly when the store is not configured.
     monkeypatch.setattr(backup, "accounts_store_configured", lambda: False)
     with pytest.raises(RuntimeError, match="not configured"):
-        await import_accounts({"version": 2, "users": [_row("usr-a", "a@x.io")]})
+        await import_accounts({"version": 2, "users": [_payload_user("usr-a", "a@x.io")]})
 
 
 def test_registration_is_idempotent_and_secret(monkeypatch):
@@ -140,8 +143,8 @@ async def test_restore_contains_a_malformed_created_at_per_user(monkeypatch):
     # restore transaction, losing every already-created sibling and the report.
     pg = ScriptedPg(fetches=[{"user_id": "usr-b"}])
     _pg(monkeypatch, pg)
-    bad = _row("usr-a", "a@x.io") | {"created_at": "not-a-timestamp"}
-    report = await _BackupUserStore(_settings()).restore_users([bad, _row("usr-b", "b@x.io")])
+    bad = _payload_user("usr-a", "a@x.io") | {"created_at": "not-a-timestamp"}
+    report = await _BackupUserStore(_settings()).restore_users([bad, _payload_user("usr-b", "b@x.io")])
     assert report.created == 1
     assert len(report.errors) == 1
     assert "usr-a" in report.errors[0]
@@ -152,7 +155,7 @@ async def test_restore_defaults_a_missing_created_at_to_now(monkeypatch):
     # NOT NULL column raises NotNullViolation; it never "defers to the default".
     pg = ScriptedPg(fetches=[{"user_id": "usr-a"}])
     _pg(monkeypatch, pg)
-    absent = {k: v for k, v in _row("usr-a", "a@x.io").items() if k != "created_at"}
+    absent = {k: v for k, v in _payload_user("usr-a", "a@x.io").items() if k != "created_at"}
     report = await _BackupUserStore(_settings()).restore_users([absent])
     assert report.created == 1
     sent = pg.executed[-1][1][-1]  # the created_at param of the INSERT
@@ -163,7 +166,7 @@ async def test_restore_defaults_a_missing_created_at_to_now(monkeypatch):
 async def test_import_refuses_bool_and_non_positive_versions():
     # bool is an int subclass — True must not pass as version 1.
     for version in (True, False, 0, -1):
-        with pytest.raises(AccountsArchiveVersionError, match="no valid version"):
+        with pytest.raises(BackupPayloadVersionError, match="no valid version"):
             await import_accounts({"version": version, "users": []})
 
 
@@ -179,8 +182,8 @@ async def test_restore_contains_psycopg_adaptation_errors_per_user(monkeypatch):
 
     pg = ScriptedPg(errors=[FakeAdaptError("cannot adapt type 'dict'")], fetches=[{"user_id": "usr-b"}])
     _pg(monkeypatch, pg)
-    bad = _row("usr-a", "a@x.io") | {"email": {"x": 1}}
-    report = await _BackupUserStore(_settings()).restore_users([bad, _row("usr-b", "b@x.io")])
+    bad = _payload_user("usr-a", "a@x.io") | {"email": {"x": 1}}
+    report = await _BackupUserStore(_settings()).restore_users([bad, _payload_user("usr-b", "b@x.io")])
     assert report.created == 1
     assert len(report.errors) == 1
     assert "usr-a" in report.errors[0]

@@ -10,6 +10,7 @@ from tai42_contract.accounts import FormMethod, InviteCredential, PasswordCreden
 from tai42_contract.accounts.errors import LoginAttachError
 from tai42_kit.access_control.registry import get_identity_provider_factory
 from tai42_kit.accounts.registry import get_accounts_provider_factory
+from tai42_kit.accounts.sessions import new_session_token, session_token_hash
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -34,8 +35,8 @@ def _seed_user(users, sessions, *, disabled=False, last_seen=None, absolute=None
         "disabled": disabled,
         "created_at": future(0),
     }
-    raw = service.new_session_token()
-    th = service.token_hash(raw)
+    raw = new_session_token()
+    th = session_token_hash(raw)
     sessions.rows[th] = {
         "user_id": "usr-1",
         "last_seen_at": last_seen if last_seen is not None else future(0),
@@ -76,7 +77,7 @@ async def test_validate_token_unknown_returns_none(monkeypatch, users_store, ses
 async def test_validate_token_happy_returns_identity_and_touches(monkeypatch, users_store, sessions_store):
     raw = _seed_user(users_store, sessions_store, last_seen=past(120))
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
-    th = service.token_hash(raw)
+    th = session_token_hash(raw)
     before = sessions_store.rows[th]["last_seen_at"]
     identity = await _provider().validate_token(raw)
     assert isinstance(identity, AuthIdentity)
@@ -89,7 +90,7 @@ async def test_validate_token_happy_returns_identity_and_touches(monkeypatch, us
 async def test_validate_token_fresh_is_not_touched(monkeypatch, users_store, sessions_store):
     raw = _seed_user(users_store, sessions_store, last_seen=past(5))
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
-    th = service.token_hash(raw)
+    th = session_token_hash(raw)
     before = sessions_store.rows[th]["last_seen_at"]
     await _provider().validate_token(raw)
     assert sessions_store.rows[th]["last_seen_at"] == before
@@ -98,7 +99,7 @@ async def test_validate_token_fresh_is_not_touched(monkeypatch, users_store, ses
 async def test_validate_token_disabled_returns_none_and_keeps_row(monkeypatch, users_store, sessions_store, caplog):
     raw = _seed_user(users_store, sessions_store, disabled=True)
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
-    th = service.token_hash(raw)
+    th = session_token_hash(raw)
     with caplog.at_level("INFO"):
         assert await _provider().validate_token(raw) is None
     assert th in sessions_store.rows  # left for a possible re-enable
@@ -108,7 +109,7 @@ async def test_validate_token_disabled_returns_none_and_keeps_row(monkeypatch, u
 async def test_validate_token_absolute_expired_deletes(monkeypatch, users_store, sessions_store):
     raw = _seed_user(users_store, sessions_store, absolute=past(10))
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
-    th = service.token_hash(raw)
+    th = session_token_hash(raw)
     assert await _provider().validate_token(raw) is None
     assert th not in sessions_store.rows
 
@@ -116,7 +117,7 @@ async def test_validate_token_absolute_expired_deletes(monkeypatch, users_store,
 async def test_validate_token_idle_expired_deletes(monkeypatch, users_store, sessions_store):
     raw = _seed_user(users_store, sessions_store, last_seen=past(accounts_settings().session_idle_seconds + 10))
     monkeypatch.setattr(service, "sessions_store", lambda: sessions_store)
-    th = service.token_hash(raw)
+    th = session_token_hash(raw)
     assert await _provider().validate_token(raw) is None
     assert th not in sessions_store.rows
 
@@ -155,7 +156,7 @@ async def test_attach_login_invite_mints_link(wire):
     assert result.login_path == f"/login?invite={token}"
     row = wire.users.rows["usr-owner"]
     assert row["password_hash"] is None  # password set later, on invite accept
-    assert service.token_hash(token) in wire.invites.rows
+    assert service.invite_token_hash(token) in wire.invites.rows
 
 
 async def test_attach_login_existing_login_raises(wire):
@@ -187,7 +188,7 @@ async def test_attach_login_email_taken_raises(wire):
 
 
 async def test_attach_login_password_too_short_raises(wire):
-    with pytest.raises(LoginAttachError, match="at least 10"):
+    with pytest.raises(LoginAttachError, match="Password must be at least 10 characters"):
         await _provider().attach_login("usr-owner", credential=PasswordCredential(email="owner@x.y", password="short"))
     # Nothing was written — the length guard runs before the login row is created.
     assert wire.users.rows == {}

@@ -30,13 +30,14 @@ import pytest
 from click.testing import CliRunner
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
-from tai42_kit.backend import ManagedBackend, future_chaining_bound
+from tai42_kit.backend import BackendDispatchSettings, ManagedBackend, future_chaining_bound
 from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
 import tai42_skeleton.cli.backend as backend
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
+from tai42_skeleton.backend.settings import base_backend_settings
 
 _LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
@@ -805,6 +806,10 @@ class _DrainingWorker(BackendRuntime):
 class _DrainingBackend(ManagedBackend):
     label = "chain-test"
     runtimes: ClassVar[Mapping[str, type[BackendRuntime]]] = {"worker": _DrainingWorker}
+
+    @property
+    def dispatch_settings(self) -> BackendDispatchSettings:
+        return base_backend_settings()
 
 
 @pytest.mark.parametrize("sig", STOP_SIGNALS, ids=lambda sig: sig.name)

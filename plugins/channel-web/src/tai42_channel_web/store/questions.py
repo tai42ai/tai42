@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_kit.conversations.pending_reply import reply_lifetime_seconds, seconds_until
 
 from tai42_channel_web.store.connection import _redis
 
@@ -68,17 +67,9 @@ def _decode_record(raw: str | bytes) -> QuestionRecord:
     )
 
 
-def _remaining_seconds(timeout_at: datetime) -> int:
-    """Whole seconds until the deadline, raising when it already passed."""
-    remaining = math.ceil((timeout_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
-    if remaining <= 0:
-        raise ChannelDeliveryError(f"question deadline {timeout_at.isoformat()} has already passed")
-    return remaining
-
-
 async def reserve_question(interaction_id: str, record: QuestionRecord) -> None:
     """Store the pending-question record with a TTL of the remaining answer budget."""
-    ttl = _remaining_seconds(record.timeout_at)
+    ttl = reply_lifetime_seconds(record.timeout_at)
     async with _redis() as redis:
         await redis.set(_question_key(interaction_id), _encode_record(record), ex=ttl)
 
@@ -134,7 +125,7 @@ async def restore_question(interaction_id: str, record: QuestionRecord, max_rest
             max_restores,
         )
         return False
-    remaining = math.ceil((record.timeout_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
+    remaining = seconds_until(record.timeout_at)
     if remaining <= 0:
         return False
     restored = replace(record, restores=record.restores + 1)

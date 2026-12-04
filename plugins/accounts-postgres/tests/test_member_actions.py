@@ -106,7 +106,7 @@ async def test_invite_user_mints_link_and_creates_principal(wire):
     assert wire.users.rows[user_id]["email"] == "new@x.y"
     assert wire.users.rows[user_id]["password_hash"] is None
     assert wire.admin.roles[user_id] == "viewer"
-    assert service.token_hash(result.invite_token) in wire.invites.rows
+    assert service.invite_token_hash(result.invite_token) in wire.invites.rows
 
 
 async def test_invite_user_email_taken_conflict(wire):
@@ -384,7 +384,7 @@ async def test_resend_invite_for_pending_user(wire):
     result = await _provider(wire).invoke_member_action(RESEND_INVITE, target="usr-2", payload=NoInput())
     assert isinstance(result, InviteLinkResult)
     assert result.invite_token.startswith("tai-inv-")
-    assert service.token_hash(result.invite_token) in wire.invites.rows
+    assert service.invite_token_hash(result.invite_token) in wire.invites.rows
 
 
 async def test_resend_invite_conflict_when_password_set(wire):

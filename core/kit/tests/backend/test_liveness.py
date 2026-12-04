@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -26,6 +26,7 @@ from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_li
 from .fakes import (
     FakeApp,
     FakeForkingBackend,
+    FakeOnLoopBackend,
     FakeOnLoopWorker,
     FakeSchedulerRuntime,
     FakeThreadWorker,
@@ -33,7 +34,7 @@ from .fakes import (
     running_runtime,
 )
 
-_Runtimes = dict[str, type[BackendRuntime]]
+_Runtimes = Mapping[str, type[BackendRuntime]]
 
 # The promise each fake pass makes, and the grace the checks below allow past it.
 _NEXT_WITHIN = 0.05
@@ -106,7 +107,7 @@ class _WedgingThreadWorker(FakeThreadWorker):
         self._leave_body()
 
 
-class _OnLoopBackend(ManagedBackend):
+class _OnLoopBackend(FakeOnLoopBackend):
     label = "liveness-on-loop"
     runtimes: ClassVar[_Runtimes] = {
         "worker": _WedgingOnLoopWorker,

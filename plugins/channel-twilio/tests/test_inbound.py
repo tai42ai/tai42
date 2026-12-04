@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -359,6 +360,33 @@ async def test_a_redelivered_blank_inbound_sends_no_second_notice(handler, stub_
     await handler(signed_request(_pairs(Body="")))
 
     assert len(stub_app.conversations.rejected_calls) == 1
+
+
+async def test_two_overlapping_deliveries_of_one_blank_inbound_send_one_notice(
+    handler, stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    # Twilio may redeliver a webhook while the first delivery is still sending its notice:
+    # the MessageSid is claimed before any side effect, so the overlapping copy sends nothing.
+    gate = asyncio.Event()
+    sent: list[dict[str, Any]] = []
+
+    async def slow_notice(**kwargs: Any) -> None:
+        sent.append(kwargs)
+        await gate.wait()
+
+    monkeypatch.setattr(stub_app.conversations, "notify_inbound_rejected", slow_notice)
+
+    async def open_gate() -> None:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+
+    first, second, _ = await asyncio.gather(
+        handler(signed_request(_pairs(Body=""))), handler(signed_request(_pairs(Body=""))), open_gate()
+    )
+
+    assert (first.status_code, second.status_code) == (204, 204)
+    assert len(sent) == 1
 
 
 _LOCATION = {"Body": "", "NumMedia": "0", "Latitude": "37.78", "Longitude": "-122.39"}

@@ -5,7 +5,7 @@ seams — the one form-shape check (``tai42_app.interactions.form_shape_errors``
 chokepoint (``tai42_app.interactions.react``) — it holds no business logic:
 
 * recover the form from its ``flow_token`` (an ask's interaction id → its
-  :class:`~tai42_channel_whatsapp.correlation.EndpointForm` sidecar; an ask-less ``tai42-nf:``
+  :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm` sidecar; an ask-less ``tai42-nf:``
   token → the notify sidecar of its schema hash; an unknown or expired token raises
   :class:`FlowTokenInvalidError`), read each per-case field's answer from its shown case, and
   coerce the values filled so far (:mod:`~tai42_channel_whatsapp.inbound.step_values`, over the
@@ -48,7 +48,8 @@ from tai42_contract.interactions import (
 from tai42_kit.interactions import display_slot_text, offered_picks
 
 from tai42_channel_whatsapp.channel.forms import NOTIFY_FORM_TOKEN_PREFIX
-from tai42_channel_whatsapp.correlation import CachedFlowForm, EndpointForm, get_cached_flow_form, get_endpoint_form
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, get_endpoint_form
+from tai42_channel_whatsapp.flow_form_sidecar import CachedFlowForm, get_cached_flow_form
 from tai42_channel_whatsapp.flow_pictures import embed_display_pictures
 from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, SUCCESS_SCREEN, page_screen_id
 from tai42_channel_whatsapp.flows_components import component_names, payload_labels

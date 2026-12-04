@@ -170,7 +170,7 @@ def _seed_invite(wire, raw_token: str, *, user_id="usr-1", expires=None):
         "disabled": False,
         "created_at": future(0),
     }
-    wire.invites.rows[service.token_hash(raw_token)] = {
+    wire.invites.rows[service.invite_token_hash(raw_token)] = {
         "user_id": user_id,
         "expires_at": expires if expires is not None else future(),
         "consumed_at": None,
@@ -260,19 +260,6 @@ async def test_invite_replay_rejected_no_reissue(wire, redis_fake):
     assert response_json(replay) == {"error": "Invalid or expired invite"}
     assert wire.users.rows["usr-1"]["password_hash"] == issued_hash  # no password rotation
     assert wire.sessions.rows == sessions_after_first  # no new session
-
-
-# -- AC-required boot guard -----------------------------------------------------
-
-
-def test_boot_guard_raises_when_unpopulated():
-    # The autouse reset clears the active provider, so the boot guard fails loudly.
-    with pytest.raises(RuntimeError, match="never instantiated"):
-        routes_login._assert_accounts_provider_instantiated()
-
-
-def test_boot_guard_passes_when_populated(wire):
-    routes_login._assert_accounts_provider_instantiated()
 
 
 # -- the per-IP throttle keys on the kit's client bucket ---------------------------
