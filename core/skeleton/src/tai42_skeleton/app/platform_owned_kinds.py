@@ -11,13 +11,14 @@ from tai42_contract.app import tai42_app
 
 
 def register_platform_owned_kinds() -> None:
-    """Register the preset, agent template, stored file, hook, trigger link, conversation route and connection kinds."""
+    """Register the platform's owned kinds, from the preset kind to the connection and the session kinds."""
     from tai42_skeleton.connectors.service.connection_service.ownership import connection_registration
     from tai42_skeleton.operations.conversations import route_registration
     from tai42_skeleton.operations.hooks import hook_registration
     from tai42_skeleton.operations.presets import preset_registration
     from tai42_skeleton.operations.sessions import agent_template_registration
     from tai42_skeleton.operations.trigger_links import trigger_link_registration
+    from tai42_skeleton.sessions.ownership import session_registration
     from tai42_skeleton.storage.ownership import stored_file_registration
 
     for registration in (
@@ -28,5 +29,6 @@ def register_platform_owned_kinds() -> None:
         trigger_link_registration(),
         route_registration(),
         connection_registration(),
+        session_registration(),
     ):
         tai42_app.ownership.register(registration)

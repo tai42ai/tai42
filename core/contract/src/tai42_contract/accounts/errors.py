@@ -90,6 +90,13 @@ class LastAdminError(Exception):
     __tai_error_kind__ = ErrorKind.CONFLICT
 
 
+class PrincipalEndRefusedError(Exception):
+    """A principal's end that holds things and has nobody to receive them; refused, nothing written."""
+
+    # Nobody can receive what the principal holds — a state conflict.
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+
 __all__ = [
     "LastAdminError",
     "LoginAttachError",
@@ -98,4 +105,5 @@ __all__ = [
     "MemberActionConflictError",
     "MemberActionError",
     "MemberActionNotFoundError",
+    "PrincipalEndRefusedError",
 ]

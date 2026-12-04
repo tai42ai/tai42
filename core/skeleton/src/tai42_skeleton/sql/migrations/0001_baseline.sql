@@ -6,7 +6,8 @@
 -- versioned-document store and its role_audit append-only triggers, the
 -- access-control policy/route tables, the
 -- marketplace install-attribution record, the per-person settings overrides, the
--- tool-metadata overlay, and the platform-side runs index. One transaction (the runner wraps each file); every
+-- ownership acts' transfers and ended principals, the tool-metadata overlay, and
+-- the platform-side runs index. One transaction (the runner wraps each file); every
 -- object guards with IF NOT EXISTS / ON CONFLICT so a replay is inert.
 -- ============================================================
 
@@ -556,6 +557,68 @@ CREATE TABLE IF NOT EXISTS person_limits (
     network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
     PRIMARY KEY (person)
 );
+
+-- ============================================================
+-- Ownership acts — the one-record transfers and the ended principals
+-- ============================================================
+-- `owner_transfers`: one row per administrator's one-record transfer, written in
+-- the transaction of the owner rewrite, with the three principals' display names
+-- and the former owner's kind as they stood at the transfer, so the former owner's
+-- notification reads the row and never a principal row a removal deleted since.
+-- `told_at` is set with the notification's write. `principal_ends`: one row per
+-- ended principal that had something to work on, written in the principal guard's
+-- transaction with the account's change; `works_on` is what the act works on and
+-- `expired`, `revoked`, `removed_with_account`, `passed` and `needs_key` what each
+-- step did. In both tables `holder` and `lease_until` are the worker's hold: a row
+-- whose `holder` is NULL or whose `lease_until` has passed is lapsed, and every
+-- write of a holding worker is fenced by its `holder`.
+CREATE TABLE IF NOT EXISTS owner_transfers (
+    id                  UUID         NOT NULL,
+    kind                TEXT         NOT NULL,
+    name                TEXT         NOT NULL,
+    former_owner        TEXT         NOT NULL,
+    former_owner_name   TEXT         NOT NULL,
+    former_owner_kind   TEXT         NOT NULL CHECK (former_owner_kind IN ('human', 'service')),
+    owner               TEXT         NOT NULL,
+    owner_name          TEXT         NOT NULL,
+    transferred_by      TEXT         NOT NULL,
+    transferred_by_name TEXT         NOT NULL,
+    transferred_at      TIMESTAMPTZ  NOT NULL,
+    told_at             TIMESTAMPTZ,
+    holder              TEXT,
+    lease_until         TIMESTAMPTZ,
+    PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS owner_transfers_untold_idx ON owner_transfers (transferred_at) WHERE told_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS principal_ends (
+    id                    UUID         NOT NULL,
+    principal             TEXT         NOT NULL,
+    principal_name        TEXT         NOT NULL,
+    principal_kind        TEXT         NOT NULL CHECK (principal_kind IN ('human', 'service')),
+    performed_by          TEXT         NOT NULL,
+    performed_by_name     TEXT         NOT NULL,
+    administrator         TEXT         NOT NULL,
+    administrator_name    TEXT         NOT NULL,
+    administrator_kind    TEXT         NOT NULL CHECK (administrator_kind IN ('human', 'service')),
+    kind                  TEXT         NOT NULL CHECK (kind IN ('disabled', 'removed')),
+    works_on              JSONB        NOT NULL,
+    expired               JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    revoked               JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    removed_with_account  JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    passed                JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    needs_key             JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    written_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    done_at               TIMESTAMPTZ,
+    administrator_told_at TIMESTAMPTZ,
+    owner_told_at         TIMESTAMPTZ,
+    holder                TEXT,
+    lease_until           TIMESTAMPTZ,
+    PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS principal_ends_principal_idx ON principal_ends (principal) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS principal_ends_administrator_idx ON principal_ends (administrator)
+    WHERE administrator_told_at IS NULL;
 
 -- ============================================================
 -- Tool metadata overlay — folders + per-tool organizational row

@@ -1,0 +1,130 @@
+"""A REAL Postgres exercise of the administrator's one-record transfer: the rewrite with its row, then the tell.
+
+It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Without the opt-in the tests SKIP VISIBLY.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from tai42_contract.ownership import OwnerEndedError
+from tests._store_sql import execute_store_sql
+
+from tai42_skeleton.ownership import team_things, tells
+from tai42_skeleton.ownership.completer import complete_once
+from tai42_skeleton.ownership.team_thing_refusals import FormerOwnerNotToldError
+from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
+
+from ._acts_world import ActsWorld, acts_world, column, gadget
+
+pytestmark = pytest.mark.integration
+
+__all__ = ["acts_world"]
+
+
+@pytest.fixture
+def receivers(monkeypatch: pytest.MonkeyPatch, acts_world: ActsWorld) -> ActsWorld:
+    """Every human principal of the world is a person's; the service principal is no one's."""
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.operations.limits.person import Person
+
+    async def person_of(principal: str) -> Person:
+        key = None if principal == acts_world.service else principal
+        return Person(key=key, principal_ids=(principal,))
+
+    monkeypatch.setattr(team_things, "person_of_principal", person_of)
+    monkeypatch.setattr(team_things, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    return acts_world
+
+
+async def test_a_transfer_lands_with_its_row_and_tells_the_former_owner(receivers: ActsWorld) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+
+    moved = await transfer_team_thing(world.admin, "gadgets", "g-private", world.second_admin)
+
+    record = world.gadgets.records["g-private"]
+    assert (record.owner, record.transferred_by, record.transferred_at) == (
+        world.second_admin,
+        world.admin,
+        moved.transferred_at,
+    )
+    assert (moved.owner, moved.transferred_by, moved.enabled) == (world.second_admin, world.admin, True)
+    assert world.told_to(world.maker) == [
+        f"Ada transferred your gadget g-private to Bea at {moved.transferred_at.isoformat()}."
+    ]
+    assert (
+        await column(
+            "SELECT former_owner_name || '/' || owner_name || '/' || transferred_by_name FROM owner_transfers "
+            "WHERE former_owner = %s",
+            world.maker,
+        )
+        == "Max/Bea/Ada"
+    )
+    assert await column(
+        "SELECT told_at IS NOT NULL AND holder IS NULL FROM owner_transfers WHERE former_owner = %s", world.maker
+    )
+
+
+async def test_a_transfer_with_no_receiver_goes_to_the_administrator(receivers: ActsWorld) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    moved = await transfer_team_thing(world.admin, "gadgets", "g-private", None)
+    assert moved.owner == world.admin
+
+
+async def test_a_transfer_to_an_ended_principal_is_refused_with_nothing_written(receivers: ActsWorld) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    await execute_store_sql(
+        "UPDATE access_control_principals SET disabled = true WHERE user_id = %s", (world.second_admin,)
+    )
+
+    with pytest.raises(OwnerEndedError):
+        await transfer_team_thing(world.admin, "gadgets", "g-private", world.second_admin)
+
+    assert world.gadgets.records["g-private"].owner == world.maker
+    assert await column("SELECT count(*) FROM owner_transfers WHERE former_owner = %s", world.maker) == 0
+
+
+async def test_a_tell_that_fails_answers_503_and_the_completer_tells_from_the_row(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    recorded = tells.record_notification
+
+    async def down(message: str, **fields: Any) -> dict[str, Any]:
+        raise ConnectionError("feed store down")
+
+    monkeypatch.setattr(tells, "record_notification", down)
+    with pytest.raises(FormerOwnerNotToldError) as refused:
+        await transfer_team_thing(world.admin, "gadgets", "g-private", None)
+
+    assert str(refused.value) == (
+        f"gadget g-private is {world.admin}'s now; its former owner is not yet told: feed store down"
+    )
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column("SELECT told_at IS NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+
+    monkeypatch.setattr(tells, "record_notification", recorded)
+    await execute_store_sql(
+        "UPDATE owner_transfers SET lease_until = now() - interval '1 second' WHERE former_owner = %s", (world.maker,)
+    )
+    await complete_once()
+
+    assert len(world.told_to(world.maker)) == 1
+    assert await column("SELECT told_at IS NOT NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+
+
+async def test_a_service_principal_s_transfer_is_addressed_to_its_kind(receivers: ActsWorld) -> None:
+    world = receivers
+    world.gadgets.records["g-bot"] = gadget(world.service)
+    moved = await transfer_team_thing(world.admin, "gadgets", "g-bot", None)
+    told = [call for call in world.told if call["address"].principal == world.service]
+    assert [call["address"].kind for call in told] == ["service"]
+    assert told[0]["message"] == (
+        f"Ada transferred nightly-bot's gadget g-bot to Ada at {moved.transferred_at.isoformat()}."
+    )

@@ -269,6 +269,20 @@ async def test_update_member_cannot_disable_last_admin(wire):
     assert wire.users.rows["usr-1"]["disabled"] is False
 
 
+async def test_update_member_disable_refused_for_an_end_nobody_receives_is_a_conflict(wire):
+    # The platform refuses an end that holds things nobody can receive; no credential is killed.
+    _add_user(wire, "usr-1", role="admin")
+    _add_user(wire, "usr-2", role="user")
+    wire.admin.holding.add("usr-2")
+    wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
+    with pytest.raises(MemberActionConflictError, match="no administrator is bound to receive them"):
+        await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=True)
+        )
+    assert "th" in wire.sessions.rows
+    assert wire.users.rows["usr-2"]["disabled"] is False
+
+
 async def test_update_member_cannot_demote_last_admin(wire):
     _add_user(wire, "usr-1", role="admin")
     with pytest.raises(MemberActionConflictError, match="last enabled admin"):
@@ -373,6 +387,17 @@ async def test_remove_member_cannot_delete_last_admin(wire):
         await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=NoInput())
     assert "usr-1" in wire.users.rows
     assert "th" in wire.sessions.rows
+
+
+async def test_remove_member_refused_for_an_end_nobody_receives_is_a_conflict(wire):
+    # The platform refuses before anything of the plugin's own is touched.
+    _add_user(wire, "usr-1", role="admin")
+    _add_user(wire, "usr-2", role="user", password_hash="h")
+    wire.admin.holding.add("usr-2")
+    with pytest.raises(MemberActionConflictError, match="no administrator is bound to receive them"):
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    assert "usr-2" in wire.users.rows
+    assert ("remove_person_limits", "usr-2") not in wire.admin.calls
 
 
 async def test_remove_member_retried_after_a_mid_way_failure_completes(wire, monkeypatch):

@@ -15,6 +15,7 @@ from tai42_contract.accounts.errors import (
     MemberActionConflictError,
     MemberActionError,
     MemberActionNotFoundError,
+    PrincipalEndRefusedError,
 )
 from tai42_contract.accounts.models import (
     ButtonMethod,
@@ -84,5 +85,6 @@ __all__ = [
     "MemberPrincipalState",
     "MemberRow",
     "PasswordCredential",
+    "PrincipalEndRefusedError",
     "SessionRevocation",
 ]

@@ -184,6 +184,8 @@ class LifespanMixin(LifecycleState):
             self._spawn_sandbox_reaper()
             # Start the sessions' walk where a provider and the skeleton store back sessions.
             self._spawn_sessions_reaper()
+            # Start the ownership completer where the skeleton store holds the acts' records.
+            self._spawn_ownership_completer()
             # Start the inbound-media retention reaper so an abandoned pending upload and
             # an expired bound blob are reclaimed on a fixed cadence. Spawned
             # unconditionally (a no-op each pass absent a store/provider), so both the
@@ -233,6 +235,7 @@ class LifespanMixin(LifecycleState):
                 ("interactions reaper cancel", self._cancel_interactions_reaper),
                 ("sandbox reaper cancel", self._cancel_sandbox_reaper),
                 ("sessions reaper cancel", self._cancel_sessions_reaper),
+                ("ownership completer cancel", self._cancel_ownership_completer),
                 ("session holders stop", self._stop_session_holders),
                 ("media reaper cancel", self._cancel_media_reaper),
                 ("monitoring health watch cancel", self._cancel_monitoring_health_watch),
@@ -421,6 +424,22 @@ class LifespanMixin(LifecycleState):
     async def _cancel_sessions_reaper(self) -> None:
         """Cancel the sessions' walk and await its termination at shutdown."""
         task, self._sessions_reaper_task = self._sessions_reaper_task, None
+        await self._cancel_perpetual_task(task)
+
+    def _spawn_ownership_completer(self) -> None:
+        """Start the ownership completer, but ONLY where the skeleton store holds the ownership acts' records."""
+        if not component_store_configured(SKELETON_COMPONENT):
+            return
+        from tai42_skeleton.ownership.completer import run_ownership_complete_loop
+
+        self._ownership_completer_task = asyncio.create_task(
+            run_ownership_complete_loop(), name="tai-ownership-completer"
+        )
+        self._ownership_completer_task.add_done_callback(self._on_perpetual_task_done)
+
+    async def _cancel_ownership_completer(self) -> None:
+        """Cancel the ownership completer and await its termination at shutdown."""
+        task, self._ownership_completer_task = self._ownership_completer_task, None
         await self._cancel_perpetual_task(task)
 
     @staticmethod

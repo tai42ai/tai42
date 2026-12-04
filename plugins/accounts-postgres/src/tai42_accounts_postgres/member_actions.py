@@ -30,6 +30,7 @@ from tai42_contract.accounts.errors import (
     MemberActionBadRequestError,
     MemberActionConflictError,
     MemberActionNotFoundError,
+    PrincipalEndRefusedError,
 )
 from tai42_contract.template import TemplatedText
 
@@ -230,7 +231,8 @@ async def _update_member(
     """Change a member's role and/or disabled state.
 
     The current role is the one the member's principal holds. A role change and a disable
-    go through the admin services, which refuse the last enabled admin (a conflict). A
+    go through the admin services, which refuse the last enabled admin and an end that holds
+    things nobody can receive (each a conflict). A
     disable kills credentials first: the principal is disabled, then the sessions are
     deleted, then the plugin's own row is marked; a re-enable reverses it (marker last).
     """
@@ -255,7 +257,7 @@ async def _update_member(
         if payload.disabled:
             try:
                 await admin.set_user_disabled(target, True)
-            except LastAdminError as exc:
+            except (LastAdminError, PrincipalEndRefusedError) as exc:
                 raise MemberActionConflictError(str(exc)) from exc
             await service.sessions_store().delete_for_user(target)
             await store.set_disabled(target, True)
@@ -278,7 +280,8 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     """Delete a member or cancel an invitation.
 
     The principal's policy goes first through the admin services (revoking owned keys),
-    which refuse the last enabled admin (a conflict, nothing removed); then the person's
+    which refuse the last enabled admin and an end that holds things nobody can receive (each a
+    conflict, nothing removed); then the person's
     per-person settings override, the sessions, the invites and the row. A mid-way failure
     leaves a re-deletable user, never an orphaned live credential: a re-run finds the
     principal already removed and completes the remaining steps.
@@ -295,7 +298,7 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     if target in await admin.principal_roles([target]):
         try:
             await admin.remove_policy(target)
-        except LastAdminError as exc:
+        except (LastAdminError, PrincipalEndRefusedError) as exc:
             raise MemberActionConflictError(str(exc)) from exc
     await admin.remove_person_limits(target)
     await service.sessions_store().delete_for_user(target)

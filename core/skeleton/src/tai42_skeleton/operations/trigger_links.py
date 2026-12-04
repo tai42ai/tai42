@@ -38,7 +38,7 @@ from tai42_skeleton.operations.response_models.hooks import (
     TriggerLinkListView,
     TriggerLinkView,
 )
-from tai42_skeleton.ownership import creating_owner, owned_write, records_in_reach
+from tai42_skeleton.ownership import acting_owner, owned_write, records_in_reach
 
 
 class TriggerLinkCreate(BaseModel):
@@ -140,7 +140,7 @@ async def create_trigger_link(
     The link is owned by the acting principal, never a request field, and private.
     """
     caller = await resolve_caller()
-    owner = creating_owner()
+    owner = acting_owner()
     if not owner:
         raise OwnerUnboundError(TRIGGER_LINK_KIND)
     runs_as_fingerprint = await assert_runs_as_bindable(caller, TRIGGER_LINK_KIND.noun.one, runs_as, owner=owner)

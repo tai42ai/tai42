@@ -30,7 +30,7 @@ from typing import Any
 from pydantic import BaseModel, Field, RootModel
 from tai42_contract.access_control.models import Principal, PrincipalKind
 from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
-from tai42_contract.accounts.errors import LastAdminError
+from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 
 from tai42_skeleton.access_control import management, roles
 from tai42_skeleton.access_control.store import access_control_store
@@ -153,8 +153,9 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     lives with that provider and changes through its member actions on the Members page — and
     otherwise flips both homes through the guarded disabled writer (a principal whose login
     record a provider keeps without holding its credential is disabled here). Disabling the
-    last enabled admin principal is refused (409) by the last-admin guard. A display-name edit
-    is accepted for any kind. Returns the updated principal; a missing principal is a 404.
+    last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
+    holds things nobody can receive. A display-name edit is accepted for any kind. Returns the
+    updated principal; a missing principal is a 404.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -170,6 +171,8 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
             await roles.set_principal_disabled(user_id, disabled)
         except LastAdminError as exc:
             raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
+        except PrincipalEndRefusedError as exc:
+            raise ConflictError(str(exc)) from exc
         except KeyError as exc:
             raise NotFoundError(f"principal not found: {user_id!r}") from exc
     if display_name is not None:
@@ -195,9 +198,9 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     — that provider's member actions on the Members page remove the principal and the record
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
-    enabled admin principal is refused (409) by the last-admin guard. A missing principal is a
-    404. A ``human`` principal no provider claims is its own person: its per-person settings
-    override goes with it.
+    enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
+    things nobody can receive. A missing principal is a 404. A ``human`` principal no provider
+    claims is its own person: its per-person settings override goes with it.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -210,6 +213,8 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
         await roles.delete_principal(user_id, person=user_id)
     except LastAdminError as exc:
         raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
+    except PrincipalEndRefusedError as exc:
+        raise ConflictError(str(exc)) from exc
     except KeyError as exc:
         raise NotFoundError(f"principal not found: {user_id!r}") from exc
     return {"user_id": user_id, "deleted": True}

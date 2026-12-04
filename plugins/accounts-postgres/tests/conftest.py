@@ -25,7 +25,7 @@ import psycopg
 import pytest
 import tai42_kit.doors
 from starlette.requests import Request
-from tai42_contract.accounts.errors import LastAdminError
+from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.app import HostedUiPaths
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
@@ -469,7 +469,9 @@ class FakeAdminServices:
     recorded. The last-admin rule is the platform's: a demotion, a disable or a removal of the
     last enabled ``admin`` raises ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
     name outside it raises ``KeyError`` before writing. ``None`` accepts every name.
-    ``fail_apply_role`` fails role application with a store fault.
+    ``fail_apply_role`` fails role application with a store fault. The principals in
+    ``holding`` hold things nobody can receive: their disable and removal raise
+    ``PrincipalEndRefusedError`` with nothing written.
     """
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
@@ -477,6 +479,7 @@ class FakeAdminServices:
     known_roles: set[str] | None = None
     roles: dict[str, str | None] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
+    holding: set[str] = field(default_factory=set)
 
     def _refuse_if_last_admin(self, user_id: str) -> None:
         if self.roles.get(user_id) != "admin" or user_id in self.disabled:
@@ -484,6 +487,12 @@ class FakeAdminServices:
         others = [uid for uid, role in self.roles.items() if uid != user_id and role == "admin"]
         if not [uid for uid in others if uid not in self.disabled]:
             raise LastAdminError("the last enabled admin principal cannot be demoted, disabled or deleted")
+
+    def _refuse_if_holding(self, user_id: str) -> None:
+        if user_id in self.holding:
+            raise PrincipalEndRefusedError(
+                f"principal {user_id} holds 1 things and no administrator is bound to receive them"
+            )
 
     async def create_principal(
         self,
@@ -516,6 +525,7 @@ class FakeAdminServices:
         if user_id not in self.roles:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
         self._refuse_if_last_admin(user_id)
+        self._refuse_if_holding(user_id)
         self.roles.pop(user_id)
         self.disabled.discard(user_id)
 
@@ -523,6 +533,7 @@ class FakeAdminServices:
         self.calls.append(("set_user_disabled", user_id, str(disabled)))
         if disabled:
             self._refuse_if_last_admin(user_id)
+            self._refuse_if_holding(user_id)
             self.disabled.add(user_id)
         else:
             self.disabled.discard(user_id)

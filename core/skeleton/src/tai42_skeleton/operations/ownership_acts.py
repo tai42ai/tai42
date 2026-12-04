@@ -27,7 +27,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.ownership import check_act, creating_owner, owned_write
+from tai42_skeleton.ownership import acting_owner, check_act, owned_write
 
 #: Whom a record is shared with: named principals, or ``*``, the whole deployment.
 ShareWith = Annotated[list[PrincipalId], Field(min_length=1)] | Literal["*"]
@@ -88,14 +88,14 @@ async def owners_write(record: OwnedRecord, act: OwnershipAct, *, name: str, fea
 async def write_ownership(existing: OwnedRecord | None, kind: OwnedKind, *, name: str, feature: str) -> dict[str, Any]:
     """The ownership fields a write naming ``name`` stores, its act asked of the one check.
 
-    No ``existing`` record: a create, owned by :func:`~tai42_skeleton.ownership.creating_owner`
+    No ``existing`` record: a create, owned by :func:`~tai42_skeleton.ownership.acting_owner`
     (:class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts), the fields
     :func:`created_ownership` gives. An ``existing`` one: its owner's edit, its fields kept. The
     caller makes the store write under :func:`~tai42_skeleton.ownership.owned_write` of the
     fields' owner.
     """
     if existing is None:
-        owner = creating_owner()
+        owner = acting_owner()
         if not owner:
             raise OwnerUnboundError(kind)
         return created_ownership(owner)

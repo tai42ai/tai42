@@ -590,31 +590,56 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
 
     A disable of the last enabled admin principal raises
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written; a
-    re-enable needs no count. The guard writes both the authoritative
+    re-enable needs no count. A disable is the principal's end: what it holds is listed under
+    the guard and the end refused as :func:`~tai42_skeleton.ownership.principal_end.list_principal_end`
+    refuses it, nothing written; its record is written with the change, and its steps run after the
+    commit, a failing step raised with the account disabled. A re-enable ends every act on the
+    principal not done, in its transaction. The guard writes both the authoritative
     ``access_control_principals.disabled`` column and its ``policy_data['disabled']``
     projection in one transaction; enforcement is refreshed after it commits. Raises
     ``KeyError`` when the principal (or its policy row) is absent.
     """
+    # The end's modules read the ownership registry off the app, whose server imports this module.
+    from tai42_skeleton.ownership.end_rows import close_ends_on
+    from tai42_skeleton.ownership.end_steps import complete_end
+    from tai42_skeleton.ownership.principal_end import OpenedEnd, list_principal_end, record_principal_end
+
+    opened: OpenedEnd | None = None
     async with access_control_store().principal_guard_txn() as guard:
         if disabled:
             await guard.refuse_if_last_admin(user_id)
-        committed = await guard.set_disabled(user_id, disabled)
+            listed = await list_principal_end(guard, user_id, "disabled")
+            committed = await guard.set_disabled(user_id, True)
+            opened = await record_principal_end(guard, listed)
+        else:
+            committed = await guard.set_disabled(user_id, False)
+            await close_ends_on(guard.connection, user_id)
     await refresh_enforcement(user_id, committed)
+    if opened is not None:
+        await complete_end(opened.row, opened.holder)
 
 
 async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     """Delete a principal's policy row and principal row under the advisory-locked guard, then revoke owned keys.
 
     Deleting the last enabled admin principal raises
-    :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written. The guard
-    deletes both rows in one transaction, with ``person``'s per-person settings override where
-    ``person`` is given, so the rows and the override go together or not at all; owned keys are
-    revoked AFTER it commits (see :func:`revoke_owned_keys_and_bump`). The principal is expected
-    to EXIST: a missing policy row or principal row is an invariant breach and raises
-    ``KeyError`` (loud) rather than proceeding silently.
+    :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written. The delete is
+    the principal's end: what it holds is listed under the guard and the end refused as
+    :func:`~tai42_skeleton.ownership.principal_end.list_principal_end` refuses it, nothing written;
+    its record is written with the delete, and its steps run after the owned keys are revoked, a
+    failing step raised with the principal removed. The guard deletes both rows in one transaction,
+    with ``person``'s per-person settings override where ``person`` is given, so the rows and the
+    override go together or not at all; owned keys are revoked AFTER it commits (see
+    :func:`revoke_owned_keys_and_bump`). The principal is expected to EXIST: a missing policy row or
+    principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding silently.
     """
+    # The end's modules read the ownership registry off the app, whose server imports this module.
+    from tai42_skeleton.ownership.end_steps import complete_end
+    from tai42_skeleton.ownership.principal_end import list_principal_end, record_principal_end
+
     async with access_control_store().principal_guard_txn() as guard:
         await guard.refuse_if_last_admin(user_id)
+        listed = await list_principal_end(guard, user_id, "removed")
         policy_existed, principal_existed = await guard.delete(user_id)
         if not policy_existed:
             raise KeyError(f"cannot remove policy for unknown principal: {user_id!r}")
@@ -622,7 +647,10 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
         if person is not None:
             await person_limits_store().remove(person, conn=guard.connection)
+        opened = await record_principal_end(guard, listed)
     await revoke_owned_keys_and_bump(user_id)
+    if opened is not None:
+        await complete_end(opened.row, opened.holder)
 
 
 class SkeletonAccountsAdminServices:

@@ -116,7 +116,7 @@ from tai42_skeleton.operations.ownership_acts import (
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
-from tai42_skeleton.ownership import creating_owner, owned_write
+from tai42_skeleton.ownership import acting_owner, owned_write
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.time import server_time
@@ -542,7 +542,7 @@ async def create_schedule(
 
 async def _owner_and_fingerprint(caller: Any, runs_as: str | None) -> tuple[str, str | None]:
     """A create's owner, the acting principal, and the fingerprint of ``runs_as``, a key of it, under the write rule."""
-    owner = creating_owner()
+    owner = acting_owner()
     if not owner:
         raise OwnerUnboundError(SCHEDULE_KIND)
     return owner, await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)

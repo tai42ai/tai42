@@ -50,6 +50,7 @@ _FAMILY_DOORS = {
     "metrics": "metrics",
     "notifications": "api:notifications",
     "observability": "api:observability",
+    "ownership": "api:ownership",
     "presets": "api:presets",
     "principals": "api:principals",
     "resources": "api:resources",

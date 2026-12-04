@@ -54,11 +54,11 @@ async def owned_write(kind: OwnedKind, owner: str | None) -> AsyncIterator[str]:
         yield owner
 
 
-def creating_owner() -> str | None:
-    """The owner a request's create stamps: the acting principal (a key's act: its principal), or ``None``.
+def acting_owner() -> str | None:
+    """The principal a request owns by: what its create stamps and an administrator's default transfer receives.
 
-    ``None`` when no principal acts. With access control off it is the deployment's own principal,
-    the one there is.
+    The acting principal (a key's act: its principal); ``None`` when no principal acts. With access
+    control off it is the deployment's own principal, the one there is.
     """
     return DEPLOYMENT_PRINCIPAL if not access_control_settings().enable else acting_principal()
 
@@ -67,8 +67,8 @@ def creating_owner() -> str | None:
 async def owned_create(kind: OwnedKind) -> AsyncIterator[str]:
     """Run the ``async with`` body — a request's create of a ``kind`` record — and yield its owner.
 
-    The owner is :func:`creating_owner`'s. The owner's standing is held as :func:`owned_write`
+    The owner is :func:`acting_owner`'s. The owner's standing is held as :func:`owned_write`
     holds it; raises :class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts.
     """
-    async with owned_write(kind, creating_owner()) as owner:
+    async with owned_write(kind, acting_owner()) as owner:
         yield owner

@@ -63,8 +63,21 @@ class AlreadyOwnedError(OperationError):
         super().__init__(f"{kind.noun.one} {name} is {owner}'s already")
 
 
+class FormerOwnerNotToldError(OperationError):
+    """A transfer that landed whose former owner's notification could not be written; the completer tells them."""
+
+    status: ClassVar[int] = 503
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self, kind: OwnedKind, name: str, receiver: str, cause: BaseException) -> None:
+        """Report the ``kind`` record ``name`` now ``receiver``'s, its former owner not told for ``cause``."""
+        told = str(cause) or type(cause).__name__
+        super().__init__(f"{kind.noun.one} {name} is {receiver}'s now; its former owner is not yet told: {told}")
+
+
 __all__ = [
     "AlreadyOwnedError",
+    "FormerOwnerNotToldError",
     "NotAPersonError",
     "PrincipalMissingError",
     "TeamThingOutOfReachError",

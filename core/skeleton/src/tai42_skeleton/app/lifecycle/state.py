@@ -184,6 +184,7 @@ class LifecycleState(ABC):
         # a fixed cadence; runs until cancelled at shutdown.
         self._sandbox_reaper_task: asyncio.Task[None] | None = None
         self._sessions_reaper_task: asyncio.Task[None] | None = None
+        self._ownership_completer_task: asyncio.Task[None] | None = None
 
         # The inbound-media retention reaper loop, owned by app_context: the sole deleter
         # of an ingested blob and its metadata past their horizon (an abandoned pending

@@ -21,14 +21,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, cast
 
 from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from tai42_contract.access_control import DISABLED_CLAIM
-from tai42_contract.access_control.models import AccessPolicy
+from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_kit.clients.impl.postgres import Json, read_connection
 
@@ -76,23 +77,31 @@ def _principal_row(row: tuple[Any, ...]) -> dict[str, Any]:
     }
 
 
-async def _count_other_enabled_admins_on_cursor(cur: Any, user_id: str) -> int:
-    """Enabled admin principals OTHER than ``user_id``, counted on ``cur``.
+async def _enabled_admins_on_cursor(cur: Any, excluding: str | None) -> list[tuple[str, PrincipalKind]]:
+    """Each enabled admin principal's id and kind, ``excluding`` left out, read on ``cur``.
 
-    Counted: a principal whose row is not ``disabled`` and whose OWN policy row holds admin
+    An admin is a principal whose row is not ``disabled`` and whose OWN policy row holds admin
     standing (:func:`_holds_admin_standing`: ``"*"`` scopes, no condition, no ``disabled``
     marker). Reusing the shared admin predicate and the marker enforcement reads keeps this
-    count from drifting from the principals enforcement lets act as admin.
+    list from drifting from the principals enforcement lets act as admin.
     """
     await cur.execute(
-        "SELECT p.scopes, p.policy_data, p.condition "
+        "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition "
         "FROM access_control_principals pr "
         "JOIN access_control_policies p ON p.user_id = pr.user_id "
-        "WHERE pr.disabled = FALSE AND pr.user_id <> %s",
-        (user_id,),
+        "WHERE pr.disabled = FALSE AND pr.user_id IS DISTINCT FROM %s "
+        "ORDER BY pr.user_id",
+        (excluding,),
     )
     rows = await cur.fetchall()
-    return sum(1 for row in rows if _holds_admin_standing(policy_body_from_row(row)))
+    return [
+        (row[0], cast("PrincipalKind", row[1])) for row in rows if _holds_admin_standing(policy_body_from_row(row[2:]))
+    ]
+
+
+async def _count_other_enabled_admins_on_cursor(cur: Any, user_id: str) -> int:
+    """Enabled admin principals OTHER than ``user_id``, counted on ``cur``."""
+    return len(await _enabled_admins_on_cursor(cur, user_id))
 
 
 async def _target_is_enabled_admin_on_cursor(cur: Any, user_id: str) -> bool:
@@ -167,6 +176,14 @@ async def _insert_principal_on_cursor(
     row = await cur.fetchone()
     assert row is not None  # noqa: S101 — INSERT ... RETURNING always yields the inserted row
     return _principal_row(row)
+
+
+@dataclass(frozen=True, slots=True)
+class SharedPrincipalGuard:
+    """A share of the principal guard's lock: its transaction's connection and the principal rows read under it."""
+
+    connection: AsyncConnection[TupleRow]
+    principals: dict[str, dict[str, Any]]
 
 
 class PrincipalGuard:
@@ -365,16 +382,15 @@ class PrincipalsStoreMixin(ABC):
             yield PrincipalGuard(conn, cur, self)
 
     @asynccontextmanager
-    async def principals_under_shared_guard(
-        self, user_ids: Collection[str]
-    ) -> AsyncIterator[dict[str, dict[str, Any]]]:
-        """One guard pool transaction under a SHARE of :data:`FIRST_PRINCIPAL_LOCK_KEY`: the rows by id.
+    async def shared_guard_txn(self, user_ids: Collection[str]) -> AsyncIterator[SharedPrincipalGuard]:
+        """One guard pool transaction under a SHARE of :data:`FIRST_PRINCIPAL_LOCK_KEY`, with the rows of ``user_ids``.
 
-        An id with no row is absent. Shares never wait for each other; every guarded mutation
-        takes the key exclusively (:meth:`principal_guard_txn`) — one lock space, one pool for its
-        takers — so it waits for a share held through the block, and a share taken after it waits
-        for its commit and reads the rows it left. Released at the transaction's end, the block's
-        exit; a body's leases of the skeleton pool never wait on a taker.
+        An id with no row is absent from the rows. Shares never wait for each other; every guarded
+        mutation takes the key exclusively (:meth:`principal_guard_txn`) — one lock space, one pool
+        for its takers — so it waits for a share held through the block, and a share taken after
+        it waits for its commit and reads the rows it left. Released at the transaction's end, the
+        block's exit; a body's leases of the skeleton pool never wait on a taker. A write on the
+        yielded connection commits or rolls back with the block.
         """
         pool = await self._guard_pool()
         async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
@@ -384,7 +400,20 @@ class PrincipalsStoreMixin(ABC):
                 (sorted(set(user_ids)),),
             )
             rows = await cur.fetchall()
-            yield {row[0]: _principal_row(row) for row in rows}
+            yield SharedPrincipalGuard(connection=conn, principals={row[0]: _principal_row(row) for row in rows})
+
+    @asynccontextmanager
+    async def principals_under_shared_guard(
+        self, user_ids: Collection[str]
+    ) -> AsyncIterator[dict[str, dict[str, Any]]]:
+        """The rows of ``user_ids`` by id, held under :meth:`shared_guard_txn`'s share through the block."""
+        async with self.shared_guard_txn(user_ids) as share:
+            yield share.principals
+
+    async def enabled_admins(self) -> list[tuple[str, PrincipalKind]]:
+        """Each enabled admin principal's id and kind, in id order."""
+        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+            return await _enabled_admins_on_cursor(cur, None)
 
     async def principal_policies(self, user_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Each existing principal's own policy body, by principal id, in one query.

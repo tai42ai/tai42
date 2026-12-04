@@ -377,6 +377,15 @@ class _FakePipeline:
         raise AssertionError(f"unhandled queued op {op!r}")
 
 
+@pytest.fixture(autouse=True)
+def _no_owned_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app with no owned kind registered: a principal's end here holds nothing to list, pass or remove."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.server import TaiMCP
+
+    monkeypatch.setattr(instance, "_app", TaiMCP(name="access-control"))
+
+
 class _FakeStorage:
     """The ``tai42_app.storage`` facet: exposes the template manager, matching the
     real ``AppStorage`` shape the auth backend reaches through."""
@@ -645,12 +654,23 @@ class _PgCursor:
             self._one = (None,)
         elif norm.startswith("SELECT count(*) FROM access_control_principals"):
             self._one = (len(pg.principals),)
-        elif norm.startswith("SELECT p.scopes, p.policy_data, p.condition FROM access_control_principals pr JOIN"):
-            (user_id,) = params
-            enabled = {pr["user_id"] for pr in pg.principals if not pr["disabled"] and pr["user_id"] != user_id}
-            self._all = [
-                (list(p["scopes"]), p["policy_data"], p["condition"]) for p in pg.policies if p["user_id"] in enabled
-            ]
+        elif norm.startswith(
+            "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition FROM access_control_principals pr JOIN"
+        ):
+            (excluding,) = params
+            enabled = {
+                pr["user_id"]: pr["kind"] for pr in pg.principals if not pr["disabled"] and pr["user_id"] != excluding
+            }
+            self._all = sorted(
+                (p["user_id"], enabled[p["user_id"]], list(p["scopes"]), p["policy_data"], p["condition"])
+                for p in pg.policies
+                if p["user_id"] in enabled
+            )
+        elif norm.startswith("SELECT works_on FROM principal_ends"):
+            # No principal has ended with something to work on in the fake: nothing passes to anyone.
+            self._all = []
+        elif norm.startswith("UPDATE principal_ends"):
+            self.rowcount = 0
         elif norm.startswith(
             "SELECT pr.user_id, p.scopes, p.policy_data, p.condition FROM access_control_principals pr"
         ):

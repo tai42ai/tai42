@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.connectors.models import ConnectionRecord
 
-from tai42_skeleton.connectors.service.connection_service.revocation import revoke_connection
+from tai42_skeleton.connectors.service.connection_service.revocation import remove_revoked_connection, revoke_connection
 
 from ..conftest import CID, OWNER, make_form_record, make_oauth_record
 from .conftest import hold_the_private_slot, recording_order
@@ -63,3 +63,28 @@ async def test_a_revoked_connection_is_revoked_no_further(harness, monkeypatch):
     assert await revoke_connection(CID) == "revoked"
 
     assert order == []
+
+
+async def test_a_revoked_connection_is_removed_with_nothing_sent_to_the_vendor(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
+    order = recording_order(monkeypatch, store)
+    await revoke_connection(CID)
+    order.clear()
+
+    assert await remove_revoked_connection(CID) is True
+
+    assert order == [("delete", CID)]
+    assert store.deleted == [CID]
+    assert await remove_revoked_connection(CID) is False
+
+
+async def test_a_connection_not_revoked_is_never_removed_with_its_grant(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
+    recording_order(monkeypatch, store)
+
+    with pytest.raises(ValueError, match="is not revoked"):
+        await remove_revoked_connection(CID)
+
+    assert store.deleted == []

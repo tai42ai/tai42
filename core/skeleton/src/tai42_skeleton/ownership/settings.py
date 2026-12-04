@@ -1,4 +1,4 @@
-"""``TAI_OWNERSHIP_VIEW_*``: the administrator's existence view of the team things."""
+"""``TAI_OWNERSHIP_VIEW_*`` and ``TAI_OWNERSHIP_COMPLETE_*``: the existence view's page, the completer's interval."""
 
 from __future__ import annotations
 
@@ -19,3 +19,17 @@ class OwnershipViewSettings(TaiBaseSettings):
 def ownership_view_settings() -> OwnershipViewSettings:
     """Return the process-cached :class:`OwnershipViewSettings`."""
     return OwnershipViewSettings()
+
+
+class OwnershipCompleteSettings(TaiBaseSettings):
+    """``TAI_OWNERSHIP_COMPLETE_*``: how often the ownership completer takes the acts owed a step or a tell."""
+
+    model_config = SettingsConfigDict(env_prefix="TAI_OWNERSHIP_COMPLETE_")
+
+    interval_seconds: int = Field(default=60, gt=0)
+
+
+@settings_cache
+def ownership_complete_settings() -> OwnershipCompleteSettings:
+    """Return the process-cached :class:`OwnershipCompleteSettings`."""
+    return OwnershipCompleteSettings()

@@ -21,6 +21,7 @@ from tai42_contract.ownership import (
     OwnershipLevel,
     RecordOutOfReachError,
 )
+from tai42_contract.sessions import SESSION_KIND
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import platform_owned_kinds
@@ -140,13 +141,14 @@ def test_the_facet_answers_every_registration_in_key_order():
     assert app.ownership.registrations() == [gadgets, widgets]
 
 
-def test_the_platform_registers_the_connection_kind_among_its_own(monkeypatch: pytest.MonkeyPatch):
+def test_the_platform_registers_the_connection_and_session_kinds_among_its_own(monkeypatch: pytest.MonkeyPatch):
     app = TaiMCP(name="ownership-facet")
     monkeypatch.setattr(platform_owned_kinds, "tai42_app", SimpleNamespace(ownership=app.ownership))
 
     platform_owned_kinds.register_platform_owned_kinds()
 
     assert app.ownership.registration(SHARED_CONNECTION_KIND_KEY).kind is CONNECTION_KIND
+    assert app.ownership.registration(SESSION_KIND.key).kind is SESSION_KIND
 
 
 async def test_a_start_empties_the_registry_its_modules_fill_again():
