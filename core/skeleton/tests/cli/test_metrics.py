@@ -14,13 +14,14 @@ from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
 import tai42_skeleton.cli.metrics as metrics
+import tai42_skeleton.cli.metrics_exporter as metrics_exporter
 
 
 def test_main_launches_uvicorn_with_default_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict] = []
     sentinel_app = object()
-    monkeypatch.setattr(metrics, "create_app", lambda: sentinel_app)
-    monkeypatch.setattr(metrics.uvicorn, "run", lambda app, **kw: calls.append({"app": app, **kw}))
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: sentinel_app)
+    monkeypatch.setattr(metrics_exporter.uvicorn, "run", lambda app, **kw: calls.append({"app": app, **kw}))
 
     result = CliRunner().invoke(metrics.main, [])
 
@@ -28,7 +29,7 @@ def test_main_launches_uvicorn_with_default_bind(monkeypatch: pytest.MonkeyPatch
     assert len(calls) == 1
     call = calls[0]
     assert call["app"] is sentinel_app
-    settings = metrics.metrics_settings()
+    settings = metrics_exporter.metrics_settings()
     assert call["host"] == settings.backend_metrics_host
     assert call["port"] == settings.backend_metrics_port
     assert call["reload"] is False
@@ -57,10 +58,10 @@ def test_main_publishes_multiproc_dir_before_serving(monkeypatch: pytest.MonkeyP
     captured: dict[str, str | None] = {}
 
     monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
-    metrics.metrics_settings.cache_clear()
-    monkeypatch.setattr(metrics, "create_app", lambda: object())
+    metrics_exporter.metrics_settings.cache_clear()
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: object())
     monkeypatch.setattr(
-        metrics.uvicorn,
+        metrics_exporter.uvicorn,
         "run",
         lambda app, **kw: captured.update(dir=os.environ.get("PROMETHEUS_MULTIPROC_DIR")),
     )
@@ -79,13 +80,13 @@ def test_main_publishes_multiproc_dir_before_serving(monkeypatch: pytest.MonkeyP
         # ``main`` cached ``metrics_settings()`` at the coded default while the env was
         # unset; clear that accessor so it rebuilds against the conftest env (restored by
         # monkeypatch) that the rest of the suite relies on.
-        metrics.metrics_settings.cache_clear()
+        metrics_exporter.metrics_settings.cache_clear()
 
 
 def test_main_launches_uvicorn_with_overridden_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict] = []
-    monkeypatch.setattr(metrics, "create_app", lambda: object())
-    monkeypatch.setattr(metrics.uvicorn, "run", lambda app, **kw: calls.append({"app": app, **kw}))
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: object())
+    monkeypatch.setattr(metrics_exporter.uvicorn, "run", lambda app, **kw: calls.append({"app": app, **kw}))
 
     result = CliRunner().invoke(metrics.main, ["--host", "0.0.0.0", "--port", "9999"])
 
@@ -96,10 +97,10 @@ def test_main_launches_uvicorn_with_overridden_bind(monkeypatch: pytest.MonkeyPa
 
 def test_main_bootstraps_env_in_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     called: list[bool] = []
-    monkeypatch.setattr(metrics, "config_mode", lambda: "file")
-    monkeypatch.setattr(metrics, "load_boot_dotenv", lambda path: called.append(True))
-    monkeypatch.setattr(metrics, "create_app", lambda: object())
-    monkeypatch.setattr(metrics.uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setattr(metrics_exporter, "config_mode", lambda: "file")
+    monkeypatch.setattr(metrics_exporter, "load_boot_dotenv", lambda path: called.append(True))
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: object())
+    monkeypatch.setattr(metrics_exporter.uvicorn, "run", lambda app, **kw: None)
 
     result = CliRunner().invoke(metrics.main, [])
 
@@ -109,10 +110,10 @@ def test_main_bootstraps_env_in_file_mode(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_main_skips_env_bootstrap_in_a_non_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     called: list[bool] = []
-    monkeypatch.setattr(metrics, "config_mode", lambda: "external")
-    monkeypatch.setattr(metrics, "load_boot_dotenv", lambda path: called.append(True))
-    monkeypatch.setattr(metrics, "create_app", lambda: object())
-    monkeypatch.setattr(metrics.uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setattr(metrics_exporter, "config_mode", lambda: "external")
+    monkeypatch.setattr(metrics_exporter, "load_boot_dotenv", lambda path: called.append(True))
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: object())
+    monkeypatch.setattr(metrics_exporter.uvicorn, "run", lambda app, **kw: None)
 
     result = CliRunner().invoke(metrics.main, [])
 
@@ -121,7 +122,7 @@ def test_main_skips_env_bootstrap_in_a_non_file_mode(monkeypatch: pytest.MonkeyP
 
 
 def test_create_app_registers_metrics_route() -> None:
-    app = metrics.create_app()
+    app = metrics_exporter.create_app()
 
     routes = {getattr(route, "path", None) for route in app.routes}
     assert "/metrics" in routes
@@ -133,7 +134,7 @@ def test_metrics_route_responds_plaintext_200(monkeypatch: pytest.MonkeyPatch, t
     # and network policy, so there is no auth-on/auth-off variation to cover.
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
 
-    with TestClient(metrics.create_app()) as client:
+    with TestClient(metrics_exporter.create_app()) as client:
         response = client.get("/metrics")
 
     assert response.status_code == 200
@@ -146,7 +147,7 @@ async def test_get_metrics_returns_prometheus_text(monkeypatch: pytest.MonkeyPat
     # The dir is owned by the init-time environment, not stamped per request.
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
 
-    response = await metrics.get_metrics()
+    response = await metrics_exporter.get_metrics()
 
     assert isinstance(response, Response)
     assert response.media_type == "text/plain"

@@ -15,20 +15,25 @@ it, and a pip failure's report with it, then a non-zero exit.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import typer
 from tai42_cli.render import render_table
 
-from tai42_skeleton.cli.native.host_boot import deployment, run_host_command
-from tai42_skeleton.marketplace.environments.rebuild import Rebuild, rebuild_environments
-from tai42_skeleton.marketplace.environments.settings import configured_plugins_dir, require_plugins_dir
-from tai42_skeleton.marketplace.locks import fleet_lock
-from tai42_skeleton.marketplace.pip import run_pip
-from tai42_skeleton.marketplace.store import MarketplaceInstallStore
+if TYPE_CHECKING:
+    from tai42_skeleton.marketplace.environments.rebuild import Rebuild
 
 NEXT_START = "running servers load the rebuilt plugin layer on their next start"
 
 
 async def _rebuild() -> Rebuild:
+    from tai42_skeleton.cli.native.host_boot import deployment
+    from tai42_skeleton.marketplace.environments.rebuild import rebuild_environments
+    from tai42_skeleton.marketplace.environments.settings import configured_plugins_dir, require_plugins_dir
+    from tai42_skeleton.marketplace.locks import fleet_lock
+    from tai42_skeleton.marketplace.pip import run_pip
+    from tai42_skeleton.marketplace.store import MarketplaceInstallStore
+
     async with deployment():
         plugins_dir = require_plugins_dir(configured_plugins_dir())
         async with fleet_lock():
@@ -46,6 +51,8 @@ def rebuild() -> None:
 
     Example: ``tai plugins rebuild``
     """
+    from tai42_skeleton.cli.native.host_boot import run_host_command
+
     result = run_host_command(_rebuild())
     records = [{"environment": o.label, "result": o.action, "detail": o.detail} for o in result.outcomes]
     typer.echo(render_table(records, ["environment", "result", "detail"]))

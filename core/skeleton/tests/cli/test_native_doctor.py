@@ -24,8 +24,8 @@ from tests.marketplace._specs import install_row, make_spec
 
 import tai42_skeleton.app.instance as instance
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.cli.native import doctor
-from tai42_skeleton.cli.native.doctor import Check
+from tai42_skeleton.cli.native import doctor_checks
+from tai42_skeleton.cli.native.doctor_checks import Check
 from tai42_skeleton.db import MigrationChainDiscovery
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments.layout import BuildInput, server_dir, write_build_record
@@ -33,18 +33,21 @@ from tai42_skeleton.marketplace.environments.swap import point_current
 
 
 def test_redact_url_masks_userinfo() -> None:
-    assert doctor._redact_url("redis://user:secret@host:6379/0") == "redis://***@host:6379/0"
-    assert doctor._redact_url("redis://:secret@host:6379/0") == "redis://***@host:6379/0"
+    assert doctor_checks._redact_url("redis://user:secret@host:6379/0") == "redis://***@host:6379/0"
+    assert doctor_checks._redact_url("redis://:secret@host:6379/0") == "redis://***@host:6379/0"
     # No userinfo -> unchanged; unset -> a clear marker, never a blank.
-    assert doctor._redact_url("redis://host:6379/0") == "redis://host:6379/0"
-    assert doctor._redact_url(None) == "(unset)"
+    assert doctor_checks._redact_url("redis://host:6379/0") == "redis://host:6379/0"
+    assert doctor_checks._redact_url(None) == "(unset)"
 
 
 def test_doctor_exits_non_zero_when_a_check_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _checks() -> list[Check]:
-        return [Check("python", doctor._INFO, "3.13.0"), Check("redis", doctor._FAIL, "cannot connect to redis://h")]
+        return [
+            Check("python", doctor_checks.INFO, "3.13.0"),
+            Check("redis", doctor_checks.FAIL, "cannot connect to redis://h"),
+        ]
 
-    monkeypatch.setattr(doctor, "_run_checks", _checks)
+    monkeypatch.setattr(doctor_checks, "run_checks", _checks)
 
     result = CliRunner().invoke(app_module.app, ["doctor"])
 
@@ -55,9 +58,9 @@ def test_doctor_exits_non_zero_when_a_check_fails(monkeypatch: pytest.MonkeyPatc
 
 def test_doctor_exits_zero_when_all_checks_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _checks() -> list[Check]:
-        return [Check("postgres", doctor._OK, "connected"), Check("redis", doctor._OK, "connected")]
+        return [Check("postgres", doctor_checks.OK, "connected"), Check("redis", doctor_checks.OK, "connected")]
 
-    monkeypatch.setattr(doctor, "_run_checks", _checks)
+    monkeypatch.setattr(doctor_checks, "run_checks", _checks)
 
     result = CliRunner().invoke(app_module.app, ["doctor"])
 
@@ -68,9 +71,9 @@ def test_doctor_json_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
     async def _checks() -> list[Check]:
-        return [Check("postgres", doctor._OK, "connected")]
+        return [Check("postgres", doctor_checks.OK, "connected")]
 
-    monkeypatch.setattr(doctor, "_run_checks", _checks)
+    monkeypatch.setattr(doctor_checks, "run_checks", _checks)
 
     result = CliRunner().invoke(app_module.app, ["--json", "doctor"])
 
@@ -91,11 +94,11 @@ def test_probe_redis_fails_and_redacts_password(monkeypatch: pytest.MonkeyPatch)
         raise RedisConnectionError("Connection refused")
         yield  # pragma: no cover - unreachable, marks this an async generator
 
-    monkeypatch.setattr(doctor, "client_ctx", _refusing)
+    monkeypatch.setattr(doctor_checks, "client_ctx", _refusing)
 
-    check = asyncio.run(doctor._probe_redis())
+    check = asyncio.run(doctor_checks._probe_redis())
 
-    assert check.status == doctor._FAIL
+    assert check.status == doctor_checks.FAIL
     assert "supersecret" not in check.detail
     assert "***" in check.detail
 
@@ -159,16 +162,16 @@ def _refusing():
 
 
 def test_probe_postgres_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "client_ctx", _yielding(_FakePool(_FakeConn())))
-    check = asyncio.run(doctor._probe_postgres(_TARGET))
-    assert check.status == doctor._OK
+    monkeypatch.setattr(doctor_checks, "client_ctx", _yielding(_FakePool(_FakeConn())))
+    check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
+    assert check.status == doctor_checks.OK
     assert "db:5432/tai" in check.detail
 
 
 def test_probe_postgres_fail_reports_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "client_ctx", _refusing())
-    check = asyncio.run(doctor._probe_postgres(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "client_ctx", _refusing())
+    check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "cannot connect to db:5432/tai" in check.detail
 
 
@@ -184,9 +187,9 @@ def _unconfigured():
 
 def test_probe_postgres_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
     # The kit's named not-configured error becomes a clean FAIL check line, not a traceback.
-    monkeypatch.setattr(doctor, "client_ctx", _unconfigured())
-    check = asyncio.run(doctor._probe_postgres(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "client_ctx", _unconfigured())
+    check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "is not configured" in check.detail
 
 
@@ -196,9 +199,9 @@ def test_probe_redis_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> N
         "tai42_skeleton.connectors.settings.connector_store_settings",
         lambda: fake_settings,
     )
-    monkeypatch.setattr(doctor, "client_ctx", _unconfigured())
-    check = asyncio.run(doctor._probe_redis())
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "client_ctx", _unconfigured())
+    check = asyncio.run(doctor_checks._probe_redis())
+    assert check.status == doctor_checks.FAIL
     assert "is not configured" in check.detail
 
 
@@ -220,10 +223,10 @@ def test_probe_schema_up_to_date(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _status(entries: object) -> list:
         return [_component_status("skeleton", pending=0, mismatch=0)]
 
-    monkeypatch.setattr(doctor, "discover_all_migration_chains", _discovery)
-    monkeypatch.setattr(doctor, "migration_status", _status)
-    check = asyncio.run(doctor._probe_schema(_TARGET))
-    assert check.status == doctor._OK
+    monkeypatch.setattr(doctor_checks, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(doctor_checks, "migration_status", _status)
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    assert check.status == doctor_checks.OK
     assert "up to date" in check.detail
 
 
@@ -234,10 +237,10 @@ def test_probe_schema_out_of_date_names_migrate(monkeypatch: pytest.MonkeyPatch)
     async def _status(entries: object) -> list:
         return [_component_status("skeleton", pending=2, mismatch=0)]
 
-    monkeypatch.setattr(doctor, "discover_all_migration_chains", _discovery)
-    monkeypatch.setattr(doctor, "migration_status", _status)
-    check = asyncio.run(doctor._probe_schema(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(doctor_checks, "migration_status", _status)
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "tai db migrate" in check.detail
     assert "skeleton" in check.detail
 
@@ -249,10 +252,10 @@ def test_probe_schema_connection_failure(monkeypatch: pytest.MonkeyPatch) -> Non
     async def _boom(entries: object) -> list:
         raise psycopg.OperationalError("connection refused")
 
-    monkeypatch.setattr(doctor, "discover_all_migration_chains", _discovery)
-    monkeypatch.setattr(doctor, "migration_status", _boom)
-    check = asyncio.run(doctor._probe_schema(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(doctor_checks, "migration_status", _boom)
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "cannot inspect schema" in check.detail
 
 
@@ -267,10 +270,10 @@ def test_probe_schema_bad_chain_is_fail_not_traceback(monkeypatch: pytest.Monkey
     async def _status(entries: object) -> list:  # pragma: no cover - discovery fails first
         raise AssertionError("status must not be reached when discovery fails")
 
-    monkeypatch.setattr(doctor, "discover_all_migration_chains", _discovery)
-    monkeypatch.setattr(doctor, "migration_status", _status)
-    check = asyncio.run(doctor._probe_schema(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(doctor_checks, "migration_status", _status)
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "tai db migrate" in check.detail
     assert "cannot inspect schema" in check.detail
 
@@ -287,10 +290,10 @@ def test_probe_schema_half_set_admin_is_fail_not_traceback(monkeypatch: pytest.M
     async def _status(entries: object) -> list:  # pragma: no cover - discovery fails first
         raise AssertionError("status must not be reached when discovery fails")
 
-    monkeypatch.setattr(doctor, "discover_all_migration_chains", _discovery)
-    monkeypatch.setattr(doctor, "migration_status", _status)
-    check = asyncio.run(doctor._probe_schema(_TARGET))
-    assert check.status == doctor._FAIL
+    monkeypatch.setattr(doctor_checks, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(doctor_checks, "migration_status", _status)
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
+    assert check.status == doctor_checks.FAIL
     assert "half-set admin identity" in check.detail
 
 
@@ -309,54 +312,54 @@ def test_probe_redis_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _ok(*args: object, **kwargs: object):
         yield _PingClient()
 
-    monkeypatch.setattr(doctor, "client_ctx", _ok)
-    check = asyncio.run(doctor._probe_redis())
-    assert check.status == doctor._OK
+    monkeypatch.setattr(doctor_checks, "client_ctx", _ok)
+    check = asyncio.run(doctor_checks._probe_redis())
+    assert check.status == doctor_checks.OK
     assert "connected to redis://cache:6379/0" in check.detail
 
 
 def test_run_checks_includes_schema_when_postgres_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "component_migrator_settings", lambda component: _TARGET)
+    monkeypatch.setattr(doctor_checks, "component_migrator_settings", lambda component: _TARGET)
 
     async def _pg(settings: object) -> Check:
-        return Check("postgres", doctor._OK, "connected")
+        return Check("postgres", doctor_checks.OK, "connected")
 
     async def _schema(settings: object) -> Check:
-        return Check("schema", doctor._OK, "all present")
+        return Check("schema", doctor_checks.OK, "all present")
 
     async def _redis() -> Check:
-        return Check("redis", doctor._OK, "connected")
+        return Check("redis", doctor_checks.OK, "connected")
 
     async def _plugins() -> list[Check]:
-        return [Check("plugins: layer", doctor._OK, "0 plugins, no build")]
+        return [Check("plugins: layer", doctor_checks.OK, "0 plugins, no build")]
 
-    monkeypatch.setattr(doctor, "_probe_postgres", _pg)
-    monkeypatch.setattr(doctor, "_probe_schema", _schema)
-    monkeypatch.setattr(doctor, "_probe_redis", _redis)
-    monkeypatch.setattr(doctor, "_probe_plugins", _plugins)
+    monkeypatch.setattr(doctor_checks, "_probe_postgres", _pg)
+    monkeypatch.setattr(doctor_checks, "_probe_schema", _schema)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
+    monkeypatch.setattr(doctor_checks, "_probe_plugins", _plugins)
 
-    checks = asyncio.run(doctor._run_checks())
+    checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
     assert names == ["python", "config-mode", "postgres", "schema", "plugins: layer", "redis"]
 
 
 def test_run_checks_skips_schema_when_postgres_down(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "component_migrator_settings", lambda component: _TARGET)
+    monkeypatch.setattr(doctor_checks, "component_migrator_settings", lambda component: _TARGET)
 
     async def _pg(settings: object) -> Check:
-        return Check("postgres", doctor._FAIL, "down")
+        return Check("postgres", doctor_checks.FAIL, "down")
 
     async def _schema(settings: object) -> Check:  # pragma: no cover - must be skipped
         raise AssertionError("schema probe must be skipped when Postgres is unreachable")
 
     async def _redis() -> Check:
-        return Check("redis", doctor._OK, "connected")
+        return Check("redis", doctor_checks.OK, "connected")
 
-    monkeypatch.setattr(doctor, "_probe_postgres", _pg)
-    monkeypatch.setattr(doctor, "_probe_schema", _schema)
-    monkeypatch.setattr(doctor, "_probe_redis", _redis)
+    monkeypatch.setattr(doctor_checks, "_probe_postgres", _pg)
+    monkeypatch.setattr(doctor_checks, "_probe_schema", _schema)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
 
-    checks = asyncio.run(doctor._run_checks())
+    checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
     assert "schema" not in names
     assert names == ["python", "config-mode", "postgres", "redis"]
@@ -366,22 +369,22 @@ def test_run_checks_reports_postgres_fail_when_database_not_configured(monkeypat
     def _unconfigured(component: str) -> object:
         raise DatabaseNotConfiguredError("database 'default' is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD.")
 
-    monkeypatch.setattr(doctor, "component_migrator_settings", _unconfigured)
+    monkeypatch.setattr(doctor_checks, "component_migrator_settings", _unconfigured)
 
     async def _schema(settings: object) -> Check:  # pragma: no cover - must be skipped
         raise AssertionError("schema probe must be skipped when the database is not configured")
 
     async def _redis() -> Check:
-        return Check("redis", doctor._OK, "connected")
+        return Check("redis", doctor_checks.OK, "connected")
 
-    monkeypatch.setattr(doctor, "_probe_schema", _schema)
-    monkeypatch.setattr(doctor, "_probe_redis", _redis)
+    monkeypatch.setattr(doctor_checks, "_probe_schema", _schema)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
 
-    checks = asyncio.run(doctor._run_checks())
+    checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
     assert names == ["python", "config-mode", "postgres", "redis"]
     postgres = next(c for c in checks if c.name == "postgres")
-    assert postgres.status == doctor._FAIL
+    assert postgres.status == doctor_checks.FAIL
     assert "is not configured" in postgres.detail
 
 
@@ -392,22 +395,22 @@ def test_run_checks_reports_postgres_fail_when_admin_identity_half_set(monkeypat
             "TAI_DATABASE_DEFAULT_PG_ADMIN_USER and TAI_DATABASE_DEFAULT_PG_ADMIN_PASSWORD, or neither."
         )
 
-    monkeypatch.setattr(doctor, "component_migrator_settings", _half_set)
+    monkeypatch.setattr(doctor_checks, "component_migrator_settings", _half_set)
 
     async def _schema(settings: object) -> Check:  # pragma: no cover - must be skipped
         raise AssertionError("schema probe must be skipped when the admin identity is half-set")
 
     async def _redis() -> Check:
-        return Check("redis", doctor._OK, "connected")
+        return Check("redis", doctor_checks.OK, "connected")
 
-    monkeypatch.setattr(doctor, "_probe_schema", _schema)
-    monkeypatch.setattr(doctor, "_probe_redis", _redis)
+    monkeypatch.setattr(doctor_checks, "_probe_schema", _schema)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
 
-    checks = asyncio.run(doctor._run_checks())
+    checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
     assert names == ["python", "config-mode", "postgres", "redis"]
     postgres = next(c for c in checks if c.name == "postgres")
-    assert postgres.status == doctor._FAIL
+    assert postgres.status == doctor_checks.FAIL
     assert "half-set admin identity" in postgres.detail
 
 
@@ -468,13 +471,13 @@ def test_broken_installed_metadata_is_a_clean_failure(
     install(monkeypatch, tmp_path / "site")
 
     async def _pg(settings: object) -> Check:
-        return Check("postgres", doctor._OK, "connected")
+        return Check("postgres", doctor_checks.OK, "connected")
 
     async def _redis() -> Check:
-        return Check("redis", doctor._OK, "connected")
+        return Check("redis", doctor_checks.OK, "connected")
 
-    monkeypatch.setattr(doctor, "_probe_postgres", _pg)
-    monkeypatch.setattr(doctor, "_probe_redis", _redis)
+    monkeypatch.setattr(doctor_checks, "_probe_postgres", _pg)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
 
     # ``setup --recover`` boots the deployment's app up to the installed-metadata read. A
     # fresh app whose boot-manifest read returns the manifest stands in for the process app,
@@ -532,10 +535,10 @@ def test_probe_plugins_reads_the_store_under_the_shared_lock_and_fails_a_stale_l
 ) -> None:
     events = _plugin_probe_seams(monkeypatch, tmp_path, [_toolbox_row()])
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
     assert events == ["lock:shared", "store:list", "lock:release"]
-    assert [(c.name, c.status) for c in checks] == [("plugins: layer", doctor._FAIL)]
+    assert [(c.name, c.status) for c in checks] == [("plugins: layer", doctor_checks.FAIL)]
     assert checks[0].detail == (
         f"plugin environment is out of date: the plugins directory {tmp_path} does not match the install store "
         "(no current build, missing tai42/toolbox 1.0.0). Run 'tai plugins rebuild' against this deployment, "
@@ -546,9 +549,11 @@ def test_probe_plugins_reads_the_store_under_the_shared_lock_and_fails_a_stale_l
 def test_probe_plugins_passes_an_empty_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _plugin_probe_seams(monkeypatch, tmp_path, [])
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
-    assert [(c.name, c.status, c.detail) for c in checks] == [("plugins: layer", doctor._OK, "0 plugins, no build")]
+    assert [(c.name, c.status, c.detail) for c in checks] == [
+        ("plugins: layer", doctor_checks.OK, "0 plugins, no build")
+    ]
 
 
 def test_probe_plugins_fails_a_server_directory_the_store_does_not_name_holding_a_current_build(
@@ -561,13 +566,13 @@ def test_probe_plugins_fails_a_server_directory_the_store_does_not_name_holding_
     point_current(environment, "s1")
     _plugin_probe_seams(monkeypatch, tmp_path, [])
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
     assert [(c.name, c.status, c.detail) for c in checks] == [
-        ("plugins: layer", doctor._OK, "0 plugins, no build"),
+        ("plugins: layer", doctor_checks.OK, "0 plugins, no build"),
         (
             "plugins: server tai42-fixture-srv",
-            doctor._FAIL,
+            doctor_checks.FAIL,
             "plugin environment of server package tai42-fixture-srv is out of date: the plugins directory "
             f"{tmp_path} does not match the install store (holds tai42/srv 1.0.0 not recorded). "
             "Run 'tai plugins rebuild' against this deployment, then start again",
@@ -581,13 +586,13 @@ def test_probe_plugins_reports_a_left_over_server_directory_with_no_current_buil
     server_dir(tmp_path, "tai42-fixture-srv").builds.mkdir(parents=True)
     _plugin_probe_seams(monkeypatch, tmp_path, [])
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
     assert [(c.name, c.status, c.detail) for c in checks] == [
-        ("plugins: layer", doctor._OK, "0 plugins, no build"),
+        ("plugins: layer", doctor_checks.OK, "0 plugins, no build"),
         (
             "plugins: server tai42-fixture-srv",
-            doctor._INFO,
+            doctor_checks.INFO,
             "left over: the install store names no plugin in it; the next install, update or uninstall of a "
             "packaged plugin, or 'tai plugins rebuild', deletes it",
         ),
@@ -597,9 +602,9 @@ def test_probe_plugins_reports_a_left_over_server_directory_with_no_current_buil
 def test_probe_plugins_fails_packaged_plugins_with_no_plugins_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     _plugin_probe_seams(monkeypatch, None, [_toolbox_row()])
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
-    assert [(c.name, c.status) for c in checks] == [("plugins", doctor._FAIL)]
+    assert [(c.name, c.status) for c in checks] == [("plugins", doctor_checks.FAIL)]
     assert checks[0].detail.startswith("installed plugins need TAI_PLUGINS_DIR: 1 packaged plugins are recorded")
 
 
@@ -611,8 +616,8 @@ def test_probe_plugins_reports_an_unreachable_store_as_a_failing_check(monkeypat
 
     monkeypatch.setattr("tai42_skeleton.marketplace.locks.fleet_lock_shared", _down)
 
-    checks = asyncio.run(doctor._probe_plugins())
+    checks = asyncio.run(doctor_checks._probe_plugins())
 
     assert [(c.name, c.status, c.detail) for c in checks] == [
-        ("plugins", doctor._FAIL, "cannot read the plugin environments: connection refused")
+        ("plugins", doctor_checks.FAIL, "cannot read the plugin environments: connection refused")
     ]

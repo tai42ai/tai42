@@ -35,6 +35,7 @@ from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
 import tai42_skeleton.cli.backend as backend
+import tai42_skeleton.cli.backend_runtime as backend_runtime
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.backend.settings import base_backend_settings
@@ -132,7 +133,7 @@ class _FakeApp(_StopObservingApp):
     async def app_context(self, manifest):
         self.context_entered = True
         self.kind_at_entry = self.lifecycle.kind
-        settings = backend.base_backend_settings()
+        settings = backend_runtime.base_backend_settings()
         self.manifest_env_at_entry = os.environ.get(settings.manifest_key)
         yield
 
@@ -156,7 +157,7 @@ def _bus_configured(monkeypatch: pytest.MonkeyPatch) -> None:
 def fake_app(monkeypatch: pytest.MonkeyPatch) -> _FakeApp:
     app = _FakeApp()
     # The launcher obtains the app via the deferred factory ``instance.build_app``.
-    monkeypatch.setattr(backend.instance, "build_app", lambda: app)
+    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
     return app
 
 
@@ -170,7 +171,7 @@ async def test_run_backend_refuses_an_in_memory_hooks_registry_before_the_contex
     monkeypatch.setattr(boot_rules, "_hooks_store_shared", lambda: False)
 
     with pytest.raises(boot_rules.BackendNeedsHooksStoreError, match="HOOKS_REDIS_URL"):
-        await backend.run_backend(["worker"])
+        await backend_runtime.run_backend(["worker"])
 
     assert fake_app.context_entered is False
     assert fake_app.run_backend_args == []
@@ -181,13 +182,13 @@ async def test_run_backend_non_worker_enters_context_as_backend_origin(
 ) -> None:
     from tai42_skeleton.app.bus import WorkerKind
 
-    settings = backend.base_backend_settings()
+    settings = backend_runtime.base_backend_settings()
     monkeypatch.delenv(settings.manifest_key, raising=False)
 
     # A non-worker backend runtime (e.g. a scheduler ``beat``): it launches inside
     # app_context and joins the worker bus under the ``backend`` origin kind. It forks
     # no job children, so the secret-bearing manifest is NOT exported into it.
-    await backend.run_backend(["beat"])
+    await backend_runtime.run_backend(["beat"])
 
     assert fake_app.context_entered is True
     assert fake_app.run_backend_args == [["beat"]]
@@ -199,10 +200,10 @@ async def test_run_backend_non_worker_enters_context_as_backend_origin(
 async def test_run_backend_worker_publishes_manifest_and_enters_context(
     fake_app: _FakeApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    key = backend.base_backend_settings().manifest_key
+    key = backend_runtime.base_backend_settings().manifest_key
     monkeypatch.delenv(key, raising=False)
 
-    await backend.run_backend(["worker"])
+    await backend_runtime.run_backend(["worker"])
 
     assert fake_app.context_entered is True
     assert fake_app.run_backend_args == [["worker"]]
@@ -218,7 +219,7 @@ async def test_run_backend_publishes_the_manifest_under_the_key_the_boot_bridge_
     from tai42_kit.settings import reset_all_settings
 
     stored_key = "BACKEND_TEST_STORED_MANIFEST_KEY"
-    default_key = backend.base_backend_settings().manifest_key
+    default_key = backend_runtime.base_backend_settings().manifest_key
     monkeypatch.delenv("BACKEND_MANIFEST_KEY", raising=False)
     monkeypatch.delenv(default_key, raising=False)
     monkeypatch.delenv(stored_key, raising=False)
@@ -233,7 +234,7 @@ async def test_run_backend_publishes_the_manifest_under_the_key_the_boot_bridge_
 
     monkeypatch.setattr(fake_app.lifecycle, "read_boot_manifest", bridge_then_read)
     try:
-        await backend.run_backend(["worker"])
+        await backend_runtime.run_backend(["worker"])
 
         # The forked children read the key the applied env names, so the manifest is there.
         assert os.environ.get(stored_key) == '{"backend_module": "my.backend.module"}'
@@ -248,7 +249,7 @@ async def test_run_backend_publishes_the_manifest_under_the_key_the_boot_bridge_
 async def test_run_backend_registers_cli_logging(fake_app: _FakeApp) -> None:
     # This CLI-configured backend process keeps its root logger on the applied env, so
     # ``run_backend`` registers the re-apply after the boot env bridge and on reload.
-    await backend.run_backend(["worker"])
+    await backend_runtime.run_backend(["worker"])
 
     assert _LOGGING_KEY in fake_app.lifecycle.reload_handlers
     assert _LOGGING_KEY in fake_app.boot_env_handlers
@@ -258,9 +259,11 @@ async def test_run_backend_installs_process_scope_redactor(fake_app: _FakeApp, m
     # This CLI-owned backend process widens the connector-secret redactor to the
     # whole process.
     scopes: list[object] = []
-    monkeypatch.setattr(backend, "install_record_redaction", lambda **kwargs: scopes.append(kwargs.get("scope")))
+    monkeypatch.setattr(
+        backend_runtime, "install_record_redaction", lambda **kwargs: scopes.append(kwargs.get("scope"))
+    )
 
-    await backend.run_backend(["beat"])
+    await backend_runtime.run_backend(["beat"])
 
     assert scopes == ["process"]
 
@@ -334,7 +337,7 @@ async def test_run_backend_beat_reaches_import_registered_backend(monkeypatch: p
                 lambda: {"backend_module": "tests._fakes.beat_backend"},
             )
 
-            await backend.run_backend(["beat"])
+            await backend_runtime.run_backend(["beat"])
 
             # start() freshly (re)imported the module inside app_context, so its
             # import-time registration landed and launch received the args.
@@ -364,7 +367,7 @@ def test_main_sets_manifest_env_and_runs_loop(monkeypatch: pytest.MonkeyPatch) -
 
         return _coro()
 
-    monkeypatch.setattr(backend, "run_backend", fake_run_backend)
+    monkeypatch.setattr(backend_runtime, "run_backend", fake_run_backend)
     # uvloop is the selected loop when importable; mock its blocking run.
     import uvloop
 
@@ -387,7 +390,7 @@ def test_main_fails_when_the_backend_refuses_its_argv(monkeypatch: pytest.Monkey
         captured.append(list(args))
         raise ValueError("tai backend worker refuses --scheduler")
 
-    monkeypatch.setattr(backend, "run_backend", refusing_run_backend)
+    monkeypatch.setattr(backend_runtime, "run_backend", refusing_run_backend)
     import uvloop
 
     monkeypatch.setattr(uvloop, "run", asyncio.run)
@@ -410,8 +413,8 @@ def test_main_falls_back_to_asyncio_when_uvloop_missing(monkeypatch: pytest.Monk
         coro.close()
         runs.append(coro)
 
-    monkeypatch.setattr(backend.asyncio, "run", fake_loop_run)
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime.asyncio, "run", fake_loop_run)
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     result = CliRunner().invoke(backend.main, ["worker"])
 
@@ -439,14 +442,14 @@ def test_main_runs_on_the_standard_loop_with_future_chaining_bound_only_when_sta
         ran_on.append(("uvloop", future_chaining_bound()))
 
     if marker is None:
-        monkeypatch.delenv(backend.PROCESS_PRELUDE_ENV, raising=False)
+        monkeypatch.delenv(backend_runtime.PROCESS_PRELUDE_ENV, raising=False)
     else:
-        monkeypatch.setenv(backend.PROCESS_PRELUDE_ENV, marker)
+        monkeypatch.setenv(backend_runtime.PROCESS_PRELUDE_ENV, marker)
     # Recorded so teardown undoes the binding ``main`` installs.
     monkeypatch.setattr(asyncio.futures, "_chain_future", asyncio.futures._chain_future)  # type: ignore[attr-defined]
-    monkeypatch.setattr(backend.asyncio, "run", on_asyncio)
+    monkeypatch.setattr(backend_runtime.asyncio, "run", on_asyncio)
     monkeypatch.setattr(uvloop, "run", on_uvloop)
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
     assert not future_chaining_bound()
 
     result = CliRunner().invoke(backend.main, ["worker"])
@@ -465,20 +468,20 @@ def test_main_restarts_through_the_prelude_the_launch_requires_once_the_run_has_
     def refused_run(coro):
         coro.close()
         events.append("run returned")
-        raise backend.ProcessPreludeRequired("engine.patch:apply")
+        raise backend_runtime.ProcessPreludeRequired("engine.patch:apply")
 
     def fake_relaunch(name: str, env: Mapping[str, str]):
         events.append(f"relaunch {name}")
         raise SystemExit(0)
 
-    monkeypatch.delenv(backend.PROCESS_PRELUDE_ENV, raising=False)
+    monkeypatch.delenv(backend_runtime.PROCESS_PRELUDE_ENV, raising=False)
     monkeypatch.setattr(uvloop, "run", refused_run)
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
-    monkeypatch.setattr(backend, "setup_logging", lambda settings: None)
-    monkeypatch.setattr(backend.logging, "shutdown", lambda: events.append("logging shut down"))
-    monkeypatch.setattr(backend.process_prelude, "relaunch", fake_relaunch)
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(backend_runtime.logging, "shutdown", lambda: events.append("logging shut down"))
+    monkeypatch.setattr(backend_runtime.process_prelude, "relaunch", fake_relaunch)
 
-    with caplog.at_level(logging.INFO, logger=backend.logger.name):
+    with caplog.at_level(logging.INFO, logger=backend_runtime.logger.name):
         result = CliRunner().invoke(backend.main, ["worker", "-P", "gevent"])
 
     assert result.exit_code == 0, result.output
@@ -522,15 +525,15 @@ def test_main_restarts_with_the_deployment_env_not_the_env_the_boot_built(monkey
 
     async def booting_then_refused(args: list[str]) -> None:
         await app._apply_stored_env_at_boot(kind=WorkerKind.backend)
-        raise backend.ProcessPreludeRequired("engine.patch:apply")
+        raise backend_runtime.ProcessPreludeRequired("engine.patch:apply")
 
-    monkeypatch.delenv(backend.PROCESS_PRELUDE_ENV, raising=False)
+    monkeypatch.delenv(backend_runtime.PROCESS_PRELUDE_ENV, raising=False)
     monkeypatch.delenv("STORE_ONLY", raising=False)
     monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(app.config.config_manager, "read_env", lambda: {"STORE_ONLY": "from-store"})
-    monkeypatch.setattr(backend, "run_backend", booting_then_refused)
-    monkeypatch.setattr(backend, "setup_logging", lambda settings: None)
-    monkeypatch.setattr(backend.logging, "shutdown", lambda: None)
+    monkeypatch.setattr(backend_runtime, "run_backend", booting_then_refused)
+    monkeypatch.setattr(backend_runtime, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(backend_runtime.logging, "shutdown", lambda: None)
     monkeypatch.setattr(os, "execv", fake_execv)
     monkeypatch.setattr(os, "execve", fake_execve)
     # The boot env bridge of this run captures the env ``main`` started it with.
@@ -549,10 +552,10 @@ def test_main_does_not_restart_a_run_that_requires_no_prelude(monkeypatch: pytes
     import uvloop
 
     relaunched: list[str] = []
-    monkeypatch.delenv(backend.PROCESS_PRELUDE_ENV, raising=False)
+    monkeypatch.delenv(backend_runtime.PROCESS_PRELUDE_ENV, raising=False)
     monkeypatch.setattr(uvloop, "run", lambda coro: coro.close())
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
-    monkeypatch.setattr(backend.process_prelude, "relaunch", lambda name, env: relaunched.append(name))
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime.process_prelude, "relaunch", lambda name, env: relaunched.append(name))
 
     result = CliRunner().invoke(backend.main, ["worker"])
 
@@ -562,9 +565,9 @@ def test_main_does_not_restart_a_run_that_requires_no_prelude(monkeypatch: pytes
 
 def test_main_bootstraps_env_in_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     called: list[bool] = []
-    monkeypatch.setattr(backend, "config_mode", lambda: "file")
-    monkeypatch.setattr(backend, "load_boot_dotenv", lambda path: called.append(True))
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "config_mode", lambda: "file")
+    monkeypatch.setattr(backend_runtime, "load_boot_dotenv", lambda path: called.append(True))
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     import uvloop
 
@@ -578,9 +581,9 @@ def test_main_bootstraps_env_in_file_mode(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_main_skips_env_bootstrap_in_a_non_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     called: list[bool] = []
-    monkeypatch.setattr(backend, "config_mode", lambda: "external")
-    monkeypatch.setattr(backend, "load_boot_dotenv", lambda path: called.append(True))
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "config_mode", lambda: "external")
+    monkeypatch.setattr(backend_runtime, "load_boot_dotenv", lambda path: called.append(True))
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     import uvloop
 
@@ -596,7 +599,7 @@ def test_main_labels_backend_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     # The backend process's tool metrics must carry ``runtime="backend"`` so a
     # scrape tells them from the server's; ``main`` publishes the label.
     monkeypatch.delenv("PROMETHEUS_RUNTIME", raising=False)
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     import uvloop
 
@@ -611,7 +614,7 @@ def test_main_labels_backend_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_main_respects_explicit_runtime_override(monkeypatch: pytest.MonkeyPatch) -> None:
     # An operator-set runtime label is honored, not clobbered.
     monkeypatch.setenv("PROMETHEUS_RUNTIME", "custom")
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     import uvloop
 
@@ -638,7 +641,7 @@ def test_main_publishes_absolute_multiproc_dir(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
     reset_all_settings()
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
 
     import uvloop
 
@@ -694,9 +697,9 @@ async def test_run_backend_stop_signal_cancels_main_and_runs_teardown(
             await asyncio.Event().wait()  # block until the cancellation lands
 
     app = _SigApp()
-    monkeypatch.setattr(backend.instance, "build_app", lambda: app)
+    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
 
-    task = asyncio.create_task(backend.run_backend(["worker"]))
+    task = asyncio.create_task(backend_runtime.run_backend(["worker"]))
     await entered.wait()
 
     # Deliver the signal through the chain the launcher subscribed to.
@@ -719,7 +722,7 @@ async def test_the_first_stop_signal_begins_the_workers_leaving_and_a_later_one_
 ) -> None:
     # Run as its own task, as ``main`` runs it: the launcher's main-task cancel then lands on a
     # finished launch, not on this test.
-    await asyncio.create_task(backend.run_backend(["worker"]))
+    await asyncio.create_task(backend_runtime.run_backend(["worker"]))
 
     for sig in STOP_SIGNALS:
         assert signal_chain.subscribers(sig) == ("backend-main-task-cancel", "backend-stop-began")
@@ -743,19 +746,19 @@ def test_main_catches_the_stop_signal_cancellation_as_clean_exit(
         coro.close()
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop_coro())
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
     # The process logging setup would replace the root handlers the capture rides on.
-    monkeypatch.setattr(backend, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(backend_runtime, "setup_logging", lambda settings: None)
 
     import uvloop
 
     monkeypatch.setattr(uvloop, "run", fake_loop_run)
 
-    with caplog.at_level(logging.INFO, logger=backend.logger.name):
+    with caplog.at_level(logging.INFO, logger=backend_runtime.logger.name):
         result = CliRunner().invoke(backend.main, ["worker"])
 
     assert result.exit_code == 0, result.output
-    exits = [record.getMessage() for record in caplog.records if record.name == backend.logger.name]
+    exits = [record.getMessage() for record in caplog.records if record.name == backend_runtime.logger.name]
     assert exits[-1] == "stop signal received — backend worker exiting"
 
 
@@ -848,10 +851,10 @@ async def test_run_backend_stop_signal_drains_the_backend_and_still_runs_teardow
             await _DrainingBackend().launch(args)
 
     app = _DrainApp()
-    monkeypatch.setattr(backend.instance, "build_app", lambda: app)
+    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
 
     with tai42_app.bound(app):
-        task = asyncio.create_task(backend.run_backend(["worker"]))
+        task = asyncio.create_task(backend_runtime.run_backend(["worker"]))
         worker = await _await_worker()
 
         # BOTH are on the signal at once. A raw ``add_signal_handler`` on either

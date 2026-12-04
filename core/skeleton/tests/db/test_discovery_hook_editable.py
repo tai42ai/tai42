@@ -35,8 +35,7 @@ from tai42_kit.db import (
 )
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.cli.native import db as db_cli
-from tai42_skeleton.cli.native import doctor
+from tai42_skeleton.cli.native import db_migrations, doctor_checks
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.db import boot_gate
@@ -189,9 +188,9 @@ def _fake_runner(monkeypatch: pytest.MonkeyPatch) -> None:
             for entry in entries
         ]
 
-    monkeypatch.setattr(db_cli, "apply_migrations", fake_apply)
-    monkeypatch.setattr(db_cli, "migration_status", fake_status)
-    monkeypatch.setattr(doctor, "migration_status", fake_status)
+    monkeypatch.setattr(db_migrations, "apply_migrations", fake_apply)
+    monkeypatch.setattr(db_migrations, "migration_status", fake_status)
+    monkeypatch.setattr(doctor_checks, "migration_status", fake_status)
 
 
 @pytest.mark.parametrize("argv", [["db", "migrate"], ["db", "migrate", "--plan"], ["db", "status"]])
@@ -224,9 +223,9 @@ def test_doctor_schema_probe_passes_and_names_the_distribution(
     _fake_runner(monkeypatch)
     target = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
 
-    check = asyncio.run(doctor._probe_schema(target))
+    check = asyncio.run(doctor_checks._probe_schema(target))
 
-    assert check.status == doctor._OK, check.detail
+    assert check.status == doctor_checks.OK, check.detail
     assert f"distribution {DIST!r} is an editable install served by an import hook" in check.detail
 
 

@@ -1,5 +1,5 @@
-"""The MCP-serve CLI: run_mcp_app argument validation, launch paths and graceful
-shutdown, and the cli / main entry points.
+"""The serve runtime: run_mcp_app argument validation, launch paths and graceful
+shutdown.
 
 The launcher wiring runs up to (but not through) the blocking server start —
 ``uvicorn.run`` / ``run_workers`` / ``uvicorn.Server.serve`` / ``asyncio.run`` are mocked, and the
@@ -13,7 +13,6 @@ import os
 
 import click
 import pytest
-from click.testing import CliRunner
 from starlette.applications import Starlette
 from tai42_kit.logging import redaction as kit_redaction
 
@@ -522,134 +521,3 @@ def test_run_mcp_app_graceful_shutdown_env_override(monkeypatch: pytest.MonkeyPa
         assert recorded[0][1]["timeout_graceful_shutdown"] == 7
     finally:
         reset_all_settings()
-
-
-# --- cli (Click entry) ----------------------------------------------------
-
-
-def test_cli_forwards_parsed_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict = {}
-    monkeypatch.setattr(mcp_app, "run_mcp_app", lambda **kw: captured.update(kw) or 0)
-
-    result = CliRunner().invoke(
-        mcp_app.cli,
-        [
-            "--manifest-path",
-            "m.yaml",
-            "--transport",
-            "HTTP",
-            "--host",
-            "1.2.3.4",
-            "--port",
-            "9001",
-            "--workers",
-            "2",
-            "--timeout-keep-alive",
-            "5",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert captured["manifest_path"] == "m.yaml"
-    assert captured["transport"] == "http"  # lowercased before forwarding
-    assert captured["host"] == "1.2.3.4"
-    assert captured["port"] == 9001
-    assert captured["workers"] == 2
-    assert captured["uvicorn_kwargs"]["timeout_keep_alive"] == 5
-
-
-def test_cli_holds_no_launch_settings_while_the_server_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The server runs inside ``run_mcp_app`` for the life of the process, while config
-    # reloads retire settings generations; the serve command must not keep the launch
-    # settings instance alive across that call.
-    import gc
-    import weakref
-
-    still_held: list[bool] = []
-
-    def _serve(**_kw) -> int:
-        launch_settings = weakref.ref(mcp_app.app_args_settings())
-        mcp_app.app_args_settings.cache_clear()
-        gc.collect()
-        still_held.append(launch_settings() is not None)
-        return 0
-
-    monkeypatch.setattr(mcp_app, "run_mcp_app", _serve)
-    mcp_app.app_args_settings.cache_clear()
-    result = CliRunner().invoke(mcp_app.cli, ["--manifest-path", "m.yaml"])
-
-    assert result.exit_code == 0, result.output
-    assert still_held == [False], "the serve command kept its launch settings alive while serving"
-
-
-def test_cli_manifest_default_comes_from_tai_manifest_path_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """TAI_MANIFEST_PATH is the single manifest env var: with no --manifest-path
-    flag, the CLI resolves its default from it (via CoreSettings) end-to-end."""
-    from tai42_skeleton.settings import cache
-
-    monkeypatch.setenv("TAI_MANIFEST_PATH", "/etc/tai/from-env.yaml")
-    cache.manifest_path.cache_clear()
-    captured: dict = {}
-    monkeypatch.setattr(mcp_app, "run_mcp_app", lambda **kw: captured.update(kw) or 0)
-    try:
-        result = CliRunner().invoke(mcp_app.cli, [])
-    finally:
-        cache.manifest_path.cache_clear()
-
-    assert result.exit_code == 0, result.output
-    assert captured["manifest_path"] == "/etc/tai/from-env.yaml"
-
-
-def test_cli_keyboard_interrupt_exits_130(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(**kwargs):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(mcp_app, "run_mcp_app", boom)
-
-    result = CliRunner().invoke(mcp_app.cli, ["--manifest-path", "m.yaml"])
-
-    assert result.exit_code == 130
-
-
-def test_cli_known_error_becomes_click_exception(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(**kwargs):
-        raise RuntimeError("launch failed")
-
-    monkeypatch.setattr(mcp_app, "run_mcp_app", boom)
-
-    result = CliRunner().invoke(mcp_app.cli, ["--manifest-path", "m.yaml"])
-
-    assert result.exit_code != 0
-    assert "launch failed" in result.output
-
-
-def test_main_invokes_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    called: list = []
-    monkeypatch.setattr(mcp_app, "cli", lambda: called.append(True))
-    monkeypatch.setattr(mcp_app, "config_mode", lambda: "external")
-
-    mcp_app.main()
-
-    assert called == [True]
-
-
-def test_main_bootstraps_env_in_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    called: list[bool] = []
-    monkeypatch.setattr(mcp_app, "cli", lambda: None)
-    monkeypatch.setattr(mcp_app, "config_mode", lambda: "file")
-    monkeypatch.setattr(mcp_app, "load_boot_dotenv", lambda path: called.append(True))
-
-    mcp_app.main()
-
-    assert called == [True]
-
-
-def test_main_skips_env_bootstrap_in_a_non_file_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    called: list[bool] = []
-    monkeypatch.setattr(mcp_app, "cli", lambda: None)
-    monkeypatch.setattr(mcp_app, "config_mode", lambda: "external")
-    monkeypatch.setattr(mcp_app, "load_boot_dotenv", lambda path: called.append(True))
-
-    mcp_app.main()
-
-    assert called == []

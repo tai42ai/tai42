@@ -370,7 +370,7 @@ def _install_connector_log_redaction() -> None:
 def build_app() -> TaiMCP:
     """Build (once) the process app singleton.
 
-    Construction is deferred out of import time, mirroring ``cli.metrics.create_app``. The
+    Construction is deferred out of import time, mirroring ``cli.metrics_exporter.create_app``. The
     access-control handlers read the gate's setting as each epoch builds, never at this build,
     so the stored env the boot env bridge applies decides whether they run.
 
