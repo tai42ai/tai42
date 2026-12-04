@@ -27,6 +27,7 @@
     },
     "core/kit": {
       "package-name": "tai42-kit",
+      "release-as": "24.0.1",
       "component": "tai42-kit",
       "skip-changelog": true,
       "exclude-paths": [
@@ -597,6 +598,7 @@
     },
     "e2e": {
       "package-name": "tai42-e2e",
+      "release-as": "32.2.3",
       "component": "tai42-e2e",
       "skip-changelog": true,
       "exclude-paths": [
