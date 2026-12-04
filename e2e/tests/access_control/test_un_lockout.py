@@ -27,6 +27,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.member_admin import handle_for_user, invite_member, remove_member_raw, update_member_raw
+from tai42_e2e.seeding import ROOT_OWNER_ID
 from tai42_e2e.stack import TaiStack
 
 from ._rbac_support import create_role, create_user_with_role
@@ -87,10 +88,6 @@ async def test_reserved_admin_role_and_assigned_role_guards(
     )
 
 
-# The keys-only owner the stack is seeded with: an admin principal outside the accounts table.
-_SEEDED_OWNER = "e2e-owner"
-
-
 async def _invite_admin_with_session(stack: TaiStack, admin: ApiClient, uniq: Callable[[str], str]) -> dict[str, str]:
     """Invite an accounts member holding ``admin`` and accept it into a live session."""
     invited = await invite_member(admin, email=f"{uniq('admin-a')}@e2e.test", role="admin")
@@ -127,7 +124,7 @@ async def test_one_last_admin_guard_counts_every_admin_principal(
     a = await _invite_admin_with_session(accounts_stack, root, uniq)
     as_a = ApiClient(accounts_stack.origin(accounts_stack.port_a), auth_token=a["session"])
 
-    disabled_owner = await as_a.request_raw("PUT", f"/api/auth/principals/{_SEEDED_OWNER}", json={"disabled": True})
+    disabled_owner = await as_a.request_raw("PUT", f"/api/auth/principals/{ROOT_OWNER_ID}", json={"disabled": True})
     assert disabled_owner.status_code == 200, (
         f"disabling the keys-only owner while A remains must be allowed: {disabled_owner.status_code} "
         f"{disabled_owner.text}"
@@ -135,7 +132,7 @@ async def test_one_last_admin_guard_counts_every_admin_principal(
     try:
         # A policy edit that clears the disabled owner's policy data leaves it disabled on
         # every surface: its key is still denied and the principals listing still says so.
-        cleared = await as_a.request_raw("PUT", f"/api/auth/api-keys/{_SEEDED_OWNER}", json={"policy_data": {}})
+        cleared = await as_a.request_raw("PUT", f"/api/auth/api-keys/{ROOT_OWNER_ID}", json={"policy_data": {}})
         assert cleared.status_code == 200, (
             f"clearing the disabled owner's policy data: {cleared.status_code} {cleared.text}"
         )
@@ -144,13 +141,13 @@ async def test_one_last_admin_guard_counts_every_admin_principal(
             f"the disabled owner's key must stay denied after a policy edit: {owner_key.status_code} {owner_key.text}"
         )
         listed = {p["user_id"]: p for p in await as_a.get("/api/auth/principals")}
-        assert listed[_SEEDED_OWNER]["disabled"] is True, listed[_SEEDED_OWNER]
+        assert listed[ROOT_OWNER_ID]["disabled"] is True, listed[ROOT_OWNER_ID]
 
         _refused(await update_member_raw(as_a, a["handle"], role="viewer"), "demoting the last enabled admin")
         _refused(await update_member_raw(as_a, a["handle"], disabled=True), "disabling the last enabled admin")
         _refused(await remove_member_raw(as_a, a["handle"]), "deleting the last enabled admin")
     finally:
-        reenabled = await as_a.request_raw("PUT", f"/api/auth/principals/{_SEEDED_OWNER}", json={"disabled": False})
+        reenabled = await as_a.request_raw("PUT", f"/api/auth/principals/{ROOT_OWNER_ID}", json={"disabled": False})
         assert reenabled.status_code == 200, f"re-enabling the owner: {reenabled.status_code} {reenabled.text}"
 
     demoted = await update_member_raw(root, a["handle"], role="viewer")
@@ -160,30 +157,30 @@ async def test_one_last_admin_guard_counts_every_admin_principal(
     )
 
     _refused(
-        await root.request_raw("PUT", f"/api/auth/principals/{_SEEDED_OWNER}", json={"disabled": True}),
+        await root.request_raw("PUT", f"/api/auth/principals/{ROOT_OWNER_ID}", json={"disabled": True}),
         "disabling the keys-only owner as the last admin",
     )
     _refused(
-        await root.request_raw("DELETE", f"/api/auth/principals/{_SEEDED_OWNER}"),
+        await root.request_raw("DELETE", f"/api/auth/principals/{ROOT_OWNER_ID}"),
         "deleting the keys-only owner as the last admin",
     )
     _refused(
-        await root.request_raw("PUT", f"/api/auth/api-keys/{_SEEDED_OWNER}", json={"condition": {"content": "true"}}),
+        await root.request_raw("PUT", f"/api/auth/api-keys/{ROOT_OWNER_ID}", json={"condition": {"content": "true"}}),
         "demoting the last admin's own policy through the key door",
     )
     _refused(
-        await root.request_raw("PUT", f"/api/auth/api-keys/{_SEEDED_OWNER}", json={"scopes": []}),
+        await root.request_raw("PUT", f"/api/auth/api-keys/{ROOT_OWNER_ID}", json={"scopes": []}),
         "emptying the last admin's own policy through the key door",
     )
     marker = await root.request_raw(
-        "PUT", f"/api/auth/api-keys/{_SEEDED_OWNER}", json={"policy_data": {"disabled": True}}
+        "PUT", f"/api/auth/api-keys/{ROOT_OWNER_ID}", json={"policy_data": {"disabled": True}}
     )
     assert marker.status_code == 400, (
         f"writing a disabled marker through the key door must be refused (400): {marker.status_code} {marker.text}"
     )
     assert "not policy content" in marker.text, f"the refusal must say 'disabled' is not policy content: {marker.text}"
     loose = await root.request_raw(
-        "PUT", f"/api/auth/api-keys/{_SEEDED_OWNER}", json={"policy_data": {"disabled": "true"}}
+        "PUT", f"/api/auth/api-keys/{ROOT_OWNER_ID}", json={"policy_data": {"disabled": "true"}}
     )
     assert loose.status_code == 400, (
         f"a non-boolean disabled value through the key door must be refused (400): {loose.status_code} {loose.text}"

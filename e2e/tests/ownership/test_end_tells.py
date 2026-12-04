@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
-from tai42_e2e.connections import connect_oauth, connections_of, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, connections_of, set_vendor_app, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
@@ -46,6 +46,7 @@ from ._ownership_support import (
     PRESETS,
     as_key,
     create_owned,
+    form_connection,
     notifications_with_message,
     seed_principal,
     sign_in_person,
@@ -154,7 +155,7 @@ async def test_a_member_whose_end_passed_nothing_reads_that_nothing_passed(
     root = stack.api()
     admin = await sign_in_person(stack, uniq, role="admin")
     holder = seed_principal(stack, uniq)
-    await start_connect(as_key(stack, holder), SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-tell-token"})
+    await form_connection(as_key(stack, holder), "e2e-tell-token")
     admin_name = await display_name_of(root, admin.principal)
 
     await disable_principal(admin.key, holder.owner_id)
@@ -177,11 +178,7 @@ async def test_a_self_disabled_administrator_s_record_is_read_by_every_remaining
     member = await sign_in_person(stack, uniq, role="editor")
     own, display = await create_principal(root, uniq, kind="human", role="admin")
     own_key = root.with_token((await mint_key_for(root, uniq, own, scopes=["*"]))[1])
-    connection = str(
-        (await start_connect(own_key, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-self-token"}))[
-            "connection_id"
-        ]
-    )
+    connection = await form_connection(own_key, "e2e-self-token")
 
     await disable_principal(own_key, own)
 

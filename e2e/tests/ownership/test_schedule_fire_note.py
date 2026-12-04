@@ -16,7 +16,7 @@ import pytest
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
 
-from ._ownership_support import SCHEDULES, as_key, notifications_with_message, seed_principal, slug
+from ._ownership_support import FIRING_CADENCE, SCHEDULES, as_key, notifications_with_message, seed_principal, slug
 
 pytestmark = pytest.mark.needs(
     "kind:identity",
@@ -27,9 +27,6 @@ pytestmark = pytest.mark.needs(
     "setting:backend-scheduler-process",
     "setting:extension:schedule_task",
 )
-
-# A whole-second cadence — a scheduler re-arms on integer seconds.
-_INTERVAL_SECONDS = 2
 
 
 async def test_a_schedule_fire_s_unaddressed_note_is_addressed_to_its_principal_and_read_by_its_key(
@@ -44,7 +41,7 @@ async def test_a_schedule_fire_s_unaddressed_note_is_addressed_to_its_principal_
         json={
             "tool_name": "run_tool",
             "tool_kwargs": {"tool_name": "notify_user", "arguments": {"message": message}},
-            "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
+            "cadence": FIRING_CADENCE,
             "schedule_name": name,
             "runs_as": member.key_id,
         },

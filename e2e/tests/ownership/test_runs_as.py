@@ -26,6 +26,7 @@ from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import (
     FIRE_LATER_KINDS,
+    FIRING_CADENCE,
     HOOKS,
     SCHEDULES,
     TRIGGER_LINKS,
@@ -50,9 +51,6 @@ _RUNS_AS_NOT_HELD = "runs_as names a key the owner does not hold"
 
 # The bind's cause once the key the record names was minted again.
 _REMINTED = "its key no longer matches the bound key identity"
-
-# A whole-second cadence — a scheduler re-arms on integer seconds.
-_INTERVAL_SECONDS = 2
 
 
 def _bind_refusal(door: str) -> str:
@@ -95,7 +93,7 @@ async def test_a_schedule_fire_under_a_reminted_key_fails_closed(
     maker = seed_principal(stack, uniq)
     api = as_key(stack, maker)
     name = slug(uniq, "fingerprinted")
-    await SCHEDULES.create(api, name, maker.key_id, {"cadence": {"kind": "interval", "every": _INTERVAL_SECONDS}}, 200)
+    await SCHEDULES.create(api, name, maker.key_id, {"cadence": FIRING_CADENCE}, 200)
     try:
 
         async def fired() -> list[str] | None:

@@ -7,6 +7,8 @@ an administrator ends a principal through the principals door, the member action
   private connections are revoked (a removal's going with the account), its team things of every registered kind,
   the plugin's board among them, pass to the acting administrator, who reads one notification naming each;
 - a passed record that fires later fails its fire, its key its former owner's, until its new owner re-keys it;
+- a passed shared connection stays the deployment's shared one beside the receiving administrator's own private one
+  of its connector: the receiver's turns are handed their own, a principal holding none the shared one;
 - a removal removes the plugin's personal records through the registration and names them;
 - a service principal's removal through ``DELETE /api/auth/principals/{user_id}`` and a member's end through the
   member actions are the same act;
@@ -28,7 +30,7 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
-from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, set_vendor_app, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
@@ -41,9 +43,17 @@ from tai42_e2e.principals import (
     remove_principal,
 )
 from tai42_e2e.seeding import SeededKey
-from tai42_e2e.session_driving import event, opened, stored_expiry, template
+from tai42_e2e.session_driving import (
+    REPORT_CREDENTIALS,
+    credentials_handed,
+    event,
+    opened,
+    person,
+    stored_expiry,
+    template,
+    turn_row_connections,
+)
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.team_things import team_things_rows
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
@@ -53,6 +63,8 @@ from ._ownership_support import (
     as_key,
     create_owned,
     create_plugin_record,
+    end_rows,
+    form_connection,
     notifications_with_message,
     plugin_records_listed,
     seed_principal,
@@ -95,9 +107,7 @@ async def _holding_everything(stack: TaiStack, uniq: Callable[[str], str], holde
     session = await opened(api, agent)
     await api.post(f"/api/sessions/{session}/input", json={"text": "hold"})
     await event(api, session, "turn.started")
-    connection = str(
-        (await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-ended-token"}))["connection_id"]
-    )
+    connection = await form_connection(api, "e2e-ended-token")
     preset, hook = slug(uniq, "held-preset"), slug(uniq, "held-hook")
     await create_owned(stack, PRESETS, holder, preset)
     await create_owned(stack, HOOKS, holder, hook)
@@ -124,16 +134,6 @@ async def _end_notification(reader: ApiClient, ended_name: str, act: EndAct) -> 
 
     (message,) = await wait_for_async(landed, deadline=_COMPLETER_DEADLINE, message=f"nobody was told {opening!r}")
     return message
-
-
-def _end_rows(stack: TaiStack, principal: str) -> list[tuple[Any, ...]]:
-    """The ``principal_ends`` rows of ``principal``: their kind and whether their act is done."""
-    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT kind, done_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
-            (principal,),
-        )
-        return cur.fetchall()
 
 
 @pytest.mark.parametrize("act", ["disabled", "removed"])
@@ -166,7 +166,7 @@ async def test_an_end_expires_revokes_passes_and_tells_the_acting_administrator(
         assert f"1 connections ({held.connection})" in message.split("Removed with the account: ", 1)[1], message
     else:
         assert "Removed with the account" not in message, message
-    assert _end_rows(stack, holder.owner_id) == [(act, True)]
+    assert end_rows(stack, holder.owner_id) == [(act, True)]
 
 
 async def test_a_passed_hook_fails_its_fire_until_its_new_owner_re_keys_it(
@@ -191,6 +191,39 @@ async def test_a_passed_hook_fails_its_fire_until_its_new_owner_re_keys_it(
     await HOOKS.create(admin.key, hook, admin.key_id, {}, 200)
     fired = await public.request_raw("POST", f"/universal_webhook/{hook}", json={})
     assert fired.status_code == 200, fired.text
+
+
+async def _connections_handed(api: ApiClient, uniq: Callable[[str], str]) -> list[dict[str, Any]]:
+    """The connections a turn of a sign-in kind's session ``api``'s principal opens is handed, as its run row names."""
+    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
+    session_id, _handed = await credentials_handed(api, agent)
+    return await turn_row_connections(api, session_id)
+
+
+@pytest.mark.needs("setting:agent-kind:e2e-signin-kind")
+async def test_a_passed_shared_connection_stays_shared_beside_the_receiver_s_own_private_one(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    receiver = await sign_in_person(stack, uniq, role="admin")
+    ended = await sign_in_person(stack, uniq, role="admin")
+    shared = await form_connection(ended.key, "e2e-passed-shared-token")
+    await ended.key.post(f"/api/connections/{shared}/share", json={"with": "*"})
+    own = await form_connection(receiver.key, "e2e-receiver-own-token")
+    ended_name = await display_name_of(stack.api(), ended.principal)
+    try:
+        await disable_principal(receiver.key, ended.principal)
+
+        passed = await receiver.key.get(f"/api/connections/{shared}")
+        assert (passed["owner"], passed["visibility"], passed["state"]) == (receiver.principal, "shared", "connected")
+        kept = await receiver.key.get(f"/api/connections/{own}")
+        assert (kept["owner"], kept["visibility"], kept["state"]) == (receiver.principal, "private", "connected")
+        message = await _end_notification(receiver.account, ended_name, "disabled")
+        assert f"1 connections ({shared})" in message.split("Passed to you: ", 1)[1], message
+        assert await _connections_handed(receiver.key, uniq) == [{"connection_id": own, "shared": False}]
+        assert await _connections_handed(person(stack, uniq), uniq) == [{"connection_id": shared, "shared": True}]
+    finally:
+        await receiver.key.delete(f"/api/connections/{shared}")
 
 
 async def test_a_service_principal_s_removal_through_the_principals_door_passes_its_things(
@@ -271,7 +304,7 @@ async def test_a_repeated_disable_writes_no_second_record(
     await _end_notification(admin.account, ended_name, "disabled")
     await disable_principal(admin.key, holder.owner_id)
 
-    assert _end_rows(stack, holder.owner_id) == [("disabled", True)]
+    assert end_rows(stack, holder.owner_id) == [("disabled", True)]
     await _end_notification(admin.account, ended_name, "disabled")
 
 
@@ -326,7 +359,7 @@ async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_rec
         message = await _end_notification(admin.account, ended_name, "removed")
         assert f"Revoked: 1 connections ({connection})." in message, message
         assert f"Passed to you: 1 presets ({preset})." in message, message
-        assert _end_rows(stack, holder.owner_id) == [("removed", True)]
+        assert end_rows(stack, holder.owner_id) == [("removed", True)]
 
         async def told_twice() -> list[str] | None:
             listing = (await admin.account.get("/api/notifications"))["notifications"]

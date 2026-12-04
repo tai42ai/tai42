@@ -47,6 +47,9 @@ APP_STOP_LINE = "Waiting for application shutdown."
 #: The password an account the sets sign in sets and signs in with.
 ACCOUNT_PASSWORD = "session-owner-password-1"
 
+#: The fake kind's script that makes a turn answer the names of the credentials it was handed, each with its way.
+REPORT_CREDENTIALS = {"report_credentials": True}
+
 
 def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
     """An editor-role account no accounts provider claims, and a seeded key of its own."""
@@ -168,6 +171,20 @@ async def turn_row(api: ApiClient, session_id: str, number: int, *, ended: bool 
     """Turn ``number``'s row of the session in the runs index, once it is listed and, with ``ended``, once it records
     the turn's end."""
     return await row_of(api, f"turn-{session_id}-{number}", ended=ended)
+
+
+async def turn_row_connections(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
+    """The ``connections`` turn 1's run row records."""
+    return list((await turn_row(api, session_id, 1)).get("connections") or [])
+
+
+async def credentials_handed(api: ApiClient, agent: str) -> tuple[str, dict[str, str | None]]:
+    """A session of ``agent`` (scripted ``REPORT_CREDENTIALS``) run for one turn: its id and the credentials the turn
+    reported."""
+    session_id = await opened(api, agent)
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": "credentials"})
+    await state(api, session_id, "idle")
+    return session_id, json.loads(await final_text(api, session_id, 1))
 
 
 async def engine_turn_refused(api: ApiClient, session_id: str, message: str, signal_dir: Path) -> None:
@@ -393,6 +410,7 @@ __all__ = [
     "ACCOUNT_PASSWORD",
     "APP_STOP_LINE",
     "FIRST_REPLICA",
+    "REPORT_CREDENTIALS",
     "SESSION_DEADLINE",
     "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
@@ -401,6 +419,7 @@ __all__ = [
     "attach_acknowledged",
     "begin_the_worker_s_stop",
     "close",
+    "credentials_handed",
     "engine_acts",
     "engine_turn_refused",
     "engine_turns",
@@ -434,6 +453,7 @@ __all__ = [
     "template",
     "turn_reply",
     "turn_row",
+    "turn_row_connections",
     "wait_for_the_app_s_stop",
     "wakes_written",
     "worker_log_since",

@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.keys import mint_owned, provision_human
@@ -24,10 +25,18 @@ from tai42_e2e.manifests import OWNERSHIP_MEMBERS
 from tai42_e2e.principals import create_principal
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
-from tai42_e2e_kinds.names import FAKE_KIND
+from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e_kinds.names import FAKE_KIND, SIGNIN_CONNECTOR
 
 # A cadence far enough out that a schedule the table creates never fires during a case.
 _IDLE_INTERVAL_SECONDS = 3600
+
+#: A whole-second cadence a schedule fires on within a case — a scheduler re-arms on integer seconds.
+FIRING_INTERVAL_SECONDS = 2
+FIRING_CADENCE = {"kind": "interval", "every": FIRING_INTERVAL_SECONDS}
+
+# The backend whose store holds no paused schedule.
+_PAUSELESS_BACKEND = "rq"
 
 
 def seed_principal(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
@@ -76,6 +85,21 @@ async def sign_in_person(stack: TaiStack, uniq: Callable[[str], str], *, role: s
     account = root.with_token(session)
     key_id, raw = await mint_owned(account, uniq, scopes=["*"] if role == "admin" else None)
     return SignedInPerson(principal=principal, account=account, key_id=key_id, key=root.with_token(raw))
+
+
+async def form_connection(api: ApiClient, token: str) -> str:
+    """A ``form`` connection of the sign-in connector made by ``api``'s principal: its id."""
+    return str((await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": token}))["connection_id"])
+
+
+def end_rows(stack: TaiStack, principal: str) -> list[tuple[Any, ...]]:
+    """The ``principal_ends`` rows of ``principal``: their kind and whether their act is done."""
+    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT kind, done_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
+            (principal,),
+        )
+        return cur.fetchall()
 
 
 async def notifications_with_message(reader: ApiClient, message: str) -> list[dict[str, Any]]:
@@ -225,6 +249,22 @@ async def create_owned(
     """Create ``kind``'s record ``name`` as ``maker``'s key, running as that key where the kind fires later."""
     runs_as = maker.key_id if kind.fires_later else None
     return await kind.create(as_key(stack, maker), name, runs_as, extra or {}, expect)
+
+
+def holds_paused(stack: TaiStack) -> bool:
+    """Whether the stack's backend holds a paused schedule."""
+    return stack.infra.variants.backend.name != _PAUSELESS_BACKEND
+
+
+def schedule_states(row: dict[str, Any]) -> tuple[bool, bool]:
+    """A schedule row's own ``paused`` and its ownership ``enabled``."""
+    return row["paused"], row["enabled"]
+
+
+async def fires_beyond(stack: TaiStack, name: str, seen: int) -> int | None:
+    """The count of the fires of the schedule ``name`` records, once it passes ``seen``."""
+    count = len(stack.records(name))
+    return count if count > seen else None
 
 
 async def run_tool(api: ApiClient, tool: str, arguments: dict[str, Any], *, expect: int = 200) -> Any:

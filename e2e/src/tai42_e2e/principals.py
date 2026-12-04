@@ -24,10 +24,15 @@ async def create_principal(
     return str(created["user_id"]), display_name
 
 
+async def principal_row(api: ApiClient, principal: str) -> dict[str, Any]:
+    """The row the principals door lists for ``principal``."""
+    (row,) = [row for row in await api.get(PRINCIPALS_PATH) if row["user_id"] == principal]
+    return row
+
+
 async def display_name_of(api: ApiClient, principal: str) -> str:
     """The display name the principals door lists for ``principal``."""
-    rows = await api.get(PRINCIPALS_PATH)
-    return next(str(row["display_name"]) for row in rows if row["user_id"] == principal)
+    return str((await principal_row(api, principal))["display_name"])
 
 
 async def disable_principal(api: ApiClient, principal: str, *, expect: int = 200) -> Any:
@@ -51,5 +56,6 @@ __all__ = [
     "disable_principal",
     "display_name_of",
     "enable_principal",
+    "principal_row",
     "remove_principal",
 ]

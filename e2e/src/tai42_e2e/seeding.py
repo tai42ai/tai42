@@ -222,12 +222,17 @@ def seed_studio_auth(infra: Infra, resources: StackResources, *, api_key: str) -
     return raw
 
 
+#: The admin principal a ``seed_auth`` stack is seeded with, outside any accounts provider, and its root key.
+ROOT_OWNER_ID = "e2e-owner"
+ROOT_KEY_ID = "e2e-root"
+
+
 def seed_bootstrap_key(infra: Infra, resources: StackResources) -> str:
     """Seed the ``e2e-owner`` principal and its root ``e2e-root`` ``*``-scope key plus a
     catch-all route→scope table so every route resolves to a scope the root satisfies
     (enforcement denies any route with no scope mapping) and the ``e2e-all`` scope is
     mintable for keys the tests provision. Returns the raw root token."""
-    raw = seed_owner_and_key(infra, resources, owner_id="e2e-owner", key_id="e2e-root", scopes=["*"])
+    raw = seed_owner_and_key(infra, resources, owner_id=ROOT_OWNER_ID, key_id=ROOT_KEY_ID, scopes=["*"])
     # Enforcement denies any route with no scope mapping, so seed the route table: pin
     # ``/metrics`` (an authed route the operator opens) public, and map every other path to
     # "e2e-all" via a negative-lookahead pattern that never captures it (deny-wins would

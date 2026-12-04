@@ -19,22 +19,22 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from typing import Any
 
 import pytest
 
 from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
+    REPORT_CREDENTIALS,
     close,
+    credentials_handed,
     event,
     event_names,
-    final_text,
     opened,
     person,
     state,
     template,
-    turn_row,
+    turn_row_connections,
 )
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import (
@@ -52,9 +52,6 @@ pytestmark = pytest.mark.needs(
     "process:restart",
     "mutable",
 )
-
-#: The script that makes a turn answer the names of the credentials it was handed, each with its way.
-REPORT = {"report_credentials": True}
 
 
 @contextmanager
@@ -74,19 +71,6 @@ async def _connected(api: ApiClient, *, shared: bool = False) -> str:
     if shared:
         await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})
     return connection_id
-
-
-async def _turn_row_connections(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
-    """The ``connections`` turn 1's run row records."""
-    return list((await turn_row(api, session_id, 1)).get("connections") or [])
-
-
-async def _handed(api: ApiClient, agent: str) -> tuple[str, dict[str, str | None]]:
-    """A session of ``agent`` run for one turn: its id and the credentials the turn reported."""
-    session_id = await opened(api, agent)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "credentials"})
-    await state(api, session_id, "idle")
-    return session_id, json.loads(await final_text(api, session_id, 1))
 
 
 async def _refused(api: ApiClient, agent: str) -> tuple[str, str]:
@@ -110,13 +94,13 @@ async def test_a_listed_shared_connection_is_handed_under_its_id_and_named_on_th
     root = sessions_stack.api()
     shared = await _connected(root, shared=True)
     api = person(sessions_stack, uniq)
-    agent = await template(api, uniq, kind_settings=REPORT)
+    agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     values = {FAKE_KIND_SETTING: "e2e-fake-kind-key", FAKE_KIND_CONNECTIONS_SETTING: json.dumps([shared])}
     try:
         with _settings(sessions_stack, values):
-            session_id, handed = await _handed(api, agent)
+            session_id, handed = await credentials_handed(api, agent)
             assert handed == {FAKE_KIND_SETTING: None, shared: "form"}, handed
-            assert await _turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
+            assert await turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
             await close(api, session_id)
     finally:
         await root.delete(f"/api/connections/{shared}")
@@ -127,7 +111,7 @@ async def test_a_listed_connection_that_is_not_shared_refuses_the_turn_with_the_
 ) -> None:
     api = person(sessions_stack, uniq)
     private = await _connected(api)
-    agent = await template(api, uniq, kind_settings=REPORT)
+    agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: json.dumps([private])}):
         session_id, refusal = await _refused(api, agent)
         assert refusal == f"setting {FAKE_KIND_CONNECTIONS_SETTING} names connection {private}, which is not shared"
@@ -138,7 +122,7 @@ async def test_a_listed_id_naming_no_connection_refuses_the_turn_with_the_resolv
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    agent = await template(api, uniq, kind_settings=REPORT)
+    agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     absent = uniq("absent-connection")
     with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: json.dumps([absent])}):
         session_id, refusal = await _refused(api, agent)
@@ -151,20 +135,20 @@ async def test_the_sign_in_credential_is_the_owner_s_connection_then_the_shared_
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT)
+    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
     own = await _connected(api)
-    session_id, handed = await _handed(api, agent)
+    session_id, handed = await credentials_handed(api, agent)
     assert handed == {SIGNIN_CONNECTOR: "form"}, handed
-    assert await _turn_row_connections(api, session_id) == [{"connection_id": own, "shared": False}]
+    assert await turn_row_connections(api, session_id) == [{"connection_id": own, "shared": False}]
     await close(api, session_id)
 
     await api.delete(f"/api/connections/{own}")
     root = sessions_stack.api()
     shared = await _connected(root, shared=True)
     try:
-        session_id, handed = await _handed(api, agent)
+        session_id, handed = await credentials_handed(api, agent)
         assert handed == {SIGNIN_CONNECTOR: "form"}, handed
-        assert await _turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
+        assert await turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
         await close(api, session_id)
     finally:
         await root.delete(f"/api/connections/{shared}")
@@ -174,11 +158,11 @@ async def test_the_sign_in_credential_falls_back_to_the_setting_else_refuses_the
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT)
+    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
     with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: "e2e-sign-in-fallback"}):
-        session_id, handed = await _handed(api, agent)
+        session_id, handed = await credentials_handed(api, agent)
         assert handed == {SIGNIN_FALLBACK_SETTING: None}, handed
-        assert await _turn_row_connections(api, session_id) == [{"setting": SIGNIN_FALLBACK_SETTING}]
+        assert await turn_row_connections(api, session_id) == [{"setting": SIGNIN_FALLBACK_SETTING}]
         await close(api, session_id)
 
     session_id, refusal = await _refused(api, agent)
@@ -203,7 +187,7 @@ async def test_a_shared_sign_in_connection_in_a_refusing_state_refuses_the_turn_
         async with sessions_stack.mcp(auth=sessions_stack.auth_token) as mcp:
             await mcp.call_tool("e2e_age_connection_token", {"connection_id": shared})
         api = person(sessions_stack, uniq)
-        agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT)
+        agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
         with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: "e2e-sign-in-fallback"}):
             session_id, refusal = await _refused(api, agent)
             whose = f"the deployment's shared connection for {SIGNIN_CONNECTOR}"

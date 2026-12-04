@@ -6,6 +6,8 @@ Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds lo
   ``enabled: true``, and a transfer with no ``to`` makes the record the caller's;
 - a transfer to a person's principal named — a hand-provisioned ``human`` principal, a member's second principal —
   makes it theirs with ``runs_as`` kept (R28);
+- a route transferred away from its live owner refuses its next turn at the bind, its ``runs_as`` its former
+  owner's key, until its new owner names a key of their own;
 - a receiver that is a service principal is refused ``400``, one that has ended ``409``, nothing written;
 - a retried default transfer answers ``404`` (the record is the caller's own then), and one to the receiver it
   already reached ``409 … is <to>'s already`` with ``transferred_at`` unmoved and no second notification;
@@ -19,8 +21,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
 import pytest
+from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.principals import create_principal, disable_principal, display_name_of
@@ -31,6 +35,7 @@ from ._ownership_support import (
     FIRE_LATER_KINDS,
     NOTEBOOK_KIND_KEY,
     PRESETS,
+    ROUTES,
     TEAM_THING_KEYS,
     OwnedKindDoors,
     as_key,
@@ -93,6 +98,45 @@ async def test_a_transfer_to_a_named_person_s_principal_keeps_runs_as(
     row = (await kind.listed(receiver_key))[name]
     assert (row["owner"], row["runs_as"]) == (receiver, maker.key_id), row
     assert name not in await kind.listed(as_key(stack, maker))
+
+
+def _silent_probe_route(route: str) -> dict[str, Any]:
+    """The fields that make a route's turn run its probe under the route's name and answer nothing."""
+    return {"start_expr": f'{{record_key: "{route}"}}', "reply_expr": "null"}
+
+
+def _ran(record: dict[str, Any]) -> bool:
+    return record["answer_status"] != "error" and record["error"] is None
+
+
+async def _route_turn(stack: TaiStack, route: str, uniq: Callable[[str], str]) -> dict[str, Any]:
+    """The record of one message the stack's root key sends ``route``, its turn waited for inline."""
+    sent = await stack.api().post(
+        f"/api/conversations/{route}/messages",
+        json={"external_user_id": uniq("route-user"), "text": uniq("route-text"), "wait_seconds": 20},
+        expect=200,
+    )
+    return await stack.api().get(f"/api/conversations/{route}/messages/{sent['message_id']}")
+
+
+@pytest.mark.needs("store:redis", "setting:conversations:redis")
+async def test_a_route_transferred_away_from_its_live_owner_runs_no_turn_until_its_new_owner_re_keys_it(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    admin = await sign_in_person(stack, uniq, role="admin")
+    maker = seed_principal(stack, uniq)
+    route = slug(uniq, "moved-route")
+    await create_owned(stack, ROUTES, maker, route, extra=_silent_probe_route(route))
+    assert _ran(await _route_turn(stack, route, uniq))
+
+    await act_on_team_thing(admin.key, ROUTES.kind_key, route, "transfer")
+
+    refused = await _route_turn(stack, route, uniq)
+    assert refused["answer_status"] == "error", refused
+    assert f"door's identity cannot be bound: {RUNS_AS_NOT_HELD}" in refused["error"], refused
+    await ROUTES.create(admin.key, route, admin.key_id, _silent_probe_route(route), 200)
+    assert _ran(await _route_turn(stack, route, uniq))
 
 
 async def test_a_member_s_second_principal_receives_a_transfer(
