@@ -45,9 +45,9 @@ if TYPE_CHECKING:
 _NOTIFICATION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "tai42:sessions")
 
 
-def _removal_at_expiry(expires_at: datetime) -> datetime:
-    """When a session ended by its deadline ``expires_at`` is removed."""
-    return expires_at + timedelta(seconds=sessions_settings().retention_seconds)
+def _removal_after(ended_at: datetime) -> datetime:
+    """When a session that ended at ``ended_at`` is removed."""
+    return ended_at + timedelta(seconds=sessions_settings().retention_seconds)
 
 
 async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
@@ -55,7 +55,7 @@ async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
     if end == "closed":
         text = f"Your session {record.id} ({record.agent}) was closed; its engine's shutdown failed: {cause}."
     else:
-        removal = record.removal_at or _removal_at_expiry(record.expires_at)
+        removal = record.removal_at or _removal_after(record.expires_at)
         text = (
             f"Your session {record.id} ({record.agent}) has ended; its engine's shutdown failed: {cause}. "
             f"Its disks are kept as they are until {removal.isoformat()}, or until you close it."
@@ -146,7 +146,7 @@ async def execute_expire(holder: Holder, command: Command) -> None:
         await write.take(command.id, held.token)
         await _drop_queued_inputs(holder, write, "expired")
         await close_open_work(held, write, "expired")
-        removal_at = _removal_at_expiry(record.expires_at)
+        removal_at = _removal_after(record.expires_at)
         await write.append(
             held.session_id,
             0,
@@ -191,7 +191,7 @@ async def execute_close(holder: Holder, command: Command) -> None:
     async with held.fenced() as write:
         now = await write.now()
         await _drop_queued_inputs(holder, write, "closed")
-        removal_at = now + timedelta(seconds=sessions_settings().retention_seconds)
+        removal_at = _removal_after(now)
         await write.append(held.session_id, 0, "session.closed", {"by": record.owner, "forced": force})
         await write.set(held.session_id, state="closed", closed_at=now, removal_at=removal_at)
         await write.done(command.id)
