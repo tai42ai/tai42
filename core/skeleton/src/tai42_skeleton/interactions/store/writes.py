@@ -27,7 +27,7 @@ from .writes_base import AskTo, _StoreWritesBase
 # The three end states ``prune_pending`` distinguishes: ``"pruned"`` deleted a
 # still-pending question; ``"answered"`` found an answered status (no writes);
 # ``"gone"`` found no state key at all (missing/expired, no writes).
-PruneResult = Literal["pruned", "answered", "gone"]
+PruneResult = Literal["pruned", "answered", "withdrawn", "gone"]
 
 
 def park_subject_candidates(request: InteractionRequest) -> SubjectCandidates | None:
@@ -236,7 +236,8 @@ class _StoreWrites(_StoreWritesBase):
         ``deferred_binding`` (the door's merged binding, JSON), ``run_input`` (the input it saw,
         JSON) and ``door_id`` are copied the same way, so the reaper's redelivery applies the
         deferred UPDATES at the run's real terminal, and ``deferred_output_stages`` (JSON) so it
-        applies the captured preset output stages.
+        applies the captured preset output stages. ``session`` (a session's ask) is copied the same way,
+        so every drive of its continuation knows the park names a session, not a run.
         """
         if to != "user":
             state_mapping["to"] = to
@@ -255,6 +256,7 @@ class _StoreWrites(_StoreWritesBase):
             ),
             "run_input": json.dumps(request.run_input) if request.run_input is not None else None,
             "door_id": request.door_id,
+            "session": request.session,
             "deferred_output_stages": (
                 request.deferred_output_stages.model_dump_json() if request.deferred_output_stages is not None else None
             ),
@@ -467,9 +469,9 @@ class _StoreWrites(_StoreWritesBase):
         would delete the count key and drop the group from the pending index while
         a just-added sibling is still open.
 
-        Returns the end state, distinguishing the two no-op cases the caller must
-        tell apart: ``"answered"`` when ``status`` is ``"answered"`` and ``"gone"``
-        when the state key is missing/expired — both no-ops with NO writes. When
+        Returns the end state, distinguishing the no-op cases the caller must tell apart:
+        ``"answered"`` or ``"withdrawn"`` when the question was resolved so, and ``"gone"`` when
+        the state key is missing/expired — each a no-op with NO writes. When
         still ``pending``, in one MULTI: delete the state key, ``ZREM open_key``,
         ``DECR`` the group count, and at zero delete the count key + ``ZREM`` the
         group from BOTH the pending index and the parallel pending-deadline index;
@@ -490,9 +492,9 @@ class _StoreWrites(_StoreWritesBase):
                     if status is None:
                         await pipe.reset()
                         return "gone"
-                    if status == "answered":
+                    if status in ("answered", "withdrawn"):
                         await pipe.reset()
-                        return "answered"
+                        return status
                     if current is None:
                         # count_key is set-or-extended to cover the group's
                         # longest-lived state, so a live (pending) state ALWAYS has a

@@ -411,7 +411,14 @@ async def test_parked_referee_blocks_on_answered_continuation_awaiting_redeliver
     # its index member, with nothing in pending:expiry.
     await fake_redis.hset(
         store.continuation_due_key("answered-1"),
-        mapping={"tool": "echo", "identity": "svc-key", "fingerprint": "", "answer": '"ok"', "attempts": "0"},
+        mapping={
+            "tool": "echo",
+            "identity": "svc-key",
+            "fingerprint": "",
+            "answer": '"ok"',
+            "answered_by": "alice",
+            "attempts": "0",
+        },
     )
     await fake_redis.zadd(store.continuation_due_index_key, {"answered-1": 0})
 

@@ -1,0 +1,225 @@
+"""A session ask's raise: the kind's ``rt.ask``, and the asker a bridge call's acts ask through.
+
+A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the owner, stored toward
+``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
+pending ask — then persists it, so no answer reaches an ask the log does not hold, and delivers it to the address of
+the route its turn came through. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, and
+raises. A bridge call's ask waits for its end, handed by the ``answer`` command or by its withdrawal.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from fastmcp.exceptions import ToolError
+from pydantic import BaseModel
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
+from tai42_contract.conversations import door_channel
+from tai42_contract.interactions import AskAnswer
+from tai42_contract.states import StateContext
+
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_answer_text
+from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
+from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
+from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
+from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_asks
+from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError, session_identity, turn_bind
+from tai42_skeleton.sessions.actor.turns import turn_run_id
+from tai42_skeleton.sessions.inputs import input_of_turn
+from tai42_skeleton.sessions.log import LoggedEvent
+from tai42_skeleton.sessions.settings import sessions_settings
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.holder import Holder
+
+#: The refusal of the kind's ask of open work that would end it at its expiry.
+OPEN_WORK_KILL_REFUSAL = "an ask of open work takes on_expiry resume: the platform ends no work"
+
+
+@dataclass(frozen=True, slots=True)
+class AskSite:
+    """What an ask waits on: its turn, the open work and the bridge call it was raised in, and the kind's own words.
+
+    ``frame_id`` and ``on_expiry`` are the kind's, on the kind's ask alone.
+    """
+
+    turn: int
+    work_id: str | None = None
+    call_id: str | None = None
+    frame_id: str | None = None
+    on_expiry: AskExpiryAction | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RaisedAsk:
+    """A raised ask: its id, and the seconds from its raise to its expiry."""
+
+    ask_id: str
+    budget: float
+
+
+async def _ask_address(held: HeldSession, turn: int) -> tuple[str | None, str | None]:
+    """The channel and the recipient of the route ``turn`` came through; ``(None, None)`` for a turn through none.
+
+    An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``.
+    """
+    row = await input_of_turn(held.session_id, turn)
+    if row is not None:
+        reply_to = row.reply_to
+        if reply_to is None:
+            return None, None
+        route_name, address = str(reply_to["route"]), str(reply_to["address"])
+    elif held.record.origin is not None:
+        route_name, address = held.record.origin.route, held.record.origin.address
+    else:
+        return None, None
+    route = await get_conversations_manager().get_route(route_name)
+    if route is None:
+        raise LookupError(f"session {held.session_id}: the route {route_name} its turn {turn} came through is gone")
+    channel = door_channel(route.door)
+    return (None, None) if channel is None else (channel, address)
+
+
+def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:
+    """The ``ask`` event's data: the question, its format and its format's payload, its expiry, what it waits on."""
+    data: dict[str, Any] = {
+        "ask_id": draft.interaction_id,
+        "question": draft.shape.question,
+        "answer_format": str(draft.validation.fmt),
+        "expiry_at": expiry_at.isoformat(),
+    }
+    format_payload = draft.format_payload or {}
+    for name in ("options", "schema", "url"):
+        if format_payload.get(name) is not None:
+            data[name] = format_payload[name]
+    if draft.shape.payload is not None:
+        data["payload"] = draft.shape.payload
+    if site.on_expiry is not None:
+        data["on_expiry"] = site.on_expiry
+    if site.work_id is not None:
+        data["work_id"] = site.work_id
+    if site.call_id is not None:
+        data["call_id"] = site.call_id
+    return data
+
+
+async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> LoggedEvent:
+    """Log the ``ask`` event; a turn's ask sets a running session ``waiting``."""
+    async with held.fenced() as write:
+        record = await held.reread(write)
+        logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id)
+        if site.work_id is None and record.state == "running":
+            await write.set(held.session_id, state="waiting")
+    await held.reread()
+    return logged
+
+
+async def raise_session_ask(
+    holder: Holder,
+    site: AskSite,
+    shape: AskShape,
+    *,
+    answer_format: str,
+    schema: type[BaseModel] | dict[str, Any] | None,
+    verifier: Any,
+    expiry_at: datetime | None,
+) -> RaisedAsk:
+    """Raise the ask as the session's: logged, persisted and delivered.
+
+    A bridge call's ask has its waiter registered under its id before the log holds it.
+    """
+    held = holder.held
+    if site.work_id is not None and site.on_expiry == "kill":
+        raise ToolError(OPEN_WORK_KILL_REFUSAL)
+    expires = expiry_at or datetime.now(UTC) + timedelta(seconds=sessions_settings().ask_expiry_seconds)
+    bind = await turn_bind(holder, site.turn)
+    identity = await session_identity(held.record)
+    if identity is None or identity.user_id is None:
+        raise TurnUnboundError(f"session {held.session_id}'s own identity can no longer be bound")
+    channel, recipient = await _ask_address(held, site.turn)
+    place = SessionAskPlace(
+        session_id=held.session_id,
+        owner=held.record.owner,
+        identity=identity.user_id,
+        fingerprint=identity.key_fingerprint or "",
+        state_context=StateContext(
+            door=bind.door, candidates=None, thread=held.session_id, run=turn_run_id(held.session_id, site.turn)
+        ),
+        channel=channel,
+        recipient=recipient,
+    )
+    with execution_identity_scope(bind.identity):
+        draft = await draft_session_ask(
+            place, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires
+        )
+    ask_id = draft.interaction_id
+    if site.call_id is not None:
+        held.ask_waiters[ask_id] = new_waiter()
+    try:
+        logged = await _log_ask(held, site, _ask_event(draft, site, expires))
+        try:
+            with execution_identity_scope(bind.identity):
+                prepared = await draft.persist()
+            await deliver_session_ask(prepared, held.session_id)
+        except Exception:
+            async with held.fenced() as write:
+                await withdraw_asks(held, write, [logged], "failed")
+            raise
+    except BaseException:
+        held.ask_waiters.pop(ask_id, None)
+        raise
+    return RaisedAsk(ask_id=ask_id, budget=draft.window.budget)
+
+
+def call_answer(ask_id: str, outcome: AskOutcome, budget: float) -> AskAnswer:
+    """What a bridge call's ask returns for its end: the answer; an expiry or a withdrawal raises."""
+    if isinstance(outcome, AskAnswered):
+        return outcome.answer
+    if isinstance(outcome, AskExpired):
+        raise InteractionTimeoutError(no_answer_text(budget, ask_id))
+    raise ToolError(ask_withdrawn_text(ask_id, outcome.cause))
+
+
+@dataclass(frozen=True)
+class CallAsker:
+    """The asker a bridge call's acts ask through: each ask the session's, the call waiting for its end."""
+
+    holder: Holder
+    turn: int
+    work_id: str | None
+    call_id: str
+
+    @property
+    def owner(self) -> str:
+        """The session owner's principal."""
+        return self.holder.held.record.owner
+
+    async def ask(
+        self,
+        shape: AskShape,
+        *,
+        answer_format: str,
+        schema: type[BaseModel] | dict[str, Any] | None,
+        verifier: Any,
+        expiry_at: datetime | None,
+    ) -> AskAnswer:
+        """Raise the ask as the session's and wait for its end."""
+        held = self.holder.held
+        site = AskSite(turn=self.turn, work_id=self.work_id, call_id=self.call_id)
+        raised = await raise_session_ask(
+            self.holder, site, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expiry_at
+        )
+        waiter = held.ask_waiters[raised.ask_id]
+        try:
+            outcome = await waiter
+        finally:
+            held.ask_waiters.pop(raised.ask_id, None)
+        return call_answer(raised.ask_id, outcome, raised.budget)
+
+
+__all__ = ["OPEN_WORK_KILL_REFUSAL", "AskSite", "CallAsker", "RaisedAsk", "call_answer", "raise_session_ask"]

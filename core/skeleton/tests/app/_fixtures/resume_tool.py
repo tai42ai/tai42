@@ -22,7 +22,7 @@ from tai42_contract.tools import TOOL_META_PAUSES, current_tool_invocation
 
 
 @tai42_app.tools.tool(meta={TOOL_META_PAUSES: True})
-async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
+async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) -> Any:
     """A continuation face: branch on the answer to return each outcome shape a driver produces.
 
     ``ask_result`` is the ``AskAnswer`` JSON; on an expiry its answer is the expiry marker.

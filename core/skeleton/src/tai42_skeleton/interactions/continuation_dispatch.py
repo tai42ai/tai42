@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 # ``EXPIRY_ANSWER`` is re-exported from the contract so callers reach the fire seam
 # and the expiry marker from one place.
 __all__ = [
+    "CANCEL_ANSWERED_BY",
     "EXPIRY_ANSWER",
     "EXPIRY_ANSWERED_BY",
     "continuation_due_timing",
@@ -59,6 +60,10 @@ __all__ = [
 # Recorded as the answerer when the reaper resolves a park by expiry — a namespaced
 # system sentinel that cannot collide with a looked-up user id.
 EXPIRY_ANSWERED_BY: Final[str] = "system:expiry"
+
+# Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
+# (a session's ask): the same kind of namespaced sentinel, so no principal id can equal it.
+CANCEL_ANSWERED_BY: Final[str] = "system:cancel"
 
 # Strong references to in-flight detached continuation tasks. The event loop holds
 # only a WEAK reference to a bare ``create_task`` result, so without this a
@@ -89,6 +94,7 @@ def _spawn_detached_delivery(
     tool: str,
     interaction_id: str,
     answer: Any,
+    answered_by: str,
     reply_to_medium_message_id: str | None,
     medium_message_id: str | None,
     params: dict[str, str] | None,
@@ -103,6 +109,7 @@ def _spawn_detached_delivery(
     run_input: Mapping[str, Any] | None = None,
     door_id: str | None = None,
     output_stages: PresetParkStages | None = None,
+    session: str | None = None,
 ) -> None:
     """Spawn the detached drive-and-deliver task, holding a strong reference until it ends.
 
@@ -119,6 +126,7 @@ def _spawn_detached_delivery(
             tool=tool,
             interaction_id=interaction_id,
             answer=answer,
+            answered_by=answered_by,
             reply_to_medium_message_id=reply_to_medium_message_id,
             medium_message_id=medium_message_id,
             params=params,
@@ -134,6 +142,7 @@ def _spawn_detached_delivery(
             run_input=run_input,
             door_id=door_id,
             output_stages=output_stages,
+            session=session,
         ),
         name=f"interaction-continuation-{interaction_id}",
     )
@@ -189,6 +198,7 @@ def dispatch_continuation(
         tool=request.continuation_tool,
         interaction_id=request.interaction_id,
         answer=response.answer,
+        answered_by=response.answered_by,
         reply_to_medium_message_id=response.reply_to_medium_message_id,
         medium_message_id=response.medium_message_id,
         params=response.params,
@@ -203,6 +213,7 @@ def dispatch_continuation(
         run_input=request.run_input,
         door_id=request.door_id,
         output_stages=request.deferred_output_stages,
+        session=request.session,
     )
 
 
@@ -225,6 +236,7 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         tool=due.tool,
         interaction_id=due.interaction_id,
         answer=due.answer,
+        answered_by=due.answered_by,
         reply_to_medium_message_id=due.reply_to_medium_message_id,
         medium_message_id=due.medium_message_id,
         params=due.params,
@@ -239,6 +251,7 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         run_input=due.run_input,
         door_id=due.door_id,
         output_stages=due.deferred_output_stages,
+        session=due.session,
     )
 
 

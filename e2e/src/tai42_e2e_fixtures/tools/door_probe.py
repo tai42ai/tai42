@@ -81,10 +81,10 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_schedule_park_deliver(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_schedule_park_deliver(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The stored resume continuation an ``e2e_schedule_park`` park is resumed through.
 
-    The platform's continuation seam fires it with ``{interaction_id, ask_result}`` under the
+    The platform's continuation seam fires it with ``{interaction_id, ask_result, answered_by}`` under the
     park's stored identity (the one the schedule's fire bound) when the park resolves by an answer
     or its expiry. A schedule fire is receiver-less, so returning the answer as the run's terminal
     lets the platform subject-track it — no door completion to fire. Returns ``{answer}`` (the
@@ -116,10 +116,10 @@ async def e2e_caller_hold(question: str, expiry_seconds: float) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_caller_hold_deliver(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_caller_hold_deliver(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The stored resume continuation an ``e2e_caller_hold`` caller ask is resumed through.
 
-    Fired once with ``{interaction_id, ask_result}`` under the park's stored identity when a door
+    Fired once with ``{interaction_id, ask_result, answered_by}`` under the park's stored identity when a door
     resumes the ask. Returns ``{answer}`` (the ``ask_result``'s answer) as the run's terminal so a
     receiver-less resuming door subject-tracks it as the waiting outcome a later run takes.
     """

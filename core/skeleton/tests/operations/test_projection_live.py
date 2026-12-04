@@ -240,20 +240,21 @@ def test_projected_surface_is_the_expected_op_count():
             assert len(projected) == 228, len(projected)
             assert total - len(tier2) - len(tier1) == 228
 
-            # The LIVE booted tool surface is the 228 projected ops PLUS the two
-            # force-registered hidden mechanism tools the conversations router installs at
-            # startup: ``conversation_deliver`` (a parked AGENT turn's resumed answer) and
+            # The LIVE booted tool surface is the 228 projected ops PLUS the three
+            # force-registered hidden mechanism tools installed at startup: the conversations
+            # router's ``conversation_deliver`` (a parked AGENT turn's resumed answer) and
             # ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via reply_expr),
-            # both fired through ``run_tool`` by the resumer. Neither is an api_tools projection
-            # (``projected`` stays 228) — they are mandatory bridges registered independently of
-            # the api_tools toggle and carried on the live surface like any hidden tool, so the
-            # live count is 230.
-            hidden_bridges = {"conversation_deliver", "deliver_tool_completion"}
+            # and the sessions' ``session_answer`` (a session ask's end put on its session's
+            # queue), each fired through ``run_tool`` by the resumer. None is an api_tools
+            # projection (``projected`` stays 228) — they are mandatory mechanisms registered
+            # independently of the api_tools toggle and carried on the live surface like any
+            # hidden tool, so the live count is 231.
+            hidden_bridges = {"conversation_deliver", "deliver_tool_completion", "session_answer"}
             live = await app.tools.get_tools()
             assert set(live) == set(projected) | hidden_bridges
             for name in hidden_bridges:
                 assert (live[name].meta or {}).get("tai42/hidden") is True
-            assert len(live) == 230
+            assert len(live) == 231
 
             # Tier-1 and default tier-2 never appear on the live surface.
             assert "run_tool" not in live
@@ -495,13 +496,13 @@ def test_user_tools_curation_coexists_with_api_tools():
             }
         )
         async with app.app_context(manifest):
-            # api_tools projected the surface: the 228 projected ops plus the two
-            # force-registered hidden completion mechanisms the conversations router installs at
-            # startup (``conversation_deliver`` + ``deliver_tool_completion``), so 230 live.
+            # api_tools projected the surface: the 228 projected ops plus the three
+            # force-registered hidden mechanisms installed at startup (``conversation_deliver``,
+            # ``deliver_tool_completion`` and ``session_answer``), so 231 live.
             live = await app.tools.get_tools()
             assert "remove_tool" in live
             assert "list_hooks" in live
-            assert len(live) == 230
+            assert len(live) == 231
 
             # user_tools curation is preserved and surfaced to the tool-picking surface (the
             # read-time view over the registered set). It lives on the LIVE in-process

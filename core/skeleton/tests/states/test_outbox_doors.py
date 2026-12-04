@@ -275,7 +275,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
         async with app.app_context(Manifest.model_validate({})):
 
             @app.tools.tool(force=True)
-            async def probe_resume(interaction_id: str, ask_result: Any) -> str:
+            async def probe_resume(interaction_id: str, ask_result: Any, answered_by: str) -> str:
                 """The continuation a park resumes."""
                 seen.append(f"resume:{ask_result['answer']}")
                 return "resumed"
@@ -288,7 +288,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
 
             async with continuation._continuation_scope("svc-key", "fp", "i-1", ctx, None, (), mark_detached=True):
                 await continuation._run_continuation(
-                    "probe_resume", "i-1", "yes", reply_to_medium_message_id=None, params=None
+                    "probe_resume", "i-1", "yes", answered_by="alice", reply_to_medium_message_id=None, params=None
                 )
             await reaction._run_reaction(
                 reaction_tool="probe_react",

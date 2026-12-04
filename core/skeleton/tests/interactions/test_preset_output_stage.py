@@ -248,7 +248,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
             return result
 
         @app.tools.tool(force=True)
-        async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
+        async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) -> Any:
             """The driver's continuation: hands the waiting call ``ask_result`` unchanged."""
             handed_back.append(ask_result)
             return ask_result

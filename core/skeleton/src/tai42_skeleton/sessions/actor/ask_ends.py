@@ -1,0 +1,177 @@
+"""A session ask's end: the ``answer`` command executed, and a pending ask withdrawn with what it waited on.
+
+The ``answer`` command takes the one order every send takes: the ask's end is written in the fenced write that takes
+the command — ``ask.answered {ask_id, by}``, ``ask.expired {ask_id, on_expiry?}`` or ``ask.withdrawn {ask_id, cause}``,
+read off the command's ``answered_by`` alone — then handed — to the kind's ``answer``, or to the bridge call waiting on
+it, or, for the kind's ask that expired with ``kill``, as the stop of its turn — and the command marked done after the
+hand-off. A command taken and not done was taken by a lost hold that wrote the end: it is handed again. One that finds
+its ask ended by another is done and hands nothing.
+
+A withdrawal is written to the log in the write that ends what the ask waited on; once that write commits, the
+machinery closes the interaction and a bridge call waiting on the ask is handed the withdrawal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskWithdrawn, WithdrawCause
+from tai42_contract.interactions import AskAnswer
+
+from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_session_ask
+from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.turn_stop import stop_turn
+from tai42_skeleton.sessions.log import LoggedEvent, ask_ended, ask_raised, pending_asks
+from tai42_skeleton.sessions.queue import Command
+from tai42_skeleton.sessions.writes import SessionWrite
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.holder import Holder
+
+#: The cause a ``turn.ended`` names where the expiry of the kind's ask with ``kill`` stopped the turn.
+ASK_EXPIRED_STOP_CAUSE = "ask expired"
+
+
+def answer_outcome(answer: Any, answered_by: str) -> AskOutcome:
+    """The ask's end an ``answer`` command carries, read off ``answered_by`` alone, never off the value."""
+    if answered_by == EXPIRY_ANSWERED_BY:
+        return AskExpired()
+    if answered_by == CANCEL_ANSWERED_BY:
+        return AskWithdrawn(cause=CANCELLED_CAUSE)
+    return AskAnswered(answer=AskAnswer.model_validate(answer))
+
+
+def _end_event(asked: LoggedEvent, outcome: AskOutcome, answered_by: str) -> tuple[str, dict[str, Any]]:
+    ask_id = asked.data["ask_id"]
+    if isinstance(outcome, AskAnswered):
+        return "ask.answered", {"ask_id": ask_id, "by": answered_by}
+    if isinstance(outcome, AskExpired):
+        on_expiry = asked.data.get("on_expiry")
+        return "ask.expired", {"ask_id": ask_id} if on_expiry is None else {"ask_id": ask_id, "on_expiry": on_expiry}
+    return "ask.withdrawn", {"ask_id": ask_id, "cause": outcome.cause}
+
+
+def _is_turn_ask(asked: LoggedEvent) -> bool:
+    """Whether the ask is pending on its turn: raised by no open work."""
+    return asked.data.get("work_id") is None
+
+
+async def leave_waiting(held: HeldSession, write: SessionWrite, turn: int) -> None:
+    """Set the session running again in ``write`` where it waits and no ask of ``turn``'s is pending any more."""
+    record = await held.reread(write)
+    if record.state != "waiting":
+        return
+    pending = await pending_asks(held.session_id, conn=write.conn)
+    if not any(asked.turn == turn and _is_turn_ask(asked) for asked in pending):
+        await write.set(held.session_id, state="running")
+
+
+async def withdraw_asks(
+    held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
+) -> None:
+    """Withdraw ``asks`` for ``cause`` in ``write``: each ``ask.withdrawn`` logged, the rest done once it commits."""
+    for asked in asks:
+        data = {"ask_id": asked.data["ask_id"], "cause": cause}
+        await write.append(held.session_id, asked.turn, "ask.withdrawn", data)
+    if asks:
+        ask_ids = [str(asked.data["ask_id"]) for asked in asks]
+        write.on_commit(lambda: settle_withdrawals(held, ask_ids, cause))
+
+
+async def settle_withdrawals(held: HeldSession, ask_ids: Sequence[str], cause: WithdrawCause) -> None:
+    """Hand each withdrawn ask's waiting call its withdrawal, then close each ask in the machinery."""
+    for ask_id in ask_ids:
+        waiter = held.ask_waiters.pop(ask_id, None)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(AskWithdrawn(cause=cause))
+    for ask_id in ask_ids:
+        await withdraw_session_ask(ask_id, cause)
+
+
+async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
+    """Withdraw, in ``write``, every ask pending on ``turn`` itself, for ``cause``."""
+    pending = await pending_asks(held.session_id, conn=write.conn)
+    turn_asks = [asked for asked in pending if asked.turn == turn and _is_turn_ask(asked)]
+    await withdraw_asks(held, write, turn_asks, cause)
+
+
+async def withdraw_work_asks(held: HeldSession, write: SessionWrite, work_ids: Sequence[str]) -> None:
+    """Withdraw, in ``write``, every ask pending on the ending works ``work_ids``: ``work ended``."""
+    pending = await pending_asks(held.session_id, conn=write.conn)
+    ending = [asked for asked in pending if asked.data.get("work_id") in work_ids]
+    await withdraw_asks(held, write, ending, "work ended")
+
+
+async def withdraw_call_asks(held: HeldSession, write: SessionWrite, call_id: str, cause: WithdrawCause) -> None:
+    """Withdraw, in ``write``, every ask pending on the bridge call ``call_id``, for ``cause``."""
+    pending = await pending_asks(held.session_id, conn=write.conn)
+    call_asks = [asked for asked in pending if asked.data.get("call_id") == call_id]
+    await withdraw_asks(held, write, call_asks, cause)
+
+
+async def execute_answer(holder: Holder, command: Command) -> None:
+    """Write the ask's end in the write that takes the command, hand it, then mark the command done."""
+    held = holder.held
+    payload = command.payload
+    ask_id = str(payload["ask_id"])
+    answered_by = str(payload["answered_by"])
+    outcome = answer_outcome(payload["answer"], answered_by)
+    asked = await ask_raised(held.session_id, ask_id)
+    if asked is None:
+        raise LookupError(f"session {held.session_id}: the answer command {command.id} names no ask {ask_id}")
+    if command.taken_at is None:
+        async with held.fenced() as write:
+            ended = await ask_ended(held.session_id, ask_id, conn=write.conn)
+            await write.take(command.id, held.token)
+            if ended is not None:
+                await write.done(command.id)
+                return
+            event, data = _end_event(asked, outcome, answered_by)
+            await write.append(held.session_id, asked.turn, event, data)
+            if _is_turn_ask(asked):
+                await leave_waiting(held, write, asked.turn)
+        await held.reread()
+    await _hand(holder, asked, outcome)
+    async with held.fenced() as write:
+        await write.done(command.id)
+
+
+async def _hand(holder: Holder, asked: LoggedEvent, outcome: AskOutcome) -> None:
+    """Hand the ask's end where the ask waits: its bridge call, its turn's stop, or the kind."""
+    held = holder.held
+    ask_id = str(asked.data["ask_id"])
+    if asked.data.get("call_id") is not None:
+        waiter = held.ask_waiters.pop(ask_id, None)
+        # No waiter: the call was lost with an earlier hold, and the take-over withdrew what it waited on.
+        if waiter is not None and not waiter.done():
+            waiter.set_result(outcome)
+        return
+    if isinstance(outcome, AskExpired) and asked.data.get("on_expiry") == "kill":
+        turn = held.turn
+        if turn is not None and turn.number == asked.turn and not turn.stopped:
+            turn.ended_cause = ASK_EXPIRED_STOP_CAUSE
+            await stop_turn(holder, turn)
+        return
+    await held.kind.answer(holder.runtime, ask_id, outcome)
+
+
+def new_waiter() -> asyncio.Future[AskOutcome]:
+    """The future a bridge call's pending ask is waited on through."""
+    return asyncio.get_running_loop().create_future()
+
+
+__all__ = [
+    "ASK_EXPIRED_STOP_CAUSE",
+    "answer_outcome",
+    "execute_answer",
+    "leave_waiting",
+    "new_waiter",
+    "settle_withdrawals",
+    "withdraw_asks",
+    "withdraw_call_asks",
+    "withdraw_turn_asks",
+    "withdraw_work_asks",
+]

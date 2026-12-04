@@ -553,6 +553,7 @@ async def test_rekey_subject_rewrites_the_continuation_due_state_context(fake_re
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
             "state_context": ctx.model_dump_json(),
         },

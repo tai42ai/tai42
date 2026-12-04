@@ -14,8 +14,10 @@ Two generic context variables naming registered tools a resuming driver binds:
   completion delivery is wired.
 
 The resume continuation is a bare tool name. The platform runs it with
-``{"interaction_id", "ask_result"}``: ``ask_result`` is the value the parked call reads in place
-of the ask, which the driver hands back to it unchanged. It is always the
+``{"interaction_id", "ask_result", "answered_by"}``: ``ask_result`` is the value the parked call
+reads in place of the ask, which the driver hands back to it unchanged; ``answered_by`` is who
+resolved the park — the answering principal's id, or the machinery's provenance where the
+machinery resolved it (its expiry, a person's cancel). It is always the
 :class:`~tai42_contract.interactions.AskAnswer` JSON a synchronous ask returns (the answer, the
 message the answering reply quoted and the answer's params). On an answer it is mapped by the
 output stage of every preset the park sits under between the driver's call and the ask, so a

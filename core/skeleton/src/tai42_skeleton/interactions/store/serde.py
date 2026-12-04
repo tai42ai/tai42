@@ -35,8 +35,9 @@ def state_from_raw(raw: dict[str | bytes, str | bytes]) -> InteractionState | No
     response = InteractionResponse.model_validate_json(response_json) if response_json else None
     return InteractionState(
         # Pydantic validates the stored status against the Literal at runtime.
-        status=cast("Literal['pending', 'answered']", fields["status"]),
+        status=cast("Literal['pending', 'answered', 'withdrawn']", fields["status"]),
         group_id=fields["group_id"],
         request=request,
         response=response,
+        withdrawn_cause=fields.get("withdrawn_cause"),
     )

@@ -17,8 +17,9 @@ held before its ``open_turn`` until the test lets it there and presented twice w
 failing the session in that window where the script says —, and act through that turn after its end, writing what
 each act raised to the workspace. It names the image its environment
 is prepared from and the state its engine reports at a take-over, and it can end its own worker at a point it names:
-the engine keeps its state in the workspace and presents to the next holder what the log has not acknowledged. Every
-event the script does not malform carries the engine's own frame id, unique per session across workers.
+the engine keeps its state in the workspace and presents to the next holder what the log has not acknowledged. A turn
+can ask its person a question through ``rt.ask`` before it answers, its reply then the ask's end as the kind was handed
+it. Every event the script does not malform carries the engine's own frame id, unique per session across workers.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -59,6 +61,7 @@ from tai42_contract.agent_kinds import (
     WorkStarted,
 )
 from tai42_contract.connectors.models import ResolvedConnection
+from tai42_contract.interactions import AnswerFormat
 from tai42_contract.sandbox.base import SessionSandbox
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionRecord
@@ -128,6 +131,17 @@ HeldCall = Literal["attach", "start", "fork"]
 EventCall = Literal["rewind", "shutdown", "fork"]
 
 
+class ScriptedAsk(BaseModel):
+    """The question a turn asks its person through ``rt.ask`` before it answers, and what ends it unanswered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str
+    answer_format: AnswerFormat = AnswerFormat.TEXT
+    on_expiry: Literal["kill", "resume"] = "resume"
+    expiry_seconds: float | None = None
+
+
 class ScriptSettings(BaseModel):
     """The script a template gives the engine, every member off by default."""
 
@@ -168,6 +182,7 @@ class ScriptSettings(BaseModel):
     malformed: Malformed | None = None
     image: str = SCRIPTED_IMAGE
     attach_state: EngineState = "idle"
+    ask: ScriptedAsk | None = None
 
 
 class UnlistedEvent(BaseModel):
@@ -207,6 +222,7 @@ class ScriptedKind:
         self._open_work: dict[str, list[str]] = {}
         self._runtimes: dict[str, SessionRuntime] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        self._ask_ends: dict[str, asyncio.Future[AskOutcome]] = {}
 
     def engine_hosts(self) -> list[str]:
         return []
@@ -522,14 +538,35 @@ class ScriptedKind:
                     if script.act_after_hold:
                         await self._act_after_hold(rt, script)
                     raise
+            if script.ask is not None:
+                outcome = await self._asked(rt, script.ask, interrupted)
+                if outcome is None:
+                    return
+                turn_input = ResolvedInput(text=outcome.model_dump_json())
             frames += await self._answer_frames(rt, script, turn_input)
             await self._keep(rt, state, frames)
         async for event in self._present(rt, state, frames):
             yield event
         await self._keep(rt, state, [])
 
+    async def _asked(self, rt: SessionRuntime, ask: ScriptedAsk, interrupted: asyncio.Event) -> AskOutcome | None:
+        """Ask the turn's question and wait for its end; ``None`` where the turn was interrupted first."""
+        expiry_at = None if ask.expiry_seconds is None else datetime.now(UTC) + timedelta(seconds=ask.expiry_seconds)
+        ask_id = await rt.ask(
+            ask.question, ask.answer_format, on_expiry=ask.on_expiry, expiry_at=expiry_at, frame_id=self._frame(rt)
+        )
+        end = self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
+        stop = asyncio.ensure_future(interrupted.wait())
+        try:
+            await asyncio.wait({end, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+        return end.result() if end.done() else None
+
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
-        return None
+        end = self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
+        if not end.done():
+            end.set_result(outcome)
 
     async def interrupt(self, rt: SessionRuntime) -> None:
         interrupted = self._interrupted.get(rt.session.id)

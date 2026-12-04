@@ -9,7 +9,7 @@ commands it wrote their wake entries, only after it commits.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final, LiteralString
 
@@ -70,6 +70,7 @@ class SessionWrite:
         self._conn = conn
         self.logged: list[LoggedEvent] = []
         self.commands: list[tuple[str, int]] = []
+        self.committed_acts: list[Callable[[], Awaitable[None]]] = []
 
     @property
     def conn(self) -> Any:
@@ -100,6 +101,10 @@ class SessionWrite:
         logged = await insert_event(self._conn, session_id, turn, event, data, frame_id)
         self.logged.append(logged)
         return logged
+
+    def on_commit(self, act: Callable[[], Awaitable[None]]) -> None:
+        """Run ``act`` once the write committed, after its fan-out; what it raises the write's block raises."""
+        self.committed_acts.append(act)
 
     async def set(self, session_id: str, **fields: Any) -> None:
         """Set the record's ``fields``."""
@@ -166,6 +171,12 @@ async def _after_commit(write: SessionWrite) -> None:
             )
 
 
+async def _committed_acts(write: SessionWrite) -> None:
+    """Run the acts the write left for its commit, each in turn: the first that raises stops the rest."""
+    for act in write.committed_acts:
+        await act()
+
+
 @asynccontextmanager
 async def session_write() -> AsyncIterator[SessionWrite]:
     """One transaction a door writes in, unfenced: the open's insert, an input, a command."""
@@ -173,6 +184,7 @@ async def session_write() -> AsyncIterator[SessionWrite]:
         write = SessionWrite(conn)
         yield write
     await _after_commit(write)
+    await _committed_acts(write)
 
 
 @asynccontextmanager
@@ -187,6 +199,7 @@ async def fenced_write(token: str, session_ids: Sequence[str]) -> AsyncIterator[
         write = SessionWrite(conn)
         yield write
     await _after_commit(write)
+    await _committed_acts(write)
 
 
 __all__ = ["LeaseLostError", "SessionWrite", "fenced_write", "session_write"]

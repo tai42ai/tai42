@@ -42,10 +42,6 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.conversations.settings import conversations_settings
-
-# The answer check is the shared ``check_answer`` (the one check every door reaches). The
-# still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
-# claim helpers, imported from the operations module.
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
@@ -56,6 +52,11 @@ from tai42_skeleton.interactions.reaction import (
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
+
+# The answer check is the shared ``check_answer`` (the one check every door reaches). The
+# still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
+# claim helpers, imported from the operations module.
+from tai42_skeleton.interactions.withdrawal import withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
@@ -507,6 +508,9 @@ async def _callback_post(
     if denied is not None:
         return denied
 
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
     if state.status == "answered":
         # Idempotent duplicate handling (incl. provider retries after success);
         # the ticket is never deleted and its TTL was refreshed on claim. A bound
@@ -550,6 +554,9 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
         # sends: a caller must not learn from the response whether the ticket is
         # live, answered, or dead. The ticket for a bound question is never
         # exported to a human, so no legitimate reader loses anything.
+        return _callback_gone(settings)
+    if state.status == "withdrawn":
+        # A withdrawn question takes no answer: the same page as a question that is gone.
         return _callback_gone(settings)
     if state.status == "answered":
         return HTMLResponse(_render_done_page(_page_wording(state)), headers=_HTML_HEADERS)

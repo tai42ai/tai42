@@ -2,7 +2,7 @@
 answer's ``params``.
 
 A sync ask returns an ``AskAnswer``; an async ask's continuation tool runs with
-``{interaction_id, ask_result}``, ``ask_result`` being the same ``AskAnswer`` as JSON. The
+``{interaction_id, ask_result, answered_by}``, ``ask_result`` being the same ``AskAnswer`` as JSON. The
 quoted message's id and the params travel with the answer through the interaction store (the
 reply list and the continuation-due record); the quote's text is resolved when the asker is
 handed the answer.
@@ -253,12 +253,13 @@ def ran(monkeypatch) -> list[dict]:
 
 async def test_the_continuation_tool_runs_with_the_resolved_quote_and_the_params(wired, ran, resolved):
     await continuation_module._run_continuation(
-        "resume_tool", "c1", "yes", reply_to_medium_message_id="M-1", params=_PARAMS
+        "resume_tool", "c1", "yes", answered_by="alice", reply_to_medium_message_id="M-1", params=_PARAMS
     )
     assert ran == [
         {
             "interaction_id": "c1",
             "ask_result": {"answer": "yes", "reply_to": _QUOTE.model_dump(mode="json"), "params": _PARAMS},
+            "answered_by": "alice",
         }
     ]
     assert resolved == [("c1", "M-1")]
@@ -266,7 +267,13 @@ async def test_the_continuation_tool_runs_with_the_resolved_quote_and_the_params
 
 async def test_a_continuation_with_no_quote_runs_with_null_reply_to_and_resolves_nothing(wired, ran, resolved):
     await continuation_module._run_continuation(
-        "resume_tool", "c2", "yes", reply_to_medium_message_id=None, params=None
+        "resume_tool", "c2", "yes", answered_by="alice", reply_to_medium_message_id=None, params=None
     )
-    assert ran == [{"interaction_id": "c2", "ask_result": {"answer": "yes", "reply_to": None, "params": None}}]
+    assert ran == [
+        {
+            "interaction_id": "c2",
+            "ask_result": {"answer": "yes", "reply_to": None, "params": None},
+            "answered_by": "alice",
+        }
+    ]
     assert resolved == []

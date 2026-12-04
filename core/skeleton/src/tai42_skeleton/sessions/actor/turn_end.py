@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from tai42_contract.agent_kinds import WithdrawCause
 from tai42_contract.monitoring import TokenUsage
 
 from tai42_skeleton.runs.models import RunOutcome
 from tai42_skeleton.runs.store import get_run_index_store
+from tai42_skeleton.sessions.actor.ask_ends import withdraw_turn_asks
 from tai42_skeleton.sessions.actor.failure import Ending
 from tai42_skeleton.sessions.actor.held import HeldSession
 
@@ -19,7 +21,8 @@ from tai42_skeleton.sessions.actor.held import HeldSession
 class TurnEnd:
     """How a turn ended: its ``turn.ended`` data, its command, and its row's outcome, usage and connections.
 
-    ``connections`` ``None`` leaves the row's as its start wrote them.
+    ``connections`` ``None`` leaves the row's as its start wrote them; ``asks_cause`` is why the asks still pending on
+    the turn are withdrawn with it.
     """
 
     number: int
@@ -29,6 +32,7 @@ class TurnEnd:
     outcome: RunOutcome
     usage: TokenUsage | None
     connections: list[dict[str, Any]] | None
+    asks_cause: WithdrawCause
 
 
 def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
@@ -37,9 +41,13 @@ def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
 
 
 async def write_turn_end(held: HeldSession, end: TurnEnd, *, also: Ending | None = None) -> None:
-    """Write the turn's one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record."""
+    """Write the turn's one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record.
+
+    The asks still pending on the turn are withdrawn in the same write.
+    """
     async with held.fenced() as write:
         record = await held.reread(write)
+        await withdraw_turn_asks(held, write, end.number, end.asks_cause)
         await write.append(held.session_id, end.number, "turn.ended", end.ended)
         if also is not None:
             await also(write)

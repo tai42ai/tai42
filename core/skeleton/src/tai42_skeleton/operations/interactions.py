@@ -51,6 +51,7 @@ from tai42_skeleton.interactions.readers import current_reader, refusal
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
+from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdrawn_refusal
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -148,7 +149,7 @@ async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id
     """Read the interaction state and run the pre-audience guards.
 
     A missing state is a 404, an EXTERNAL question a 400 (answered via its callback URL), an
-    already-answered question a 409. Returns the answerable state.
+    already-answered or withdrawn question a 409. Returns the answerable state.
     """
     state = await store.get_state(r, interaction_id)
     if state is None:
@@ -161,6 +162,9 @@ async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id
         raise BadRequestError("external interactions are answered via their callback URL")
     if state.status == "answered":
         raise ConflictError("Interaction already answered")
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        raise ConflictError(withdrawn)
     return state
 
 
@@ -343,6 +347,11 @@ async def cancel_interaction(interaction_id: str) -> dict:
     withdrawal apart from a timeout/expiry removal. A door that started the run is delivered
     the ``withdrawn`` terminal: nothing is said to the person.
 
+    A session's ask is no run chain: its cancel withdraws it — the ask leaves every inbox — and
+    fires its stored continuation with the cancel provenance, so its session hands the withdrawal
+    on; a later answer, and a cancel of an ask already withdrawn, meet ``409 ask <id> was withdrawn
+    (<cause>)``.
+
     Status-gated exactly like the answer door: only a PENDING (or parked) question cancels.
     A question already ``answered`` (its state retained) is a loud ``409`` conflict; a
     question whose state is GONE — expired, already cancelled, or never existed (all
@@ -376,7 +385,15 @@ async def cancel_interaction(interaction_id: str) -> dict:
             raise NotFoundError("Interaction not found")
         if state.status == "answered":
             raise ConflictError("Interaction already answered")
+        withdrawn = withdrawn_refusal(state)
+        if withdrawn is not None:
+            raise ConflictError(withdrawn)
         _authorize_actor(state)
+        if state.request.session is not None:
+            # A session's ask is withdrawn and its session told, never torn down as a run chain.
+            if not await cancel_session_ask(r, store, state):
+                await _refuse_resolved_cancel(store, r, interaction_id)
+            return {"interaction_id": interaction_id, "status": "cancelled"}
         # Status-gated teardown routed through the kill seam on the single-park precondition
         # (``KILL_ACT_ON_PENDING``): it fires NO continuation, tags the removed event ``cancelled``
         # and delivers the run's ``withdrawn`` terminal. An answer that committed between the read
@@ -399,6 +416,15 @@ async def cancel_interaction(interaction_id: str) -> dict:
             raise NotFoundError("Interaction not found")
 
     return {"interaction_id": interaction_id, "status": "cancelled"}
+
+
+async def _refuse_resolved_cancel(store: InteractionStore, r: Any, interaction_id: str) -> None:
+    """Refuse a cancel whose ask was resolved between its read and its claim, as the door refuses an ended ask."""
+    state = await store.get_state(r, interaction_id)
+    if state is None:
+        raise NotFoundError("Interaction not found")
+    withdrawn = withdrawn_refusal(state)
+    raise ConflictError(withdrawn if withdrawn is not None else "Interaction already answered")
 
 
 def _add_data(request: InteractionRequest) -> dict:

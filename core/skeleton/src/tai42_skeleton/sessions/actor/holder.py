@@ -32,7 +32,9 @@ from typing import Any
 
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
-from tai42_skeleton.sessions.actor import endings, engine_turns, forking, moves, opening, turns
+from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.sessions.actor import ask_ends, endings, engine_turns, forking, moves, opening, turns
+from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
 from tai42_skeleton.sessions.actor.bridge import end_calls_with_the_hold
 from tai42_skeleton.sessions.actor.compute import drop_exec_handle, end_compute
 from tai42_skeleton.sessions.actor.engine import (
@@ -461,7 +463,7 @@ class Holder:
             "open": opening.execute_open,
             "input": turns.execute_input,
             "stop": turns.execute_stop,
-            "answer": turns.execute_answer,
+            "answer": ask_ends.execute_answer,
             "engine_turn": engine_turns.execute_engine_turn,
             "close": endings.execute_close,
             "expire": endings.execute_expire,
@@ -479,7 +481,12 @@ class Holder:
 
     def bridge_for(self, *, work_id: str | None, turn: int | None) -> ToolBridge:
         """The bridge of the running turn, of an open work, or of an engine turn."""
-        return turns.bridge_for(self, work_id=work_id, turn=turn)
+        return turns.bridge_for(
+            self,
+            work_id=work_id,
+            turn=turn,
+            asker=lambda number, call_id: CallAsker(self, number, work_id, call_id),
+        )
 
     async def emit_for_work(self, work_id: str, event: KindEvent) -> None:
         """Write one event of an open work."""
@@ -505,6 +512,32 @@ class Holder:
         async with self.held.fenced() as write:
             await write.write_command(self.held.session_id, "fail", {"code": code, "message": message})
         self.poke()
+
+    async def raise_kind_ask(
+        self,
+        site: AskSite,
+        question: str,
+        answer_format: str,
+        *,
+        options: list[str] | None,
+        schema: dict[str, Any] | None,
+        expiry_at: datetime | None,
+    ) -> str:
+        """Raise the kind's ask at ``site`` as the session's; its id."""
+        raised = await raise_session_ask(
+            self,
+            site,
+            AskShape(question=question, options=options),
+            answer_format=answer_format,
+            schema=schema,
+            verifier=None,
+            expiry_at=expiry_at,
+        )
+        return raised.ask_id
+
+    def work_turn(self, work_id: str) -> int:
+        """The turn that started the open work ``work_id``."""
+        return self.held.record.open_work[work_id]
 
     def work_is_open(self, work_id: str) -> bool:
         """Whether ``work_id`` is open on the record."""

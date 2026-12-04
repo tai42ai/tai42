@@ -2,7 +2,8 @@
 
 The unbound runtime's acts outside a turn are ``open_turn`` and ``fail``; a ``bridge`` call or an
 ``ask`` there names no open work and is refused. A bound runtime's acts are attributed to its turn,
-and an act through one whose work or turn has ended is refused.
+and an act through one whose work or turn has ended is refused. Every ``ask`` is raised as the session's:
+of the running turn, of the bound work (stamped with the turn that started it) or of the bound turn.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any, Protocol
 from fastmcp.exceptions import ToolError
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
+    AskExpiryAction,
     BridgeCallResult,
     BridgeTool,
     BridgeToolDefinition,
@@ -28,6 +30,7 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
+from tai42_skeleton.sessions.actor.asks import AskSite
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.settings import sessions_settings
 
@@ -63,13 +66,26 @@ class HolderActs(Protocol):
         """Whether ``work_id`` is open on the record."""
         ...
 
+    async def raise_kind_ask(
+        self,
+        site: AskSite,
+        question: str,
+        answer_format: str,
+        *,
+        options: list[str] | None,
+        schema: dict[str, Any] | None,
+        expiry_at: datetime | None,
+    ) -> str:
+        """Raise the kind's ask at ``site`` as the session's; its id."""
+        ...
+
     def turn_is_running(self, turn: int) -> bool:
         """Whether the engine-originated turn ``turn`` still runs or waits."""
         ...
 
-
-class AsksNotServedError(ToolError):
-    """An ask raised before the session's ask path serves it."""
+    def work_turn(self, work_id: str) -> int:
+        """The turn that started the open work ``work_id``."""
+        ...
 
 
 class _RefusingBridge:
@@ -90,10 +106,6 @@ class _RefusingBridge:
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         raise ToolError(self._message)
-
-
-async def _refuse_ask(what: str) -> str:
-    raise AsksNotServedError(f"{what}: the session's asks are not served by this platform")
 
 
 class HolderRuntime:
@@ -148,13 +160,17 @@ class HolderRuntime:
         options: list[str] | None = None,
         schema: dict[str, Any] | None = None,
         expiry_at: datetime | None = None,
-        on_expiry: Any,
+        on_expiry: AskExpiryAction,
         frame_id: str,
     ) -> str:
-        """Raise an ask; the session's ask path serves none in this build."""
-        if self._held.turn is None:
+        """Raise an ask of the running turn; its id."""
+        turn = self._held.turn
+        if turn is None:
             raise ToolError("ask outside a turn names no open work")
-        return await _refuse_ask("ask")
+        site = AskSite(turn=turn.number, frame_id=frame_id, on_expiry=on_expiry)
+        return await self._acts.raise_kind_ask(
+            site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at
+        )
 
     def work(self, work_id: str) -> WorkRuntime:
         """This runtime bound to the open work ``work_id``."""
@@ -203,12 +219,17 @@ class _WorkRuntime:
         options: list[str] | None = None,
         schema: dict[str, Any] | None = None,
         expiry_at: datetime | None = None,
-        on_expiry: Any,
+        on_expiry: AskExpiryAction,
         frame_id: str,
     ) -> str:
-        """Raise an ask; the session's ask path serves none in this build."""
+        """Raise an ask of the bound work, stamped with the turn that started it; its id."""
         self._refuse_closed()
-        return await _refuse_ask("ask")
+        site = AskSite(
+            turn=self._acts.work_turn(self._work_id), work_id=self._work_id, frame_id=frame_id, on_expiry=on_expiry
+        )
+        return await self._acts.raise_kind_ask(
+            site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at
+        )
 
 
 class _TurnRuntime:
@@ -248,13 +269,16 @@ class _TurnRuntime:
         options: list[str] | None = None,
         schema: dict[str, Any] | None = None,
         expiry_at: datetime | None = None,
-        on_expiry: Any,
+        on_expiry: AskExpiryAction,
         frame_id: str,
     ) -> str:
-        """Raise an ask; the session's ask path serves none in this build."""
+        """Raise an ask of the bound turn; its id."""
         if not self._acts.turn_is_running(self._turn):
             raise ToolError(f"turn {self._turn} ended")
-        return await _refuse_ask("ask")
+        site = AskSite(turn=self._turn, frame_id=frame_id, on_expiry=on_expiry)
+        return await self._acts.raise_kind_ask(
+            site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at
+        )
 
 
-__all__ = ["AsksNotServedError", "HolderActs", "HolderRuntime"]
+__all__ = ["HolderActs", "HolderRuntime"]

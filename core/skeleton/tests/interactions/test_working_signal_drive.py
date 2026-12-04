@@ -122,6 +122,7 @@ async def _drive(
         tool="resume_tool",
         interaction_id=interaction_id,
         answer="yes",
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=medium_message_id,
         params=None,
@@ -251,6 +252,7 @@ async def test_a_receiverless_drive_that_raises_releases_the_signal_and_keeps_it
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
         },
     )

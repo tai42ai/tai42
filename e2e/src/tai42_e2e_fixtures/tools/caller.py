@@ -173,7 +173,7 @@ async def held_deeper(marker: str, expiry_seconds: float) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
-async def held_run_resume(interaction_id: str, ask_result: Any) -> object:
+async def held_run_resume(interaction_id: str, ask_result: Any, answered_by: str) -> object:
     """Re-drive a resumed ``held_run`` with the answer, under the restored call chain.
 
     Reads the resumed ask's stored ``payload`` for whether to re-park (and how deep), RPUSHes

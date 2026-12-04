@@ -48,6 +48,9 @@ class SessionsSettings(TaiBaseSettings):
     event_result_max_bytes: int = Field(
         default=1048576, gt=0, description="The bound of a background.finished event's result, in bytes."
     )
+    ask_expiry_seconds: int = Field(
+        default=86400, gt=0, description="How long a session's ask waits where its raiser names no expiry, in seconds."
+    )
     redis: SessionsRedisSettings = Field(default_factory=SessionsRedisSettings)
 
 

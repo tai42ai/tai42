@@ -24,6 +24,7 @@ import pytest
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
+from tai42_contract.interactions import AskAnswer
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
@@ -38,6 +39,8 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
@@ -607,6 +610,23 @@ def holding_the_bridge_event(monkeypatch: pytest.MonkeyPatch, held_event: str) -
 def holding_the_bridge_call(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold each ``bridge.call`` write as ``holding_the_bridge_event`` does."""
     return holding_the_bridge_event(monkeypatch, "bridge.call")
+
+
+class _NoAsker:
+    """The asker of a call that asks nothing: an ask through it is the test's failure."""
+
+    owner = "nobody"
+
+    def __init__(self, call_id: str) -> None:
+        self._call_id = call_id
+
+    async def ask(self, shape: AskShape, **_: Any) -> AskAnswer:
+        raise AssertionError(f"call {self._call_id} asked through a bridge whose calls ask nothing")
+
+
+def no_asker(call_id: str) -> SessionAsker:
+    """The asker factory of a bridge whose calls ask nothing."""
+    return _NoAsker(call_id)
 
 
 def call_held_between[**P, R](

@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import Acknowledged, AcknowledgedTurn, EngineState
+from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState
 from tai42_contract.monitoring import TokenUsage
 
+from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_digest, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle
@@ -25,7 +26,14 @@ from tai42_skeleton.sessions.actor.turn_binds import session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turns import bridge_end_writer, resume_turn, turn_run_id
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
-from tai42_skeleton.sessions.log import newest_event, newest_frame_id, open_turn_started, unanswered_bridge_calls
+from tai42_skeleton.sessions.log import (
+    newest_event,
+    newest_frame_id,
+    open_turn_started,
+    pending_asks,
+    unanswered_bridge_calls,
+    unhanded_asks,
+)
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -77,19 +85,34 @@ async def open_reach(held: HeldSession) -> list[str] | None:
 
 
 async def logged_acknowledgement(session_id: str) -> Acknowledged:
-    """What the log holds of the engine's frames: the newest ``frame_id`` and the turn it holds open."""
+    """What the log holds of the engine's frames: the newest ``frame_id``, the turn it holds open, the asks waited on.
+
+    The asks are the kind's own the log has not ended, and those it has ended whose ``answer`` command is taken and not
+    done: their end is still to be handed.
+    """
     started = await open_turn_started(session_id)
     open_turn = None if started is None else AcknowledgedTurn(turn=started.turn, frame_id=started.frame_id)
-    return Acknowledged(frame_id=await newest_frame_id(session_id), turn=open_turn, asks=[])
+    waited = [*await pending_asks(session_id), *await unhanded_asks(session_id)]
+    asks = [
+        AcknowledgedAsk(
+            ask_id=asked.data["ask_id"], frame_id=asked.frame_id, turn=asked.turn, work_id=asked.data.get("work_id")
+        )
+        for asked in sorted(waited, key=lambda asked: asked.seq or 0)
+        if asked.frame_id is not None and asked.data.get("call_id") is None
+    ]
+    return Acknowledged(frame_id=await newest_frame_id(session_id), turn=open_turn, asks=asks)
 
 
 async def _answer_lost_calls(holder: Holder) -> None:
-    """End every call the log holds no ``bridge.result`` for as lost, under the turn it acted for."""
-    for event in await unanswered_bridge_calls(holder.held.session_id):
+    """End every call the log holds no ``bridge.result`` for as lost, under its turn, its asks withdrawn."""
+    held = holder.held
+    for event in await unanswered_bridge_calls(held.session_id):
         call_id = str(event.data["call_id"])
         made = BridgeCallMade(
             call_id=call_id, name=str(event.data["name"]), arguments_digest=arguments_digest(event.data["arguments"])
         )
+        async with held.fenced() as write:
+            await withdraw_call_asks(held, write, call_id, "worker lost")
         await end_bridge_call(bridge_end_writer(holder, event.turn), made, lost_result(call_id))
 
 
@@ -182,6 +205,7 @@ async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_
             outcome="aborted",
             usage=await _logged_usage(held.session_id, number),
             connections=None,
+            asks_cause="worker lost",
         ),
         also=worker_lost,
     )

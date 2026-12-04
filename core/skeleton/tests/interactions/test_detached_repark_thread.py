@@ -74,6 +74,7 @@ async def _drive_detached(wired, address: DeliveryAddress) -> None:
         tool="probe_resume",
         interaction_id="i-first",
         answer="yes",
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,

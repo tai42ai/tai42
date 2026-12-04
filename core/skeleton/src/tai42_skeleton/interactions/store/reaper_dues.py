@@ -121,6 +121,7 @@ class _StoreReaperDues(_StoreKeys):
             identity=fields["identity"],
             fingerprint=fields["fingerprint"],
             answer=json.loads(fields["answer"]),
+            answered_by=fields["answered_by"],
             attempts=int(fields["attempts"]),
             state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
             asked_by=json.loads(raw_asked_by) if raw_asked_by is not None else [],
@@ -134,6 +135,7 @@ class _StoreReaperDues(_StoreKeys):
             reply_to_medium_message_id=fields.get("reply_to_medium_message_id"),
             params=json.loads(raw_params) if raw_params is not None else None,
             medium_message_id=fields.get("medium_message_id"),
+            session=fields.get("session"),
             deferred_output_stages=(
                 PresetParkStages.model_validate_json(raw_stages) if raw_stages is not None else None
             ),

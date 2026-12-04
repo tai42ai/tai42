@@ -87,6 +87,7 @@ def make_captured(monkeypatch) -> list[dict]:
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):
@@ -98,6 +99,7 @@ def make_captured(monkeypatch) -> list[dict]:
                 "tool": tool,
                 "interaction_id": interaction_id,
                 "answer": answer,
+                "answered_by": answered_by,
                 "park_context": current_state_context(),
                 "park_asked_by": park_asked_by,
                 "caller_ask_landing": current_caller_ask_landing(),
@@ -150,7 +152,7 @@ async def drain() -> None:
     await asyncio.sleep(0)
 
 
-async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms) -> None:
+async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms, answered_by="alice") -> None:
     # Seed a durable continuation-due record + its index member directly (the shape the
     # atomic claim writes), for redelivery tests that drive the reaper machinery without
     # a full answer round trip.
@@ -161,6 +163,7 @@ async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms) -> None:
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": json.dumps(answer),
+            "answered_by": answered_by,
             "attempts": "0",
         },
     )

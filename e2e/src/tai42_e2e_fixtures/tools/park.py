@@ -107,17 +107,17 @@ async def e2e_chained_park(question: str, expiry_seconds: float) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_async_resume(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The generic resume continuation an async park fires ONCE — the stand-in consumer
     driver's resume seam.
 
-    Runs as the park's stored identity with ``{interaction_id, ask_result}``: the ANSWER branch
-    records the answer, quote and params of the delivered ``AskAnswer`` JSON, the EXPIRY branch
-    (its ``answer`` is the generic ``EXPIRY_ANSWER`` marker) records that the park expired
-    unanswered. Reads the
+    Runs as the park's stored identity with ``{interaction_id, ask_result, answered_by}``: the
+    ANSWER branch records the answer, quote and params of the delivered ``AskAnswer`` JSON, the
+    EXPIRY branch (its ``answer`` is the generic ``EXPIRY_ANSWER`` marker) records that the park
+    expired unanswered, and both record who resolved the park. Reads the
     execution identity it is CURRENTLY bound under — the same seam the continuation runs
     beneath (``get_execution_identity().user_id``) — and RPUSHes
-    ``{"branch", "value", "reply_to", "params", "pid", "identity"}`` onto
+    ``{"branch", "value", "reply_to", "params", "answered_by", "pid", "identity"}`` onto
     ``e2e:rec:async_resume:{interaction_id}`` so the spec reads which branch this park resumed
     through, the quoted message and the params the answer carried, in which process, AND under
     which identity — proving the fire rebound the STORED park identity, not the answerer's
@@ -142,6 +142,7 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any) -> dict:
             "value": value,
             "reply_to": None if resumed.reply_to is None else resumed.reply_to.model_dump(mode="json"),
             "params": resumed.params,
+            "answered_by": answered_by,
             "pid": os.getpid(),
             "identity": identity,
         }
@@ -154,7 +155,7 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any) -> dict:
 # The N-park super-step barrier the multi-suspend leg drives. Three async parks are
 # minted in ONE driver call (one logical super-step); each fires the shared
 # ``e2e_async_multipark_resume`` continuation on whichever worker resolves it. The
-# continuation receives only ``{interaction_id, ask_result}`` (consumer-agnostic), so the driver
+# continuation receives only ``{interaction_id, ask_result, answered_by}`` (consumer-agnostic), so the driver
 # routes each park's interaction id to its barrier slot on the probe channel.
 _MULTIPARK_ROUTE_KEY = "e2e:multipark:route"
 
@@ -232,7 +233,7 @@ async def e2e_async_multipark_driver(
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The shared resume continuation for the multi-park super-step barrier.
 
     Recovers its ``{super_step_id, slot, n}`` from the interaction-id route, then applies

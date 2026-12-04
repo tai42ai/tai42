@@ -19,7 +19,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .delivery import prune
-from .errors import InteractionTimeoutError
+from .errors import InteractionTimeoutError, no_answer_text
 from .timing import DeadlineWindow
 
 
@@ -90,13 +90,16 @@ async def await_answer(
         # names which of the three end states the question reached.
         result = await prune(store, interaction_id, group)
         if result == "pruned":
-            raise InteractionTimeoutError(
-                f"ask timed out after {window.budget}s with no answer (interaction {interaction_id})"
-            )
+            raise InteractionTimeoutError(no_answer_text(window.budget, interaction_id))
         if result == "answered":
             raise InteractionTimeoutError(
                 f"ask timed out after {window.budget}s; an answer was recorded after the budget "
                 f"and was not returned (interaction {interaction_id})"
+            )
+        if result == "withdrawn":
+            raise InteractionTimeoutError(
+                f"ask timed out after {window.budget}s; the question was withdrawn after the budget "
+                f"(interaction {interaction_id})"
             )
         raise InteractionTimeoutError(
             f"ask timed out after {window.budget}s; the question record was already gone "

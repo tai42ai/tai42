@@ -125,6 +125,16 @@ def _tool_runs_shutdown_drain_seconds() -> float:
     return shutdown_drain_seconds()
 
 
+async def _register_session_answer_tool() -> None:
+    """Register the ``session_answer`` continuation from the sessions package.
+
+    The package's actor reaches this module through the tool reach, so it is imported here, at startup.
+    """
+    from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
+
+    await register_session_answer_tool()
+
+
 def connectors_in_use() -> bool:
     """Whether this deployment uses connectors at all.
 
@@ -281,11 +291,12 @@ async def lifespan(app_):
 def _register_feature_lifecycles(app: TaiMCP) -> None:
     """Register the feature lifecycles that run whatever routers ``default_routers`` mounts.
 
-    The conversation completion tools and re-drive run every epoch build, the delivery sweep
-    on the serving loop after every swap; the advisory poll starts only where the
+    The conversation completion tools, the ``session_answer`` continuation and the re-drive run every epoch
+    build, the delivery sweep on the serving loop after every swap; the advisory poll starts only where the
     ``marketplace_advisories`` operation is served; the hook-run sweep starts after every swap.
     """
     app.lifecycle.on_startup(register_conversation_completion_tools)
+    app.lifecycle.on_startup(_register_session_answer_tool)
     app.lifecycle.on_startup(redrive_pending_conversations)
     app.lifecycle.on_post_swap(start_conversations_delivery_sweep)
     app.lifecycle.on_shutdown(stop_conversations_delivery_sweep)

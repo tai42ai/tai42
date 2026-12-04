@@ -55,7 +55,8 @@ class ContinuationDue:
     """A durable continuation-due record read back for redelivery — self-contained and CONSUMER-AGNOSTIC.
 
     Carries a registered tool NAME, the generic answer the continuation runs with (the answer, the
-    medium id of the message the answering reply quoted and the answer's ``params``), and the
+    medium id of the message the answering reply quoted and the answer's ``params``), who resolved
+    the park (``answered_by``: the answering principal's id, or the machinery's provenance), and the
     stored execution identity + key fingerprint. It carries no consumer-specific data.
     """
 
@@ -64,6 +65,7 @@ class ContinuationDue:
     identity: str
     fingerprint: str
     answer: Any
+    answered_by: str
     attempts: int
     state_context: StateContext | None = None
     # The parking run's call chain (``InteractionRequest.asked_by``), so a reaper
@@ -101,6 +103,8 @@ class ContinuationDue:
     # The output stages the park captured (``InteractionRequest.deferred_output_stages``), applied by
     # the reaper's redelivery where each preset's result reappears. ``None`` when it captured none.
     deferred_output_stages: PresetParkStages | None = None
+    # The session a session's ask belongs to: its park names no run to deliver to. ``None`` for any other park.
+    session: str | None = None
 
 
 class ContinuationRetryDrop(enum.Enum):
@@ -150,32 +154,36 @@ def _continuation_due_mapping(
     reply_to_medium_message_id: str | None = None,
     params: dict[str, str] | None = None,
     deferred_output_stages: str | None = None,
+    *,
+    answered_by: str,
     medium_message_id: str | None = None,
+    session: str | None = None,
 ) -> dict[str, str]:
     """The consumer-agnostic continuation-due record fields.
 
     Carries a registered tool NAME, the stored execution identity + key fingerprint, the generic
     answer (JSON-encoded so any answer shape — a scalar, the expiry sentinel, a form object —
-    round-trips), a zeroed attempt count, and the original door's state context (JSON) when the
-    park carried one, so a redelivery keeps the same door/actor as the immediate fire. It also
-    copies the parking run's call chain (``asked_by``, JSON) so a redelivery restores the same
-    chain the immediate fire did, the chained calls it is nested under (``chain_keys``, JSON) so a
-    redelivery deposits the same resume lineage, the captured preset output stages
-    (``deferred_output_stages``, JSON) so a redelivery applies them, and the run's ``delivery``
-    address (JSON) and ``run_delivery_id`` when the park carried them, so the reaper's DETACHED
-    redelivery binds the run's address and re-establishes its delivery identity without re-reading
-    the request. The medium id of the message the answering reply quoted (never its text), the
-    answering message's own medium id and the answer's ``params`` (JSON) ride beside the answer
-    when it carried them. It carries no
-    consumer-specific data. Written into the SAME MULTI as the resolving claim
-    (``record_answer``), so the outbox enqueue commits atomically with the ``answered`` state
-    change — a crash can never leave a claimed answer with no due-record.
+    round-trips), who resolved the park (``answered_by``), a zeroed attempt count, and the
+    original door's state context (JSON) when the park carried one, so a redelivery keeps the same
+    door/actor as the immediate fire. It also copies the parking run's call chain (``asked_by``,
+    JSON) so a redelivery restores the same chain the immediate fire did, the chained calls it is
+    nested under (``chain_keys``, JSON) so a redelivery deposits the same resume lineage, the
+    captured preset output stages (``deferred_output_stages``, JSON) so a redelivery applies them,
+    and the run's ``delivery`` address (JSON) and ``run_delivery_id`` when the park carried them,
+    so the reaper's DETACHED redelivery binds the run's address and re-establishes its delivery
+    identity without re-reading the request. The medium id of the message the answering reply
+    quoted (never its text), the answering message's own medium id and the answer's ``params``
+    (JSON) ride beside the answer when it carried them, and the ``session`` of a session's ask. It carries
+    no consumer-specific data.
+    Written into the SAME MULTI as the resolving claim, so the outbox enqueue commits atomically
+    with the resolved state change — a crash can never leave a claimed answer with no due-record.
     """
     mapping = {
         "tool": tool,
         "identity": identity,
         "fingerprint": fingerprint,
         "answer": json.dumps(answer),
+        "answered_by": answered_by,
         "attempts": "0",
     }
     if asked_by:
@@ -193,6 +201,7 @@ def _continuation_due_mapping(
         "params": None if params is None else json.dumps(params),
         "deferred_output_stages": deferred_output_stages,
         "medium_message_id": medium_message_id,
+        "session": session,
     }
     mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping

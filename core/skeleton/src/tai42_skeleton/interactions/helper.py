@@ -21,10 +21,9 @@ from __future__ import annotations
 # ``secrets`` is the callback-ticket token source ``ask.timing`` mints with; it is
 # re-exported here so this module and the mint reference one shared module object.
 import secrets
-import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -39,17 +38,18 @@ from tai42_contract.interactions import (
     MediaItem,
     SuspendedInteraction,
     Wording,
+    check_ask_timing,
 )
 from tai42_contract.states import THREAD_KIND
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.settings import require
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.interactions.ask import delivery, park, persist, timing, validate, wait
-from tai42_skeleton.interactions.ask import payload as payload_shaping
+from tai42_skeleton.interactions.ask import park, validate, wait
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
+from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
+from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -343,7 +343,35 @@ async def ask(
     ``on_expiry`` selects what the expiry reaper does when a parked ask's deadline lapses
     unanswered: ``"kill"`` (the default) tears the whole run chain down; ``"resume"`` resumes the
     continuation with the expiry marker. Read only for an async park.
+
+    Inside a session (the session deposited its asker around the act) the ask is the session's:
+    addressed to its owner and delivered through its door, so an ``audience`` naming anyone else, a
+    ``channel`` and a ``recipient`` raise ``ValueError``; ``mode``, ``to`` and ``on_expiry`` are not
+    read, the call waits for the answer the session hands it, and a ``timeout`` is the ask's expiry.
     """
+    shape = AskShape(
+        question=question,
+        options=options,
+        data=data,
+        pages=pages,
+        reaction_tool=reaction_tool,
+        reactions=reactions,
+        wording=wording,
+        link=link,
+        group_id=group_id,
+        on_mismatch=on_mismatch,
+        sensitive=sensitive,
+        media=media,
+        payload=payload,
+    )
+    asker = current_session_asker()
+    if asker is not None:
+        # Inside a session every ask of a person is the session's: addressed to its owner, delivered through its
+        # door, and answered to this call whatever ``mode`` or ``to`` it passed; a ``timeout`` is its expiry.
+        refuse_elsewhere(asker.owner, audience=audience, channel=channel, recipient=recipient)
+        check_ask_timing(timeout=timeout, expiry_at=expiry_at)
+        expires = expiry_at if timeout is None else datetime.now(UTC) + timedelta(seconds=timeout)
+        return await asker.ask(shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires)
     validation = await validate.validate_ask_arguments(
         question,
         answer_format=answer_format,
@@ -364,137 +392,41 @@ async def ask(
         reaction_tool=reaction_tool,
         reactions=reactions,
     )
-    fmt = validation.fmt
-    schema = validation.schema
-    addressee = validation.addressee
-
-    # The ask reads its settings through the cached accessor at each use and keeps none across an
-    # await: a sync ask blocks for its answer, and a configuration reload in the meantime retires
-    # the instance a held local would pin.
-    # OFF gate — a loud, named raise before any state is written: an unconfigured
-    # interactions store cannot hold the question, so ``ask`` fails naming the
-    # env var that turns the feature on rather than reaching for an absent Redis.
-    require(
-        interactions_settings().redis.redis_url,
-        "the interactions store",
-        "INTERACTIONS_REDIS_URL",
-        "TAI_DEFAULT_REDIS_URL",
-    )
 
     # Async resolves its resume continuation up front, before any state is written: an
     # async ask with no bound driver or no identity to rebind it as is a caller error
     # that must fail loudly. A sync ask carries an empty (all-None) binding.
     park_binding = park.resolve_async_continuation(to) if mode == "async" else park.AsyncParkBinding()
 
-    window = timing.resolve_deadline(mode, timeout, expiry_at, interactions_settings())
-
-    interaction_id = str(uuid.uuid4())
-    group = group_id or str(uuid.uuid4())
-    store = InteractionStore(interactions_settings().key_prefix)
-    reply_key = store.reply_key(interaction_id)
-
+    draft = await draft_ask(
+        validation,
+        shape,
+        park_binding,
+        schema=validation.schema,
+        verifier=validation.verifier,
+        channel=channel,
+        recipient=recipient,
+        mode=mode,
+        timeout=timeout,
+        expiry_at=expiry_at,
+        to=to,
+        on_expiry=on_expiry,
+        session=None,
+    )
+    prepared = await draft.persist()
+    interaction_id = prepared.interaction_id
     # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
     # kind (no callback ticket, no external link, no channel delivery, no re-park notice). Its
     # question fields are shape-validated above but not acted on; its answer is handed back by
     # the run that resolves it.
     caller_addressed = to == "caller"
 
-    # A set channel or the external format bridges the reply back through the public
-    # callback route, so it forces the ticket + callback-URL mint for EVERY answer format —
-    # never for a caller-addressed ask, which is not delivered.
-    callback = (
-        None
-        if caller_addressed
-        else timing.mint_callback_ticket(
-            interactions_settings(), window, mode, force=validation.is_external or channel is not None
-        )
-    )
-
-    if validation.is_external and not caller_addressed:
-        if callback is None:
-            raise AssertionError
-        if channel is not None:
-            # Channel-delivered external ask: the channel presents the tappable URL and
-            # that URL IS the callback door — no link builder runs.
-            final_url = callback.callback_url
-        else:
-            # ``link`` is non-None here (validated above); resolve BEFORE any persist so
-            # a failed builder leaves zero state.
-            final_url = await payload_shaping.resolve_link(link, callback.callback_url)  # type: ignore[arg-type]
-        format_payload = payload_shaping.build_payload(
-            fmt, options, schema, url=final_url, verifier=validation.verifier, wording=wording
-        )
-    else:
-        format_payload = payload_shaping.build_payload(
-            fmt,
-            options,
-            schema,
-            data=data,
-            pages=pages,
-            reactions=reactions,
-            wording=wording,
-        )
-
-    stored_media = await persist.persist_question(
-        store,
-        window,
-        callback,
-        park_binding,
-        interaction_id=interaction_id,
-        group=group,
-        question=question,
-        fmt=fmt,
-        format_payload=format_payload,
-        reaction_tool=reaction_tool,
-        on_mismatch=on_mismatch,
-        reply_to=reply_key,
-        sensitive=sensitive,
-        channel=channel,
-        recipient=recipient,
-        addressee=addressee,
-        media=media,
-        mode=mode,
-        expiry_at=expiry_at,
-        to=to,
-        payload=payload,
-        on_expiry=on_expiry,
-    )
-
     with _question_standing(working_signal.current_run_id(), interaction_id) as answered:
         # Deliver through the channel AFTER the question is persisted (the callback ticket
         # must be claimable before any human can act on it) and BEFORE the blocking wait.
         # A caller-addressed ask is never delivered — it addresses a run, not a human.
         if channel is not None and not caller_addressed:
-            if validation.channel_obj is None:
-                raise AssertionError
-            if callback is None:
-                raise AssertionError
-            delivery_frame = delivery.build_delivery_frame(
-                interaction_id=interaction_id,
-                recipient=recipient,
-                question=question,
-                payload=payload,
-                fmt=fmt,
-                options=options,
-                format_payload=format_payload,
-                stored_media=stored_media,
-                on_mismatch=on_mismatch,
-                callback_url=callback.callback_url,
-                timeout_at=window.timeout_at,
-                sensitive=sensitive,
-            )
-            await delivery.deliver_with_retry(
-                validation.channel_obj,
-                DeliveryFrames(first=delivery_frame, fallback=None),
-                store,
-                window,
-                channel=channel,
-                recipient=recipient,
-                interaction_id=interaction_id,
-                group=group,
-                question=question,
-                sensitive=sensitive,
-            )
+            await prepared.deliver_frames(DeliveryFrames(first=prepared.delivery_frame(), fallback=None))
 
         # Async park: the question is persisted (and, when a channel was given, delivered)
         # exactly as sync — but the caller is NOT blocked. Return the sentinel now; a later
@@ -522,11 +454,11 @@ async def ask(
             )
 
         received = await wait.await_answer(
-            store,
-            window,
+            prepared.store,
+            prepared.window,
             interaction_id=interaction_id,
-            group=group,
-            reply_key=reply_key,
+            group=prepared.group,
+            reply_key=prepared.reply_key,
             question=question,
             sensitive=sensitive,
         )

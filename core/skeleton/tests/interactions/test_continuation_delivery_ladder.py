@@ -131,6 +131,7 @@ async def _drive(
     park_thread: str | None = "t1",
     park_context: StateContext | None = None,
     deferred_binding: StateBinding | None = None,
+    session: str | None = None,
 ) -> Any:
     # A receiver-less drive runs under the continuation-due ticket the answer claim wrote with it;
     # ``ticket=False`` models a ticket the kill seam revoked while the resume drove.
@@ -143,6 +144,7 @@ async def _drive(
         tool=tool,
         interaction_id=interaction_id,
         answer={"a": 1},
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,
@@ -155,6 +157,7 @@ async def _drive(
         deferred_binding=deferred_binding,
         run_input={} if deferred_binding is not None else None,
         door_id="door-1" if deferred_binding is not None else None,
+        session=session,
     )
 
 
@@ -171,6 +174,7 @@ async def _seed_due(wired, interaction_id: str) -> None:
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
         },
     )
@@ -651,6 +655,16 @@ async def test_terminal_with_no_run_delivery_id_raises_loudly(wired, monkeypatch
     _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"status": "success"}})
     with pytest.raises(RuntimeError, match="no stored run_delivery_id"):
         await _drive(wired, tool="resume_tool", delivery=None, run_delivery_id=None, candidates=None)
+
+
+async def test_a_session_s_ask_ends_at_its_continuation_s_return_and_delivers_nothing(wired, monkeypatch):
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: None, "deliver_tool": lambda a: None})
+
+    result = await _drive(wired, tool="resume_tool", delivery=None, run_delivery_id=None, session="s-1")
+
+    assert result is None
+    assert not any(c["key"] == "deliver_tool" for c in tools.calls)
+    assert not await _due_present(wired, "iid-1")
 
 
 # --- the authorization facets ------------------------------------------------------------

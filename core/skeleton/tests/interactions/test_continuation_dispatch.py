@@ -1,7 +1,7 @@
 """The async park's continuation dispatch: both answer doors and the expiry reaper
 funnel through the single post-claim seam, so a resolved park fires its stored
 continuation EXACTLY ONCE, bound to the STORED identity (never the answerer's),
-carrying ``{interaction_id, ask_result}``. The reaper resolves an expired park by the
+carrying ``{interaction_id, ask_result, answered_by}``. The reaper resolves an expired park by the
 generic EXPIRY answer and prunes it, run-and-clear clears the record on return, and
 the detached fire runs out of band.
 """
@@ -27,7 +27,7 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 
@@ -308,6 +308,7 @@ async def test_an_expired_resume_park_hands_the_continuation_the_ask_answer_of_t
             "arguments": {
                 "interaction_id": "ex1",
                 "ask_result": {"answer": EXPIRY_ANSWER, "reply_to": None, "params": None},
+                "answered_by": EXPIRY_ANSWERED_BY,
             },
         }
     ]
@@ -351,6 +352,7 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     assert seen[0]["arguments"] == {
         "interaction_id": "rc1",
         "ask_result": {"answer": "go", "reply_to": None, "params": None},
+        "answered_by": "answerer-x",
     }
     assert seen[0]["user_id"] == "svc-key"  # the STORED identity, never "answerer-x"
 
@@ -439,6 +441,7 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):
@@ -566,6 +569,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):
@@ -583,7 +587,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
 
     # While the fire is in flight the record stands and is consumer-agnostic.
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("fb1"))
-    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "attempts"}
+    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts"}
     assert raw["tool"] == "resume_tool"
     assert raw["identity"] == "svc-key"
     assert raw["fingerprint"] == "fp-1"
@@ -676,7 +680,7 @@ async def test_continuation_resume_runs_detached(monkeypatch):
 
     async with continuation_module._continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
         await continuation_module._run_continuation(
-            "resume_tool", "iid-1", {"a": 1}, reply_to_medium_message_id=None, params=None
+            "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None
         )
 
     assert seen["detached"] is True

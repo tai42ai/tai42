@@ -61,6 +61,35 @@ _UNANSWERED_CALLS_SQL: Final = (
     "AND answered.data ->> 'call_id' = made.data ->> 'call_id') ORDER BY seq"
 )
 
+# An ask's end: answered, expired or withdrawn.
+_ASK_ENDS: Final = "('ask.answered', 'ask.expired', 'ask.withdrawn')"
+
+_ASK_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+    "AND event = 'ask' AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
+)
+
+_ASK_END_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
+    f"AND event IN {_ASK_ENDS} AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
+)
+
+_PENDING_ASKS_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
+    "WHERE session_id = %s AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
+    f"WHERE ended.session_id = asked.session_id AND ended.event IN {_ASK_ENDS} "
+    "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
+)
+
+# The asks whose end the log holds and whose ``answer`` command is taken and not done: written, not yet handed.
+_UNHANDED_ASKS_SQL: Final = (
+    "SELECT asked.session_id, asked.seq, asked.turn, asked.at, asked.event, asked.data, asked.frame_id "
+    "FROM session_events asked JOIN session_commands answer ON answer.session_id = asked.session_id "
+    "AND answer.kind = 'answer' AND answer.payload ->> 'ask_id' = asked.data ->> 'ask_id' "
+    "AND answer.taken_at IS NOT NULL AND answer.done_at IS NULL "
+    "WHERE asked.session_id = %s AND asked.event = 'ask' ORDER BY asked.seq"
+)
+
 _REWIND_DROPPING_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
     "AND event = 'session.rewound' AND seq > %s AND (data ->> 'turn')::int <= %s ORDER BY seq LIMIT 1"
@@ -161,6 +190,36 @@ async def unanswered_bridge_calls(session_id: str) -> list[LoggedEvent]:
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
+async def _events(sql: str, params: Sequence[Any], conn: Any | None) -> list[LoggedEvent]:
+    """The events ``sql`` selects, read in ``conn``'s transaction where one is given."""
+    if conn is not None:
+        cursor = await conn.execute(sql, params)
+        return [_event_of(row) for row in await cursor.fetchall()]
+    async with sessions_read() as read:
+        cursor = await read.execute(sql, params)
+        return [_event_of(row) for row in await cursor.fetchall()]
+
+
+async def ask_raised(session_id: str, ask_id: str, *, conn: Any | None = None) -> LoggedEvent | None:
+    """The ``ask`` event of ``ask_id``, or ``None`` where the log holds none."""
+    return next(iter(await _events(_ASK_SQL, (session_id, ask_id), conn)), None)
+
+
+async def ask_ended(session_id: str, ask_id: str, *, conn: Any | None = None) -> LoggedEvent | None:
+    """The end of ``ask_id`` the log holds — ``ask.answered``, ``ask.expired`` or ``ask.withdrawn`` — or ``None``."""
+    return next(iter(await _events(_ASK_END_SQL, (session_id, ask_id), conn)), None)
+
+
+async def pending_asks(session_id: str, *, conn: Any | None = None) -> list[LoggedEvent]:
+    """The ``ask`` event of every ask the log holds no end of, oldest first."""
+    return await _events(_PENDING_ASKS_SQL, (session_id,), conn)
+
+
+async def unhanded_asks(session_id: str) -> list[LoggedEvent]:
+    """The ``ask`` event of every ask whose end the log holds and whose ``answer`` command is taken and not done."""
+    return await _events(_UNHANDED_ASKS_SQL, (session_id,), None)
+
+
 async def rewind_dropping(started: LoggedEvent) -> LoggedEvent | None:
     """The first ``session.rewound`` after the ``turn.started`` ``started`` whose point is at or before its turn."""
     return await _first_event(_REWIND_DROPPING_SQL, (started.session_id, started.seq, started.turn))
@@ -173,13 +232,17 @@ async def log_holds(session_id: str, seq: int) -> bool:
 
 __all__ = [
     "LoggedEvent",
+    "ask_ended",
+    "ask_raised",
     "bridge_result_of",
     "insert_event",
     "log_holds",
     "newest_event",
     "newest_frame_id",
     "open_turn_started",
+    "pending_asks",
     "read_events_after",
     "rewind_dropping",
     "unanswered_bridge_calls",
+    "unhanded_asks",
 ]

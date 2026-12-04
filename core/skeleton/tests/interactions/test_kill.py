@@ -618,6 +618,7 @@ async def test_expiry_resume_takes_the_continuation_path_not_the_kill(wired, mon
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):

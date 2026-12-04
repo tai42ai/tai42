@@ -100,12 +100,23 @@ class AskAnswer(BaseModel):
 
 
 class InteractionState(BaseModel):
-    """Mutable companion to the immutable stream entry, keyed by interaction id."""
+    """Mutable companion to the immutable stream entry, keyed by interaction id.
 
-    status: Literal["pending", "answered"]
+    A ``withdrawn`` ask was closed unanswered by what it waited on; ``withdrawn_cause`` names
+    that end, and is set exactly when the status is ``withdrawn``.
+    """
+
+    status: Literal["pending", "answered", "withdrawn"]
     group_id: str
     request: InteractionRequest
     response: InteractionResponse | None = None
+    withdrawn_cause: str | None = None
+
+    @model_validator(mode="after")
+    def _check_withdrawn_cause(self) -> InteractionState:
+        if (self.status == "withdrawn") != (self.withdrawn_cause is not None):
+            raise ValueError("withdrawn_cause is set exactly when the status is withdrawn")
+        return self
 
 
 class SuspendedInteraction(BaseModel):

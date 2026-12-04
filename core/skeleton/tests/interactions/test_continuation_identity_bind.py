@@ -134,6 +134,7 @@ async def _seed_due(wired, interaction_id: str) -> None:
             "identity": _KEY,
             "fingerprint": _FINGERPRINT,
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
         },
     )
@@ -150,6 +151,7 @@ async def _drive(wired, *, delivery: DeliveryAddress | None, receives_outcome: b
         tool="resume_tool",
         interaction_id="iid-1",
         answer={"a": 1},
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,
@@ -412,6 +414,7 @@ async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment
         tool="resume_tool",
         interaction_id="iid-off",
         answer={"a": 1},
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,

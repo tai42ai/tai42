@@ -105,7 +105,7 @@ async def e2e_sibling_asks_park(
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
-async def e2e_sibling_asks_resume(interaction_id: str, ask_result: Any) -> object:
+async def e2e_sibling_asks_resume(interaction_id: str, ask_result: Any, answered_by: str) -> object:
     """The resume continuation each of the two asks fires.
 
     Stores the answer under its slot (HSETNX, so a redelivered fire stores it once) and RPUSHes

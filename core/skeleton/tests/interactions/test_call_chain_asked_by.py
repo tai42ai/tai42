@@ -156,6 +156,7 @@ async def test_run_continuation_passes_the_chain_as_continues_chain(monkeypatch)
         "iid-1",
         {"a": 1},
         ("main", "sub"),
+        answered_by="alice",
         reply_to_medium_message_id=None,
         params=None,
     )
@@ -201,6 +202,7 @@ async def test_redeliver_continuation_forwards_due_asked_by(wired, captured):
         identity="svc-key",
         fingerprint="fp-1",
         answer="go",
+        answered_by="alice",
         attempts=1,
         asked_by=["main", "sub"],
     )
@@ -250,6 +252,7 @@ async def test_redeliver_continuation_forwards_due_caller_ask_landing(wired, cap
         identity="svc-key",
         fingerprint="fp-1",
         answer="go",
+        answered_by="alice",
         attempts=1,
         caller_ask_landing=CallerAskLanding(can_land=True, label="chat"),
     )
@@ -262,11 +265,11 @@ async def test_redeliver_continuation_forwards_due_caller_ask_landing(wired, cap
 def test_continuation_due_mapping_carries_caller_ask_landing_only_when_present() -> None:
     landing = CallerAskLanding(can_land=True, label="chat").model_dump_json()
     with_landing = records._continuation_due_mapping(
-        "resume_tool", "svc-key", "fp-1", "go", None, None, None, None, landing
+        "resume_tool", "svc-key", "fp-1", "go", None, None, None, None, landing, answered_by="alice"
     )
     assert with_landing["caller_ask_landing"] == landing
     # An omitted landing adds no field (the record stays minimal).
-    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go")
+    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", answered_by="alice")
     assert "caller_ask_landing" not in without
 
 
@@ -288,17 +291,21 @@ def test_async_request_round_trips_caller_ask_landing_on_the_model() -> None:
 
 
 def test_continuation_due_mapping_carries_asked_by_only_when_present() -> None:
-    with_chain = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", None, ["main", "sub"])
+    with_chain = records._continuation_due_mapping(
+        "resume_tool", "svc-key", "fp-1", "go", None, ["main", "sub"], answered_by="alice"
+    )
     assert json.loads(with_chain["asked_by"]) == ["main", "sub"]
     # An empty / omitted chain adds no field (the record stays minimal).
-    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go")
+    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", answered_by="alice")
     assert "asked_by" not in without
-    empty = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", None, [])
+    empty = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", None, [], answered_by="alice")
     assert "asked_by" not in empty
 
 
 def test_continuation_due_defaults_to_an_empty_chain() -> None:
-    due = ContinuationDue(interaction_id="x", tool="t", identity="i", fingerprint="f", answer=None, attempts=0)
+    due = ContinuationDue(
+        interaction_id="x", tool="t", identity="i", fingerprint="f", answered_by="alice", answer=None, attempts=0
+    )
     assert due.asked_by == []
 
 

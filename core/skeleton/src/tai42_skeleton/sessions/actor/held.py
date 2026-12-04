@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.agent_kinds import AgentKind
+from tai42_contract.agent_kinds import AgentKind, AskOutcome, WithdrawCause
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
@@ -57,6 +57,8 @@ class RunningTurn:
     ``task`` reads an input's events and ends the turn; an engine's turn has none, and neither has an
     input's whose attachments failed before its task, both ended on the caller's stack. ``failure`` is
     what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
+    ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
+    names, where one does.
     """
 
     number: int
@@ -69,6 +71,8 @@ class RunningTurn:
     started_at: datetime
     task: asyncio.Task[None] | None = None
     stopped: bool = False
+    stop_cause: WithdrawCause = "stopped"
+    ended_cause: str | None = None
     usage: TokenUsage | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     failure: BaseException | None = None
@@ -107,7 +111,8 @@ class HeldSession:
     moves at every start or end of the engine and every wake of the compute by this holder. ``hold`` is
     the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
-    drain once it ended that compute.
+    drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
+    waited on through, until the ask's end is handed to it.
     """
 
     session_id: str
@@ -127,6 +132,7 @@ class HeldSession:
     credentials_due: datetime | None = None
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)
     compute_to_end: bool = False
+    ask_waiters: dict[str, asyncio.Future[AskOutcome]] = field(default_factory=dict)
 
     @property
     def token(self) -> str:

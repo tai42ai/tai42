@@ -428,6 +428,7 @@ async def _resume_one(
         tool=request.continuation_tool or "",
         interaction_id=item.id,
         answer=answer,
+        answered_by=response.answered_by,
         # A caller resume is not a medium message: it quotes nothing and carries no params.
         reply_to_medium_message_id=None,
         medium_message_id=None,
@@ -444,6 +445,7 @@ async def _resume_one(
         run_input=request.run_input,
         door_id=request.door_id,
         output_stages=request.deferred_output_stages,
+        session=request.session,
     )
 
 

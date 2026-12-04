@@ -19,7 +19,7 @@ from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, Sessi
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError
 
-from .conftest import call_held_between, resolved_connection
+from .conftest import call_held_between, no_asker, resolved_connection
 
 
 class _Log:
@@ -51,7 +51,9 @@ def log() -> _Log:
 
 
 def _bridge(log: _Log, acting: ActingTurn) -> SessionBridge:
-    return SessionBridge(acting, logged_result=log.logged_result, write_event=log.write_event, write_end=log.write_end)
+    return SessionBridge(
+        acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=log.write_end
+    )
 
 
 async def _in_its_dispatch(in_flight: dict[str, InFlightCall], call_id: str) -> InFlightCall:
@@ -134,7 +136,9 @@ async def test_a_call_whose_log_read_raises_fails_its_task_and_writes_nothing(lo
         raise AssertionError("the call was dispatched")
 
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
-    bridge = SessionBridge(acting, logged_result=logged_result, write_event=log.write_event, write_end=log.write_end)
+    bridge = SessionBridge(
+        acting, asker=no_asker, logged_result=logged_result, write_event=log.write_event, write_end=log.write_end
+    )
     with pytest.raises(RuntimeError, match="the log cannot be read"):
         await bridge.call("c-1", "notes", {})
     assert log.events == []
@@ -179,7 +183,9 @@ async def test_an_end_met_while_a_call_writes_its_own_end_changes_nothing(log: _
     ending, written = asyncio.Event(), asyncio.Event()
     write_end = call_held_between(ending, written, log.write_end)
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_bound_reaching_nothing, child_ended=log.child_ended)
-    bridge = SessionBridge(acting, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end)
+    bridge = SessionBridge(
+        acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end
+    )
     calling = asyncio.create_task(bridge.call("c-1", "notes", {}))
     await asyncio.wait_for(ending.wait(), 5)
     call = acting.in_flight["c-1"]
@@ -205,7 +211,9 @@ async def test_a_call_whose_end_write_raises_fails_its_task_with_the_raise_and_w
         raise failure
 
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_bound_reaching_nothing, child_ended=log.child_ended)
-    bridge = SessionBridge(acting, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end)
+    bridge = SessionBridge(
+        acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end
+    )
     with pytest.raises(RuntimeError, match="the run index refused the entry"):
         await bridge.call("c-1", "notes", {})
     assert [data["error"] for data in ended] == ["tool notes is not in the session's reach"]

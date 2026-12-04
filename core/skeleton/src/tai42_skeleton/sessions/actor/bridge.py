@@ -35,6 +35,7 @@ from tai42_contract.tools import collect_dispatch_usage
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
 from tai42_skeleton.sessions.actor.held import HoldEndedError, TurnBind
@@ -203,13 +204,18 @@ class SessionBridge:
         logged_result: Callable[[str], Awaitable[BridgeCallResult | None]],
         write_event: BridgeEventWriter,
         write_end: BridgeEndWriter,
+        asker: Callable[[str], SessionAsker],
         work_id: str | None = None,
     ) -> None:
-        """Bind the bridge to its acting turn, the log's read and its writers of a call's events and of its end."""
+        """Bind the bridge to its acting turn, the log's read and its writers of a call's events and of its end.
+
+        ``asker`` gives the asker each call's acts ask through, by its ``call_id``.
+        """
         self._acting = acting
         self._logged_result = logged_result
         self._write = write_event
         self._write_end = write_end
+        self._asker = asker
         self._work_id = work_id
 
     async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
@@ -281,7 +287,7 @@ class SessionBridge:
             return None
         call.stage = "dispatching"
         try:
-            result = await self._dispatch(call.made.name, arguments, collected)
+            result = await self._dispatch(call.made, arguments, collected)
         except asyncio.CancelledError:
             if call.ended_with is None:
                 raise
@@ -290,8 +296,11 @@ class SessionBridge:
             return None
         return None if call.ended_with is not None else result
 
-    async def _dispatch(self, tool: str, arguments: dict[str, Any], collected: _Collected) -> BridgeCallResult:
+    async def _dispatch(
+        self, made: BridgeCallMade, arguments: dict[str, Any], collected: _Collected
+    ) -> BridgeCallResult:
         acting = self._acting
+        tool = made.name
         try:
             bind = await acting.bind()
         except TurnUnboundError as exc:
@@ -303,6 +312,7 @@ class SessionBridge:
             with (
                 execution_identity_scope(bind.identity),
                 state_context(context),
+                session_asker(self._asker(made.call_id)),
                 nested_in_open_run(),
                 collecting_call_attempts() as collected.attempts,
                 collect_dispatch_usage() as collected.usage,

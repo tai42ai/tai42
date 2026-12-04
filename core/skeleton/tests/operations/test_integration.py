@@ -98,18 +98,19 @@ def test_disabled_api_tools_projects_empty_surface():
     disabled path is an empty PROJECTION, NOT an empty registry: the registry is
     fully repopulated at boot, and only the projection is gated off.
 
-    The live tools are the two force-registered hidden completion mechanisms the
-    conversations router installs at startup (``conversation_deliver`` for a parked AGENT
-    turn, ``deliver_tool_completion`` for a parked TOOL turn). They survive the api_tools
-    toggle by design — mandatory bridges registered by their own startup hook and not by the
-    projection — so a resumed async turn's ``run_tool`` continuation still resolves with
-    api_tools off."""
+    The live tools are the three force-registered hidden mechanisms installed at startup: the
+    two completion mechanisms of the conversations router (``conversation_deliver`` for a parked
+    AGENT turn, ``deliver_tool_completion`` for a parked TOOL turn) and the sessions'
+    ``session_answer`` continuation. They survive the api_tools toggle by design — mandatory
+    mechanisms registered by their own startup hooks and not by the projection — so a resumed
+    async turn's ``run_tool`` continuation still resolves with api_tools off."""
 
     async def run():
         async with app.app_context(Manifest.model_validate({"api_tools": {"enabled": False}})):
             tools = await app.tools.get_tools()
-            assert set(tools) == {"conversation_deliver", "deliver_tool_completion"}
-            for name in ("conversation_deliver", "deliver_tool_completion"):
+            hidden = {"conversation_deliver", "deliver_tool_completion", "session_answer"}
+            assert set(tools) == hidden
+            for name in hidden:
                 assert (tools[name].meta or {}).get("tai42/hidden") is True
             # The registry IS populated (the boot repopulate ran); the empty PROJECTION
             # surface is the ``enabled=False`` gate, not the absence of operations.

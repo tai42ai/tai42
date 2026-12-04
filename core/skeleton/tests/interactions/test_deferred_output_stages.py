@@ -139,6 +139,7 @@ async def _seed_due(wired: SimpleNamespace, interaction_id: str) -> None:
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
         },
     )
@@ -161,6 +162,7 @@ async def _drive(
         tool="resume_tool",
         interaction_id="iid-1",
         answer=answer,
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,
@@ -293,6 +295,7 @@ async def test_a_mapped_terminal_reaches_the_deferred_binding_and_the_delivery(w
         tool="resume_tool",
         interaction_id="iid-1",
         answer="go",
+        answered_by="alice",
         reply_to_medium_message_id=None,
         medium_message_id=None,
         params=None,

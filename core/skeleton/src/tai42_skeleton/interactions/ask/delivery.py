@@ -391,7 +391,7 @@ async def _prune_and_report_failure(
 
     Returns ``True`` when the failure is terminal
     (pruned, or a non-``Exception`` like cancellation — the caller re-raises loudly),
-    ``False`` when a recorded answer beat the failure (``answered``/``gone`` — fall
+    ``False`` when a resolution beat the failure (``answered``/``withdrawn``/``gone`` — fall
     through to the answer wait). On a pruned cancellation the parked-question turn
     budget is marked; on a pruned genuine failure the abandonment event is stated.
     """
@@ -414,12 +414,13 @@ async def _prune_and_report_failure(
                 error=str(exc),
             )
         return True
-    if result == "answered":
+    if result in ("answered", "withdrawn"):
         logger.warning(
-            "channel %r delivery failed for interaction %s after the answer"
-            " was already recorded; falling through to the answer wait",
+            "channel %r delivery failed for interaction %s after the question"
+            " was already %s; falling through to the answer wait",
             channel,
             interaction_id,
+            result,
             exc_info=exc,
         )
     else:

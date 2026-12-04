@@ -93,7 +93,7 @@ async def e2e_door_context_park(record_key: str) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_door_context_resume(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_door_context_resume(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The stored resume continuation of ``e2e_door_context_park``: record the context, return the answer.
 
     RPUSHes ``{door, thread, principal, identity, pid}`` onto
@@ -138,7 +138,7 @@ async def e2e_door_context_park_model_call(record_key: str) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_RUN_KIND: "model-call"})
-async def e2e_door_context_resume_model_call(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_door_context_resume_model_call(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The model-call resume continuation: record the door reading and the run's row, return the answer.
 
     RPUSHes onto ``e2e:rec:door_context_resume_model_call:{interaction_id}``.

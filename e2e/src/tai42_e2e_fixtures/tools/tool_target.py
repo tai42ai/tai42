@@ -115,10 +115,10 @@ async def e2e_tool_target_park(
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The stored resume continuation the tool-target park fires ONCE out of band.
 
-    The platform's continuation seam fires it with ``{interaction_id, ask_result}``
+    The platform's continuation seam fires it with ``{interaction_id, ask_result, answered_by}``
     under the park's stored identity (the route's runs_as key), on whichever worker resolves the park. It RETURNS the
     resumed run's TERMINAL; the platform's delivery ladder then fires the door's bound
     ``deliver_tool_completion`` under its own delivery-fire context and maps the terminal through

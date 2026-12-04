@@ -12,6 +12,8 @@ from tai42_contract.agent_kinds import BridgeCallResult, BridgeTool
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, SessionBridge
 from tai42_skeleton.sessions.actor.held import TurnBind
 
+from .conftest import no_asker
+
 
 async def _no_logged_result(call_id: str) -> BridgeCallResult | None:
     raise AssertionError("the search read the log")
@@ -40,7 +42,9 @@ class _ListedBridge(SessionBridge):
 
 def _bridge() -> SessionBridge:
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_no_bind, child_ended=_no_child)
-    return _ListedBridge(acting, logged_result=_no_logged_result, write_event=_no_write, write_end=_no_end)
+    return _ListedBridge(
+        acting, asker=no_asker, logged_result=_no_logged_result, write_event=_no_write, write_end=_no_end
+    )
 
 
 @pytest.mark.parametrize("max_results", [0, -1])

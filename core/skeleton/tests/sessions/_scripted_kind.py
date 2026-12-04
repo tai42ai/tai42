@@ -54,6 +54,8 @@ class ScriptedKind:
     A turn makes the ``bridge_calls`` set before it, each ``(call_id, tool, arguments)``, before its hold; with
     ``bridge_wait`` set it waits that many seconds at most for each, the id of each it stopped waiting for kept in
     ``bridge_waits_ended``.
+    With ``ask_in_turn`` set a turn raises that ask through ``rt.ask`` before its bridge calls, its id kept in
+    ``asked``; every ask's end handed to ``answer`` is kept in ``answers``.
     """
 
     capabilities = KindCapabilities()
@@ -99,6 +101,9 @@ class ScriptedKind:
         self.bridge_results: list[BridgeCallResult] = []
         self.bridge_wait: float | None = None
         self.bridge_waits_ended: list[str] = []
+        self.ask_in_turn: dict[str, Any] | None = None
+        self.asked: list[str] = []
+        self.answers: list[tuple[str, AskOutcome]] = []
         self._frames = count(1)
         self.remove: Callable[[SessionRecord], Awaitable[None]] | None = self._remove
 
@@ -161,6 +166,8 @@ class ScriptedKind:
         self.calls.append(f"turn {turn_input.text}")
         self.listed.append([tool.name for tool in await rt.bridge.list()])
         yield MessageDeltaEvent(frame_id=self._frame(), data=MessageText(text="echo"))
+        if self.ask_in_turn is not None:
+            self.asked.append(await rt.ask(**self.ask_in_turn, frame_id=self._frame()))
         for call_id, tool, arguments in self.bridge_calls:
             try:
                 self.bridge_results.append(
@@ -176,6 +183,7 @@ class ScriptedKind:
 
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
         self.calls.append(f"answer {ask_id}")
+        self.answers.append((ask_id, outcome))
 
     async def interrupt(self, rt: SessionRuntime) -> None:
         self.calls.append("interrupt")

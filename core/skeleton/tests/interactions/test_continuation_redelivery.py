@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.interactions import InteractionResponse, SuspendedInteraction
 from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -74,17 +74,20 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):
         attempts["n"] += 1
         drives.append(current_state_context())
+        answerers.append(answered_by)
         if attempts["n"] == 1:
             raise RuntimeError("worker crashed mid-resume")
         applied.append({"identity": bound[-1][0], "tool": tool, "answer": answer})
         return SuspendedInteraction(interaction_id=interaction_id)
 
     drives: list[StateContext | None] = []
+    answerers: list[str] = []
     bound = record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _flaky)
     request = async_req(wired.store, iid="d1", state_context=_CAPTURED)
@@ -107,6 +110,8 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     assert applied[0] == {"identity": "svc-key", "tool": "resume_tool", "answer": "go"}
     # The answer's detached drive and the redelivery off the due record both run as the park's run.
     assert drives == [_RESUMED, _RESUMED]
+    # The redelivery off the due record hands the continuation who answered, as the immediate fire did.
+    assert answerers == ["answerer-x", "answerer-x"]
 
     # The record is cleared; a further pass redelivers nothing (exactly once applied).
     assert await reaper_module.redeliver_due_continuations_once() == 0
@@ -131,8 +136,40 @@ async def test_redelivery_claim_is_idempotent_within_a_backoff_window(wired):
     assert first.identity == "svc-key"
     assert first.fingerprint == "fp-1"
     assert first.answer == {"a": 1}
+    assert first.answered_by == "alice"
     assert first.attempts == 1
     assert second is None  # not due again until the backoff elapses
+
+
+@pytest.mark.parametrize("session", ["s-1", None])
+async def test_the_due_record_carries_the_session_of_a_session_s_ask(wired, session):
+    request = async_req(wired.store, iid="sd1").model_copy(update={"session": session})
+    await wired.store.add(wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1")
+    now = datetime.now(UTC)
+    response = InteractionResponse(interaction_id="sd1", answer="x", answered_at=now, answered_by="alice")
+    first_attempt_ms = int(now.timestamp() * 1000) - 1000
+    assert await wired.store.record_answer(
+        wired.fake,
+        response,
+        "ag",
+        reply_ttl=5,
+        continuation_due_ttl=60,
+        continuation_first_attempt_at_ms=first_attempt_ms,
+    )
+
+    due = await wired.store.claim_continuation_retry(wired.fake, "sd1", now, 30_000, 86_400_000)
+
+    assert due is not None
+    assert due.session == session
+
+
+async def test_a_due_record_without_who_answered_raises_on_read_back(wired):
+    now = datetime.now(UTC)
+    past_ms = int(now.timestamp() * 1000) - 1000
+    await seed_due(wired.store, wired.fake, "i2", answer={"a": 1}, first_attempt_at_ms=past_ms)
+    await wired.fake.hdel(wired.store.continuation_due_key("i2"), "answered_by")
+    with pytest.raises(KeyError, match="answered_by"):
+        await wired.store.claim_continuation_retry(wired.fake, "i2", now, 30_000, 86_400_000)
 
 
 async def test_redelivery_reconciles_orphan_index_member(wired):

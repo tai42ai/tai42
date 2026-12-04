@@ -1206,6 +1206,7 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
         answer,
         park_asked_by=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
     ):

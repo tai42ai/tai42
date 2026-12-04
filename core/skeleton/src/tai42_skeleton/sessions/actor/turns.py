@@ -11,13 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.agent_kinds import (
-    AskAnswered,
-    AskExpired,
-    AskWithdrawn,
     BridgeCallResult,
     KindEvent,
     ResolvedInput,
@@ -29,13 +27,14 @@ from tai42_contract.sessions import SessionInput
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
 from tai42_skeleton.authz.execution import rebuild_execution_identity
+from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
+from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.bridge import (
     ActingTurn,
     BridgeEndWriter,
     BridgeEventWriter,
     SessionBridge,
-    end_calls_of_turn,
 )
 from tai42_skeleton.sessions.actor.compute import StepFailedError, wake_compute
 from tai42_skeleton.sessions.actor.engine import place_credentials, resolve_credentials
@@ -55,6 +54,7 @@ from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
+from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input
@@ -286,10 +286,19 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
         elif event.event == "background.finished":
             remaining = {key: value for key, value in record.open_work.items() if key != data["work_id"]}
             await write.set(held.session_id, open_work=remaining, last_work_at=await write.now())
+            await withdraw_work_asks(held, write, [data["work_id"]])
     await held.reread()
     if event.event == "background.finished":
         holder.poke()
     return reported_usage(data) if event.event == "usage" else None
+
+
+def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
+    """The turn's ``turn.ended`` data: whether it was stopped, its cause where its stop names one, its length."""
+    data: dict[str, Any] = {"stopped": turn.stopped, "duration_ms": duration_ms}
+    if turn.ended_cause is not None:
+        data["cause"] = turn.ended_cause
+    return data
 
 
 async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None, failed: bool) -> None:
@@ -307,8 +316,9 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
                 number=turn.number,
                 command_id=turn.command_id,
                 run_id=turn.run_id,
-                ended={"stopped": turn.stopped, "duration_ms": duration_ms},
+                ended=turn_ended_data(turn, duration_ms),
                 outcome="aborted" if turn.stopped else ("error" if failed else "success"),
+                asks_cause=turn.stop_cause if turn.stopped else ("failed" if failed else "stopped"),
                 usage=usage,
                 connections=list(held.credential_record),
             ),
@@ -365,41 +375,6 @@ async def execute_stop(holder: Holder, command: Command) -> None:
     await stop_turn(holder, turn)
 
 
-async def stop_turn(holder: Holder, turn: RunningTurn) -> None:
-    """Stop ``turn`` as ``stop`` does: its bridge calls in flight ended, their ends written, then ``kind.interrupt``.
-
-    A call's end the hold could not write raises here once every call has ended, as it reached the hold through the
-    hold's child door. The wait is shielded from the holder's own cancel: that cancel ends the stop, never a call's end,
-    and a call failing after it leaves no result of the wait unread.
-    """
-    turn.stopped = True
-    calls = end_calls_of_turn(holder.held.bridge_calls, turn.number)
-    ends = await asyncio.shield(asyncio.gather(*calls, return_exceptions=True))
-    failure = next((end for end in ends if isinstance(end, BaseException)), None)
-    if failure is not None:
-        raise failure
-    await holder.held.kind.interrupt(holder.runtime)
-
-
-async def execute_answer(holder: Holder, command: Command) -> None:
-    """Hand the ask's typed end to the kind, then mark the command done."""
-    held = holder.held
-    outcome_payload = command.payload["outcome"]
-    outcome: AskAnswered | AskExpired | AskWithdrawn
-    kind = outcome_payload["outcome"]
-    if kind == "answered":
-        outcome = AskAnswered.model_validate(outcome_payload)
-    elif kind == "expired":
-        outcome = AskExpired.model_validate(outcome_payload)
-    else:
-        outcome = AskWithdrawn.model_validate(outcome_payload)
-    async with held.fenced() as write:
-        await write.take(command.id, held.token)
-    await held.kind.answer(holder.runtime, command.payload["ask_id"], outcome)
-    async with held.fenced() as write:
-        await write.done(command.id)
-
-
 async def logged_bridge_result(holder: Holder, call_id: str) -> BridgeCallResult | None:
     """The result the log already holds for ``call_id``, if any."""
     event = await bridge_result_of(holder.held.session_id, call_id)
@@ -413,8 +388,13 @@ async def logged_bridge_result(holder: Holder, call_id: str) -> BridgeCallResult
     )
 
 
-def bridge_for(holder: Holder, *, work_id: str | None, turn: int | None) -> ToolBridge:
-    """The bridge of the running turn, or of an open work under the bind of the turn that started it."""
+def bridge_for(
+    holder: Holder, *, work_id: str | None, turn: int | None, asker: Callable[[int, str], SessionAsker]
+) -> ToolBridge:
+    """The bridge of the running turn, or of an open work under the bind of the turn that started it.
+
+    ``asker`` gives the asker of a call by its turn and its ``call_id``.
+    """
     held = holder.held
     running = held.turn
     if work_id is not None:
@@ -438,6 +418,7 @@ def bridge_for(holder: Holder, *, work_id: str | None, turn: int | None) -> Tool
         logged_result=lambda call_id: logged_bridge_result(holder, call_id),
         write_event=bridge_event_writer(holder, number),
         write_end=bridge_end_writer(holder, number),
+        asker=lambda call_id: asker(number, call_id),
         work_id=work_id,
     )
 
@@ -491,7 +472,6 @@ __all__ = [
     "dropping",
     "emit_for_work",
     "end_turn",
-    "execute_answer",
     "execute_input",
     "execute_stop",
     "fail_turn",
@@ -500,7 +480,7 @@ __all__ = [
     "open_turn_row",
     "ready_for_turn",
     "resume_turn",
-    "stop_turn",
+    "turn_ended_data",
     "turn_run_id",
     "write_kind_event",
 ]

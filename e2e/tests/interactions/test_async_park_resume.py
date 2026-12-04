@@ -6,7 +6,7 @@ and calls ``ask(mode="async", expiry_at=...)`` on replica A under the execution 
 door bound. The ask PARKS — it returns a ``SuspendedInteraction`` at once, never
 blocking — and the stored generic continuation (``e2e_async_resume``) fires exactly
 once when the park resolves, REBOUND to the STORED park identity (never the answerer's
-or reaper's), carrying ``{interaction_id, ask_result}`` and recording which branch it
+or reaper's), carrying ``{interaction_id, ask_result, answered_by}`` and recording which branch it
 resumed through, in which process, and under which identity.
 
 Two legs cover the two resolutions:
@@ -179,6 +179,10 @@ async def test_async_park_answer_resumes_across_workers(
     # The continuation ran its ANSWER branch, carrying the exact delivered answer.
     assert record["branch"] == "answer"
     assert record["value"] == json.dumps("resume-me")
+    # The continuation was handed who answered: the answering caller's principal, never the
+    # machinery's provenance.
+    assert record["answered_by"], record
+    assert not record["answered_by"].startswith("system:"), record
     # It fired in a DIFFERENT process than the park: the park ran on A, the answer door
     # (and thus the continuation) on B.
     assert record["pid"] != park_pid
@@ -206,6 +210,8 @@ async def test_async_park_expiry_resumes(async_park_stack: TaiStack, uniq: Calla
     # The continuation ran its EXPIRY branch — the generic expired marker, not a real answer.
     assert record["branch"] == "expiry"
     assert record["value"] == "expired"
+    # The reaper resolved the park: the continuation was handed the expiry's provenance.
+    assert record["answered_by"] == "system:expiry", record
     # It ran REBOUND to the park's STORED identity — the expiry reaper binds none, so this fails
     # loudly if the rebind is dropped.
     assert record["identity"] == stored_identity

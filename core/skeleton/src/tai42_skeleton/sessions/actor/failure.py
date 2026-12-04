@@ -28,6 +28,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.log import newest_event
@@ -94,12 +95,13 @@ async def nothing_more(write: SessionWrite) -> None:
 
 
 async def close_open_work(held: HeldSession, write: SessionWrite, cause: str) -> None:
-    """Close every open work id as lost under ``cause``, each event stamped with its work's turn."""
+    """Close every open work id as lost under ``cause``, each event stamped with its work's turn, its asks withdrawn."""
     record = await held.reread(write)
     for work_id, turn in record.open_work.items():
         await write.append(held.session_id, turn, "background.lost", {"work_id": work_id, "cause": cause})
     if record.open_work:
         await write.set(held.session_id, open_work={}, last_work_at=await write.now())
+        await withdraw_work_asks(held, write, list(record.open_work))
 
 
 async def _write_failure(held: HeldSession, write: SessionWrite, code: str, message: str, ending: Ending) -> None:

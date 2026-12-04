@@ -3,7 +3,7 @@
 An async park stores a generic ``continuation_tool`` and the ``continuation_identity``
 to run it as. When the park resolves — a human/callback ANSWER, or the expiry
 reaper — the continuation runs bound to the stored identity (never the answerer's),
-carrying only ``{interaction_id, ask_result}``. The seam is consumer-agnostic: it runs
+carrying only ``{interaction_id, ask_result, answered_by}``. The seam is consumer-agnostic: it runs
 a registered tool name under a rebound execution identity and knows nothing of the
 driver's resume state. Firing the drive once per resolving claim, and redelivering it
 from the durable continuation-due record, lives in
@@ -221,15 +221,18 @@ async def _run_continuation(
     answer: Any,
     park_asked_by: Sequence[str] = (),
     *,
+    answered_by: str,
     reply_to_medium_message_id: str | None,
     params: dict[str, str] | None,
 ) -> Any:
-    """Run ``tool`` with ``{interaction_id, ask_result}`` inside the park's continuation frame its caller holds.
+    """Run ``tool`` with ``{interaction_id, ask_result, answered_by}`` inside the park's continuation frame.
 
     ``ask_result`` is the value the parked call reads in place of the ask, always the
     :class:`~tai42_contract.interactions.AskAnswer` JSON a synchronous ask returns, its ``reply_to``
     resolved here from the ask's thread (so a redelivery reads the record as it is then). On an
     expiry its ``answer`` is the expiry marker and ``reply_to`` and ``params`` are null.
+    ``answered_by`` is who resolved the park: the answering principal's id, or the machinery's
+    provenance where the machinery resolved it.
 
     The frame (:func:`_continuation_scope`, entered by :func:`drive_and_deliver`) binds
     ``resume_origin(interaction_id)`` UNCONDITIONALLY (the origin names the interaction being
@@ -256,7 +259,7 @@ async def _run_continuation(
             refusal = exc
         if refusal is not None:
             return await _give_up_on_answer_stage(interaction_id, refusal)
-    arguments = {"interaction_id": interaction_id, "ask_result": ask_result}
+    arguments = {"interaction_id": interaction_id, "ask_result": ask_result, "answered_by": answered_by}
     return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
 
 
@@ -403,6 +406,7 @@ async def drive_and_deliver(
     tool: str,
     interaction_id: str,
     answer: Any,
+    answered_by: str,
     reply_to_medium_message_id: str | None,
     medium_message_id: str | None,
     params: dict[str, str] | None,
@@ -418,6 +422,7 @@ async def drive_and_deliver(
     run_input: Mapping[str, Any] | None = None,
     door_id: str | None = None,
     output_stages: PresetParkStages | None = None,
+    session: str | None = None,
 ) -> Any:
     """The ONE delivery chokepoint every continuation runs through — drive, then deliver its terminal.
 
@@ -433,6 +438,7 @@ async def drive_and_deliver(
       adoption) it re-establishes NOTHING, leaving the resumer's own ambient context in place.
     * a non-terminal re-park / buffered step stays parked — nothing is delivered, the due record is
       cleared, and the value is returned for a caller (``visit``) to normalise;
+    * a session's ask (``session`` set) delivers nothing: its continuation handed the end to its session;
     * a terminal WITH a live inline receiver is RETURNED to it, nothing is fired;
     * a terminal WITHOUT a receiver runs the ladder (``deliver_terminal``: fire the address, else
       subject-track, else drop);
@@ -539,6 +545,7 @@ async def drive_and_deliver(
                         interaction_id,
                         answer,
                         park_asked_by,
+                        answered_by=answered_by,
                         reply_to_medium_message_id=reply_to_medium_message_id,
                         params=params,
                     )
@@ -591,6 +598,7 @@ async def drive_and_deliver(
                 deferred_binding=deferred_binding,
                 run_input=run_input,
                 door_id=door_id,
+                session=session,
             )
 
 
@@ -606,9 +614,14 @@ async def _deliver_drive_return(
     deferred_binding: StateBinding | None,
     run_input: Mapping[str, Any] | None,
     door_id: str | None,
+    session: str | None,
 ) -> Any:
-    """Hand a drive's non-failing return on: a re-park stays parked, a live receiver takes it, else the ladder."""
-    if is_nonterminal(result):
+    """Hand a drive's non-failing return on: a re-park stays parked, a live receiver takes it, else the ladder.
+
+    A session's ask (``session`` set) names no run to deliver to: its continuation hands the end to its session,
+    and the drive ends at its return.
+    """
+    if is_nonterminal(result) or session is not None:
         await _clear_due(store, interaction_id)
         return result
 

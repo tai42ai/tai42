@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from tai42_contract.agent_kinds import WithdrawCause
 from tai42_contract.sessions import SESSION_KIND
 
 from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
@@ -26,7 +27,7 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
     write_kind_failure,
 )
-from tai42_skeleton.sessions.actor.turns import stop_turn
+from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.ended import ENDED_STATES
 from tai42_skeleton.sessions.idle import is_idle
 from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input, release_input_media
@@ -114,13 +115,13 @@ async def _drop_queued_inputs(holder: Holder, write: SessionWrite, cause: str) -
             await write.done(queued.id)
 
 
-async def _stop_running_turn(holder: Holder) -> None:
-    """Stop the running turn as ``stop`` does, unless a ``stop`` already did or it settled, and wait for its end."""
+async def _stop_running_turn(holder: Holder, cause: WithdrawCause) -> None:
+    """Stop the running turn as ``stop`` does, for ``cause``, unless a ``stop`` already did or it settled; await it."""
     turn = holder.held.turn
     if turn is None:
         return
     if not turn.stopped and not (turn.task is not None and turn.task.done()):
-        await stop_turn(holder, turn)
+        await stop_turn(holder, turn, cause)
     await turn.until_ended()
 
 
@@ -133,7 +134,7 @@ async def execute_expire(holder: Holder, command: Command) -> None:
             await write.take(command.id, held.token)
             await write.done(command.id)
         return
-    await _stop_running_turn(holder)
+    await _stop_running_turn(holder, "expired")
     try:
         await _shutdown_at_end(holder, "expired")
         if await running_handle(held):
@@ -177,7 +178,7 @@ async def execute_close(holder: Holder, command: Command) -> None:
         await write.set(held.session_id, state="closing")
     await held.reread()
     if force:
-        await _stop_running_turn(holder)
+        await _stop_running_turn(holder, "closed")
     try:
         async with held.fenced() as write:
             await close_open_work(held, write, "closed")
