@@ -19,6 +19,7 @@ from pyaml_env import parse_config
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
 from tests._fakes.rebuild import no_rebuild
+from tests._helpers import recapture_deployment_env
 
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.instance import app, register_cli_process_state
@@ -708,6 +709,7 @@ def test_a_stored_access_control_disable_skips_the_identity_provider_probe(monke
     monkeypatch.setattr(instance, "probe_identity_provider", probe_identity_provider)
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.delenv("ACCESS_CONTROL_ENABLE", raising=False)
+    recapture_deployment_env()
     reset_all_settings()
     built = instance.build_app()
     monkeypatch.setattr(built, "_bus", None)

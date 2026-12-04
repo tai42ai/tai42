@@ -26,6 +26,7 @@ from tai42_skeleton.access_control.startup import probe_identity_provider
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
+from .._fakes.access_control_gate import set_access_control
 from .._helpers import set_public_base_url
 
 PUBLIC_URL = "https://mcp.example"
@@ -57,6 +58,8 @@ def _bound_app() -> Iterator[None]:
 
 
 def _chain(monkeypatch: pytest.MonkeyPatch, providers: dict[str, IdentityProvider], *, public_url: str | None) -> None:
+    """The identity-provider chain ``providers`` under access control on, behind ``public_url``."""
+    set_access_control(monkeypatch, enable=True)
     for name, provider in providers.items():
         registry._PROVIDERS._generation.committed()[name] = lambda _settings, provider=provider: provider
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", json.dumps(list(providers)))

@@ -9,12 +9,12 @@ from typing import Any
 import pytest
 
 import tai42_skeleton.authz.caller as caller_mod
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_request_caller_id
 
 
@@ -73,7 +73,7 @@ def test_projected_op_denied_without_identity(monkeypatch):
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+    set_access_control(monkeypatch, enable=True)
 
     with pytest.raises(PermissionDeniedError, match="no caller identity"):
         asyncio.run(_call(_FakeApp(), "wipe"))
@@ -84,7 +84,7 @@ def test_projected_op_allowed_when_access_control_disabled(monkeypatch):
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
     asyncio.run(_call(_FakeApp(), "wipe"))
 
@@ -94,7 +94,7 @@ def test_a_logged_in_callers_non_operation_tool_takes_no_decision(monkeypatch):
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+    set_access_control(monkeypatch, enable=True)
 
     with bound_request_caller_id("alice"):
         asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
@@ -105,7 +105,7 @@ def test_a_non_operation_tool_is_refused_with_no_caller_logged_in(monkeypatch):
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+    set_access_control(monkeypatch, enable=True)
 
     with pytest.raises(PermissionDeniedError, match="no caller identity"):
         asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
@@ -117,7 +117,7 @@ def test_an_unclassifiable_dispatch_is_refused_instead_of_passed_through(monkeyp
     import tai42_skeleton.authz.resolver as resolver_mod
 
     monkeypatch.setattr(resolver_mod, "operation_registry", OperationRegistry())
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+    set_access_control(monkeypatch, enable=True)
 
     with bound_request_caller_id("alice"), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         asyncio.run(_call(_FakeApp(), "wipe"))
@@ -128,7 +128,7 @@ def test_an_unsettled_surface_is_not_refused_when_access_control_disabled(monkey
     import tai42_skeleton.authz.resolver as resolver_mod
 
     monkeypatch.setattr(resolver_mod, "operation_registry", OperationRegistry())
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
     asyncio.run(_call(_FakeApp(), "wipe"))
 
@@ -140,7 +140,7 @@ def test_preset_over_projected_op_resolves_and_runs_authz_on_base(monkeypatch):
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+    set_access_control(monkeypatch, enable=True)
 
     seen: list[str] = []
 
@@ -164,7 +164,7 @@ def test_preset_over_projected_op_allowed_when_access_control_disabled(monkeypat
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
-    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
 
     app = _FakeApp(preset_manager=_FakePresetManager({"my_preset": "wipe"}))
     asyncio.run(_call(app, "my_preset"))

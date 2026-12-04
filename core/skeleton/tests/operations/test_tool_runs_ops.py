@@ -37,6 +37,7 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis
 
@@ -144,6 +145,8 @@ class _FakeTools:
 
 @pytest.fixture
 def wired_with_no_caller(monkeypatch):
+    """The wired tool-run surface under access control on, its request's caller not logged in."""
+    set_access_control(monkeypatch, enable=True)
     fake = FakeRedis()
     settings = ToolRunsSettings()
 

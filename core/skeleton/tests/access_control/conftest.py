@@ -34,9 +34,16 @@ from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_kit.clients.impl.postgres import Json
 from tests._fakes.postgres_client import fake_postgres_client_ctx
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._helpers import inline_templated_text
+
+
+@pytest.fixture(autouse=True)
+def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control on for every test here; a test of the gate-off path turns it off itself."""
+    set_access_control(monkeypatch, enable=True)
 
 
 @pytest.fixture(autouse=True)

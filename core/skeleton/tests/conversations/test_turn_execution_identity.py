@@ -43,6 +43,7 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.registry import operation_registry
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from .conftest import FakeManager
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -126,6 +127,8 @@ def _route(runs_as: str) -> ConversationRoute:
 
 @pytest.fixture
 def ac(monkeypatch) -> FakeAccessControlPg:
+    """A faked policy store carrying the turn's keys, under access control on: a dispatch is decided only then."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     pg.add_route(_RUN_PATH, _RUN_SCOPE)

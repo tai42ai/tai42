@@ -38,6 +38,8 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
+from .._fakes.access_control_gate import set_access_control
+
 
 class _FakeAccounts(AccountsProvider):
     """A configurable accounts provider fake for the aggregator/logout tests."""
@@ -352,6 +354,7 @@ class _AcFake:
 
 
 def test_public_methods_reachable_while_protected_still_401(monkeypatch):
+    set_access_control(monkeypatch, enable=True)
     settings = AccessControlSettings()
     ac_fake = _AcFake({})
 

@@ -22,6 +22,7 @@ import pytest
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
+from .._fakes.access_control_gate import set_access_control
 from ._door_fixtures import (
     ISSUER,
     PUBLIC_BASE_URL,
@@ -164,7 +165,7 @@ async def test_a_reload_keeps_the_door(
 
 async def test_with_access_control_off_nothing_is_advertised(monkeypatch: pytest.MonkeyPatch) -> None:
     install_declaring_provider(monkeypatch, DeclaringTokenProvider())
-    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
+    set_access_control(monkeypatch, enable=False)
     monkeypatch.setenv("TAI_PUBLIC_BASE_URL", PUBLIC_BASE_URL)
     async with served(monkeypatch, manifest("none")) as server, _client(server.base_url) as client:
         admitted = await _refused_post(client, "/mcp")

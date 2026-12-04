@@ -14,6 +14,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.route_registry import RouteAction, route_registry
 
+from .._fakes.access_control_gate import set_access_control
 from .._helpers import inline_templated_text
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
@@ -116,8 +117,9 @@ def bound_app():
 @pytest.fixture
 def ac_env(monkeypatch):
     """A fake access-control backend: an empty PG (routes + policies) and a shared
-    Redis, wired over the store/verifier/policy client seams. Returns the PG so a
-    test seeds routes/policies on it."""
+    Redis, wired over the store/verifier/policy client seams, under access control on.
+    Returns the PG so a test seeds routes/policies on it."""
+    set_access_control(monkeypatch, enable=True)
     # The policy store resolves its Postgres through the registry; a fake transport
     # models a configured deployment, so the default database must be on.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")

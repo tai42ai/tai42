@@ -31,6 +31,8 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.readiness import ReadinessRegistry
 from tai42_skeleton.routers import health
 
+from .._fakes.access_control_gate import set_access_control
+
 
 def _wired() -> list[ReadinessTarget]:
     """The targets the platform's registered subsystems wire under the current settings."""
@@ -463,6 +465,7 @@ async def test_wired_connections_enumerates_identity_provider_generically(monkey
             return (ReadinessTarget("access_control", RedisClient, declared),)
 
     registry.register_identity_provider("custom_idp", _CustomProvider)
+    set_access_control(monkeypatch, enable=True)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["custom_idp"]')
     reset_all_settings()
     try:

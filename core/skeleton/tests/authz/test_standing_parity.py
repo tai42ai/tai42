@@ -47,6 +47,7 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from .conftest import _FakeApp
@@ -74,6 +75,8 @@ def _fingerprint(principal: str) -> str:
 
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
+    """The principals' standing table over a faked policy store, under access control on."""
+    set_access_control(monkeypatch, enable=True)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     redis = FakeRedis()

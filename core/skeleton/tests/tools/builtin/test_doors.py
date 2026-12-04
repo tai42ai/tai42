@@ -38,6 +38,7 @@ from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerErr
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.builtin import doors
 
+from ..._fakes.access_control_gate import set_access_control
 from ...access_control.conftest import (
     FakeAccessControlPg,
     install_access_control_pg,
@@ -89,8 +90,9 @@ def ac(monkeypatch) -> FakeAccessControlPg:
     """Wire the access-control fakes the tool-edge check reads through and return the fake PG to seed.
 
     Concrete route rows map the synthesized door path to a scope; a policy row carries the run
-    key's scopes and its per-mint fingerprint.
+    key's scopes and its per-mint fingerprint. Access control is on.
     """
+    set_access_control(monkeypatch, enable=True)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     redis = ACFakeRedis()

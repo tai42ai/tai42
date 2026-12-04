@@ -45,6 +45,7 @@ from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.plugins import registry as studio_registry
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 ADMIN_KEY = "admin-raw-key"
@@ -86,8 +87,9 @@ def install_access_control(monkeypatch: pytest.MonkeyPatch) -> AccessControl:
     """Provision an administrator key and a viewer key over in-memory identity and policy stores.
 
     The admin's key and owner carry the universal scope with no condition; the viewer's owner
-    carries the seeded viewer condition. No route row is stored.
+    carries the seeded viewer condition. No route row is stored. Access control is on.
     """
+    set_access_control(monkeypatch, enable=True)
     fake = FakeRedis(
         hashes=dict([_identity(ADMIN_KEY, "ad-key", "ad-owner"), _identity(VIEWER_KEY, "vw-key", "vw-owner")])
     )

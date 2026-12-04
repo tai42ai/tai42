@@ -29,6 +29,7 @@ from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.routers import interactions as router
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFake
 from .._helpers import set_public_base_url
 from ._auth_boundary import wire_store_from_route_strings
@@ -95,6 +96,8 @@ class _BoundaryClient(TestClient):
 
 @pytest.fixture
 def boundary_client(monkeypatch):
+    """The interactions routes behind the real auth stack, access control on."""
+    set_access_control(monkeypatch, enable=True)
     # An EMPTY pattern table: the public grant provably flows from the authed=False
     # DECLARATION (the declared-public tier), not a pattern row.
     ac_settings = AccessControlSettings(path_patterns={})

@@ -47,6 +47,8 @@ from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.access_control_gate import set_access_control
+
 pytestmark = pytest.mark.usefixtures("door_context")
 
 if TYPE_CHECKING:
@@ -265,7 +267,9 @@ def test_finalize_app_setup_mounts_router_and_applies_middleware():
     assert cast(Any, out).mcp_lifespan_app is base
 
 
-def test_sse_app_builds_and_finalizes():
+def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
+    # The middleware list asserted is the one access control on builds.
+    set_access_control(monkeypatch, enable=True)
     a = _fresh()
     sentinel = MagicMock()
     sentinel.router.routes = []
@@ -302,7 +306,9 @@ def test_sse_app_builds_and_finalizes():
     assert result.app is sentinel
 
 
-def test_http_app_builds_and_finalizes():
+def test_http_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
+    # The middleware list asserted is the one access control on builds.
+    set_access_control(monkeypatch, enable=True)
     a = _fresh()
     sentinel = MagicMock()
     sentinel.router.routes = []

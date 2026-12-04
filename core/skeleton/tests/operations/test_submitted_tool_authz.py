@@ -23,6 +23,7 @@ from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_request_caller_id
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
@@ -72,7 +73,9 @@ def _isolate_registries():
 def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     """A faked policy store carrying the probe routes and the two submitter keys the
     matrix drives: ``k-admin`` (condition-free ``"*"``, the admin discriminator) and
-    ``k-scoped`` (holds the scope both probe routes are mapped to, and is NOT admin)."""
+    ``k-scoped`` (holds the scope both probe routes are mapped to, and is NOT admin).
+    Access control is on: a submitted tool is decided only then."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     pg.add_route(_FENCED_PATH, _PROBE_SCOPE)

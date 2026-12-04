@@ -34,6 +34,7 @@ from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, re
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import FENCED_TEMPLATE_ROUTE, PROBE_ROUTES, SHADOW_ROUTE
 
 
@@ -138,7 +139,8 @@ def test_internal_principal_allowed():
     asyncio.run(check(INTERNAL_PRINCIPAL, meta, {}, settings=AccessControlSettings()))  # no raise
 
 
-def test_external_no_identity_denied():
+def test_external_no_identity_denied(monkeypatch):
+    set_access_control(monkeypatch, enable=True)
     reg = OperationRegistry()
     meta = _op(reg)
     with pytest.raises(PermissionDeniedError, match="no caller identity"):

@@ -19,6 +19,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
+from .._fakes.access_control_gate import set_access_control
 from ._auth_boundary import wire_store_from_route_strings
 
 # tier 1: path -> template key. Every config door maps to one protected template.
@@ -40,6 +41,7 @@ class _AcFake:
 
 
 def _boundary_client(monkeypatch) -> TestClient:
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
     ac_fake = _AcFake({"/config-api": "config-api-protected"})
 

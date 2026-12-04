@@ -25,6 +25,7 @@ from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.plugins.registry import build_registry, set_current_registry
 
+from .._fakes.access_control_gate import set_access_control
 from ._auth_boundary import wire_store_from_route_strings
 
 # tier 1: path -> template key. The SPA matcher is deliberately BROAD (``/.*``) —
@@ -81,6 +82,7 @@ def boundary_client(tmp_path, monkeypatch):
     set_current_registry(build_registry(["acme_plugin"], str(dist)))
     monkeypatch.setattr(router, "plugins_settings", lambda: type("S", (), {"studio_dist_path": str(dist)})())
 
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
     ac_fake = _AcFake(
         {

@@ -25,6 +25,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.roles import editor_jq
 from tai42_skeleton.app.instance import app
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
@@ -39,7 +40,10 @@ _EDITOR_KEY = "editor-raw-key"
 @pytest.fixture
 def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """An editor-owned key (a non-admin holder) and no route rows: the bare message prefix
-    resolves only through the transport's own record."""
+    resolves only through the transport's own record. Access control is on, and the app's
+    serving core is built under it, so the transport carries the gate's auth."""
+    set_access_control(monkeypatch, enable=True)
+    monkeypatch.setattr(app, "_scaffold_core", app._build_serving_core())
     identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_EDITOR_KEY)}"
     fake = FakeRedis(hashes={identity_key: {"user_id": "ed-key", "description": "d", "owner_user_id": "ed-owner"}})
     # The policy store resolves its Postgres through the registry; a fake transport models a

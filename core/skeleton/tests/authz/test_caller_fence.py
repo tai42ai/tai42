@@ -31,6 +31,7 @@ from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 _SECRET_OP = "read_env"  # GET /api/config/env — the secret env dump
@@ -59,7 +60,9 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
 
     ``editor-key`` clears both base-tier terms on every config path, so any deny it takes is
     the per-tag LEVEL pass alone; ``root`` is admin (unowned, condition-free ``"*"``).
+    Access control is on: a caller's dispatch is decided only then.
     """
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     pg.add_route(_SECRET_PATH, _CONFIG_SCOPE)

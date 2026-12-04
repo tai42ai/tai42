@@ -1075,6 +1075,7 @@ async def test_trigger_oversize_query_and_body_413(monkeypatch: pytest.MonkeyPat
 async def test_api_key_link_403s_an_unauthenticated_token_holder(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     # A link minted ``require_api_key`` demands an authenticated principal beside the
     # token: a bare token holder is refused with an actionable 403 and NOTHING fires.
+    set_access_control(monkeypatch, enable=True)
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, require_api_key=True)
     monkeypatch.setattr(hooks, "parse_any_payload", lambda request, include_query=True: {})

@@ -42,6 +42,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from ..access_control.test_policy_store import _MemStore
 
@@ -98,7 +99,9 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     ``k-admin`` is admin (unowned ``"*"``); ``k-scoped`` holds both probe routes' scope but
     is NOT admin, so any deny it takes comes from the LEVEL pass alone; ``k-narrow`` holds
     only an unrelated scope; ``k-owned``/``owner`` are the owned-key attenuation pair.
+    Access control is on: the seam decides only then.
     """
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     pg.add_route(_FENCED_PATH, _PROBE_SCOPE)

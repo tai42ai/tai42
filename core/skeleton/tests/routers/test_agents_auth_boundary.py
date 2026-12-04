@@ -20,6 +20,7 @@ from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.routers import agents as router
 
+from .._fakes.access_control_gate import set_access_control
 from ._auth_boundary import wire_store_from_route_strings
 
 # tier 1: path -> template key; tier 2 (Redis ``ac:route:``): template -> resource id.
@@ -47,6 +48,7 @@ class _AcFake:
 
 @pytest.fixture
 def boundary_client(monkeypatch):
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
     ac_fake = _AcFake({"/agents": "agents-protected"})
 

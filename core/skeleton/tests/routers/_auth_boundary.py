@@ -27,6 +27,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 AUTHED = "authed"
@@ -67,8 +68,9 @@ def boundary_client(
     ``stances`` maps each route's path pattern (a regex, matched by the verifier)
     to :data:`AUTHED` or :data:`PUBLIC`. Each pattern gets its own canonical template
     key, so the PG store resolves an AUTHED pattern to a protected scope and a
-    PUBLIC pattern to the settings' public resource id.
+    PUBLIC pattern to the settings' public resource id. Turns access control on.
     """
+    set_access_control(monkeypatch, enable=True)
     # ``path_patterns`` maps a route regex -> its template KEY, a canonical path the route
     # table can hold; one key per pattern keeps the map one-to-one.
     templates = {pattern: f"/stance-{index}" for index, pattern in enumerate(stances)}

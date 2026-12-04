@@ -16,6 +16,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.access_control import AccessPolicy
+from tests._fakes.access_control_gate import set_access_control
 from tests._fakes.caller_identity import bound_caller_identity
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -34,7 +35,8 @@ ROLE = "caller-role"
 def bound_caller(
     monkeypatch: pytest.MonkeyPatch, grants: Mapping[str, str] | None = None, *, admin: bool = False
 ) -> Iterator[None]:
-    """Bind :data:`CALLER` for the block: an admin when ``admin``, else a role granting ``grants``."""
+    """Bind :data:`CALLER` under access control on: an admin when ``admin``, else a role granting ``grants``."""
+    set_access_control(monkeypatch, enable=True)
 
     async def version() -> int:
         return 1

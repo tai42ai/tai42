@@ -21,6 +21,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
 tai42_app.bind(app)
@@ -223,6 +224,8 @@ def test_with_access_control_on_and_no_identity_bound_the_reach_is_empty_and_no_
 ):
     from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
     from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
+    set_access_control(monkeypatch, enable=True)
 
     async def no_caller_to_resolve() -> _Caller:
         raise AssertionError("no caller is resolved for an empty reach")

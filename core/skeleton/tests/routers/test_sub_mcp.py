@@ -13,6 +13,8 @@ from tai42_contract.sub_mcp import RouteConfig
 
 from tai42_skeleton.routers import sub_mcp as router
 
+from .._fakes.access_control_gate import set_access_control
+
 
 def _req(**path_params) -> Request:
     return cast(Request, SimpleNamespace(path_params=path_params))
@@ -303,10 +305,11 @@ async def test_unregister_unknown_404(install):
 # -- policy-version bump on mount mutation (projection invalidation) ----------
 
 
-async def test_register_and_unregister_bump_policy_version(install):
+async def test_register_and_unregister_bump_policy_version(install, monkeypatch):
     # A mount is a reachable surface, so registering or unregistering one must invalidate
     # cached capability projections exactly as a route-table edit does — by bumping the
-    # policy version.
+    # policy version, which access control on does.
+    set_access_control(monkeypatch, enable=True)
     from tai42_skeleton.access_control.settings import access_control_settings
 
     version_key = access_control_settings().policy_version_key

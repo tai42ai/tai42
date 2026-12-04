@@ -20,7 +20,14 @@ from tai42_skeleton.hooks.trigger_links import (
     resolve_trigger_token,
 )
 
+from ..._fakes.access_control_gate import set_access_control
 from ._records import name_keys
+
+
+@pytest.fixture(autouse=True)
+def _access_control_on(monkeypatch) -> None:
+    """The gate on, where the door requirement is enforced; the gate-off report turns it off itself."""
+    set_access_control(monkeypatch, enable=True)
 
 
 async def test_the_door_requirement_round_trips_and_rides_the_listing(store) -> None:

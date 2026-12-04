@@ -21,12 +21,12 @@ from tai42_kit.utils.data.string_util import hash_api_key
 import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import settings as ac_settings_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.conversations.turn import ApiSubmitResult
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
@@ -107,7 +107,8 @@ def bound_app():
 @pytest.fixture
 def client(monkeypatch, bound_app) -> TestClient:
     """The door behind the real auth stack: the identity store resolves each credential to
-    its principal, and the policy store carries that principal's grants."""
+    its principal, and the policy store carries that principal's grants. Access control is on."""
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns={_MESSAGES_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
@@ -177,7 +178,7 @@ def test_an_authorized_caller_is_admitted_and_invokes_the_turn_as_itself(client,
 def acoff_client(monkeypatch, bound_app) -> TestClient:
     """The message door with access control OFF, behind the entry the server installs then: it
     binds the ``deployment`` principal as the caller id for every request."""
-    monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
     return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 
@@ -228,7 +229,9 @@ def event_turns(monkeypatch) -> _EventRecorder:
 @pytest.fixture
 def event_client(monkeypatch, bound_app) -> TestClient:
     """The event door behind the same real auth stack the message door uses — the event
-    route matches the same write-action template, so the two share one authorization model."""
+    route matches the same write-action template, so the two share one authorization model.
+    Access control is on."""
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns={_EVENTS_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
@@ -293,7 +296,7 @@ def test_an_authorized_caller_reaches_the_event_engine_as_itself(event_client, e
 def acoff_event_client(monkeypatch, bound_app) -> TestClient:
     """The event door with access control OFF, behind the entry the server installs then: it
     binds the ``deployment`` principal as the caller id for every request."""
-    monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_access_control(monkeypatch, enable=False)
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]
     return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 

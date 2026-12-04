@@ -32,6 +32,7 @@ from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks.runs.models import AcceptResult
 from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.ownership_check import set_ownership_gate
 from ..access_control.conftest import (
     FakeAccessControlPg,
@@ -98,7 +99,9 @@ class _Manager:
 def _wire_router(monkeypatch) -> None:
     """Point the router's collaborators at in-memory stand-ins: the hooks manager, the
     payload parser, and the trigger resolver (``api-key-token`` is the link minted
-    ``require_api_key``, every other token is a plain one)."""
+    ``require_api_key``, every other token is a plain one). The gate is on; the write
+    rule and ownership are off."""
+    set_access_control(monkeypatch, enable=True)
     # The auth stack resolves policies/roles through the registry-bound database; the
     # fake transports model a configured deployment.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")

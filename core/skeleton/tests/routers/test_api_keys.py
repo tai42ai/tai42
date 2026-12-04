@@ -42,6 +42,7 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from ..access_control.conftest import (
@@ -643,6 +644,12 @@ async def test_scope_edit_visible_to_warm_cache_after_version_bump(store: _Fakes
 
 
 # -- AC-policy versioning (store-first write-through + history + rollback) ----
+
+
+@pytest.fixture(autouse=True)
+def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control on: the key routes manage keys only then; a gate-off test turns it off itself."""
+    set_access_control(monkeypatch, enable=True)
 
 
 @pytest.fixture(autouse=True)

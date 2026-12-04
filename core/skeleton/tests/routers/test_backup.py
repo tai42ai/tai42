@@ -39,6 +39,7 @@ from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
@@ -565,6 +566,8 @@ async def test_sub_mcp_restore_bumps_the_policy_version_once_per_restored_slug(m
 
     from ..access_control.conftest import FakeRedis, make_client_ctx
 
+    # The policy version is bumped only with access control on.
+    set_access_control(monkeypatch, enable=True)
     redis = FakeRedis(strings={})
     monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
@@ -588,7 +591,8 @@ async def test_sub_mcp_restore_bumps_the_policy_version_once_per_restored_slug(m
 
 
 def _wire_access_control_restore(monkeypatch):
-    """A fresh fake policy store and Redis behind the access-control section; returns the Redis."""
+    """A fresh fake policy store and Redis behind the access-control section, access control on; returns the Redis."""
+    set_access_control(monkeypatch, enable=True)
     from tai42_identity_redis import redis_api_key_provider as provider_module
 
     from tai42_skeleton.access_control import api_key_lifecycle, policy_version

@@ -22,6 +22,7 @@ from tai42_skeleton.app.serving_core import record_sse_surface
 from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 from tai42_skeleton.routers.well_known import protected_resource_metadata
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import _FakeApp
 from ._door_fixtures import (
     ISSUER,
@@ -98,7 +99,7 @@ async def test_nothing_advertised_without_a_public_url_is_404(monkeypatch: pytes
 
 @pytest.mark.usefixtures("_surfaces", "_declaring")
 async def test_nothing_advertised_with_access_control_off_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
+    set_access_control(monkeypatch, enable=False)
     with public_base_url(monkeypatch, PUBLIC_BASE_URL):
         response = await protected_resource_metadata(_request("mcp"))
     assert response.status_code == 404

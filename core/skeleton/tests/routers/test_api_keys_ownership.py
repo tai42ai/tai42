@@ -23,6 +23,7 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 from ..access_control.test_policy_store import _MemStore
@@ -56,6 +57,8 @@ class _SpyProvider(ApiKeyIdentityProvider):
 
 @pytest.fixture
 def wired(monkeypatch):
+    """The key routes over faked stores and a spy identity provider, access control on."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
     # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.

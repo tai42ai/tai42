@@ -25,6 +25,7 @@ from tai42_skeleton.conversations.target_validators import TargetBindValidatorRe
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.live_principals import every_owner_live
 from .._helpers import inline_templated_text
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
@@ -115,7 +116,8 @@ class _FakeCondApp:
 def env(monkeypatch):
     """A faked policy store carrying the keys under test, the dict routing manager, and a
     fake agent registry — the real bind gate reads the store, only the acting caller is
-    set per test."""
+    set per test. Access control is on: the bind gate decides only then."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     # alice: a non-admin caller (a real scope, no owner claim, not ``"*"``).

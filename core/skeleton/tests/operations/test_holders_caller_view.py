@@ -10,11 +10,10 @@ from __future__ import annotations
 import pytest
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations.holders import holders_preview, holders_refusal
-from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.tools import holder_kinds
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_reach import CALLER, bound_caller
 from .._fakes.owned_records import FixtureRecord, registered_records
 
@@ -39,7 +38,7 @@ def _the_caller_owns_the_hook_and_the_schedule(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.fixture
 def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(check_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_access_control(monkeypatch, enable=True)
 
 
 def _count(kind: holder_kinds.HolderKind, count: int, why: str = "not readable with your role") -> ReferenceHolder:
@@ -122,6 +121,7 @@ async def test_the_preview_reads_the_same_view_the_refusal_does(monkeypatch: pyt
     assert preview["holders"] == [_HOOK.model_dump(), _count(holder_kinds.PRINCIPAL, 2).model_dump()]
 
 
+@pytest.mark.usefixtures("gate_on")
 async def test_no_caller_bound_reads_every_holder_as_a_count() -> None:
     refused = await holders_refusal(_HEAD, [_HOOK, _SCHEDULE], _TAIL)
     assert str(refused) == (
