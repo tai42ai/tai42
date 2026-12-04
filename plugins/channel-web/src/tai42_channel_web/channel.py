@@ -384,7 +384,7 @@ class WebChannel:
         reservation and re-raises. Every format is appended as-is — the transcript
         entry carries the format and options, and the chat page renders the widget;
         the ``form`` question also carries its answer schema, and only the
-        ``external`` widget carries the callback ticket it must open. Any display
+        ``external`` widget carries the ``callback_url`` page it must open. Any display
         ``media`` rides the same frame in order and renders through the same
         media-card component the notify path uses — display-only, never answered. The record
         keeps the question's ``sensitive`` flag, so its answer's frame carries no answer.

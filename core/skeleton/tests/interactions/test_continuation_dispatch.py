@@ -37,6 +37,7 @@ from ._continuation_support import (
     EvalBarrierRedis,
     RecordingHooks,
     async_req,
+    await_continuation_tasks,
     configure_interactions_store,
     drain,
     make_captured,
@@ -69,7 +70,7 @@ async def test_answer_door_fires_continuation_under_stored_identity(wired, captu
             assert await ops.answer_interaction("a1", "yes") == {"interaction_id": "a1", "status": "answered"}
     finally:
         reset_request_user_id(token)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     call = captured[0]
     assert call["identity"] == "svc-key"  # the STORED identity, never "answerer-x"
@@ -93,7 +94,7 @@ async def test_sync_answer_fires_no_continuation(wired, captured):
     await wired.store.add(wired.fake, sync_req, idle_ttl=86400)
     with bound_caller_identity("answerer-x", is_admin=True):
         assert await ops.answer_interaction("s1", "hello") == {"interaction_id": "s1", "status": "answered"}
-    await drain()
+    await await_continuation_tasks()
     assert captured == []
 
 
@@ -104,7 +105,7 @@ async def test_reaper_fires_expiry_continuation_once_then_prunes(wired, captured
     )
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["identity"] == "svc-key"
     assert captured[0]["fingerprint"] == "fp-1"
@@ -117,7 +118,7 @@ async def test_reaper_fires_expiry_continuation_once_then_prunes(wired, captured
     assert state.status == "answered"
     # A second pass fires nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -129,12 +130,12 @@ async def test_answer_racing_expiry_yields_exactly_one_continuation(wired, captu
     # A human answer lands first and claims the park.
     with bound_caller_identity("answerer-x", is_admin=True):
         assert await ops.answer_interaction("r1", "human") == {"interaction_id": "r1", "status": "answered"}
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["answer"] == "human"
     # The reaper then finds it already answered: it claims nothing and fires nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -168,7 +169,7 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
 
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
 
     assert len(captured) == 1  # the expiry continuation still fired
     assert len(hooks.events) == 1
@@ -195,7 +196,7 @@ async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, m
     )
 
     assert await reaper_module.reap_expired_parks_once() == 1
-    await drain()
+    await await_continuation_tasks()
 
     assert len(hooks.events) == 1
     assert hooks.events[0].payload["channel"] is None
@@ -219,7 +220,7 @@ async def test_reaper_hooks_failure_does_not_break_continuation_fire(wired, capt
 
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1  # the pass did not abort on the hooks failure
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1  # the continuation still fired despite the hooks failure
 
 
@@ -255,7 +256,7 @@ async def test_park_state_survives_past_idle_ttl_so_reaper_can_fire(wired, captu
     monkeypatch.setattr(reaper_module, "datetime", _Clock)
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["identity"] == "svc-key"
     assert captured[0]["answer"] == EXPIRY_ANSWER
@@ -461,7 +462,7 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
     await started.wait()
     assert any(t.get_name() == "interaction-continuation-gc1" for t in continuation_dispatch_module._CONTINUATION_TASKS)
     release.set()
-    await drain()
+    await await_continuation_tasks()
     assert not any(
         t.get_name() == "interaction-continuation-gc1" for t in continuation_dispatch_module._CONTINUATION_TASKS
     )
@@ -544,7 +545,7 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     monkeypatch.setattr(reaper_module, "datetime", _Clock)
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["interaction_id"] == "long"
     assert captured[0]["fingerprint"] == "fp-l"
@@ -552,7 +553,7 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
 
     # No strand and no double-fire: a second pass claims nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -596,7 +597,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
 
     # ``run_tool`` returns → the record is cleared, index member dropped.
     release.set()
-    await drain()
+    await await_continuation_tasks()
     assert await wired.fake.hgetall(wired.store.continuation_due_key("fb1")) == {}
     assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(hours=1)) == []
 

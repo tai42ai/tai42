@@ -91,7 +91,11 @@ async def test_a_session_s_external_ask_keeps_its_link_and_verifier_on_its_route
 
 @pytest.mark.usefixtures("registered")
 async def test_a_session_s_external_ask_with_no_link_is_refused_whatever_its_channel() -> None:
-    with pytest.raises(ValueError, match="answer_format 'external' requires a link"):
+    with pytest.raises(
+        ValueError,
+        match=r"^answer_format 'external' in a session requires a link: pass link, the session's channel stands in "
+        r"for none$",
+    ):
         await _validate(link=None, verifier=None, session="s-1")
 
 

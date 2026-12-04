@@ -24,6 +24,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
@@ -255,18 +256,14 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
 
     interaction_id = parked[0]["interaction_id"]
 
-    async def _pending_ids() -> set[str]:
-        listing = await bridge.api().get("/api/interactions?page=1&pageSize=200")
-        return {item["interaction_id"] for item in listing["items"]}
-
-    assert interaction_id in await _pending_ids()
+    assert interaction_id in await pending_ids(bridge.api())
 
     # Turn 2: cancel_expr names the parked id; the whole-run kill withdraws the park and delivers
     # the run's ``withdrawn`` terminal — the park leaves the inbox and nothing is said.
     assert (await web.send(_CANCEL_WORD)).status_code == 200
 
     async def _withdrawn() -> bool | None:
-        return True if interaction_id not in await _pending_ids() else None
+        return True if interaction_id not in await pending_ids(bridge.api()) else None
 
     await wait_for_async(_withdrawn, deadline=20.0, message="the cancelled park never left the inbox")
 

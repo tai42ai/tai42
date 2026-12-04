@@ -57,6 +57,7 @@ import pytest
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.pending_asks import pending_ids, pending_items
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.webchat import WebChatClient
@@ -798,17 +799,13 @@ async def test_a_cancel_of_one_park_takes_the_runs_other_park_down_and_says_noth
     park_a, park_b = await wait_for_async(_both_parked, deadline=60.0, message="the run never parked on both asks")
     api = _api(stack, token)
 
-    async def _pending_ids() -> set[str]:
-        listing = await api.get("/api/interactions?page=1&pageSize=200")
-        return {item["interaction_id"] for item in listing["items"]}
-
-    assert {park_a, park_b} <= await _pending_ids()
+    assert {park_a, park_b} <= await pending_ids(api)
 
     # The operator withdraws ONE of the run's asks: the run is gone, so its other ask goes too.
     assert await api.post(f"/api/interactions/{park_a}/cancel") == {"interaction_id": park_a, "status": "cancelled"}
 
     async def _sibling_gone() -> bool | None:
-        return True if park_b not in await _pending_ids() else None
+        return True if park_b not in await pending_ids(api) else None
 
     await wait_for_async(_sibling_gone, deadline=20.0, message="the run's other ask stayed open after the cancel")
     late = await api.request_raw("POST", f"/api/interactions/{park_b}/answer", json={"answer": "too late"})
@@ -863,8 +860,7 @@ async def test_a_cancel_of_a_parents_ask_takes_the_nested_runs_park_down_and_say
     api = _api(stack, token)
 
     async def _pending() -> dict[str, str]:
-        listing = await api.get("/api/interactions?page=1&pageSize=200")
-        return {item["question"]: item["interaction_id"] for item in listing["items"]}
+        return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
 
     async def _both_parked() -> dict[str, str] | None:
         pending = await _pending()
@@ -931,8 +927,7 @@ async def test_a_cancel_of_the_nested_runs_park_takes_the_parents_own_ask_down_a
     api = _api(stack, token)
 
     async def _pending() -> dict[str, str]:
-        listing = await api.get("/api/interactions?page=1&pageSize=200")
-        return {item["question"]: item["interaction_id"] for item in listing["items"]}
+        return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
 
     async def _both_parked() -> dict[str, str] | None:
         pending = await _pending()

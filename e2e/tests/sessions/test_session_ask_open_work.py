@@ -13,6 +13,7 @@ import pytest
 from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     close,
@@ -151,7 +152,7 @@ async def test_a_work_s_end_withdraws_its_own_ask_and_leaves_a_second_work_s_ask
     await left_the_inbox(api, asks[ending])
     ended_acts = await _work_acts(api, session_id, ending)
     assert ended_acts["bridge.call"]["error"] == f"ask {asks[ending]} was withdrawn (work ended)"
-    pending = [item["interaction_id"] for item in (await api.get("/api/interactions?page=1&pageSize=200"))["items"]]
+    pending = await pending_ids(api)
     assert asks[staying] in pending
     assert asks[ending] not in pending
 

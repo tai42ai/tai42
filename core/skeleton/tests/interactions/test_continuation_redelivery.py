@@ -25,6 +25,7 @@ from tai42_skeleton.states.context import current_state_context
 from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import (
     async_req,
+    await_continuation_tasks,
     configure_interactions_store,
     drain,
     make_wired,
@@ -105,7 +106,7 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     # Past the first-attempt window, the reaper redelivers — this fire returns.
     await asyncio.sleep(0.03)
     assert await reaper_module.redeliver_due_continuations_once() == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(applied) == 1
     assert applied[0] == {"identity": "svc-key", "tool": "resume_tool", "answer": "go"}
     # The answer's detached drive and the redelivery off the due record both run as the park's run.
@@ -115,7 +116,7 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
 
     # The record is cleared; a further pass redelivers nothing (exactly once applied).
     assert await reaper_module.redeliver_due_continuations_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(applied) == 1
     assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(hours=1)) == []
 

@@ -1,6 +1,7 @@
 """Reading and raising asks as a given caller: the paged pending list, the live stream and the ``ask`` tool.
 
-A ``token`` of ``None`` reads the list with no credential, as the stack's open caller.
+The pending list is read as a ``token``'s caller, or through an :class:`ApiClient`. A ``token`` of ``None`` reads it
+with no credential, as the stack's open caller.
 """
 
 from __future__ import annotations
@@ -11,18 +12,30 @@ from typing import Any
 
 import httpx
 
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+
+_PENDING_PAGE = "/api/interactions?page=1&pageSize=200"
 
 
 async def visible_pending(stack: TaiStack, port: int, token: str | None, *, timeout: float = 8.0) -> list[dict]:
     """Every item of the paged pending list ``token``'s caller reads."""
-    url = f"{stack.origin(port)}/api/interactions"
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200}, headers=headers)
+        resp = await client.get(f"{stack.origin(port)}{_PENDING_PAGE}", headers=headers)
         resp.raise_for_status()
         return list(resp.json()["data"]["items"])
+
+
+async def pending_items(api: ApiClient) -> list[dict]:
+    """Every item of the paged pending list ``api``'s caller reads."""
+    return list((await api.get(_PENDING_PAGE))["items"])
+
+
+async def pending_ids(api: ApiClient) -> set[str]:
+    """The id of every item of the paged pending list ``api``'s caller reads."""
+    return {item["interaction_id"] for item in await pending_items(api)}
 
 
 async def find_pending(stack: TaiStack, port: int, token: str | None, question: str, *, deadline: float = 8.0) -> dict:
@@ -82,4 +95,4 @@ async def ask_as(
     return result.data.answer
 
 
-__all__ = ["ask_as", "find_pending", "is_pending", "streamed_ask", "visible_pending"]
+__all__ = ["ask_as", "find_pending", "is_pending", "pending_ids", "pending_items", "streamed_ask", "visible_pending"]

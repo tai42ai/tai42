@@ -32,6 +32,7 @@ import httpx
 import pytest
 
 from tai42_e2e.hook_runs_index import listed
+from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stripe_stub import FakeStripe
@@ -282,14 +283,8 @@ class _StreamCollector:
 async def _pending_interaction_id(stack: TaiStack, port: int, token: str, question: str) -> str | None:
     """The id of the pending interaction carrying ``question`` from the paged list door,
     or None while it has not yet persisted."""
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200}, headers={"Authorization": f"Bearer {token}"})
-        resp.raise_for_status()
-        for item in resp.json()["data"]["items"]:
-            if item.get("question") == question:
-                return item.get("interaction_id")
-    return None
+    items = await visible_pending(stack, port, token, timeout=5.0)
+    return next((item.get("interaction_id") for item in items if item.get("question") == question), None)
 
 
 def _log_has(stack: TaiStack, needle: str) -> str:

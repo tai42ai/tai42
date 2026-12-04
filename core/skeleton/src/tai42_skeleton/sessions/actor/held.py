@@ -112,7 +112,8 @@ class HeldSession:
     the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
-    waited on through, until the ask's end is handed to it.
+    waited on through, until the ask's end is handed to it. ``ask_raises`` holds, by ask id, each raise in flight from
+    before the log holds its ask to its end, its event set once the ask's persist has ended or will not run.
     """
 
     session_id: str
@@ -133,6 +134,7 @@ class HeldSession:
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)
     compute_to_end: bool = False
     ask_waiters: dict[str, asyncio.Future[AskOutcome]] = field(default_factory=dict)
+    ask_raises: dict[str, asyncio.Event] = field(default_factory=dict)
 
     @property
     def token(self) -> str:

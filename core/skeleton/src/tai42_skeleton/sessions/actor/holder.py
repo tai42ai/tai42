@@ -2,7 +2,7 @@
 
 A kind's ``fail`` runs first once no turn runs; an input, a version move, a fork, a rewind, a wake, a remove and an
 engine turn wait for the running turn's end and run in the order they were written; a sleep runs between turns alone; a
-stop, an answer, an expire and a close are executed when read; a close that failed is left to the next hold. Before
+stop, an answer, a withdraw, an expire and a close are executed when read, a failed close left to the next hold. Before
 every command but the open and the expire the deadline is read, and a passed one has the holder write and execute the
 ``expire`` first, the command then read again: one that expire ended is not run. The holder releases when the queue is
 empty, no work is open, no bridge call runs and the engine is not up under it, and ends its hold when the session is

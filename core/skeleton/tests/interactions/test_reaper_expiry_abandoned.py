@@ -22,8 +22,8 @@ from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import (
     RecordingHooks,
     async_req,
+    await_continuation_tasks,
     configure_interactions_store,
-    drain,
     make_captured,
     make_wired,
 )
@@ -86,7 +86,7 @@ async def test_a_due_member_whose_park_lapsed_is_surfaced_once_and_reconciled(wi
     await wired.fake.zadd(wired.store.pending_expiry_key, {"lapsed-a": expiry_ms, "lapsed-b": expiry_ms + 1})
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     expected_at = datetime.fromtimestamp(expiry_ms / 1000, UTC)
     assert _abandoned(hooks) == [
@@ -155,7 +155,7 @@ async def test_an_expiry_claim_that_finds_the_park_gone_surfaces_it_in_the_same_
     _lapse_after_reading(monkeypatch, wired, "r1")
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     assert captured == []
     assert [payload["interaction_id"] for payload in _abandoned(hooks)] == ["r1"]
@@ -181,7 +181,7 @@ async def test_an_expiry_claim_that_loses_to_an_answer_stays_quiet(wired, captur
     monkeypatch.setattr(wired.store, "get_state", _get_state)
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     assert [call["answer"] for call in captured] == ["human"]
     assert _abandoned(hooks) == []

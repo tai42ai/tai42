@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     attach_acknowledged,
@@ -54,7 +55,7 @@ async def _calling(api: ApiClient, uniq: Callable[[str], str], **script: Any) ->
 
 
 async def _pending_questions(api: ApiClient) -> list[str]:
-    return [item["question"] for item in (await api.get("/api/interactions?page=1&pageSize=200"))["items"]]
+    return [item["question"] for item in await pending_items(api)]
 
 
 async def _cancelled_call(api: ApiClient, session_id: str, ask_id: str) -> None:

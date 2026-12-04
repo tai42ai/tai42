@@ -229,10 +229,12 @@ async def append_question(
 ) -> str:
     """Append one ``chat.question`` entry (the UI renders the per-format widget) and return its id.
 
-    ``callback_url`` is a bearer ticket for the interaction, so it is carried in the
-    frame ONLY when the widget itself must open it (the ``external`` format);
-    otherwise the key is absent and the ticket never leaves the server, where every
-    other format answers by interaction id through this plugin's own door.
+    ``callback_url`` is the page an ``external`` widget opens (the callback URL, the
+    ask's own link, or a session's question-card page); it may embed the interaction's
+    bearer ticket, so it is carried in the frame ONLY when the widget itself must open
+    it (the ``external`` format); otherwise the key is absent and the ticket never
+    leaves the server, where every other format answers by interaction id through this
+    plugin's own door.
 
     ``schema`` is the ``form`` question's JSON answer schema — display-input material
     the page's form widget renders, never a secret — carried in the frame ONLY when

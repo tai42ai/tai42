@@ -149,7 +149,8 @@ def async_req(
 
 
 async def drain() -> None:
-    # Let the detached continuation task run.
+    """Let the detached continuation tasks run two loop ticks, never to their end: a wait on a task still held or one
+    that fails past what its test reads."""
     await asyncio.sleep(0)
     await asyncio.sleep(0)
 

@@ -6,11 +6,11 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, BridgeCallResult
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
@@ -18,10 +18,11 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
-from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
+from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL, deliver_session_ask
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction, cancel_interaction
 from tai42_skeleton.operations.sessions import stop_session
+from tai42_skeleton.sessions.actor import asks
 from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 from tai42_skeleton.sessions.actor.opening import logged_acknowledgement
 from tai42_skeleton.sessions.answer_continuation import session_answer
@@ -30,6 +31,7 @@ from tai42_skeleton.sessions.queue import pending_commands
 
 from .conftest import (
     SessionWorld,
+    call_held_between,
     command_payloads,
     commands_taken_and_done,
     holder_lost,
@@ -270,10 +272,8 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
     assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": "alice"}]
 
 
-async def test_a_bridge_call_s_ask_waits_for_its_answer(
-    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world = asks_world
+def _answer_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register ``ask_probe_asks``, which asks the session's owner its question and returns the answer, in reach."""
 
     @tai42_app.tools.tool(force=True)
     async def ask_probe_asks(question: str) -> Any:
@@ -285,6 +285,13 @@ async def test_a_bridge_call_s_ask_waits_for_its_answer(
     monkeypatch.setenv("TAI_AGENTS_DEFAULT_TOOLS", '["ask_probe_*"]')
     reset_all_settings()
     notifications_on_the_real_redis(monkeypatch)
+
+
+async def test_a_bridge_call_s_ask_waits_for_its_answer(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    _answer_probe(monkeypatch)
     try:
         world.kind.bridge_calls = [("c1", _ASKS, {"question": "which one?"})]
         session_id = await world.opened()
@@ -305,6 +312,60 @@ async def test_a_bridge_call_s_ask_waits_for_its_answer(
         world.kind.hold_turn.set()
     finally:
         tai42_app.tools.remove_tool(_ASKS)
+
+
+async def _bridge_ask_ended_while_delivering(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, end: Callable[[str], Awaitable[Any]]
+) -> tuple[str, BridgeCallResult]:
+    """A bridge call's ask ended by ``end`` while its delivery is held, then delivered: its id and the call's result."""
+    delivering, delivered = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(asks, "deliver_session_ask", call_held_between(delivering, delivered, deliver_session_ask))
+    _answer_probe(monkeypatch)
+    try:
+        world.kind.bridge_calls = [("c1", _ASKS, {"question": "which one?"})]
+        session_id = await world.opened()
+        await world.turn_held(session_id, "pick")
+        await asyncio.wait_for(delivering.wait(), 10)
+        (asked,) = await _asked(world, session_id)
+        ask_id = str(asked.data["ask_id"])
+
+        await end(ask_id)
+        await until_commands_done(world, session_id, "answer")
+        delivered.set()
+
+        async def returned() -> bool:
+            return bool(world.kind.bridge_results)
+
+        await world.until(returned)
+        (result,) = world.kind.bridge_results
+        world.kind.hold_turn.set()
+        return ask_id, result
+    finally:
+        tai42_app.tools.remove_tool(_ASKS)
+
+
+async def test_a_bridge_call_s_ask_answered_while_it_is_delivered_returns_the_answer(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def answered(ask_id: str) -> None:
+        await answer_interaction(ask_id, "the blue one")
+
+    _, result = await _bridge_ask_ended_while_delivering(asks_world, monkeypatch, answered)
+
+    assert result.ok is True
+    assert result.result == "the blue one"
+
+
+async def test_a_bridge_call_s_ask_cancelled_while_it_is_delivered_fails_with_the_withdrawal(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled(ask_id: str) -> None:
+        await cancel_interaction(ask_id)
+
+    ask_id, result = await _bridge_ask_ended_while_delivering(asks_world, monkeypatch, cancelled)
+
+    assert result.ok is False
+    assert result.error == f"ask {ask_id} was withdrawn (cancelled)"
 
 
 async def test_a_bridge_call_s_ask_naming_a_channel_is_refused(

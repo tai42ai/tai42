@@ -74,20 +74,18 @@ _ASK_END_SQL: Final = (
     f"AND event IN {_ASK_ENDS} AND data ->> 'ask_id' = %s ORDER BY seq LIMIT 1"
 )
 
-_PENDING_ASKS_SQL: Final = (
+# A pending ask: an ``ask`` event of the scope with no end of its ``ask_id``. An ask's end is logged under the ask's own
+# turn, so its end is read from that turn's events alone.
+_PENDING_ASKS_OF: Final = (
     f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
-    "WHERE session_id = %s AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
-    f"WHERE ended.session_id = asked.session_id AND ended.event IN {_ASK_ENDS} "
-    "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
-)
-
-# An ask's end is logged under the ask's own turn, so a turn's pending asks are read from that turn's events alone.
-_PENDING_TURN_ASKS_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
-    "WHERE session_id = %s AND turn = %s AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
+    "WHERE {scope} AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
     f"WHERE ended.session_id = asked.session_id AND ended.turn = asked.turn AND ended.event IN {_ASK_ENDS} "
     "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
 )
+
+_PENDING_ASKS_SQL: Final = _PENDING_ASKS_OF.format(scope="session_id = %s")
+
+_PENDING_TURN_ASKS_SQL: Final = _PENDING_ASKS_OF.format(scope="session_id = %s AND turn = %s")
 
 # The asks whose end the log holds and whose ``answer`` command is taken and not done: written, not yet handed.
 _UNHANDED_ASKS_SQL: Final = (

@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -23,13 +21,13 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 from tai42_e2e import Infra, StackResources, wait_for, wait_for_async
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.hook_runs_index import failed_run, gone, listed
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_hook_runs_replicas_stack, build_hook_runs_stack
 from tai42_e2e.notifications_feed import noted
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
@@ -126,13 +124,7 @@ def _cli(stack: TaiStack, tmp_path: Path, *args: str) -> Any:
     ``TAI_API_KEY`` is a fake constant so the CLI never falls through to its interactive key
     prompt (the auth-off stack accepts any value). Callers put ``--`` before a run id: the
     server mints ids with ``secrets.token_urlsafe``, so one can begin with ``-``."""
-    env = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": str(tmp_path),
-        "TAI_API_KEY": "sk-e2e-cli-not-a-real-key",
-    }
-    argv = [tai_bin(), "--server", stack.origin(), "--json", *args]
-    result = subprocess.run(argv, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=90)
+    result = run_tai(stack.origin(), "sk-e2e-cli-not-a-real-key", tmp_path, *args)
     assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     return json.loads(result.stdout)
 

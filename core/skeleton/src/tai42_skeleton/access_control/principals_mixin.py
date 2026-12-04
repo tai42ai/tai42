@@ -199,8 +199,8 @@ class PrincipalGuard:
     ) -> dict[str, Any]:
         """Insert the principal row under the guard and return it.
 
-        A duplicate ``user_id`` raises ``ValueError``; the deployment's own id is refused before
-        the insert.
+        A duplicate ``user_id`` raises ``ValueError``; the deployment's own id and an id in the
+        platform's reserved ``system:`` namespace are refused before the insert.
         """
         refuse_reserved_principal_id(user_id)
         return await _insert_principal_on_cursor(self._cur, user_id, kind, display_name, created_by)
@@ -333,8 +333,8 @@ class PrincipalsStoreMixin(ABC):
         One transaction: take ``pg_advisory_xact_lock`` on :data:`FIRST_PRINCIPAL_LOCK_KEY`,
         count principals, and insert only when the count is zero. Returns the inserted row,
         or ``None`` when any principal already exists — the setup door's 409 signal. The
-        owner has no creator, so ``created_by`` is ``NULL``. The deployment's own id is refused
-        before any write.
+        owner has no creator, so ``created_by`` is ``NULL``. The deployment's own id and an id in
+        the platform's reserved ``system:`` namespace are refused before any write.
         """
         refuse_reserved_principal_id(user_id)
         pool = await self._guard_pool()

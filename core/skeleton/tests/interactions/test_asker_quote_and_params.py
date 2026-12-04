@@ -35,7 +35,13 @@ from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.caller_identity import bound_caller_identity
-from ._continuation_support import async_req, configure_interactions_store, drain, make_captured, make_wired
+from ._continuation_support import (
+    async_req,
+    await_continuation_tasks,
+    configure_interactions_store,
+    make_captured,
+    make_wired,
+)
 
 _QUOTE = ReplyTo(message_id="M-1", status=ReplyToStatus.FOUND, text="the earlier message")
 _PARAMS = {"button_payload": "P1"}
@@ -193,7 +199,7 @@ async def test_a_claimed_channel_answer_fires_the_continuation_with_its_quote_id
         wired.fake, response, "ag", reply_ttl=60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
     )
     await fire_continuation_after_claim(wired.fake, wired.store, request, response)
-    await drain()
+    await await_continuation_tasks()
     assert [(c["answer"], c["reply_to_medium_message_id"], c["params"]) for c in captured] == [("yes", "M-1", _PARAMS)]
 
 
@@ -202,7 +208,7 @@ async def test_an_operator_answer_fires_the_continuation_with_no_quote_and_no_pa
     await wired.store.add(wired.fake, async_req(wired.store, iid="d2"), idle_ttl=86400, continuation_fingerprint="fp")
     with bound_caller_identity("answerer-x", is_admin=True):
         assert await ops.answer_interaction("d2", "go") == {"interaction_id": "d2", "status": "answered"}
-    await drain()
+    await await_continuation_tasks()
     assert [(c["answer"], c["reply_to_medium_message_id"], c["params"]) for c in captured] == [("go", None, None)]
 
 
@@ -213,7 +219,7 @@ async def test_an_expired_park_fires_the_continuation_with_no_quote_and_no_param
         wired.fake, async_req(wired.store, iid="d3", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp"
     )
     assert await reaper_module.reap_expired_parks_once() == 1
-    await drain()
+    await await_continuation_tasks()
     assert [(c["answer"], c["reply_to_medium_message_id"], c["params"]) for c in captured] == [
         (EXPIRY_ANSWER, None, None)
     ]
@@ -231,7 +237,7 @@ async def test_a_redelivery_fires_the_continuation_with_the_due_records_quote_id
         continuation_first_attempt_at_ms=0,
     )
     assert await reaper_module.redeliver_due_continuations_once() == 1
-    await drain()
+    await await_continuation_tasks()
     assert [(c["answer"], c["reply_to_medium_message_id"], c["params"]) for c in captured] == [("yes", "M-1", _PARAMS)]
 
 

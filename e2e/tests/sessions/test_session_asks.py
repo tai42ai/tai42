@@ -16,7 +16,7 @@ import pytest
 
 from tai42_e2e.interaction_records import stored_address
 from tai42_e2e.keys import create_service_owner, mint_admin_key, mint_key_for, provision_operator, provision_owner
-from tai42_e2e.pending_asks import find_pending, streamed_ask, visible_pending
+from tai42_e2e.pending_asks import find_pending, pending_items, streamed_ask, visible_pending
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
@@ -159,8 +159,7 @@ async def test_the_session_s_ask_is_pending_for_its_owner_and_names_its_session(
     api = person(sessions_stack, uniq)
     session_id, ask_id = await _asked(api, uniq, "Ready?")
 
-    pending = await api.get("/api/interactions?page=1&pageSize=200")
-    (frame,) = [item for item in pending["items"] if item["interaction_id"] == ask_id]
+    (frame,) = [item for item in await pending_items(api) if item["interaction_id"] == ask_id]
     assert frame["question"] == "Ready?"
     owner = (await api.get(f"/api/sessions/{session_id}"))["owner"]
     assert frame["audience"] == owner

@@ -9,7 +9,9 @@ wrote the end: it is handed again. One that finds its ask ended by another is do
 
 A withdrawal is written to the log in the write that ends what the ask waited on, with one ``withdraw {ask_id, cause}``
 command per ask: executed when read, it hands a bridge call waiting on the ask the withdrawal and has the machinery
-close the interaction. A close that failed or was lost leaves the command not done, and the next holder executes it.
+close the interaction, once a raise of the ask still in flight has ended its persist. A close that failed or was lost
+leaves the command not done, and the next holder executes it. A raise that fails withdraws its ask only where the log
+holds no end of it, so an ask ends once.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -91,12 +93,18 @@ async def _log_withdrawals(
         await write.write_command(held.session_id, "withdraw", data)
 
 
-async def withdraw_asks(
+async def _withdraw_asks(
     held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
 ) -> None:
     """Withdraw ``asks`` for ``cause`` in ``write`` while what they waited on ends and their turn goes on."""
     await _log_withdrawals(held, write, asks, cause)
     await _turn_goes_on(held, write, asks)
+
+
+async def withdraw_failed_ask(held: HeldSession, write: SessionWrite, asked: LoggedEvent) -> None:
+    """Withdraw, in ``write``, the ask a raise logged and could not persist or deliver, ``failed``, unless it ended."""
+    if await ask_ended(held.session_id, str(asked.data["ask_id"]), conn=write.conn) is None:
+        await _withdraw_asks(held, write, [asked], "failed")
 
 
 async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
@@ -111,7 +119,7 @@ async def withdraw_work_asks(held: HeldSession, write: SessionWrite, works: Mapp
     for turn in sorted(set(works.values())):
         pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
         ending.extend(asked for asked in pending if asked.data.get("work_id") in works)
-    await withdraw_asks(held, write, ending, "work ended")
+    await _withdraw_asks(held, write, ending, "work ended")
 
 
 async def withdraw_call_asks(
@@ -119,7 +127,7 @@ async def withdraw_call_asks(
 ) -> None:
     """Withdraw, in ``write``, every ask pending on the bridge call ``call_id`` of ``turn``, for ``cause``."""
     pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
-    await withdraw_asks(held, write, [asked for asked in pending if asked.data.get("call_id") == call_id], cause)
+    await _withdraw_asks(held, write, [asked for asked in pending if asked.data.get("call_id") == call_id], cause)
 
 
 async def execute_answer(holder: Holder, command: Command) -> None:
@@ -151,7 +159,9 @@ async def execute_answer(holder: Holder, command: Command) -> None:
 async def execute_withdraw(holder: Holder, command: Command) -> None:
     """Take the command, hand the withdrawn ask's waiting call its withdrawal, close the ask, then mark it done.
 
-    The machinery's close is idempotent: a ``withdraw`` a lost hold left not done is executed again.
+    The close waits for a raise of the ask still in flight to end its persist. A close that finds no ask to close —
+    resolved, gone, or never persisted — is done. The machinery's close is idempotent: a ``withdraw`` a lost hold left
+    not done is executed again.
     """
     held = holder.held
     ask_id = str(command.payload["ask_id"])
@@ -162,6 +172,9 @@ async def execute_withdraw(holder: Holder, command: Command) -> None:
     waiter = held.ask_waiters.pop(ask_id, None)
     if waiter is not None and not waiter.done():
         waiter.set_result(AskWithdrawn(cause=cause))
+    raising = held.ask_raises.get(ask_id)
+    if raising is not None:
+        await raising.wait()
     await withdraw_session_ask(ask_id, cause)
     async with held.fenced() as write:
         await write.done(command.id)
@@ -197,8 +210,8 @@ __all__ = [
     "execute_answer",
     "execute_withdraw",
     "new_waiter",
-    "withdraw_asks",
     "withdraw_call_asks",
+    "withdraw_failed_ask",
     "withdraw_turn_asks",
     "withdraw_work_asks",
 ]

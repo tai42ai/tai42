@@ -32,7 +32,13 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 
-from ._continuation_support import async_req, configure_interactions_store, drain, make_wired, record_frame_binds
+from ._continuation_support import (
+    async_req,
+    await_continuation_tasks,
+    configure_interactions_store,
+    make_wired,
+    record_frame_binds,
+)
 
 RUN_DELIVERY = "rd-ws"
 THREAD = "bridge:line:+15550002222"
@@ -207,7 +213,7 @@ async def test_a_claimed_answer_hands_its_medium_id_to_the_drive(wired, driven):
     continuation_dispatch_module.dispatch_continuation(
         wired.store, async_req(wired.store, iid="d1"), "fp", _response("d1", "M-3")
     )
-    await drain()
+    await await_continuation_tasks()
     assert [c["medium_message_id"] for c in driven] == ["M-3"]
 
 
@@ -217,7 +223,7 @@ async def test_a_redelivery_hands_the_due_records_medium_id_to_the_drive(wired, 
         wired.fake, _response("d2", "M-4"), "ag", 60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
     )
     assert await reaper_module.redeliver_due_continuations_once() == 1
-    await drain()
+    await await_continuation_tasks()
     assert [c["medium_message_id"] for c in driven] == ["M-4"]
 
 

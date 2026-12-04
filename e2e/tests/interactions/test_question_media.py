@@ -26,6 +26,7 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:interactions", "topology:replicas")
@@ -100,15 +101,8 @@ async def _list_pending(stack: TaiStack, port: int, question: str, *, timeout: f
     """Read the paged pending-list door and return the add-frame ``data`` for
     ``question`` if it is pending, else ``None`` (the paged pending-list door is the
     initial-load surface)."""
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200})
-        resp.raise_for_status()
-        page = resp.json()["data"]
-        for item in page["items"]:
-            if item.get("question") == question:
-                return item
-    return None
+    items = await visible_pending(stack, port, None, timeout=timeout)
+    return next((item for item in items if item.get("question") == question), None)
 
 
 async def _fetch_media(stack: TaiStack, port: int, url_path: str, *, timeout: float = 3.0) -> httpx.Response:

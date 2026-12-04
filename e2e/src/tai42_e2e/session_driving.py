@@ -13,6 +13,7 @@ from typing import Any, LiteralString
 
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.seeding import SeededKey, seed_editor_principal
 from tai42_e2e.stack import TaiStack
@@ -252,8 +253,7 @@ async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSI
     """Wait up to ``deadline`` seconds for the ask ``ask_id`` to leave the pending list: the machinery closed it."""
 
     async def gone() -> bool:
-        items = (await api.get("/api/interactions?page=1&pageSize=200"))["items"]
-        return all(item["interaction_id"] != ask_id for item in items)
+        return ask_id not in await pending_ids(api)
 
     await wait_for_async(gone, deadline=deadline, message=f"ask {ask_id} never left the pending list")
 

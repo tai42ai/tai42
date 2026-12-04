@@ -23,13 +23,14 @@ from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
-from tai42_skeleton.sessions.actor import ask_ends
+from tai42_skeleton.sessions.actor import ask_ends, asks
 from tai42_skeleton.sessions.actor.ask_ends import execute_withdraw
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.store import sessions_read
 
 from .conftest import (
     SessionWorld,
+    call_held_between,
     commands_taken_and_done,
     holder_failures,
     holder_lost,
@@ -235,3 +236,57 @@ async def test_a_close_of_an_ask_answered_meanwhile_is_done_and_writes_nothing(
     await until_commands_done(world, session_id, "answer")
     assert await interaction_status(ask_id) == ("answered", None)
     assert world.kind.answers == []
+
+
+async def _withdrawn_while_persisting(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, asyncio.Event, asyncio.Task[str]]:
+    """The kind's ask raised with its persist held, and the session stopped so its withdrawal is logged meanwhile.
+
+    The session, the event that releases the persist, and the raise.
+    """
+    persisting, persist = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(AskDraft, "persist", call_held_between(persisting, persist, AskDraft.persist))
+    session_id = await world.opened(keep_running=True)
+    await world.turn_held(session_id, "deploy")
+    raising = asyncio.create_task(
+        world.runtime.ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="f-ask")
+    )
+    await asyncio.wait_for(persisting.wait(), 10)
+
+    await stop_session(session_id)
+    await world.until_event(session_id, "ask.withdrawn")
+    return session_id, persist, raising
+
+
+async def test_a_withdrawal_logged_while_its_ask_persists_closes_it_once_persisted(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+
+    persist.set()
+    ask_id = await raising
+
+    await until_commands_done(world, session_id, "withdraw")
+    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
+        await answer_interaction(ask_id, True)
+
+
+async def test_a_raise_that_fails_after_its_ask_was_withdrawn_logs_no_second_end(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+
+    async def delivery_refused(prepared: Any, session_id: str) -> None:
+        raise RuntimeError("the channel refused the ask")
+
+    monkeypatch.setattr(asks, "deliver_session_ask", delivery_refused)
+    persist.set()
+    with pytest.raises(RuntimeError, match="the channel refused the ask"):
+        await raising
+
+    await until_commands_done(world, session_id, "withdraw")
+    assert [event.data["cause"] for event in await world.events_named(session_id, "ask.withdrawn")] == ["stopped"]

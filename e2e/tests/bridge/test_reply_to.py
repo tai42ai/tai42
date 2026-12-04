@@ -34,6 +34,7 @@ from tai42_e2e.manifests import (
     SLACK_DEFAULT_RECIPIENT,
     TELEGRAM_DEFAULT_RECIPIENT,
 )
+from tai42_e2e.pending_asks import pending_ids, pending_items
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -595,9 +596,7 @@ async def test_forgetting_the_thread_forgets_the_quote_and_withdraws_its_pending
         await bridge.api().get(_transcript_path(route_name, wa_id), expect=404)
 
         async def withdrawn() -> bool | None:
-            listing = await bridge.api().get("/api/interactions?page=1&pageSize=200")
-            pending = {item["interaction_id"] for item in listing["items"]}
-            return True if pending.isdisjoint(parks) else None
+            return True if (await pending_ids(bridge.api())).isdisjoint(parks) else None
 
         await wait_for_async(withdrawn, deadline=20.0, message="a forgotten thread's ask stayed pending")
 
@@ -715,8 +714,8 @@ async def test_an_elicitation_answered_in_the_inbox_is_typed_and_quotes_nothing(
         await _whatsapp(bridge, identity, wa_id, uniq("rt-elicit-msg"))
 
         async def pending() -> str | None:
-            listing = await bridge.api().get("/api/interactions?page=1&pageSize=200")
-            return next((item["interaction_id"] for item in listing["items"] if question in item["question"]), None)
+            items = await pending_items(bridge.api())
+            return next((item["interaction_id"] for item in items if question in item["question"]), None)
 
         interaction_id = await wait_for_async(pending, deadline=20.0, message="the elicitation never reached the inbox")
         answer = {"colour": uniq("rt-elicit-colour"), "count": 3}

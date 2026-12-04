@@ -3,12 +3,14 @@
 A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the owner, stored toward
 ``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
 pending ask — then persists it, so no answer reaches an ask the log does not hold, and delivers it to the address of
-the route its turn came through. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, and
-raises. A bridge call's ask waits for its end, handed by the ``answer`` command or by its withdrawal.
+the route its turn came through. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, where
+the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by the ``answer`` command or
+by its withdrawal.
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -27,7 +29,7 @@ from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_a
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
-from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_asks
+from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError, session_identity, turn_bind
 from tai42_skeleton.sessions.actor.turns import turn_run_id
@@ -58,10 +60,14 @@ class AskSite:
 
 @dataclass(frozen=True, slots=True)
 class RaisedAsk:
-    """A raised ask: its id, and the seconds from its raise to its expiry."""
+    """A raised ask: its id, the seconds from its raise to its expiry, and a bridge call's ask's waiter.
+
+    ``waiter`` is the future the raise registered for a bridge call's ask, ``None`` for the kind's.
+    """
 
     ask_id: str
     budget: float
+    waiter: asyncio.Future[AskOutcome] | None = None
 
 
 async def _ask_address(held: HeldSession, turn: int) -> tuple[str | None, str | None]:
@@ -132,7 +138,8 @@ async def raise_session_ask(
 ) -> RaisedAsk:
     """Raise the ask as the session's: logged, persisted and delivered.
 
-    A bridge call's ask has its waiter registered under its id before the log holds it.
+    A bridge call's ask has its waiter registered under its id before the log holds it. The raise is registered in
+    flight under the ask's id from before the log holds it to its end, so a withdrawal's close waits for its persist.
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
@@ -159,22 +166,30 @@ async def raise_session_ask(
             place, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires
         )
     ask_id = draft.interaction_id
-    if site.call_id is not None:
-        held.ask_waiters[ask_id] = new_waiter()
+    waiter = None if site.call_id is None else new_waiter()
+    if waiter is not None:
+        held.ask_waiters[ask_id] = waiter
+    persisted = held.ask_raises[ask_id] = asyncio.Event()
     try:
         logged = await _log_ask(held, site, _ask_event(draft, site, expires))
         try:
-            with execution_identity_scope(bind.identity):
-                prepared = await draft.persist()
+            try:
+                with execution_identity_scope(bind.identity):
+                    prepared = await draft.persist()
+            finally:
+                persisted.set()
             await deliver_session_ask(prepared, held.session_id)
         except Exception:
             async with held.fenced() as write:
-                await withdraw_asks(held, write, [logged], "failed")
+                await withdraw_failed_ask(held, write, logged)
             raise
     except BaseException:
         held.ask_waiters.pop(ask_id, None)
         raise
-    return RaisedAsk(ask_id=ask_id, budget=draft.window.budget)
+    finally:
+        persisted.set()
+        del held.ask_raises[ask_id]
+    return RaisedAsk(ask_id=ask_id, budget=draft.window.budget, waiter=waiter)
 
 
 def call_answer(ask_id: str, outcome: AskOutcome, budget: float, *, sensitive: bool) -> AskAnswer:
@@ -214,15 +229,16 @@ class CallAsker:
         verifier: Any,
         expiry_at: datetime | None,
     ) -> AskAnswer:
-        """Raise the ask as the session's and wait for its end."""
+        """Raise the ask as the session's and wait for its end, through the waiter its raise registered."""
         held = self.holder.held
         site = AskSite(turn=self.turn, work_id=self.work_id, call_id=self.call_id)
         raised = await raise_session_ask(
             self.holder, site, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expiry_at
         )
-        waiter = held.ask_waiters[raised.ask_id]
+        if raised.waiter is None:
+            raise AssertionError(f"the bridge call {self.call_id}'s ask {raised.ask_id} was raised with no waiter")
         try:
-            outcome = await waiter
+            outcome = await raised.waiter
         finally:
             held.ask_waiters.pop(raised.ask_id, None)
         return call_answer(raised.ask_id, outcome, raised.budget, sensitive=shape.sensitive)

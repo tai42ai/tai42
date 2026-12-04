@@ -94,13 +94,13 @@ async def validate_ask_arguments(
         channel_obj, schema = _validate_channel_args(
             channel, link, verifier, fmt, schema, question, recipient, reaction_tool
         )
-        binding = _validate_external_args(is_external, link, channel, schema, verifier)
+        binding = _validate_external_args(is_external, link, channel, schema, verifier, in_session=False)
     else:
         # A session's channel is its door, not an argument of the ask: the ask's own arguments are read as a
         # channel-less ask's, and the delivery decides what the channel takes.
         channel_obj = None if channel is None else validate_channel(channel)
         schema = _answerable_form_schema(fmt, schema)
-        binding = _validate_external_args(is_external, link, None, schema, verifier)
+        binding = _validate_external_args(is_external, link, None, schema, verifier, in_session=True)
     if fmt is AnswerFormat.FREE and schema is not None:
         # A FREE answer is checked against its schema; normalize it here so a bad schema fails
         # before any state is written.
@@ -238,14 +238,25 @@ def refuse_unrenderable_channel_form(
 
 
 def _validate_external_args(
-    is_external: bool, link: Any, channel: str | None, schema: type[BaseModel] | dict[str, Any] | None, verifier: Any
+    is_external: bool,
+    link: Any,
+    channel: str | None,
+    schema: type[BaseModel] | dict[str, Any] | None,
+    verifier: Any,
+    *,
+    in_session: bool,
 ) -> TopicVerifierBinding | None:
     """Validate the external/non-external combos; return the validated verifier binding.
 
-    External needs a ``link`` (or a channel) and normalizes its optional schema + validates its
+    External needs a ``link`` (or, outside a session, a channel) and normalizes its optional schema + validates its
     optional verifier; a non-external format forbids both ``link`` and ``verifier``.
     """
     if is_external:
+        if link is None and in_session:
+            raise ValueError(
+                "answer_format 'external' in a session requires a link: pass link, the session's channel stands in "
+                "for none"
+            )
         if link is None and channel is None:
             raise ValueError("answer_format 'external' requires a link (or a channel)")
         # For external, the schema is normalized here too so a bad schema fails BEFORE

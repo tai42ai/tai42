@@ -1,4 +1,5 @@
-"""A claim lost to a withdrawal at the answer door, the callback and the cancel door: the withdrawn refusal."""
+"""A claim lost at the answer door, the callback and the cancel door: the withdrawn refusal where a withdrawal won it,
+a 404 where the state is gone since."""
 
 from __future__ import annotations
 
@@ -22,6 +23,16 @@ def _withdrawn_first(interaction_id: str, cause: str) -> Any:
             interaction_id=interaction_id, answer=None, answered_by="system:session", answered_at=datetime.now(UTC)
         )
         await withdraw(self, r, withdrawal, group_id, cause=cause)
+        return False
+
+    return claim
+
+
+def _gone_first(interaction_id: str) -> Any:
+    """A claim that finds ``interaction_id``'s state gone since the door's read."""
+
+    async def claim(self: InteractionStore, r: Any, response: InteractionResponse, group_id: str, *a: Any, **k: Any):
+        await r.delete(self.state_key(interaction_id))
         return False
 
     return claim
@@ -56,3 +67,34 @@ async def test_a_cancel_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wir
 
     assert resp.status_code == 409
     assert _json(resp)["error"] == "ask p1 was withdrawn (stopped)"
+
+
+async def test_an_answer_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
+    await wired.store.add(wired.fake, _plain_request(wired.store, AnswerFormat.TEXT), idle_ttl=86400)
+    monkeypatch.setattr(InteractionStore, "record_answer", _gone_first("p1"))
+
+    resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b'{"answer":"hi"}'))
+
+    assert resp.status_code == 404
+    assert _json(resp)["error"] == "Interaction not found"
+
+
+async def test_a_callback_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
+    iid = await _seed(wired)
+    monkeypatch.setattr(InteractionStore, "record_answer", _gone_first(iid))
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
+
+    assert resp.status_code == 404
+    assert _json(resp)["error"] == "not found"
+
+
+async def test_a_cancel_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
+    request = _plain_request(wired.store, AnswerFormat.TEXT).model_copy(update={"session": "s1"})
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    monkeypatch.setattr(InteractionStore, "record_withdrawal", _gone_first("p1"))
+
+    resp = await router.cancel(make_request("POST", path_params={"interaction_id": "p1"}))
+
+    assert resp.status_code == 404
+    assert _json(resp)["error"] == "Interaction not found"

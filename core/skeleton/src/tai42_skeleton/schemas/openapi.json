@@ -28351,7 +28351,7 @@
         ]
       },
       "post": {
-        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id, and the deployment's own id, is a\n409; an unknown role is a 400. ``created_by`` records the admin who created it.",
+        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the\nplatform's reserved ``system:`` namespace are a 409; an unknown role is a 400. ``created_by`` records\nthe admin who created it.",
         "operationId": "post_api_auth_principals",
         "requestBody": {
           "content": {

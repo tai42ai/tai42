@@ -37,7 +37,7 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.store import ContinuationDue, records
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-from ._continuation_support import configure_interactions_store, drain, make_captured, make_wired
+from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_captured, make_wired
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
@@ -189,7 +189,7 @@ async def test_dispatch_continuation_forwards_request_asked_by(wired, captured):
             interaction_id=request.interaction_id, answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
         ),
     )
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["park_asked_by"] == ["main", "sub"]
 
@@ -207,7 +207,7 @@ async def test_redeliver_continuation_forwards_due_asked_by(wired, captured):
         asked_by=["main", "sub"],
     )
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["park_asked_by"] == ["main", "sub"]
 
@@ -239,7 +239,7 @@ async def test_dispatch_continuation_forwards_request_caller_ask_landing(wired, 
             interaction_id=request.interaction_id, answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
         ),
     )
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["caller_ask_landing"] == CallerAskLanding(can_land=True, label="chat")
 
@@ -257,7 +257,7 @@ async def test_redeliver_continuation_forwards_due_caller_ask_landing(wired, cap
         caller_ask_landing=CallerAskLanding(can_land=True, label="chat"),
     )
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["caller_ask_landing"] == CallerAskLanding(can_land=True, label="chat")
 
