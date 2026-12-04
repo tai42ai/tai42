@@ -12,6 +12,11 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 NetworkReach = Literal["open", "tools-only"]
 
 
+def idle_shutdown_exceeds_lifetime(idle_shutdown_seconds: int, max_lifetime_seconds: int) -> bool:
+    """Whether an idle shutdown exceeds the lifetime in effect with it: a pair no default or override may set."""
+    return idle_shutdown_seconds > max_lifetime_seconds
+
+
 class PersonSettingsDefaults(TaiBaseSettings):
     """The value of each per-person setting for every person with no override of it.
 
@@ -39,7 +44,7 @@ class PersonSettingsDefaults(TaiBaseSettings):
     def _idle_shutdown_within_lifetime(self) -> Self:
         idle = self.sessions_idle_shutdown_seconds
         lifetime = self.sessions_max_lifetime_seconds
-        if idle > lifetime:
+        if idle_shutdown_exceeds_lifetime(idle, lifetime):
             raise ValueError(
                 f"TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS ({idle}) must not exceed "
                 f"TAI_SESSIONS_MAX_LIFETIME_SECONDS ({lifetime})"
@@ -53,4 +58,4 @@ def person_settings_defaults() -> PersonSettingsDefaults:
     return PersonSettingsDefaults()
 
 
-__all__ = ["NetworkReach", "PersonSettingsDefaults", "person_settings_defaults"]
+__all__ = ["NetworkReach", "PersonSettingsDefaults", "idle_shutdown_exceeds_lifetime", "person_settings_defaults"]

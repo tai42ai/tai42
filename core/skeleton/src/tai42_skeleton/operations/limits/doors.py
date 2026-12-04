@@ -16,7 +16,7 @@ from tai42_skeleton.operations.errors import (
     NotSupportedError,
     OperationFailedError,
 )
-from tai42_skeleton.operations.limits.defaults import NetworkReach
+from tai42_skeleton.operations.limits.defaults import NetworkReach, idle_shutdown_exceeds_lifetime
 from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
 from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
 from tai42_skeleton.operations.limits.person import Person, person_named
@@ -129,7 +129,7 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     async with person_limits_store().held(resolved.key) as held:
         written = held.override.model_copy(update=checked)
         values = values_in_effect(written)
-        if values.idle_shutdown_seconds > values.max_lifetime_seconds:
+        if idle_shutdown_exceeds_lifetime(values.idle_shutdown_seconds, values.max_lifetime_seconds):
             raise BadRequestError("idle_shutdown_seconds cannot exceed max_lifetime_seconds")
         await held.put(written)
     return _person_limits(resolved, written)
