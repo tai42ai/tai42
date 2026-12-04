@@ -52,7 +52,7 @@ async def _exec(sql: LiteralString, params: tuple | None = None) -> None:
     # ``params=None`` (not an empty tuple) so psycopg skips placeholder parsing —
     # the full DDL carries literal ``%`` in the trigger RAISE messages, which an
     # empty-tuple call would misread as an incomplete placeholder (this mirrors the
-    # production apply path in ``cli/native/db.py``, which passes no params).
+    # production apply path in ``cli/native/db_migrations.py``, which passes no params).
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,

@@ -57,9 +57,9 @@ def test_compiled_group_exposes_contributed_commands() -> None:
 def test_contributed_launchers_are_the_original_commands() -> None:
     # The contributed launcher subcommands are the existing click launcher
     # commands, only renamed to their ``tai`` subcommand names.
-    from tai42_skeleton.cli import backend, mcp_app, metrics
+    from tai42_skeleton.cli import backend, metrics, serve
 
-    assert app_module.app.commands["serve"] is mcp_app.cli
+    assert app_module.app.commands["serve"] is serve.cli
     assert app_module.app.commands["backend"] is backend.main
     assert app_module.app.commands["metrics"] is metrics.main
 

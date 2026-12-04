@@ -26,7 +26,7 @@ from tai42_kit.db import (
     MigrationScript,
 )
 
-from tai42_skeleton.cli.native import db
+from tai42_skeleton.cli.native import db_migrations
 from tai42_skeleton.db import MigrationChainDiscovery
 
 _TARGET = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
@@ -46,10 +46,12 @@ def _fake_target(monkeypatch: pytest.MonkeyPatch) -> None:
     # fields irrelevant and keep the credential-redaction assertions deterministic.
     # Chain discovery is stubbed so the command wiring is exercised without resolving
     # a real database or scanning the installed distributions.
-    monkeypatch.setattr(db, "component_migrator_settings", lambda component: _TARGET)
-    monkeypatch.setattr(db, "component_binding", lambda component: "default")
+    monkeypatch.setattr(db_migrations, "component_migrator_settings", lambda component: _TARGET)
+    monkeypatch.setattr(db_migrations, "component_binding", lambda component: "default")
 
-    monkeypatch.setattr(db, "discover_all_migration_chains", lambda: MigrationChainDiscovery(entries=[], skipped=[]))
+    monkeypatch.setattr(
+        db_migrations, "discover_all_migration_chains", lambda: MigrationChainDiscovery(entries=[], skipped=[])
+    )
 
 
 # --- migrate --------------------------------------------------------------
@@ -59,7 +61,7 @@ def test_migrate_applies_and_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _apply(entries: object) -> list[AppliedMigration]:
         return [AppliedMigration("skeleton", 1, "baseline", "abc")]
 
-    monkeypatch.setattr(db, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -84,8 +86,8 @@ def test_migrate_applies_every_discovered_chain(monkeypatch: pytest.MonkeyPatch)
         )
         return MigrationChainDiscovery(entries=entries, skipped=[])
 
-    monkeypatch.setattr(db, "apply_migrations", _apply)
-    monkeypatch.setattr(db, "discover_all_migration_chains", _discovery)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "discover_all_migration_chains", _discovery)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -99,7 +101,7 @@ def test_migrate_json_reports_applied(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _apply(entries: object) -> list[AppliedMigration]:
         return [AppliedMigration("skeleton", 1, "baseline", "abc")]
 
-    monkeypatch.setattr(db, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "migrate"])
 
@@ -118,7 +120,7 @@ def test_migrate_plan_json_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _status_fn(entries: object) -> list[ComponentStatus]:
         return [_status("skeleton", applied=(1,), pending=(_script(2, "add_thing"),))]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "migrate", "--plan"])
 
@@ -132,7 +134,7 @@ def test_migrate_up_to_date_reports_nothing_applied(monkeypatch: pytest.MonkeyPa
     async def _apply(entries: object) -> list[AppliedMigration]:
         return []
 
-    monkeypatch.setattr(db, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -147,8 +149,8 @@ def test_migrate_plan_shows_pending_without_applying(monkeypatch: pytest.MonkeyP
     async def _forbidden_apply(entries: object) -> list[AppliedMigration]:
         raise AssertionError("--plan must not apply anything")
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
-    monkeypatch.setattr(db, "apply_migrations", _forbidden_apply)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _forbidden_apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate", "--plan"])
 
@@ -161,7 +163,7 @@ def test_migrate_loud_and_credential_free_on_connection_failure(monkeypatch: pyt
     async def _boom(entries: object) -> list[AppliedMigration]:
         raise psycopg.OperationalError("password authentication failed for user 'postgres' (s3cr3t)")
 
-    monkeypatch.setattr(db, "apply_migrations", _boom)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _boom)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -202,7 +204,7 @@ def test_migrate_surfaces_the_real_connect_error_from_a_closed_port(monkeypatch:
             pass
         return []
 
-    monkeypatch.setattr(db, "apply_migrations", _connect)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _connect)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -216,7 +218,7 @@ def test_migrate_clean_on_unconfigured_connection(monkeypatch: pytest.MonkeyPatc
     async def _boom(entries: object) -> list[AppliedMigration]:
         raise DatabaseNotConfiguredError("database 'default' is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD.")
 
-    monkeypatch.setattr(db, "apply_migrations", _boom)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _boom)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -231,7 +233,7 @@ def _use_real_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     # migrator-settings resolve), before any status/apply fake.
     from tai42_skeleton.db import discover_all_migration_chains
 
-    monkeypatch.setattr(db, "discover_all_migration_chains", discover_all_migration_chains)
+    monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)
     monkeypatch.delenv("TAI_DB_BINDING_SKELETON", raising=False)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_ADMIN_USER", "migrator")
@@ -266,7 +268,7 @@ def test_migrate_loud_on_rewritten_chain(monkeypatch: pytest.MonkeyPatch) -> Non
     async def _boom(entries: object) -> list[AppliedMigration]:
         raise ChecksumMismatchError("component 'skeleton' version 1 ('baseline') was applied with a different checksum")
 
-    monkeypatch.setattr(db, "apply_migrations", _boom)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _boom)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -281,7 +283,7 @@ def test_status_clean_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _status_fn(entries: object) -> list[ComponentStatus]:
         return [_status("skeleton", applied=(1,))]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["db", "status"])
 
@@ -293,7 +295,7 @@ def test_status_out_of_date_exits_non_zero(monkeypatch: pytest.MonkeyPatch) -> N
     async def _status_fn(entries: object) -> list[ComponentStatus]:
         return [_status("skeleton", applied=(1,), pending=(_script(2, "add_thing"),))]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["db", "status"])
 
@@ -307,7 +309,7 @@ def test_status_json_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _status_fn(entries: object) -> list[ComponentStatus]:
         return [_status("skeleton", applied=(1,))]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "status"])
 
@@ -356,7 +358,7 @@ def _wire_installed_chain(monkeypatch: pytest.MonkeyPatch, installed) -> None:  
     from tai42_skeleton.db import discovery as db_discovery
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    monkeypatch.setattr(db, "discover_all_migration_chains", discover_all_migration_chains)
+    monkeypatch.setattr(db_migrations, "discover_all_migration_chains", discover_all_migration_chains)
     monkeypatch.setattr(db_discovery, "_installed_plugin_specs", lambda snapshot: (installed(), []))
 
 
@@ -377,7 +379,7 @@ def test_migrate_applies_installed_chain(monkeypatch: pytest.MonkeyPatch) -> Non
         applied.extend(entry.component for entry in cast("list", entries))
         return []
 
-    monkeypatch.setattr(db, "apply_migrations", _apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -401,7 +403,7 @@ def test_status_gate_nonzero_for_installed_pending_chain(monkeypatch: pytest.Mon
             for entry in cast("list", entries)
         ]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["db", "status"])
 
@@ -417,7 +419,7 @@ def test_status_json_lists_installed_component(monkeypatch: pytest.MonkeyPatch) 
     async def _status_fn(entries: object) -> list[ComponentStatus]:
         return [_status(entry.component, applied=(1,)) for entry in cast("list", entries)]
 
-    monkeypatch.setattr(db, "migration_status", _status_fn)
+    monkeypatch.setattr(db_migrations, "migration_status", _status_fn)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "status"])
 
@@ -440,7 +442,7 @@ def test_status_malformed_installed_spec_is_clean_nonzero(monkeypatch: pytest.Mo
     async def _forbidden_status(entries: object) -> list[ComponentStatus]:
         raise AssertionError("status must not run after a discovery error")
 
-    monkeypatch.setattr(db, "migration_status", _forbidden_status)
+    monkeypatch.setattr(db_migrations, "migration_status", _forbidden_status)
 
     result = CliRunner().invoke(app_module.app, ["db", "status"])
 
@@ -463,7 +465,7 @@ def test_migrate_malformed_installed_spec_applies_nothing(monkeypatch: pytest.Mo
     async def _forbidden_apply(entries: object) -> list[AppliedMigration]:
         raise AssertionError("migrate must not apply after a discovery error")
 
-    monkeypatch.setattr(db, "apply_migrations", _forbidden_apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", _forbidden_apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 

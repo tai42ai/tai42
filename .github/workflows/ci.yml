@@ -1160,7 +1160,7 @@ jobs:
   # over a ~20 MiB document each, with plain document calls on executor threads beside every
   # batch, samples the serve's process tree idle before the load, between batches and idle
   # after it, and fails when jemalloc is not mapped in the serve or PYTHONMALLOC=malloc is not
-  # in its environment, when a compute-pool child reaches 360 MiB, when the idle serve ends
+  # in its environment, when a compute-pool child reaches 320 MiB, when the idle serve ends
   # above 1.5x its size after the first pass or still holds half or more of what the load grew
   # it above its idle baseline, when the children were never replaced, or when a call was lost.
   # Runs on the release-please train branch — the PR tree that gets tagged and published on

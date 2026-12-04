@@ -192,10 +192,12 @@ def test_config_lint_flags_unresolved_required_setting(monkeypatch: pytest.Monke
         env_prefix_owned=False,
     )
 
-    import tai42_skeleton.cli.offline as offline_cmd
+    import tai42_kit.settings as kit_settings
 
-    monkeypatch.setattr(offline_cmd, "registered_settings", lambda: [group])
-    monkeypatch.setattr(offline_cmd, "load_api_routes", list)
+    import tai42_skeleton.app.route_registry as route_registry
+
+    monkeypatch.setattr(kit_settings, "registered_settings", lambda: [group])
+    monkeypatch.setattr(route_registry, "load_api_routes", list)
     monkeypatch.delenv("TAI_LINT_TEST_REQUIRED", raising=False)
 
     result = CliRunner().invoke(app_module.app, ["config", "lint"])

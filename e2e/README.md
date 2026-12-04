@@ -231,7 +231,7 @@ a change to a shared root, sets `run_e2e`):
   with two plain document calls beside every batch so executor threads build it too,
   samples the serve's process tree idle before the load, between batches and idle
   after it, and fails when jemalloc is not mapped in the serve or `PYTHONMALLOC=malloc`
-  is not in its environment, when a compute-pool child reaches 360 MiB, when the idle
+  is not in its environment, when a compute-pool child reaches 320 MiB, when the idle
   serve ends above 1.5x its size after the first pass or still holds half or more of
   what the load grew it above its idle baseline, when the compute-pool children were
   never replaced, or when a call was lost. It runs on the release-please train branch
@@ -324,7 +324,7 @@ logs it with each worker's thread count. After the last pass the same idle wait 
 the end.
 
 The budget (`tai42_e2e/memory_budget.py`): no compute-pool child in any sample at or
-above 360 MiB; the serve's idle total at the end at most 1.5x its total after the
+above 320 MiB; the serve's idle total at the end at most 1.5x its total after the
 first pass; of what the highest total sampled after the baseline rose above it, the end
 still holding less than half (a load that never rose above the baseline fails); at least
 one compute-pool child replaced after the first pass; every program recorded once per

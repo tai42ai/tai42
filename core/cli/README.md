@@ -31,8 +31,15 @@ backend runtime declares a process prelude (a `module:callable` that must run
 before anything else is imported):
 `python -P -m tai42_cli.process_prelude <module:callable> <tai arguments...>`
 runs the prelude, records it in `TAI_PROCESS_PRELUDE`, then runs `tai` on the
-rest of the arguments. The `tai42_cli` package root stays import-light for it:
-importing it imports neither the CLI framework nor the contract.
+rest of the arguments.
+
+The `tai` and `tai42` console scripts target `tai42_cli.main:main`, which imports
+and runs the CLI inside the function. The entry modules (`tai42_cli.main`,
+`tai42_cli.process_prelude`) and the `tai42_cli` package root import nothing heavy
+at top level: a child process started with `spawn` (a compute-pool worker, a
+server worker) runs its parent's entry module again before its own work, so
+whatever an entry imports at top level is loaded into every such child. Importing
+the package root imports neither the CLI framework nor the contract.
 
 ## Install
 

@@ -26,7 +26,10 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.cli.native import plugins_rebuild
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.marketplace import locks, store
+from tai42_skeleton.marketplace import pip as marketplace_pip
 from tai42_skeleton.marketplace.environments import rebuild as rebuild_module
+from tai42_skeleton.marketplace.environments import settings as environment_settings
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import OperationInProgressError
 from tai42_skeleton.marketplace.store import InstallRecord
@@ -78,10 +81,10 @@ def _seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, rows: list[Instal
         yield
         events.append("lock:release")
 
-    monkeypatch.setattr(plugins_rebuild, "configured_plugins_dir", lambda: plugins_dir)
-    monkeypatch.setattr(plugins_rebuild, "fleet_lock", _lock)
-    monkeypatch.setattr(plugins_rebuild, "MarketplaceInstallStore", lambda: _Store(rows, events))
-    monkeypatch.setattr(plugins_rebuild, "run_pip", pip)
+    monkeypatch.setattr(environment_settings, "configured_plugins_dir", lambda: plugins_dir)
+    monkeypatch.setattr(locks, "fleet_lock", _lock)
+    monkeypatch.setattr(store, "MarketplaceInstallStore", lambda: _Store(rows, events))
+    monkeypatch.setattr(marketplace_pip, "run_pip", pip)
     monkeypatch.setattr(rebuild_module, "ensure_pip_available", lambda: None)
     return events
 
@@ -117,7 +120,7 @@ def test_an_up_to_date_directory_prints_up_to_date_and_no_next_start_line(
 
 
 def test_an_unset_plugins_directory_exits_non_zero_naming_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(plugins_rebuild, "configured_plugins_dir", lambda: None)
+    monkeypatch.setattr(environment_settings, "configured_plugins_dir", lambda: None)
 
     result = _invoke()
 
@@ -135,7 +138,7 @@ def test_another_marketplace_operation_holding_the_lock_exits_non_zero(
         raise OperationInProgressError("another marketplace operation is in progress")
         yield
 
-    monkeypatch.setattr(plugins_rebuild, "fleet_lock", _held)
+    monkeypatch.setattr(locks, "fleet_lock", _held)
 
     result = _invoke()
 
@@ -153,7 +156,7 @@ def test_a_refusal_prints_the_notes_added_to_it(monkeypatch: pytest.MonkeyPatch,
         raise refusal
         yield
 
-    monkeypatch.setattr(plugins_rebuild, "fleet_lock", _held)
+    monkeypatch.setattr(locks, "fleet_lock", _held)
 
     result = _invoke()
 
@@ -195,7 +198,7 @@ def test_a_rebuild_reads_a_database_setting_kept_only_in_the_env_store(
     monkeypatch.delattr(instance, "app", raising=False)
     monkeypatch.setattr(instance.app, "_config_manager", manager)
     monkeypatch.setattr(instance.app, "_bus", None)
-    monkeypatch.setattr(plugins_rebuild, "MarketplaceInstallStore", _SettingsReadingStore)
+    monkeypatch.setattr(store, "MarketplaceInstallStore", _SettingsReadingStore)
 
     result = _invoke()
 

@@ -16,7 +16,6 @@ import typer
 from tai42_cli import app_context
 from tai42_cli.render import print_records
 
-from tai42_skeleton.marketplace.client import RegistryClient
 from tai42_skeleton.marketplace.errors import MarketplaceError, RegistryResponseError
 
 # The identity fields a marketplace item enumeration row MUST carry to project into a
@@ -224,6 +223,8 @@ def load_catalog() -> list[dict[str, Any]]:
     :class:`~tai42_skeleton.marketplace.errors.MarketplaceError`, never a silent empty list or a
     cached snapshot.
     """
+    from tai42_skeleton.marketplace.client import RegistryClient
+
     rows = asyncio.run(RegistryClient().items())
     return [*_BUILTIN_ROWS, *(_project(row) for row in rows)]
 

@@ -2,7 +2,8 @@
 
 One Typer app exposes the remote command groups — thin clients over a tai42
 server's ``/api/*`` routes — plus the CLI-native ``completion`` and ``version``
-commands. The console entry point ``app`` is the compiled click group.
+commands. ``app`` is the compiled click group that the ``tai`` entry
+(:mod:`tai42_cli.main`) runs.
 
 Server-side and local commands (``serve``, ``db``, ``doctor``, ``backend`` …)
 are contributed by the server package through the ``tai.commands`` entry-point
@@ -342,7 +343,3 @@ def _build_app() -> click.Group:
 
 
 app = _build_app()
-
-
-if __name__ == "__main__":
-    app()

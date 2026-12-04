@@ -62,10 +62,12 @@ resident set after a job follows its largest input, not the sum of its inputs. T
 is of the 20 MiB class, where one job takes a child's resident set to several hundred MB; a
 child whose allocator keeps that memory once the job is done crosses the child bound on its
 next job, long before a replacement after ``MEMORY_WORKER_MAX_TASKS`` (128) pool jobs could clear it.
-``MEMORY_CHILD_BOUND_KB`` (360 MiB) sits between the two cases: the measured one-job ceiling
-of a child is 311012 kB with this allocator environment (292664 kB with ``LD_PRELOAD`` and
-``MALLOC_CONF`` alone), an idle child about 213 MB, so one job's working set is about 98 MB,
-and a child that kept one job's working set while running the next would sit at about 410 MB.
+``MEMORY_CHILD_BOUND_KB`` (320 MiB) sits between the two cases. Measured with this allocator
+environment, the load's programs over the document on a pool of two children: the largest child
+sampled between batches is 251972 kB, the highest a child reaches inside one job (``VmHWM``)
+about 308 MB, and an idle child after the load about 85 MB, so one job's working set is about
+167 MB, and a child that kept one job's working set while running the next would sit at about
+419 MB.
 
 What the load is sized to reach: a program the child has not compiled costs it two pool jobs,
 a program it has compiled one, so 512 chained calls plus one compile job per program per child come

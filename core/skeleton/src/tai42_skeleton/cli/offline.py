@@ -15,10 +15,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from tai42_kit.settings import registered_settings
-
-from tai42_skeleton.app.route_registry import load_api_routes
-from tai42_skeleton.settings.settings import CoreSettings
 
 
 def validate_manifest_file(path: str | Path) -> None:
@@ -68,6 +64,10 @@ def _unresolved_required_settings() -> list[str]:
     then each required field with an ``env_var`` must be present in the process
     environment (which already includes any bootstrapped ``.env``).
     """
+    from tai42_kit.settings import registered_settings
+
+    from tai42_skeleton.app.route_registry import load_api_routes
+
     # Importing the API surface offline registers the skeleton's settings groups —
     # the same set the settings-schema route reports — without booting a server.
     load_api_routes()
@@ -112,6 +112,8 @@ def config_lint(
 
     Example: ``tai config lint config/manifest.yml``
     """
+    from tai42_skeleton.settings.settings import CoreSettings
+
     manifest_path = file or CoreSettings().manifest_path
     if manifest_path is not None:
         if not os.path.isfile(manifest_path):

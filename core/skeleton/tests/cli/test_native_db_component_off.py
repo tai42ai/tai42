@@ -24,7 +24,7 @@ from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import AppliedMigration, ComponentStatus, MigrationEntry
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.cli.native import db, doctor
+from tai42_skeleton.cli.native import db_migrations, doctor_checks
 
 from ..db import _chain_plugin
 
@@ -41,7 +41,7 @@ def installed_override_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     monkeypatch.delenv(_chain_plugin.BINDING_ENV, raising=False)
     monkeypatch.setattr("tai42_skeleton.marketplace.environments.current_builds.configured_plugins_dir", lambda: None)
-    monkeypatch.setattr(db, "component_migrator_settings", lambda component: _TARGET)
+    monkeypatch.setattr(db_migrations, "component_migrator_settings", lambda component: _TARGET)
     reset_all_settings()
 
 
@@ -65,7 +65,7 @@ def test_migrate_succeeds_and_names_the_off_component(monkeypatch: pytest.Monkey
         applied.extend(entry.component for entry in entries)
         return [AppliedMigration(entry.component, 1, "baseline", "abc") for entry in entries]
 
-    monkeypatch.setattr(db, "apply_migrations", fake_apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", fake_apply)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate"])
 
@@ -79,7 +79,7 @@ def test_migrate_json_succeeds_and_lists_the_off_component(monkeypatch: pytest.M
     async def fake_apply(entries: list[MigrationEntry]) -> list[AppliedMigration]:
         return []
 
-    monkeypatch.setattr(db, "apply_migrations", fake_apply)
+    monkeypatch.setattr(db_migrations, "apply_migrations", fake_apply)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "migrate"])
 
@@ -91,7 +91,7 @@ def test_migrate_plan_succeeds_and_names_the_off_component(monkeypatch: pytest.M
     async def fake_status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
         return _up_to_date(entries)
 
-    monkeypatch.setattr(db, "migration_status", fake_status)
+    monkeypatch.setattr(db_migrations, "migration_status", fake_status)
 
     result = CliRunner().invoke(app_module.app, ["db", "migrate", "--plan"])
 
@@ -103,7 +103,7 @@ def test_status_succeeds_and_names_the_off_component(monkeypatch: pytest.MonkeyP
     async def fake_status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
         return _up_to_date(entries)
 
-    monkeypatch.setattr(db, "migration_status", fake_status)
+    monkeypatch.setattr(db_migrations, "migration_status", fake_status)
 
     result = CliRunner().invoke(app_module.app, ["db", "status"])
 
@@ -115,7 +115,7 @@ def test_status_json_succeeds_and_lists_the_off_component(monkeypatch: pytest.Mo
     async def fake_status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
         return _up_to_date(entries)
 
-    monkeypatch.setattr(db, "migration_status", fake_status)
+    monkeypatch.setattr(db_migrations, "migration_status", fake_status)
 
     result = CliRunner().invoke(app_module.app, ["--json", "db", "status"])
 
@@ -127,9 +127,9 @@ def test_doctor_schema_probe_passes_and_names_the_off_component(monkeypatch: pyt
     async def fake_status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
         return _up_to_date(entries)
 
-    monkeypatch.setattr(doctor, "migration_status", fake_status)
+    monkeypatch.setattr(doctor_checks, "migration_status", fake_status)
 
-    check = asyncio.run(doctor._probe_schema(_TARGET))
+    check = asyncio.run(doctor_checks._probe_schema(_TARGET))
 
-    assert check.status == doctor._OK, check.detail
+    assert check.status == doctor_checks.OK, check.detail
     _assert_names_the_off_component(check.detail)
