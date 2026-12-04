@@ -428,7 +428,7 @@ async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expi
     session_id = await world.opened()
     await world.released(session_id)
     world.kind.hold_start.clear()
-    await world.send(session_id, "hi")
+    sending = asyncio.create_task(world.send(session_id, "hi"))
     await world.until_kind_called("start held")
     await moment_past(session_id, "expires_at")
     world.kind.start_raises = "engine down"
@@ -436,6 +436,8 @@ async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expi
     await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
+    sent = await asyncio.wait_for(sending, 10)
+    assert sent["turn"] is None
     events = await world.events(session_id)
     names = [event.event for event in events]
     assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["expired"]
