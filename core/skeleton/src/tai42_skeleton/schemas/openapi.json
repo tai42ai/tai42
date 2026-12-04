@@ -42922,7 +42922,7 @@
     },
     "/api/presets/{name}/rollback": {
       "post": {
-        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout``. The owner's act: the\nre-point is a new active version, made under the owner's standing read.",
+        "description": "Re-point the active version then reload and fan out.\n\n409 if the record is conflicted, 404 for an absent name or version, 400 if\nthe target version cannot bind against the current live registry. The\nresponse embeds the per-worker fleet report under ``fanout``. The owner's act: the\nre-point is a new active version, made under the record's lock.",
         "operationId": "post_api_presets_name_rollback",
         "parameters": [
           {
@@ -43546,7 +43546,7 @@
     },
     "/api/presets/{name}/versions/{version}/tags": {
       "put": {
-        "description": "Replace one version's ``tags`` annotation.\n\nTags are labels on an immutable version body, so this edits only the\nannotation and never rebinds the live tool (no reload / no fan-out). 404 for\nan unknown preset or version; a 501 ``NotSupportedError``\n(versioning-not-configured) on a store-less deploy, exactly as the create\nroute refuses. The owner's edit, made under the owner's standing read.",
+        "description": "Replace one version's ``tags`` annotation.\n\nTags are labels on an immutable version body, so this edits only the\nannotation and never rebinds the live tool (no reload / no fan-out). 404 for\nan unknown preset or version; a 501 ``NotSupportedError``\n(versioning-not-configured) on a store-less deploy, exactly as the create\nroute refuses. The owner's edit, made under the record's lock.",
         "operationId": "put_api_presets_name_versions_version_tags",
         "parameters": [
           {
