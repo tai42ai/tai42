@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-e2e"
-version = "32.2.1"
+version = "32.2.2"
 description = "Cross-repo end-to-end functional test suite for the tai / AgenticOS ecosystem: boots the real multi-process deployment topology (multi-worker skeleton server, backend worker, metrics server, real Redis, real Postgres) and exercises it over HTTP."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,10 +28,10 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=31.3,<32",
+    "tai42-contract>=31.4,<32",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=23.0,<24",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=24.0,<25",
     "tai42-skeleton[toolbox,files]>=46.0,<47",
     "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=6.1,<7",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
@@ -47,11 +47,11 @@ dependencies = [
     "tai42-identity-redis>=6.0,<7",
     # The Postgres-backed accounts provider (password login, sessions, invites) the
     # accounts auth stacks load.
-    "tai42-accounts-postgres>=9.0,<10",
+    "tai42-accounts-postgres>=10.0,<11",
     # The Backend plugins the matrix legs run — one per TAI_E2E_BACKEND value.
     "tai42-backend-arq>=11.0,<12",
     "tai42-backend-celery>=11.0,<12",
-    "tai42-backend-rq>=11.0,<12",
+    "tai42-backend-rq>=12.0,<13",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
     "tai42-storage-local>=5.0,<6",
@@ -61,10 +61,10 @@ dependencies = [
     "tai42-webhook-verifier-github>=2.0,<3",
     "tai42-webhook-verifier-stripe>=2.0,<3",
     # The channel plugins that deliver ask questions over a chat transport.
-    "tai42-channel-telegram>=11.0,<12",
-    "tai42-channel-slack>=12.0,<13",
-    "tai42-channel-twilio>=10.1,<11",
-    "tai42-channel-whatsapp>=18.1,<19",
+    "tai42-channel-telegram>=12.0,<13",
+    "tai42-channel-slack>=13.0,<14",
+    "tai42-channel-twilio>=11.0,<12",
+    "tai42-channel-whatsapp>=19.0,<20",
     "tai42-channel-web>=16.1,<17",
     # Loaded only by the monitoring stack's manifest.
     "tai42-monitoring-langfuse>=8.1,<9",
