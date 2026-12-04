@@ -15,6 +15,7 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 
 from .disconnect import revoke_held_grant_returning_vendor_revocation
 from .persist import _persist, slot_of
+from .revocation import revoked_record
 
 
 async def replace_shared_connection(slot: ConnectionSlot, holder_id: str, *, sharer: str) -> None:
@@ -41,20 +42,12 @@ async def replace_shared_connection(slot: ConnectionSlot, holder_id: str, *, sha
             )
         sharer_name = await principal_display_name(sharer)
         vendor_revocation = await revoke_held_grant_returning_vendor_revocation(holder)
-        replaced = holder.rewritten(
-            {
-                "visibility": "private",
-                "shared_with": None,
-                "state": "revoked",
-                "state_text": (
-                    f"replaced by {sharer_name}'s shared connection on {datetime.now(UTC).date().isoformat()}"
-                ),
-                "access_token": None,
-                "refresh_token": None,
-                "access_token_expires_at": None,
-                "config_values": {},
-                "vendor_revocation": vendor_revocation,
-            }
+        replaced = revoked_record(
+            holder,
+            vendor_revocation,
+            visibility="private",
+            shared_with=None,
+            state_text=f"replaced by {sharer_name}'s shared connection on {datetime.now(UTC).date().isoformat()}",
         )
         await _write_replaced(replaced, started_blob)
 

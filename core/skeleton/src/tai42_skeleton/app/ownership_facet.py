@@ -37,6 +37,10 @@ class OwnershipFacet:
         """The registration of the owned kind ``key``; ``KeyError`` when no store registered it."""
         return self._app._ownership_registry.get(key)
 
+    def registrations(self) -> list[OwnedKindRegistration]:
+        """Every owned kind's registration, in key order."""
+        return self._app._ownership_registry.registrations()
+
     async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
         """Assert the acting principal may do ``act`` on ``record`` (:meth:`AppOwnership.check`)."""
         self._app._ownership_registry.get(record.ownership_kind.key)

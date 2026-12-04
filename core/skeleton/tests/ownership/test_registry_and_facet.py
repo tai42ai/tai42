@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+from tai42_contract.connectors.models import CONNECTION_KIND
 from tai42_contract.ownership import (
+    SHARED_CONNECTION_KIND_KEY,
     ExistenceQuery,
     KindNoun,
     OwnedKind,
@@ -20,6 +23,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.app import platform_owned_kinds
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.ownership.registry import OwnershipRegistry
@@ -125,6 +129,24 @@ def test_the_facet_answers_a_registered_kind_s_registration():
     app.ownership.register(widgets)
 
     assert app.ownership.registration("widgets") is widgets
+
+
+def test_the_facet_answers_every_registration_in_key_order():
+    app = TaiMCP(name="ownership-facet")
+    widgets, gadgets = _registration(WIDGETS), _registration(GADGETS)
+    app.ownership.register(widgets)
+    app.ownership.register(gadgets)
+
+    assert app.ownership.registrations() == [gadgets, widgets]
+
+
+def test_the_platform_registers_the_connection_kind_among_its_own(monkeypatch: pytest.MonkeyPatch):
+    app = TaiMCP(name="ownership-facet")
+    monkeypatch.setattr(platform_owned_kinds, "tai42_app", SimpleNamespace(ownership=app.ownership))
+
+    platform_owned_kinds.register_platform_owned_kinds()
+
+    assert app.ownership.registration(SHARED_CONNECTION_KIND_KEY).kind is CONNECTION_KIND
 
 
 async def test_a_start_empties_the_registry_its_modules_fill_again():
