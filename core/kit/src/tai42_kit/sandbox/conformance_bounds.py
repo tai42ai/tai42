@@ -36,7 +36,6 @@ from tai42_kit.sandbox.conformance_harness import (
     make_symbolic_link,
     overridden_settings,
 )
-from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS
 
 _BOUND = 16
 _OUTPUT = b"x" * 64
@@ -159,11 +158,15 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
         if "list_dir" not in config.refused_verbs:
             through["list_dir"] = lambda: session.list_dir("outside")
         for verb, call in through.items():
+            failure = f"{verb} through a symbolic link leaving the workspace was not refused"
             try:
                 await call()
             except SandboxPathOutsideWorkspaceError:
                 continue
-            raise AssertionError(f"{verb} through a symbolic link leaving the workspace was not refused")
+            except SandboxFileNotFoundError as missing:
+                # A miss is the answer of a walk that stayed inside: the link was not refused.
+                raise AssertionError(failure) from missing
+            raise AssertionError(failure)
         await make_symbolic_link(session, "loop-b", "loop-a")
         await make_symbolic_link(session, "loop-a", "loop-b")
         # The put first: the get after it, refused the same, shows the put wrote nothing over the link.
@@ -182,11 +185,11 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
 
 
 async def _expect_loop_refused(verb: str, call: Callable[[], Awaitable[object]]) -> None:
-    """``call``, a ``verb`` of the link ``loop-a`` in a loop of two links, is refused past the hop bound."""
+    """``call``, a ``verb`` of the link ``loop-a`` in a loop of two links, is refused as following too many links."""
     try:
         await call()
     except SandboxRefusedError as refused:
-        if str(refused) != f"path 'loop-a' follows more than {MAX_SYMBOLIC_LINK_HOPS} symbolic links":
+        if str(refused) != "path 'loop-a' follows too many symbolic links":
             raise AssertionError(f"{verb} of a link loop was refused with another text: {refused}") from refused
         return
     raise AssertionError(f"{verb} of a link loop was not refused")

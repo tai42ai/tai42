@@ -42,7 +42,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, UnfollowableLink
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
@@ -319,8 +319,7 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def stat_path(self, path: str) -> PathEntry | None:
         """What is at the container ``path``: the engine's stat of its archive, the archive closed unread.
 
-        A link's target is the one the engine evaluates; a link the engine cannot evaluate, a non-directory lying on
-        its target, is answered with none.
+        A link's target is the one the engine evaluates; a link the engine cannot follow is answered with why.
         """
         async with self._archive(path) as archive:
             if archive is None or isinstance(archive, PathEntry):
@@ -354,11 +353,10 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def _archive(self, target: str) -> AsyncIterator[tuple[int, str, Any] | PathEntry | None]:
         """The engine's archive GET of ``target``: its stat's mode and link target with the open response.
 
-        ``None`` where nothing is at ``target``; a link with no target where the engine evaluated a link there and a
-        non-directory lies on the way.
+        ``None`` where nothing is at ``target``; a link with why it cannot be followed where the engine evaluated a
+        link there and found no path at its end. Any other engine error raises.
         """
         async with contextlib.AsyncExitStack() as stack:
-            no_archive: PathEntry | None = None
             try:
                 response = await stack.enter_async_context(
                     self._container.docker._query(
@@ -366,15 +364,15 @@ class DockerSandboxSession(ManagedSandboxSession):
                     )
                 )
             except DockerError as exc:
-                if exc.status == 500 and exc.message.endswith(": not a directory"):
-                    # The engine's lstat error for a link whose target walks through a non-directory: it reports
-                    # the fact by its message alone.
-                    no_archive = PathEntry("symlink", None)
-                elif exc.status != 404:
+                # The engine reports each of these facts by its message alone, no structured code.
+                if exc.status == 404 and exc.message.startswith("Could not find the file "):
+                    yield None
+                elif exc.status == 500 and exc.message.endswith(": not a directory"):
+                    yield PathEntry("symlink", UnfollowableLink.CROSSES_NON_DIRECTORY)
+                elif exc.status == 500 and exc.message.startswith("evalSymlinksInScope: too many links in "):
+                    yield PathEntry("symlink", UnfollowableLink.TOO_MANY_LINKS)
+                else:
                     raise self._sandbox._engine_error(exc) from exc
-                response = None
-            if response is None:
-                yield no_archive
                 return
             await stack.enter_async_context(response)
             stat = json.loads(base64.b64decode(response.headers[PATH_STAT_HEADER]))
@@ -383,10 +381,12 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def _read_archive(self, target: str) -> bytes:
         """The archive of the regular file at the resolved ``target``.
 
-        A workspace changed since the kit read it is refused unread: nothing there now is a miss, a directory there
-        now :class:`SandboxIsADirectoryError`, a link there now a failure.
+        A workspace changed since the kit read it is refused unread: nothing there now, a non-directory on its way
+        among them, is a miss, a directory there now :class:`SandboxIsADirectoryError`, a link there now a failure.
         """
         async with self._archive(target) as archive:
+            if isinstance(archive, PathEntry) and archive.link_target is UnfollowableLink.TOO_MANY_LINKS:
+                raise _a_link_again(target)
             if archive is None or isinstance(archive, PathEntry):
                 raise SandboxFileNotFoundError(target)
             mode, _, response = archive
@@ -395,9 +395,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                 raise SandboxIsADirectoryError(target)
             if mode & _GO_MODE_SYMLINK:
                 response.close()
-                raise SandboxError(
-                    f"sandbox path {target!r} is a symbolic link again: the workspace changed under the read"
-                )
+                raise _a_link_again(target)
             return await response.read()
 
     async def _make_exec(
@@ -462,6 +460,10 @@ async def _feed_stdin(attachment: ExecAttachment, data: bytes) -> None:
     """
     if await attachment.write(data):
         attachment.end_input()
+
+
+def _a_link_again(target: str) -> SandboxError:
+    return SandboxError(f"sandbox path {target!r} is a symbolic link again: the workspace changed under the read")
 
 
 def _path_entry(mode: int, link_target: str) -> PathEntry:

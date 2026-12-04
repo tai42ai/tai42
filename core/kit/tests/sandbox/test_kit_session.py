@@ -21,13 +21,14 @@ from tai42_contract.sandbox import (
     SandboxSession,
     SandboxSessionNotHeldError,
     SandboxSessionSpec,
+    SandboxVerbNotSupportedError,
 )
 
 from tai42_kit.sandbox import KitSandboxSession, permissive_policy
 from tai42_kit.sandbox.conformance_harness import delayed, held_runtime, overridden_settings, wrapped_primitive
 from tai42_kit.sandbox.session import PathEntry
 
-from .fakes import FakeSandbox
+from .fakes import FakeSandbox, VerbLackingSandbox
 
 
 def _spec(key: str) -> SandboxSessionSpec:
@@ -182,6 +183,45 @@ async def test_a_get_or_a_listing_where_nothing_is_is_a_miss(directory: bool) ->
         await session.get_file("absent", directory=directory)
     with pytest.raises(SandboxFileNotFoundError, match=r"^sandbox file 'absent' not found$"):
         await session.list_dir("absent")
+
+
+@pytest.mark.parametrize("path", ["absent", "afile", "afile/inner"])
+async def test_a_verb_the_provider_lacks_is_refused_before_its_path_is_walked(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = VerbLackingSandbox()
+    sandbox.bind_policy(permissive_policy())
+    session = await sandbox.create_session(_spec("lacking"))
+    await session.put_file("afile", b"x")
+    runtime = held_runtime(session)
+    asked: list[str] = []
+    answered = runtime.stat_path
+
+    async def counted(at: str) -> PathEntry | None:
+        asked.append(at)
+        return await answered(at)
+
+    monkeypatch.setattr(runtime, "stat_path", counted)
+    calls: dict[str, Callable[[], Awaitable[object]]] = {
+        "list_dir": lambda: session.list_dir(path),
+        "get_file(directory=True)": lambda: session.get_file(path, directory=True),
+        "put_file(directory=True)": lambda: session.put_file(path, _tar("kept.txt"), directory=True),
+    }
+    for verb, call in calls.items():
+        with pytest.raises(SandboxVerbNotSupportedError) as refused:
+            await call()
+        assert (refused.value.verb, refused.value.provider) == (verb, "VerbLackingSandbox")
+    assert asked == []
+
+
+async def test_a_put_and_a_get_at_a_looping_link_are_refused_as_following_too_many_links() -> None:
+    _, session = await _session("a-loop")
+    await session.exec(["ln", "-s", "b", "a"], timeout_seconds=5)
+    await session.exec(["ln", "-s", "a", "b"], timeout_seconds=5)
+    calls: list[Callable[[], Awaitable[object]]] = [lambda: session.put_file("a", b"x"), lambda: session.get_file("a")]
+    for call in calls:
+        with pytest.raises(SandboxRefusedError, match=r"^path 'a' follows too many symbolic links$"):
+            await call()
 
 
 async def test_a_file_verb_at_another_kind_than_a_regular_file_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

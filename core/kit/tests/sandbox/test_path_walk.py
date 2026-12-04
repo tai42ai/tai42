@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.sandbox import SandboxPathOutsideWorkspaceError, SandboxRefusedError
+from tai42_contract.sandbox import SandboxError, SandboxPathOutsideWorkspaceError, SandboxRefusedError
 
 from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS, WalkedPath, walk_workspace_path
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, UnfollowableLink
 
 _ROOT = "/ws"
 _DIRECTORY = PathEntry("directory", None)
 _FILE = PathEntry("file", None)
 
 
-def _link(target: str | None) -> PathEntry:
+def _link(target: str | UnfollowableLink | None) -> PathEntry:
     return PathEntry("symlink", target)
 
 
@@ -111,7 +111,7 @@ async def test_a_link_out_of_the_workspace_asks_nothing_past_it() -> None:
     assert stat.asked == ["/ws/l"]
 
 
-@pytest.mark.parametrize("path", ["../x", "/etc/passwd", "/ws/../etc", "/ws2/x", "a/../../x"])
+@pytest.mark.parametrize("path", ["../x", "/etc/passwd", "/ws/../etc", "/ws2/x"])
 async def test_a_path_outside_the_workspace_is_refused_before_any_ask(path: str) -> None:
     stat = _ScriptedStat({})
     with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
@@ -120,9 +120,79 @@ async def test_a_path_outside_the_workspace_is_refused_before_any_ask(path: str)
     assert stat.asked == []
 
 
-async def test_a_link_whose_target_the_runtime_could_not_read_is_a_dead_end() -> None:
-    walked, _ = await _walk("l/x.txt", {"/ws/l": _link(None)})
+async def test_a_step_above_the_root_after_a_component_is_refused() -> None:
+    stat = _ScriptedStat({"/ws/a": _DIRECTORY})
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
+        await walk_workspace_path("a/../../x", root=_ROOT, stat=stat)
+    assert refused.value.path == "a/../../x"
+    assert stat.asked == ["/ws/a"]
+
+
+_DEEP = {
+    "/ws/sub": _link("deep/dir"),
+    "/ws/deep": _DIRECTORY,
+    "/ws/deep/dir": _DIRECTORY,
+    "/ws/deep/x": _FILE,
+    "/ws/x": _FILE,
+}
+
+
+@pytest.mark.parametrize("path", ["sub/../x", "/ws/sub/../x"])
+async def test_a_step_up_after_a_link_on_the_path_leaves_the_link_s_target(path: str) -> None:
+    walked, asked = await _walk(path, _DEEP)
+    assert walked == WalkedPath(path="/ws/deep/x", entry=_FILE, existing_directory="/ws/deep")
+    assert asked == ["/ws/sub", "/ws/deep", "/ws/deep/dir", "/ws/deep/x"]
+
+
+async def test_a_step_up_after_a_link_inside_a_link_s_target_leaves_that_link_s_target() -> None:
+    walked, _ = await _walk("l", {**_DEEP, "/ws/l": _link("sub/../x")})
+    assert walked == WalkedPath(path="/ws/deep/x", entry=_FILE, existing_directory="/ws/deep")
+
+
+@pytest.mark.parametrize("path", ["missing/../x", "l"])
+async def test_a_step_up_after_a_missing_component_returns_to_its_directory(path: str) -> None:
+    walked, asked = await _walk(path, {"/ws/l": _link("missing/../x"), "/ws/x": _FILE})
+    assert walked == WalkedPath(path="/ws/x", entry=_FILE, existing_directory="/ws")
+    assert asked[-2:] == ["/ws/missing", "/ws/x"]
+
+
+async def test_a_step_up_after_a_file_returns_to_its_directory() -> None:
+    walked, asked = await _walk("file/../x", {"/ws/file": _FILE, "/ws/x": _FILE})
+    assert walked == WalkedPath(path="/ws/x", entry=_FILE, existing_directory="/ws")
+    assert asked == ["/ws/file", "/ws/x"]
+
+
+async def test_a_link_target_stepping_above_the_root_and_back_is_refused_with_no_further_ask() -> None:
+    stat = _ScriptedStat({"/ws/l": _link("../ws/x"), "/ws/x": _FILE})
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
+        await walk_workspace_path("l", root=_ROOT, stat=stat)
+    assert refused.value.path == "l"
+    assert stat.asked == ["/ws/l"]
+
+
+async def test_a_link_target_s_current_and_empty_components_are_skipped() -> None:
+    entries = {"/ws/l": _link("./a//b"), "/ws/a": _DIRECTORY, "/ws/a/b": _FILE}
+    walked, asked = await _walk("l", entries)
+    assert walked == WalkedPath(path="/ws/a/b", entry=_FILE, existing_directory="/ws/a")
+    assert asked == ["/ws/l", "/ws/a", "/ws/a/b"]
+
+
+async def test_a_link_the_runtime_found_crossing_a_non_directory_is_a_dead_end() -> None:
+    walked, _ = await _walk("l/x.txt", {"/ws/l": _link(UnfollowableLink.CROSSES_NON_DIRECTORY)})
     assert walked == WalkedPath(path="/ws/l/x.txt", entry=None, existing_directory=None)
+
+
+async def test_a_link_answered_with_no_target_fails_naming_the_link() -> None:
+    with pytest.raises(SandboxError, match=r"^the runtime answered the symbolic link '/ws/l' with no target$"):
+        await _walk("l/x.txt", {"/ws/l": _link(None)})
+
+
+async def test_a_link_the_runtime_found_looping_is_refused_with_nothing_asked_past_it() -> None:
+    stat = _ScriptedStat({"/ws/l": _link(UnfollowableLink.TOO_MANY_LINKS)})
+    with pytest.raises(SandboxRefusedError) as refused:
+        await walk_workspace_path("l/x.txt", root=_ROOT, stat=stat)
+    assert str(refused.value) == "path 'l/x.txt' follows too many symbolic links"
+    assert stat.asked == ["/ws/l"]
 
 
 @pytest.mark.parametrize("kind", ["file", "other"])
@@ -138,11 +208,17 @@ async def test_a_link_through_a_file_is_a_dead_end() -> None:
     assert walked == WalkedPath(path="/ws/f/inner", entry=None, existing_directory=None)
 
 
-@pytest.mark.parametrize("path", [".", "", "/ws", "a/.."])
+@pytest.mark.parametrize("path", [".", "", "/ws"])
 async def test_the_workspace_root_is_never_asked(path: str) -> None:
     walked, asked = await _walk(path, {})
     assert walked == WalkedPath(path=_ROOT, entry=_DIRECTORY, existing_directory=_ROOT)
     assert asked == []
+
+
+async def test_a_step_up_from_a_directory_walks_back_to_its_parent_unasked() -> None:
+    walked, asked = await _walk("a/..", {"/ws/a": _DIRECTORY})
+    assert walked == WalkedPath(path=_ROOT, entry=_DIRECTORY, existing_directory=_ROOT)
+    assert asked == ["/ws/a"]
 
 
 async def test_a_link_to_the_root_walks_to_the_root() -> None:
@@ -154,7 +230,7 @@ async def test_a_link_loop_is_refused_past_the_kernel_s_hop_bound() -> None:
     stat = _ScriptedStat({"/ws/a": _link("b"), "/ws/b": _link("a")})
     with pytest.raises(SandboxRefusedError) as refused:
         await asyncio.wait_for(walk_workspace_path("a", root=_ROOT, stat=stat), 1)
-    assert str(refused.value) == f"path 'a' follows more than {MAX_SYMBOLIC_LINK_HOPS} symbolic links"
+    assert str(refused.value) == "path 'a' follows too many symbolic links"
     assert len(stat.asked) == MAX_SYMBOLIC_LINK_HOPS + 1
 
 

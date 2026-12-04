@@ -12,7 +12,7 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, ExecDeadline, permissive_policy
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, UnfollowableLink
 
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox, volume_name
@@ -222,13 +222,39 @@ async def test_stat_path_answers_a_link_with_the_target_the_engine_evaluates() -
     assert await session.stat_path("/workspace/link.txt") == PathEntry("symlink", "/workspace/real.txt")
 
 
-async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_with_no_target() -> None:
+async def test_stat_path_answers_a_link_to_a_link_with_the_end_the_engine_evaluates() -> None:
+    container = bare_container()
+    container.links["/workspace/one"] = "two"
+    container.links["/workspace/two"] = "real.txt"
+    session = _session(container)
+    assert await session.stat_path("/workspace/one") == PathEntry("symlink", "/workspace/real.txt")
+    assert container.docker.requested == ["/workspace/one"]
+
+
+async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_as_crossing_a_non_directory() -> None:
     container = bare_container()
     container.files["/workspace/note.txt"] = b"bytes"
     container.links["/workspace/dlink"] = "/workspace/note.txt/y"
     session = _session(container)
-    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", None)
+    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", UnfollowableLink.CROSSES_NON_DIRECTORY)
     assert container.docker.requested == ["/workspace/dlink"]
+
+
+async def test_stat_path_answers_a_looping_link_as_too_many_links_in_one_request() -> None:
+    container = bare_container()
+    container.links["/workspace/loop-a"] = "loop-b"
+    container.links["/workspace/loop-b"] = "loop-a"
+    session = _session(container)
+    assert await session.stat_path("/workspace/loop-a") == PathEntry("symlink", UnfollowableLink.TOO_MANY_LINKS)
+    assert container.docker.requested == ["/workspace/loop-a"]
+
+
+async def test_stat_path_on_a_removed_container_raises_the_engine_error() -> None:
+    container = bare_container()
+    container.deleted = True
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"^docker engine error \[404\]: No such container: "):
+        await session.stat_path("/workspace/note.txt")
 
 
 async def test_stat_path_failing_with_another_engine_error_raises_the_engine_error() -> None:
@@ -303,6 +329,18 @@ async def test_get_file_of_a_file_now_a_link_raises_unread() -> None:
     assert type(raised.value) is SandboxError
     (response,) = container.docker.responses
     assert (response.body_read, response.closed) == (False, True)
+
+
+async def test_get_file_of_a_file_now_a_looping_link_raises_unread() -> None:
+    container = bare_container()
+    container.links["/workspace/note.txt"] = "note.txt"
+    session = _session(container)
+    with pytest.raises(
+        SandboxError,
+        match=r"^sandbox path '/workspace/note.txt' is a symbolic link again: the workspace changed under the read$",
+    ) as raised:
+        await session.get_file("/workspace/note.txt")
+    assert type(raised.value) is SandboxError
 
 
 async def test_get_file_of_a_file_whose_directory_is_now_a_file_is_a_miss() -> None:

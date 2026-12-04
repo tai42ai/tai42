@@ -5,8 +5,9 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_bounds` against de
 non-conformant fakes: one that runs past the exec output bound or miscounts the bytes it dropped,
 answers a file a refused transfer never put, alters a stored file, lists nothing, gets a directory
 with no file, takes a tar entry landing at the marker, writes the marker while refusing the entry,
-loses an entry landing beside it, loses a file on a directory get put back, or lands a symbolic-link
-entry replacing the link to the marker elsewhere than it names.
+loses an entry landing beside it, loses a file on a directory get put back, lands a symbolic-link
+entry replacing the link to the marker elsewhere than it names, or answers a link leaving the workspace
+with a target inside it.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from tai42_kit.sandbox.conformance_bounds import (
     check_put_file_bound,
     check_the_marker_is_the_platform_s,
 )
+from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
 
 from .fakes import (
@@ -115,6 +117,23 @@ async def test_a_directory_get_of_the_workspace_root_that_loses_a_file_is_caught
     with pytest.raises(AssertionError, match=r"a directory get of the root as '\.' carried the marker or lost a file"):
         await check_the_marker_is_the_platform_s(
             with_permissive_policy(EmptyDirectorySandbox()), FAKE_CONFORMANCE_CONFIG
+        )
+
+
+class _LinkEscapeAnsweredInsideSession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        entry = await super().stat_path(path)
+        if entry is not None and entry.link_target == "/":
+            return PathEntry("symlink", self.workspace_path)  # a link to "/" answered as a link to the workspace
+        return entry
+
+
+async def test_a_link_leaving_the_workspace_answered_with_a_target_inside_it_is_caught() -> None:
+    with pytest.raises(
+        AssertionError, match=r"^get_file through a symbolic link leaving the workspace was not refused$"
+    ):
+        await check_file_path_containment(
+            permissive_sandbox_of(_LinkEscapeAnsweredInsideSession), FAKE_CONFORMANCE_CONFIG
         )
 
 

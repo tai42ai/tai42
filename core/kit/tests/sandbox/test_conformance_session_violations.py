@@ -7,8 +7,8 @@ persistent one fresh, keeps a reaped session resolvable, answers a file where no
 stored one or fails its read, answers a file as a directory and fails the path under it, makes no
 symbolic link, answers a link as a file, reads or writes another file than the resolved path names,
 answers a directory as a file, accepts a spec it should reject, runs two sessions in one workspace,
-drops its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, or fails a
-command, its ``pwd`` among them.
+drops its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, fails a
+command, its ``pwd`` among them, or answers nothing at a file just put.
 """
 
 from __future__ import annotations
@@ -296,6 +296,22 @@ class _SharedWorkspaceSandbox(FakeSandbox):
         assert isinstance(session, FakeSandboxSession)
         session._files = self._shared_files
         return session
+
+
+class _PutFileUnseenSession(FakeSandboxSession):
+    async def stat_path(self, path: str) -> PathEntry | None:
+        if path in self._files:
+            return None  # a file just put answered as nothing
+        return await super().stat_path(path)
+
+
+class _PutFileUnseenSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _PutFileUnseenSession
+
+
+async def test_a_file_just_put_answered_as_nothing_is_caught() -> None:
+    with pytest.raises(AssertionError, match=r"^a file put into the workspace did not come back as it was put$"):
+        await check_file_transfer(with_permissive_policy(_PutFileUnseenSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_file_that_does_not_come_back_as_put_is_caught() -> None:

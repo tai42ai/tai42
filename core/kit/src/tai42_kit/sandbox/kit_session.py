@@ -208,6 +208,8 @@ class KitSandboxSession(SandboxSession):
         limit = self._sandbox.sandbox_settings().put_file_max_bytes
         if len(data) > limit:
             raise SandboxPutFileBoundError(len(data), limit)
+        if directory:
+            runtime.check_verb("put_directory")
         async with self._transfer_timeout(verb="put_file", path=path):
             walked = await self._walked(runtime, path)
             if directory:
@@ -230,6 +232,8 @@ class KitSandboxSession(SandboxSession):
         refused; with it, anything that is not a directory.
         """
         runtime = self._held_runtime()
+        if directory:
+            runtime.check_verb("get_directory")
         async with self._transfer_timeout(verb="get_file", path=path):
             walked = await self._walked(runtime, path)
             if walked.entry is None:
@@ -248,6 +252,7 @@ class KitSandboxSession(SandboxSession):
         A path where nothing is is a miss; one at something that is not a directory is refused.
         """
         runtime = self._held_runtime()
+        runtime.check_verb("list_dir")
         async with self._transfer_timeout(verb="list_dir", path=path):
             walked = await self._walked(runtime, path)
             if walked.entry is None:
