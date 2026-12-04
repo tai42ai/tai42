@@ -37,6 +37,7 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.ownership.owed_tells import PrincipalEndNotToldError
 
 
 class PrincipalCreate(BaseModel):
@@ -141,7 +142,7 @@ async def create_principal(user_id: str | None, kind: str, display_name: str, ro
     summary="Update a principal",
     tags=["access-control"],
     authority_changing=True,
-    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError],
+    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError, PrincipalEndNotToldError],
     request_model=PrincipalUpdate,
     response_model=Principal,
 )
@@ -154,8 +155,10 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     otherwise flips both homes through the guarded disabled writer (a principal whose login
     record a provider keeps without holding its credential is disabled here). Disabling the
     last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
-    holds things nobody can receive. A display-name edit is accepted for any kind. Returns the
-    updated principal; a missing principal is a 404.
+    holds things nobody can receive. A disable whose end's notification cannot be written answers
+    503, the principal disabled and the ownership completer writing the notification. A
+    display-name edit is accepted for any kind. Returns the updated principal; a missing
+    principal is a 404.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -188,7 +191,7 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     tags=["access-control"],
     authority_changing=True,
     destructive=True,
-    errors=[ConflictError, ForbiddenError, NotFoundError],
+    errors=[ConflictError, ForbiddenError, NotFoundError, PrincipalEndNotToldError],
     response_model=PrincipalDeleted,
 )
 async def delete_principal(user_id: str) -> dict[str, Any]:
@@ -199,8 +202,10 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
-    things nobody can receive. A missing principal is a 404. A ``human`` principal no provider
-    claims is its own person: its per-person settings override goes with it.
+    things nobody can receive. A removal whose end's notification cannot be written answers 503,
+    the principal removed and the ownership completer writing the notification. A missing
+    principal is a 404. A ``human`` principal no provider claims is its own person: its
+    per-person settings override goes with it.
     """
     caller = await resolve_caller()
     require_admin(caller)

@@ -1,7 +1,7 @@
 """An end done and not yet told: its reader's feed refused the tell, as a worker lost after ``done_at`` leaves it.
 
 Over ``ownership_stack`` (access control on, the ownership completer every ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS``),
-the administrator's feed refuses every write while an end of theirs is acted, so the act answers its error with the
+the administrator's feed refuses every write while an end of theirs is acted, so the act answers 503 with the
 account ended and the record done, its administrators not told:
 
 - the receiving administrator's own removal is refused, ``<n>`` counting the owed receipt;
@@ -51,10 +51,13 @@ pytestmark = pytest.mark.needs(
 
 
 async def _disable_untold(stack: TaiStack, by: KeyedPrincipal, principal: str) -> EndRecord:
-    """``by`` disables ``principal`` while ``by``'s feed refuses the tell: the act's error answered, its record done
-    and untold."""
+    """``by`` disables ``principal`` while ``by``'s feed refuses the tell: the act answers 503, its record done and
+    untold."""
     failed = await by.key.request_raw("PUT", f"{PRINCIPALS_PATH}/{principal}", json={"disabled": True})
-    assert failed.status_code == 500, failed.text
+    assert failed.status_code == 503, failed.text
+    assert failed.json()["error"].startswith(
+        f"principal {principal} was disabled; administrator {by.principal} is not yet told: "
+    ), failed.text
     (record,) = end_records(stack, principal)
     assert (record.administrator, record.done, record.administrator_told) == (by.principal, True, False), record
     return record
@@ -131,7 +134,10 @@ async def test_a_self_disabled_administrator_s_untold_record_is_told_to_every_re
 
     with feed_writes_refused(stack, refused_first.principal):
         failed = await ended.key.request_raw("PUT", f"{PRINCIPALS_PATH}/{ended.principal}", json={"disabled": True})
-        assert failed.status_code == 500, failed.text
+        assert failed.status_code == 503, failed.text
+        assert failed.json()["error"].startswith(
+            f"principal {ended.principal} was disabled; administrator {refused_first.principal} is not yet told: "
+        ), failed.text
         (record,) = end_records(stack, ended.principal)
         assert (record.done, record.administrator_told) == (True, False), record
 

@@ -15,7 +15,8 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import team_things, tells
 from tai42_skeleton.ownership.completer import complete_once
-from tai42_skeleton.ownership.team_thing_refusals import FormerOwnerNotToldError, PrincipalMissingError
+from tai42_skeleton.ownership.owed_tells import FormerOwnerNotToldError
+from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
 from ._acts_world import ActsWorld, acts_world, column, gadget

@@ -17,9 +17,9 @@ from tai42_skeleton.operations.errors import (
 )
 from tai42_skeleton.ownership import acting_owner
 from tai42_skeleton.ownership import team_things as _team_things
+from tai42_skeleton.ownership.owed_tells import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import (
     AlreadyOwnedError,
-    FormerOwnerNotToldError,
     NotAPersonError,
     PrincipalMissingError,
     TeamThingOutOfReachError,

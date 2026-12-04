@@ -28572,7 +28572,7 @@
     },
     "/api/auth/principals/{user_id}": {
       "delete": {
-        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A missing principal is a 404. A ``human`` principal no provider\nclaims is its own person: its per-person settings override goes with it.",
+        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal whose end's notification cannot be written answers 503,\nthe principal removed and the ownership completer writing the notification. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
         "operationId": "delete_api_auth_principals_user_id",
         "parameters": [
           {
@@ -28642,6 +28642,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -28656,7 +28666,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A display-name edit is accepted for any kind. Returns the\nupdated principal; a missing principal is a 404.",
+        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A disable whose end's notification cannot be written answers\n503, the principal disabled and the ownership completer writing the notification. A\ndisplay-name edit is accepted for any kind. Returns the updated principal; a missing\nprincipal is a 404.",
         "operationId": "put_api_auth_principals_user_id",
         "parameters": [
           {
@@ -28746,6 +28756,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [

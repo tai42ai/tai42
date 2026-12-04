@@ -7,17 +7,21 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 import pytest
+from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.sessions import ExpiryCause
 
 from tai42_skeleton.access_control import roles
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
-from tai42_skeleton.ownership import end_steps
+from tai42_skeleton.operations import principals as principals_door
+from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.ownership import end_steps, tells
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.end_rows import EndRow
+from tai42_skeleton.ownership.owed_tells import PrincipalEndNotToldError
 
 from ._acts_world import (
     ActsWorld,
@@ -211,6 +215,54 @@ async def test_a_failed_step_leaves_the_record_to_the_completer(acts_world: Acts
 
     assert world.revoked == ["c-down"]
     assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column(
+        "SELECT administrator_told_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker
+    )
+
+
+@pytest.mark.parametrize("ended", ["disabled", "removed"])
+async def test_an_end_whose_tell_fails_answers_503_at_the_principals_door_and_the_completer_tells_from_the_record(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch, ended: Literal["disabled", "removed"]
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    recorded = tells.record_notification
+
+    async def down(message: str, **fields: Any) -> dict[str, Any]:
+        raise ConnectionError("feed store down")
+
+    async def administrator() -> Caller:
+        return Caller(caller_id=world.admin, policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
+
+    async def unclaimed(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def end_the_maker() -> object:
+        if ended == "disabled":
+            return await principals_door.update_principal(world.maker, disabled=True)
+        return await principals_door.delete_principal(world.maker)
+
+    monkeypatch.setattr(principals_door, "resolve_caller", administrator)
+    monkeypatch.setattr(principals_door, "_refuse_if_claimed", unclaimed)
+    monkeypatch.setattr(tells, "record_notification", down)
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotToldError) as refused:
+        await end_the_maker()
+
+    assert refused.value.status == 503
+    assert str(refused.value) == (
+        f"principal {world.maker} was {ended}; administrator {world.admin} is not yet told: feed store down"
+    )
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column(
+        "SELECT done_at IS NOT NULL AND administrator_told_at IS NULL FROM principal_ends WHERE principal = %s",
+        world.maker,
+    )
+
+    monkeypatch.setattr(tells, "record_notification", recorded)
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert len(world.told_to(world.admin)) == 1
     assert await column(
         "SELECT administrator_told_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker
     )

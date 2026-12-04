@@ -46,6 +46,7 @@ from tai42_skeleton.ownership.end_rows import (
     release_end_on,
     write_step_on,
 )
+from tai42_skeleton.ownership.owed_tells import PrincipalEndNotToldError
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.tells import tell_administrator, tell_ended_principal
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -270,6 +271,13 @@ def _stands_enabled(principals: dict[str, dict[str, Any]], principal: str) -> bo
     return row is not None and not row["disabled"]
 
 
+async def _tell_reader(row: EndRow, reader: str, tell: Awaitable[None]) -> None:
+    try:
+        await tell
+    except Exception as exc:
+        raise PrincipalEndNotToldError(row.principal, row.kind, reader, exc) from exc
+
+
 async def _tell(end_id: str, holder: str) -> None:
     """Write the record's owed notifications, each with its told write; release the hold where a reader cannot read.
 
@@ -289,11 +297,11 @@ async def _tell(end_id: str, holder: str) -> None:
                 readers = [(row.administrator, row.administrator_kind)]
             if readers:
                 for reader, kind in readers:
-                    await tell_administrator(row, reader, kind)
+                    await _tell_reader(row, f"administrator {reader}", tell_administrator(row, reader, kind))
                 if not await mark_administrator_told_on(conn, row, holder, release=not owner_owed):
                     return
         if owner_owed:
-            await tell_ended_principal(row)
+            await _tell_reader(row, f"principal {row.principal}", tell_ended_principal(row))
             await mark_owner_told_on(conn, row.id, holder)
             return
         await release_end_on(conn, row.id, holder)
@@ -302,7 +310,10 @@ async def _tell(end_id: str, holder: str) -> None:
 async def complete_end(row: EndRow, holder: str) -> None:
     """Complete the end ``row`` held by ``holder``: its steps where it is not done, then its notifications.
 
-    A step that fails raises, the record not done and its hold lapsing with the lease.
+    A step that fails raises, the record not done and its hold lapsing with the lease; a notification
+    that cannot be written raises
+    :class:`~tai42_skeleton.ownership.owed_tells.PrincipalEndNotToldError`, the record done and its
+    reader owed.
     """
     if row.done_at is None and await _run_steps(row.id, holder, row.kind) is None:
         return
