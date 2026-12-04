@@ -53,8 +53,8 @@ from tai42_skeleton.sessions.writes import session_write
 #: The ``error`` codes a ``wake`` that failed on an ``expired`` session ends with.
 _WAKE_FAILURE_CODES = frozenset({"wake_failed", "prepare_refused", "create_refused"})
 
-#: The door's answer to a refusal of the sandbox contract by the kind its class carries; the four refusals the spine
-#: texts are read by class in ``_transfer`` before it.
+#: The door's answer to a refusal of the sandbox contract by the kind its class carries; the outside-the-workspace,
+#: platform-path, put-bound and not-found refusals keep their own texts in ``_transfer`` before it.
 _REFUSAL_ANSWERS: dict[ErrorKind, type[OperationError]] = {
     ErrorKind.BAD_INPUT: BadRequestError,
     ErrorKind.NOT_FOUND: NotFoundError,
@@ -166,8 +166,8 @@ def transfer_over_bound(limit: int) -> str:
 async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> T:
     """Run one transfer under the files clock: a refusal of the provider is answered by its class.
 
-    The spine's texts answer the four refusals it names, the refusal's own text under the status of its kind every
-    other; a failure is the interrupted transfer.
+    The outside-the-workspace, platform-path, put-bound and not-found refusals answer with the door's own texts; every
+    other refusal answers with its own text under the status of its kind; a failure is the interrupted transfer.
     """
     async with _files_clock(record):
         try:
