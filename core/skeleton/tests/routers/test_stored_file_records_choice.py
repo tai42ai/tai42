@@ -77,10 +77,12 @@ async def _chosen_at_boot(monkeypatch: pytest.MonkeyPatch, backend: str | None) 
     """The store the process's boot chooses for a manifest registering ``backend``, its boot stopped at its start."""
     monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
 
-    async def _start(_manifest: Manifest) -> None:
+    async def _start(_app: object, _manifest: Manifest) -> None:
         raise _BootStoppedError
 
-    monkeypatch.setattr(instance.app, "start", _start)
+    # Patched on the class: an instance patch's undo leaves the bound method on the instance,
+    # shadowing every later patch of the class's `start`.
+    monkeypatch.setattr(type(instance.app), "start", _start)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     with pytest.raises(_BootStoppedError):
         async with instance.app.app_context(Manifest(backend_module=backend)):
