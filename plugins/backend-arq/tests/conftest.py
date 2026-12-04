@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from arq.constants import job_key_prefix
 from fakeredis import TcpFakeServer
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduleOwnership
@@ -455,7 +456,8 @@ class FakeRedis:
         return removed
 
     async def exists(self, key: Any) -> int:
-        return 1 if self._skey(key) in self._store else 0
+        skey = self._skey(key)
+        return 1 if skey in self._store or skey in self._kv else 0
 
     async def delete(self, key: Any) -> None:
         self._store.pop(self._skey(key), None)
@@ -486,6 +488,8 @@ class FakeRedis:
         self.enqueued.append(args)
         self.enqueued_opts.append(kwargs)
         job_id = kwargs.get("_job_id") or next(self._job_ids)
+        # arq writes the job's definition with its queue entry; a queued job runs only while it exists.
+        self._kv[job_key_prefix + job_id] = "definition"
         return type("_Job", (), {"job_id": job_id})()
 
 

@@ -277,8 +277,9 @@ from running, and a running job is refused with `UnsupportedBackendTool`,
 because arq cannot cancel a running job without stopping it), `backend_active_tasks` (a flat
 job-id-keyed map — arq has no per-worker attribution), `backend_reserved_tasks`
 (due job ids keyed by queue: `ARQ_QUEUE_NAME` and every labelled queue a task
-was sent to, an empty queue as `[]`), `backend_scheduled_tasks` (keyed by job id,
-across every queue, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`), `backend_list_failed_tasks` (failed/aborted results
+was sent to, an empty queue as `[]`), `backend_scheduled_tasks` (each job deferred by an `eta` or `countdown`, keyed by job id,
+across every queue, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`;
+a schedule's next run is `backend_list_schedules`'s), `backend_list_failed_tasks` (failed/aborted results
 within the keep-result window, as `{"task_id", "error"}` rows carrying the
 stored failure detail). arq keeps no per-worker record, so no tool narrows to a
 worker: a `worker_name` is refused, and the capabilities arq has no reliable

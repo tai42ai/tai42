@@ -282,8 +282,9 @@ confirmed (status: …)`), `backend_active_tasks`,
 `backend_reserved_tasks`, `backend_scheduled_tasks`, `backend_registered_tasks`,
 `backend_worker_stats`, `backend_worker_queues`. The fleet-view tools return
 Celery's inspect shape — a mapping of worker name to that worker's entries —
-except `backend_scheduled_tasks`, keyed by task id, each carrying its due time
-as `next_run_at_ts` and `next_run_at_iso`; and
+except `backend_scheduled_tasks`, each task deferred by an `eta` or `countdown`,
+keyed by task id, each carrying its due time as `next_run_at_ts` and
+`next_run_at_iso` (a schedule's next run is `backend_list_schedules`'s); and
 `backend_ping_worker`, `backend_active_tasks`, `backend_registered_tasks`,
 `backend_worker_stats` and `backend_worker_queues` take a `worker_name` that
 narrows the call to one worker. `backend_list_failed_tasks` raises

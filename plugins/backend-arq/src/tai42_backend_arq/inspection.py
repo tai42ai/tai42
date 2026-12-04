@@ -21,7 +21,7 @@ from tai42_kit.backend.job_context import in_job
 
 from tai42_backend_arq import pool
 from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues
-from tai42_backend_arq.scheduler import wait_job_result
+from tai42_backend_arq.scheduler import task_scheduler, wait_job_result
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
 
@@ -241,7 +241,10 @@ class ArqInspection(BackendInspection):
             return reserved
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each future-dated job id with the POSIX timestamp it is due at (the queue zset score, in milliseconds)."""
+        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at (its queue zset score is in ms).
+
+        A schedule's pending run is a future-dated job too; it is left out by its function.
+        """
         async with pool.arq_connection() as arq_redis:
             now_ms = timestamp_ms()
             scheduled: dict[str, float] = {}
@@ -250,7 +253,10 @@ class ArqInspection(BackendInspection):
                     {
                         job.job_id: job.score / 1000
                         for job in await arq_redis.queued_jobs(queue_name=queue)
-                        if job.job_id is not None and job.score is not None and job.score > now_ms
+                        if job.job_id is not None
+                        and job.score is not None
+                        and job.score > now_ms
+                        and job.function != task_scheduler.__qualname__
                     }
                 )
             return scheduled

@@ -196,10 +196,6 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
         """The Redis lock key serializing writers of the schedule named ``name``."""
         return f"{self.arq_prefix}lock:schedule:{name}"
 
-    def arq_schedule_recovery_lock_key(self, name: str) -> str:
-        """The Redis lock key serializing recovery of the schedule named ``name``."""
-        return f"{self.arq_prefix}schedule_recovery_lock:{name}"
-
 
 @settings_cache
 def arq_settings() -> ArqSettings:

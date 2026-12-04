@@ -210,8 +210,6 @@ async def test_reserved_scheduled_and_queues(monkeypatch):
         },
         lists={settings.rq_queue_key("default"): [b"j2", b"j3"]},
         zsets={
-            # Recurring schedules and ETA/countdown jobs live in separate
-            # zsets; the scheduled-tasks read merges both.
             settings.rq_scheduler_zset: {"sched-1": 123.0},
             settings.rq_scheduled_registry_key("default"): {"eta-1": 456.0},
         },
@@ -219,10 +217,7 @@ async def test_reserved_scheduled_and_queues(monkeypatch):
     _patch_redis(monkeypatch, redis)
 
     assert await tools.backend_reserved_tasks() == {"default": ["j2", "j3"]}
-    assert await tools.backend_scheduled_tasks() == {
-        "sched-1": ScheduledTask(next_run_at_ts=123.0),
-        "eta-1": ScheduledTask(next_run_at_ts=456.0),
-    }
+    assert await tools.backend_scheduled_tasks() == {"eta-1": ScheduledTask(next_run_at_ts=456.0)}
 
     queues = await tools.backend_worker_queues()
     assert queues == {"w1": ["default", "high"], "w2": ["default", "low"]}

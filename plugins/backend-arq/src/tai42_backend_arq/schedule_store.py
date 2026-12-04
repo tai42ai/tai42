@@ -34,6 +34,7 @@ from tai42_backend_arq.records import (
     read_stored_cadence,
     read_stored_paused,
 )
+from tai42_backend_arq.schedule_hashes import read_schedule_hashes
 from tai42_backend_arq.scheduler import abort_schedule_task, safe_schedule_transition, schedule_lock
 from tai42_backend_arq.settings import arq_settings
 
@@ -111,7 +112,6 @@ class ArqScheduleStore:
                 defer_by=defer_by,
                 last_scheduled_ts=last_scheduled_ts,
                 mapping_updates=mapping_updates,
-                enforce_job_id=None,
             )
 
     async def exists(self, name: str) -> bool:
@@ -126,17 +126,9 @@ class ArqScheduleStore:
         return _stored(name, data) if data else None
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every schedule hash a key scan finds; one emptied between the scan and its read is left out."""
-        settings = arq_settings()
-        stored: list[StoredSchedule] = []
+        """Every schedule hash a key scan finds."""
         async with pool.arq_connection() as arq_redis:
-            keys = [key async for key in arq_redis.scan_iter(match=settings.arq_schedule_pattern.encode())]
-            for key in keys:
-                raw = key.decode() if isinstance(key, bytes) else key
-                data = await arq_redis.hgetall(raw)
-                if data:
-                    stored.append(_stored(raw.removeprefix(settings.arq_schedule_hash), data))
-        return stored
+            return [_stored(name, data) for name, data in (await read_schedule_hashes(arq_redis)).items()]
 
     async def delete(self, name: str) -> bool:
         """Abort the pending job, then remove the hash."""
@@ -228,6 +220,5 @@ class ArqScheduleStore:
                 defer_by=next_run_at_ts - now.timestamp(),
                 last_scheduled_ts=next_run_at_ts,
                 mapping_updates=mapping_updates,
-                enforce_job_id=None,
             )
         return next_job is not None

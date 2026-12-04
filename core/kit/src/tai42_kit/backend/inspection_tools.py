@@ -161,7 +161,7 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
 
     @tool
     async def backend_scheduled_tasks() -> dict[str, ScheduledTask]:
-        """List the tasks waiting for a later time (an ``eta`` or ``countdown``), each by its id with its due time."""
+        """List each task deferred by an ``eta`` or ``countdown``, by its id, with its due time."""
         return {
             task_id: ScheduledTask(next_run_at_ts=ts) for task_id, ts in (await inspection.scheduled_tasks()).items()
         }

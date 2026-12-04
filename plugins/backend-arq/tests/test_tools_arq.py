@@ -12,16 +12,18 @@ import orjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_prefix
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
-from tai42_contract.backend import ScheduledTask
+from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 from tai42_kit.utils.schedule_export import platform_schedule_export
 
 from tai42_backend_arq import inspection, scheduler
 from tai42_backend_arq.jobs import register_queue
+from tai42_backend_arq.schedule_store import ArqScheduleStore
 from tai42_backend_arq.settings import TaskFailedError
 
 from .conftest import (
+    SCHEDULE_OWNERSHIP,
     SCHEDULE_OWNERSHIP_JSON,
     SCHEDULE_OWNERSHIP_ROW,
     SETTINGS_QUEUE,
@@ -144,6 +146,46 @@ async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) ->
     assert set(scheduled) == {future_main.job_id, future_gpu.job_id}
     due_ms = await arq_redis.zscore(f"{SETTINGS_QUEUE}.gpu", future_gpu.job_id)
     assert scheduled[future_gpu.job_id] == ScheduledTask(next_run_at_ts=due_ms / 1000)
+
+
+async def test_scheduled_tasks_leave_out_each_schedules_pending_run(arq_redis) -> None:
+    """A schedule's pending run waits in the queue zset beside a deferred task; only the deferred task is listed."""
+    deferred = await submit_job(countdown=60)
+    await ArqScheduleStore().write(
+        ScheduleRecord(
+            name="hourly",
+            tool="t",
+            cadence=IntervalCadence(every=3600),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+        )
+    )
+    pending_run = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    assert await arq_redis.zscore(SETTINGS_QUEUE, pending_run) is not None
+
+    assert set(await backend_tools().backend_scheduled_tasks()) == {deferred.job_id}
+
+
+async def test_scheduled_tasks_leave_out_a_schedule_run_replaced_during_the_read(arq_redis, monkeypatch) -> None:
+    """A schedule replaced after the queue read leaves its old run in that read; the run is still not listed."""
+    record = ScheduleRecord(
+        name="hourly", tool="t", cadence=IntervalCadence(every=3600), paused=False, ownership=SCHEDULE_OWNERSHIP
+    )
+    await ArqScheduleStore().write(record)
+    queued_jobs = arq_redis.queued_jobs
+    replaced: list[bool] = []
+
+    async def _replace_after_read(**kwargs: Any) -> Any:
+        jobs = await queued_jobs(**kwargs)
+        if not replaced:
+            replaced.append(True)
+            await ArqScheduleStore().write(record.model_copy(update={"cadence": IntervalCadence(every=7200)}))
+        return jobs
+
+    monkeypatch.setattr(arq_redis, "queued_jobs", _replace_after_read)
+
+    assert await backend_tools().backend_scheduled_tasks() == {}
+    assert replaced == [True]
 
 
 async def test_list_failed_tasks_rows_carry_stored_failure_detail(bind_pool) -> None:

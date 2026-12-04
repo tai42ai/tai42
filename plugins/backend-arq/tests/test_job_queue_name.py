@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
 from tai42_kit.settings import reset_all_settings
 
@@ -154,6 +155,7 @@ async def test_the_stalled_schedule_watchdog_resolves_the_pending_job_through_th
     monkeypatch, fake_redis
 ) -> None:
     await fake_redis.hset("arq:schedule:s1", mapping={"job_id": "job-1", "paused": "false"})
+    await fake_redis.set(job_key_prefix + "job-1", "definition")
     recorder = _HandleRecorder(JobStatus.deferred)
     monkeypatch.setattr(scheduler, "job_handle", recorder)
 

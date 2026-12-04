@@ -306,18 +306,15 @@ class RqInspection(BackendInspection):
         return reserved
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each waiting job id with the POSIX timestamp it is due at.
+        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at.
 
-        RQ keeps the recurring schedules in the scheduler's zset and the ``eta``/``countdown`` jobs
-        in each queue's scheduled-job registry, so both are read (each scores in POSIX seconds).
+        Read from each queue's scheduled-job registry, scored in POSIX seconds.
         """
         settings = rq_settings()
         scheduled: dict[str, float] = {}
         async with async_redis() as r:
-            keys = [settings.rq_scheduler_zset]
-            keys += [settings.rq_scheduled_registry_key(q) for q in await _queue_names(r, settings)]
-            for key in keys:
-                for member, score in await r.zrange(key, 0, -1, withscores=True):
+            for q in await _queue_names(r, settings):
+                for member, score in await r.zrange(settings.rq_scheduled_registry_key(q), 0, -1, withscores=True):
                     scheduled[redis_text(member)] = float(score)
         return scheduled
 

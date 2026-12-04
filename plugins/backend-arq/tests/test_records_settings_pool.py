@@ -133,7 +133,6 @@ def test_settings_key_helpers() -> None:
     assert settings.arq_schedule_key("x") == "arq:schedule:x"
     assert settings.arq_schedule_pattern == "arq:schedule:*"
     assert settings.arq_schedule_lock_key("x") == "arq:lock:schedule:x"
-    assert settings.arq_schedule_recovery_lock_key("x") == "arq:schedule_recovery_lock:x"
 
 
 def test_arq_settings_accessor_cached() -> None:

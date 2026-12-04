@@ -108,7 +108,8 @@ class WorkerInspection(Protocol):
     async def scheduled_tasks(self) -> dict[str, float]:
         """The tasks waiting for a later time (an ``eta`` or ``countdown``).
 
-        Each task by its id, with the POSIX timestamp it is due at.
+        Each task by its id, with the POSIX timestamp it is due at. A schedule's next run is the
+        schedules view's (``backend_list_schedules``), never listed here.
         """
         ...
 
