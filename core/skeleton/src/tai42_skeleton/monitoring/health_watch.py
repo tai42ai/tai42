@@ -25,7 +25,6 @@ import json
 import logging
 import os
 import threading
-import time
 from typing import Any
 
 from tai42_contract.monitoring import MonitoringExportHealth, MonitoringWriter
@@ -98,6 +97,7 @@ class ExportHealthRecorder:
 
 _recorder: ExportHealthRecorder | None = None
 _poll_thread: threading.Thread | None = None
+_poll_stop = threading.Event()
 _poll_thread_lock = threading.Lock()
 
 
@@ -111,6 +111,7 @@ def activate_export_health(writer: MonitoringWriter) -> None:
     global _recorder
     if not writer.is_recording():
         _recorder = None
+        _stop_poll_thread()
         return
     recorder = ExportHealthRecorder(writer)
     writer.set_health_listener(recorder.record)
@@ -122,6 +123,7 @@ def deactivate_export_health() -> None:
     """Stop counting: no writer is active."""
     global _recorder
     _recorder = None
+    _stop_poll_thread()
 
 
 def poll_export_health() -> None:
@@ -131,13 +133,13 @@ def poll_export_health() -> None:
         recorder.poll()
 
 
-def _wait_for_next_poll() -> None:
-    time.sleep(HEALTH_POLL_SECONDS)
+def _wait_for_next_poll(stop: threading.Event) -> bool:
+    """Wait one poll interval; ``True`` once the thread is told to stop."""
+    return stop.wait(HEALTH_POLL_SECONDS)
 
 
-def _poll_loop() -> None:
-    while True:
-        _wait_for_next_poll()
+def _poll_loop(stop: threading.Event) -> None:
+    while not _wait_for_next_poll(stop):
         try:
             poll_export_health()
         except Exception:
@@ -145,12 +147,25 @@ def _poll_loop() -> None:
 
 
 def _ensure_poll_thread() -> None:
-    global _poll_thread
+    global _poll_thread, _poll_stop
     with _poll_thread_lock:
         if _poll_thread is not None and _poll_thread.is_alive():
             return
-        _poll_thread = threading.Thread(target=_poll_loop, name="tai42-monitoring-health", daemon=True)
+        _poll_stop = threading.Event()
+        _poll_thread = threading.Thread(
+            target=_poll_loop, args=(_poll_stop,), name="tai42-monitoring-health", daemon=True
+        )
         _poll_thread.start()
+
+
+def _stop_poll_thread() -> None:
+    global _poll_thread
+    with _poll_thread_lock:
+        thread = _poll_thread
+        _poll_thread = None
+        _poll_stop.set()
+    if thread is not None and thread is not threading.current_thread():
+        thread.join()
 
 
 def _after_fork_in_child() -> None:

@@ -79,26 +79,23 @@ def _install(writer: Any) -> None:
 
 
 def _run_poll_loop_here(monkeypatch: pytest.MonkeyPatch, *, polls: int) -> None:
-    """Run ``_poll_loop`` on this thread for ``polls`` polls.
+    """Run ``_poll_loop`` on this thread for ``polls`` polls, with no wait between them.
 
-    Installing a recording writer starts the process's daemon poll thread, which runs the
-    same loop; it keeps the real wait, so only this thread's loop is cut short.
+    Installing a recording writer starts the process's poll thread, which runs the same
+    loop; it keeps the real wait, so only this thread's loop is driven.
     """
     real_wait = hw._wait_for_next_poll
     here = threading.get_ident()
     waits: list[int] = []
 
-    def wait() -> None:
+    def wait(stop: threading.Event) -> bool:
         if threading.get_ident() != here:
-            real_wait()
-            return
+            return real_wait(stop)
         waits.append(1)
-        if len(waits) > polls:
-            raise SystemExit
+        return len(waits) > polls
 
     monkeypatch.setattr(hw, "_wait_for_next_poll", wait)
-    with pytest.raises(SystemExit):
-        hw._poll_loop()
+    hw._poll_loop(threading.Event())
 
 
 def test_flush_and_poll_advance_the_counters_by_the_delta_never_twice():
@@ -370,6 +367,23 @@ def test_the_poll_thread_records_the_active_writer(monkeypatch: pytest.MonkeyPat
     writer.grow(records_failed=2)
     _run_poll_loop_here(monkeypatch, polls=1)
     assert _total("records_failed") - before == 2
+
+
+def test_resetting_monitoring_stops_the_poll_thread():
+    _install(FakeWriter())
+    thread = hw._poll_thread
+    assert thread is not None
+    assert thread.is_alive()
+    reset_monitoring()
+    assert not thread.is_alive()
+
+
+def test_swapping_to_a_writer_that_records_nothing_stops_the_poll_thread():
+    _install(FakeWriter())
+    thread = hw._poll_thread
+    assert thread is not None
+    _install(NoOpWriter())
+    assert not thread.is_alive()
 
 
 def test_a_reset_recorder_starts_from_a_zero_baseline_and_after_fork_restarts_the_poll_thread():
