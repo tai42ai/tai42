@@ -913,7 +913,7 @@ async def test_notify_form_reply_leaves_pending_ask_untouched(
 
 async def test_notify_form_reply_redelivery_deduped(waba_env, handler, stub_app, channels, fake_redis: FakeRedis):
     _seed_schema_cache(fake_redis)
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(form_reply_payload({"flow_token": _nf_token(), "note": "again"})))
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
@@ -250,7 +251,7 @@ async def test_out_of_scope_updates_are_acked_and_ignored(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
     assert http_recorder.requests == []
-    assert fake_redis.data == {"channel:telegram:corr:42": _CALLBACK}
+    assert fake_redis.data["channel:telegram:corr:42"] == _CALLBACK
     assert conversations.accept_calls == []
 
 
@@ -431,6 +432,69 @@ async def test_malformed_bot_token_bridge_misconfigures(http_recorder, fake_redi
     assert response.status_code == 500
     assert _body(response) == {"error": "channel misconfigured"}
     assert conversations.accept_calls == []
+
+
+def _park(target: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first call of ``target.name`` until the test resumes it; returns (entered, resume)."""
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(target, name)
+
+    async def parked(*args: Any, **kwargs: Any) -> Any:
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, parked)
+    return entered, resume
+
+
+async def test_a_refused_update_redelivered_while_the_first_is_handled_is_refused_503_and_notified_once(
+    http_recorder, fake_redis, conversations, monkeypatch
+):
+    entered, resume = _park(conversations, "notify_inbound_rejected", monkeypatch)
+
+    first = asyncio.ensure_future(inbound(make_inbound_request(_text_update(text="   "), headers=_VALID_HEADERS)))
+    await entered.wait()
+    second = await inbound(make_inbound_request(_text_update(text="   "), headers=_VALID_HEADERS))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 200
+    assert len(conversations.rejected_calls) == 1
+    third = await inbound(make_inbound_request(_text_update(text="   "), headers=_VALID_HEADERS))
+    assert third.status_code == 200
+    assert len(conversations.rejected_calls) == 1
+
+
+async def test_a_text_redelivered_while_the_first_is_handled_is_refused_503_and_bridged_once(
+    http_recorder, fake_redis, conversations, monkeypatch
+):
+    entered, resume = _park(conversations, "accept", monkeypatch)
+
+    first = asyncio.ensure_future(inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS)))
+    await entered.wait()
+    second = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 200
+    assert len(conversations.accept_calls) == 1
+
+
+async def test_an_update_answered_non_2xx_is_handled_again_on_redelivery(
+    http_recorder, fake_redis, conversations, monkeypatch
+):
+    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
+    reset_all_settings()
+    response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
+    assert response.status_code == 500
+
+    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "123456:test-token")
+    reset_all_settings()
+    response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
+    assert response.status_code == 200
+    assert len(conversations.accept_calls) == 1
 
 
 async def test_ladder_bridged_outcome_acks_accepted(http_recorder, fake_redis, channels):

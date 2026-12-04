@@ -25,7 +25,7 @@ from tai42_kit.settings import require_secret
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_telegram.client import TelegramFilePermanentError, get_file
-from tai42_channel_telegram.correlation import already_seen, mark_seen
+from tai42_channel_telegram.correlation import claim_delivery, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
     _ignored,
@@ -177,9 +177,7 @@ async def _bridge_media(
     if isinstance(our_identity, JSONResponse):
         return our_identity
     token = require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN")
-    update_id = update.get("update_id")
-    if not isinstance(update_id, int):
-        return JSONResponse({"error": "update carries no integer update_id"}, status_code=400)
+    update_id = update["update_id"]
     medium_message_id = _message_medium_id(message)
     if medium_message_id is None:
         return _no_message_id()
@@ -248,12 +246,12 @@ async def _reject_media(
     """Notify the participant a media could not be bridged, preserve any caption, and ack.
 
     Routes through the shared ``notify_inbound_rejected`` chokepoint (the single participant
-    notice + operator event). The notice is guarded by its own seen marker
-    (``f"{update_id}:rejected"``), set once the chokepoint returns: a redelivery driven by a
-    transient fault in the caption's bridge never repeats the notice. The chokepoint logs a failed
-    send of the notice and does not raise, so it is not sent again; a fault the chokepoint
-    propagates (a route-resolution store fault) leaves the marker unset, so the redelivery
-    notifies. When the message carried a caption, ALSO bridges a text-only turn carrying it — the
+    notice + operator event). The notice is claimed under its own delivery key
+    (``f"{update_id}:rejected"``) and marked handled once the chokepoint returns: a redelivery
+    driven by a transient fault in the caption's bridge never repeats the notice. The chokepoint
+    logs a failed send of the notice and does not raise, so it is not sent again; a fault the
+    chokepoint propagates (a route-resolution store fault) releases the notice's claim, so the
+    redelivery notifies. When the message carried a caption, ALSO bridges a text-only turn carrying it — the
     served media does not exist, so no ``media_id``/sha/size/filename and never the raw vendor
     filename, only the kind and the vendor-declared mime. No caption -> notice + ack.
     """
@@ -261,16 +259,16 @@ async def _reject_media(
     if isinstance(our_identity, JSONResponse):
         return our_identity
     member = media.member
-    notice_key = f"{update['update_id']}:rejected"
-    if not await already_seen(notice_key):
-        await tai42_app.conversations.notify_inbound_rejected(
-            channel_id="telegram",
-            recipient=str(media.chat_id),
-            sender_identity=our_identity,
-            kind=member.kind.value,
-            reason=reason,
-        )
-        await mark_seen(notice_key)
+    claim = await claim_delivery(f"{update['update_id']}:rejected")
+    if claim is not None:
+        async with settle_delivery(claim):
+            await tai42_app.conversations.notify_inbound_rejected(
+                channel_id="telegram",
+                recipient=str(media.chat_id),
+                sender_identity=our_identity,
+                kind=member.kind.value,
+                reason=reason,
+            )
     if media.caption is not None:
         # A rejected media that was a reply to a pending ask never resolves it (the media does not
         # exist): the caption bridges as a fresh turn and the ask stays pending.

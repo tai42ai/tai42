@@ -46,6 +46,8 @@ class SlackSettings(TaiBaseSettings):
     api_base_url: str = "https://slack.com/api"
     # Wall-clock budget for one outbound HTTP call. Must be positive.
     http_timeout_seconds: float = Field(default=30, gt=0)
+    # How long a handled event id stays remembered (replay guard; 48h default).
+    dedupe_ttl: int = Field(default=172_800, gt=0)
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod

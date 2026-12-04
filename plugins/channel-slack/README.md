@@ -81,6 +81,7 @@ without a requested recipient goes to the operator default.
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | channel/DM id (`C…`/`D…`) used when the caller requests none |
 | `CHANNEL_SLACK_REDIS_URL` | correlation store, e.g. `redis://redis:6379/0` |
 | `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | outbound HTTP budget, default `30` |
+| `CHANNEL_SLACK_DEDUPE_TTL` | handled-`event_id` replay-guard window, seconds, default `172800` |
 
 All credential/target fields default to unset, so importing the package never
 demands configuration; a delivery or inbound event against an unconfigured
@@ -144,7 +145,9 @@ All links: https://docs.slack.dev
 5. The human replies in the thread. The Slack Events API POSTs the event to
    `POST /api/channels/slack/inbound`, which reads a bounded body, verifies
    the `X-Slack-Signature` v0 HMAC over the raw bytes (constant-time,
-   ±300 s replay window, fail-closed), dedupes on `event_id`, matches the
+   ±300 s replay window, fail-closed), claims the `event_id` (an event already
+   handled is acked as a duplicate; one still being handled by an earlier delivery
+   is answered `503`, so Slack retries it after that delivery), matches the
    reply's `thread_ts` against the correlation store, and forwards
    `{"answer": "<typed text>"}` to the stored callback URL. A thread reply that
    matches no pending question bridges into the conversation instead. A message

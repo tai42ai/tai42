@@ -23,11 +23,16 @@ budget). Connection from :class:`TelegramCorrelationSettings`
 The reservation is ``SET NX``: one pending ask per ``{chat_id}:{message_id}`` anchor,
 so a delivery never silently overwrites a live reservation on the same anchor. The NX
 makes the one-pending guarantee explicit at the port.
+
+Each update (``channel:telegram:seen:{update_id}``), and each refused media's notice, is
+claimed through the kit's inbound-delivery guard (:func:`claim_delivery` /
+:func:`settle_delivery`), so a redelivered update is handled once.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import AbstractAsyncContextManager
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict
@@ -35,6 +40,11 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.correlation_record import read_correlation_record, reserve_correlation_record
+from tai42_kit.conversations.inbound_delivery import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
+)
 
 from tai42_channel_telegram.settings import (
     TelegramCorrelationSettings,
@@ -137,16 +147,18 @@ async def get_options(chat_id: str, message_id: str) -> list[StoredOption] | Non
     return [StoredOption.model_validate(item) for item in json.loads(raw)]
 
 
-async def already_seen(key: str) -> bool:
-    """Whether the item ``key`` names was already handled (a redelivered update)."""
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (an ``update_id``, or an update's notice key) before handling it.
+
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
+    """
     async with _redis_ctx() as r:
-        return bool(await r.exists(f"{_SEEN_KEY_PREFIX}{key}"))
+        return await claim_inbound_delivery(r, f"{_SEEN_KEY_PREFIX}{delivery_id}")
 
 
-async def mark_seen(key: str) -> None:
-    """Remember the item ``key`` names as handled for the configured dedupe window."""
-    async with _redis_ctx() as r:
-        await r.set(f"{_SEEN_KEY_PREFIX}{key}", "1", ex=telegram_settings().dedupe_ttl)
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_redis_ctx, claim, window_seconds=telegram_settings().dedupe_ttl)
 
 
 def _redis_settings() -> TelegramCorrelationSettings:

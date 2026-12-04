@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 async def test_wamid_dedupe_short_circuits_before_bridge(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(message_payload()))
 
@@ -295,13 +295,13 @@ async def test_unknown_message_type_acked_no_turn(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # A vendor non-content notification (``system``) is not bridged and gets no reply — logged
-    # and 200-acked, never consumed (nothing to dedupe).
+    # and 200-acked; its wamid is handled, so a redelivery is skipped.
     with caplog.at_level("INFO"):
         result = await handler(signed_request(message_payload(msg_type="system")))
 
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []  # no bridge turn
-    assert _SEEN_KEY not in fake_redis.store  # not consumed — nothing to dedupe
+    assert fake_redis.store[_SEEN_KEY] == "done"
 
 
 async def test_message_missing_id_is_skipped_and_acked(
@@ -453,7 +453,7 @@ async def test_malformed_tap_id_is_non_answer_marks_seen_no_5xx(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # An id with no "{interaction}:{index}" shape is a non-answer: restore + bridge
-    # + mark_seen, never a propagating 5xx (which would have Meta redeliver forever).
+    # + the wamid marked handled, never a propagating 5xx (which would have Meta redeliver forever).
     await _seed_pending_select(options=["a", "b"])
 
     result = await handler(signed_request(interactive_payload(reply_id="not-an-id", title="whatever")))
@@ -487,7 +487,7 @@ async def test_unicode_or_overlong_digit_index_is_non_answer_no_5xx(
 ):
     # An in-shape id whose index part is isdigit()-true but int()-rejecting (a
     # Unicode superscript "²", or an absurdly-long digit string) is a non-answer:
-    # bridge + mark_seen, the pending survives, and it never raises / never 5xx.
+    # bridge + the wamid marked handled, the pending survives, and it never raises / never 5xx.
     await _seed_pending_select(options=["a", "b"], interaction_id="int-1")
 
     result = await handler(signed_request(interactive_payload(reply_id=f"int-1:{bad_index}", title="junk")))
@@ -558,7 +558,7 @@ async def test_interactive_subtype_without_a_reader_gets_one_unsupported_notice(
 
 async def test_interactive_tap_dedupes_on_replay(handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A redelivered interactive tap whose wamid is already seen short-circuits.
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(interactive_payload()))
 

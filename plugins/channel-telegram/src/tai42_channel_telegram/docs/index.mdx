@@ -26,7 +26,7 @@ inherited connection-tuning fields) point the plugin-owned correlation store.
 | `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT` | unset | Chat delivered to when the caller names none; not allowlist-checked. |
 | `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
 | `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400` | How long a notification's tappable options stay resolvable, so a later tap still bridges the option's text. A select `ask` uses its own remaining answer time instead. |
-| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Seconds a refused media's notice stays remembered, so a redelivered update repeats no notice. |
+| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Seconds a handled update (and a refused media's notice) stays remembered, so a redelivered update is not handled again. |
 | `CHANNEL_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Bot API origin. Overridable so a test stub can stand in; production leaves the default. |
 | `CHANNEL_TELEGRAM_REDIS_URL` | unset | Connection for the correlation store. |
 
@@ -120,6 +120,10 @@ timeout, a 5xx, or a torn read) is not acked, so Telegram redelivers the update 
 update id dedupes a redelivery that later succeeds, and a redelivered update whose media
 was already refused sends no second notice (the refusal is remembered for
 `CHANNEL_TELEGRAM_DEDUPE_TTL` seconds).
+
+An update already handled is acknowledged when Telegram delivers it again; one that arrives
+while the first delivery of its update id is still being handled is answered `503`, so
+Telegram repeats it once that delivery has finished or failed.
 
 Content a user can send or forward that this channel does not map to a media kind — a
 **poll**, **dice**, **venue**, **contact**, **location**, **game**, **story**, **paid

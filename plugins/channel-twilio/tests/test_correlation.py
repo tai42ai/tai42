@@ -3,7 +3,7 @@
 Conformance for the contract port — a NX reserve, a non-destructive peek, and an
 idempotent release round-trip on the fake redis, the one-pending-per-pair guarantee
 the NX enforces — plus the ``reserve_pending``/``release_pending`` deliver-path front
-door and the ``MessageSid`` dedupe set.
+door and the ``MessageSid`` delivery guard.
 """
 
 from __future__ import annotations
@@ -14,14 +14,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 
 from tai42_channel_twilio.correlation import (
     PendingQuestionExistsError,
-    already_seen,
+    claim_delivery,
     correlation_key,
-    mark_seen,
     release_pending,
     reserve_pending,
+    settle_delivery,
     twilio_correlation_store,
 )
 
@@ -191,16 +192,31 @@ async def test_release_pending_frees_the_pair(fake_redis: FakeRedis):
     )
 
 
-# -- the MessageSid dedupe set (upstream replay guard) ---------------------------
+# -- the MessageSid delivery guard (upstream replay guard) -----------------------
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis: FakeRedis):
-    assert await already_seen("SM123") is False
+async def test_a_claimed_sid_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    claim = await claim_delivery("SM123")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("SM123")
 
-    await mark_seen("SM123")
+    async with settle_delivery(claim):
+        pass
 
-    assert await already_seen("SM123") is True
+    assert await claim_delivery("SM123") is None
+    assert fake_redis.store["channel:twilio:seen:SM123"] == "done"
     assert fake_redis.ttls["channel:twilio:seen:SM123"] == 172_800
+
+
+async def test_a_failed_sid_releases_its_claim_for_the_redelivery(fake_redis: FakeRedis):
+    claim = await claim_delivery("SM123")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
+
+    assert await claim_delivery("SM123") is not None
 
 
 async def test_missing_redis_url_raises_on_every_store_function(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
@@ -217,8 +233,7 @@ async def test_missing_redis_url_raises_on_every_store_function(fake_redis: Fake
             _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
         ),
         release_pending(_TWILIO, _HUMAN),
-        already_seen("SM123"),
-        mark_seen("SM123"),
+        claim_delivery("SM123"),
     ):
         with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
             await call

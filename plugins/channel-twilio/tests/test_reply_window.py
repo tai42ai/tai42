@@ -93,7 +93,7 @@ async def test_an_sms_inbound_writes_no_window(handler, stub_app, fake_redis: Fa
 async def test_a_duplicate_message_sid_writes_no_window(
     handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    fake_redis.store["channel:twilio:seen:SM900"] = "1"
+    fake_redis.store["channel:twilio:seen:SM900"] = "done"
 
     result = await handler(signed_request(_pairs()))
 

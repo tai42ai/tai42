@@ -394,7 +394,7 @@ tai42_app.bind(_stub_app)
 
 
 class FakeRedis:
-    """get/set/delete with NX + EX recording — just enough redis for the store."""
+    """get/set/delete with NX + EX recording and the kit scripts — just enough redis for the store."""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
@@ -413,6 +413,28 @@ class FakeRedis:
     async def delete(self, key: str) -> int:
         self.ttls.pop(key, None)
         return int(self.store.pop(key, None) is not None)
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """Run the kit's inbound-delivery scripts in Python; refuse any other script."""
+        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
+
+        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
+        held = self.store.get(key)
+        if script == _CLAIM_LUA:
+            token, lease_seconds, done = args
+            if held is None:
+                self.store[key], self.ttls[key] = token, int(lease_seconds)
+                return 1
+            return 0 if held == done else -1
+        if script == _COMPLETE_LUA:
+            token, window_seconds, done = args
+            if held != token:
+                return 0
+            self.store[key], self.ttls[key] = done, int(window_seconds)
+            return 1
+        if script == _RELEASE_LUA:
+            return await self.delete(key) if held == args[0] else 0
+        raise AssertionError(f"FakeRedis.eval was handed an unknown script: {script!r}")
 
 
 class ScriptedHttp:

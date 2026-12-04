@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -359,6 +360,57 @@ async def test_a_redelivered_blank_inbound_sends_no_second_notice(handler, stub_
     await handler(signed_request(_pairs(Body="")))
 
     assert len(stub_app.conversations.rejected_calls) == 1
+
+
+def _park(target: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first call of ``target.name`` until the test resumes it; returns (entered, resume)."""
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(target, name)
+
+    async def parked(*args: Any, **kwargs: Any) -> Any:
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, parked)
+    return entered, resume
+
+
+async def test_a_blank_inbound_redelivered_while_the_first_is_handled_is_refused_503_and_notified_once(
+    handler, stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    entered, resume = _park(stub_app.conversations, "notify_inbound_rejected", monkeypatch)
+
+    first = asyncio.ensure_future(handler(signed_request(_pairs(Body=""))))
+    await entered.wait()
+    second = await handler(signed_request(_pairs(Body="")))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 204
+    assert len(stub_app.conversations.rejected_calls) == 1
+    third = await handler(signed_request(_pairs(Body="")))
+    assert third.status_code == 204
+    assert len(stub_app.conversations.rejected_calls) == 1
+
+
+async def test_a_reply_redelivered_while_the_first_is_handled_is_refused_503_and_never_reaches_the_ladder_twice(
+    handler, channels, stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    # A second pass would find the ask already released by the first and bridge the answer as a new turn.
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    entered, resume = _park(channels, "handle_inbound_answer", monkeypatch)
+
+    first = asyncio.ensure_future(handler(signed_request(_pairs())))
+    await entered.wait()
+    second = await handler(signed_request(_pairs()))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 204
+    assert len(channels.inbound_calls) == 1
+    assert stub_app.conversations.accept_calls == []
 
 
 _LOCATION = {"Body": "", "NumMedia": "0", "Latitude": "37.78", "Longitude": "-122.39"}
@@ -1009,7 +1061,7 @@ async def test_signature_failure_short_circuits_before_bridge(
 
 async def test_dedupe_hit_short_circuits_before_bridge(handler, stub_app, channels, fake_redis: FakeRedis):
     # Regression: an already-seen MessageSid short-circuits before the ladder and bridge.
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(_pairs()))
 

@@ -94,6 +94,9 @@ configuration at startup):
    `{public base URL}/api/channels/twilio/inbound`, HTTP POST (Twilio console
    or REST API). Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of
    at least 1) so a message refused while the server reloads is delivered again.
+   The same override covers a redelivery that arrives while the first delivery of
+   its `MessageSid` is still being handled: it is answered `503` and retried once
+   that delivery has finished; a `MessageSid` already handled is acknowledged.
 2. Deploy behind a TLS-terminating proxy you control that sets
    `X-Forwarded-Proto` / `X-Forwarded-Host` — the webhook signature is
    validated against the public URL reconstructed from those headers, so it

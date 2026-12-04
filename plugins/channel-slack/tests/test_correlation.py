@@ -1,5 +1,5 @@
 """The Slack correlation stores: the thread (corr:<ts>) and form (form:<id>) contract
-ports, plus the deliver-path front doors and the Events dedupe claim."""
+ports, plus the deliver-path front doors and the Events delivery guard."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 
 from tai42_channel_slack.correlation import (
-    DEDUPE_TTL_SECONDS,
-    claim_dedupe,
+    claim_delivery,
     delete_form_record,
     get_form_record,
-    release_dedupe,
+    settle_delivery,
     slack_form_correlation_store,
     slack_thread_correlation_store,
     store_correlation,
@@ -285,19 +285,28 @@ async def test_delete_form_record_removes_it(fake_redis):
     assert await get_form_record("int-9") is None
 
 
-# -- the Events-API dedupe claim -------------------------------------------------
+# -- the Events-API delivery guard -----------------------------------------------
 
 
-async def test_claim_dedupe_first_wins_second_loses(fake_redis):
-    assert await claim_dedupe("Ev1") is True
-    assert await claim_dedupe("Ev1") is False
-    assert fake_redis.ttls["channel:slack:event:Ev1"] == DEDUPE_TTL_SECONDS
+async def test_a_claimed_event_is_in_flight_then_done_for_the_dedupe_window(fake_redis):
+    claim = await claim_delivery("Ev1")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("Ev1")
+    async with settle_delivery(claim):
+        pass
+    assert fake_redis.store["channel:slack:event:Ev1"] == "done"
+    assert fake_redis.ttls["channel:slack:event:Ev1"] == 172_800
+    assert await claim_delivery("Ev1") is None
 
 
-async def test_release_dedupe_allows_reclaim(fake_redis):
-    assert await claim_dedupe("Ev1") is True
-    await release_dedupe("Ev1")
-    assert await claim_dedupe("Ev1") is True
+async def test_a_failed_event_releases_its_claim_for_the_retry(fake_redis):
+    claim = await claim_delivery("Ev1")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
+    assert await claim_delivery("Ev1") is not None
 
 
 async def test_missing_redis_url_raises_on_every_store_function(monkeypatch: pytest.MonkeyPatch):
@@ -317,8 +326,7 @@ async def test_missing_redis_url_raises_on_every_store_function(monkeypatch: pyt
         store_form_record("int-9", _CALLBACK, _SCHEMA, "q", _deadline()),
         get_form_record("int-9"),
         delete_form_record("int-9"),
-        claim_dedupe("Ev1"),
-        release_dedupe("Ev1"),
+        claim_delivery("Ev1"),
     ):
         with pytest.raises(ValueError, match="CHANNEL_SLACK_REDIS_URL"):
             await call

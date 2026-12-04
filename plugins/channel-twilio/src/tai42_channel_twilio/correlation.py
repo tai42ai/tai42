@@ -17,9 +17,9 @@ The shared inbound-answer ladder reads the record with a NON-destructive peek
 outcome (:meth:`release_correlation` -> ``DEL``, idempotent): a kept (retry-in-place)
 rejection leaves the record untouched. When the platform takes a delivered question down,
 :func:`release_pending_for` drops the pair's record atomically ONLY while it is still held for
-that question's interaction id, so a newer ask's hold on the same pair is never released. Upstream ``MessageSid`` dedupe
-(``already_seen``/``mark_seen``) is the replay guard that keeps a redelivered webhook
-from re-forwarding a peeked-but-not-released reply.
+that question's interaction id, so a newer ask's hold on the same pair is never released. Upstream, the
+``MessageSid`` delivery guard (:func:`claim_delivery`/:func:`settle_delivery`, the kit's inbound-delivery
+guard) is what keeps a redelivered webhook from re-forwarding a peeked-but-not-released reply.
 
 A WhatsApp pair (``whatsapp:``-prefixed numbers) also keeps a REPLY-WINDOW key holding the close
 time of WhatsApp's 24-hour customer service window (the latest inbound's receive time + 24 hours,
@@ -33,17 +33,23 @@ An SMS pair has no window and keeps no key.
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Final, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
 from tai42_kit.conversations.correlation_record import (
     correlation_lifetime_seconds,
     read_correlation_record,
     reserve_correlation_record,
+)
+from tai42_kit.conversations.inbound_delivery import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
 )
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
@@ -202,16 +208,23 @@ _FIRST_RECEIVED_LUA: Final[str] = (
 )
 
 
-async def already_seen(message_sid: str) -> bool:
-    """Whether this ``MessageSid`` was already handled (webhook retry or replay)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        return bool(await redis.exists(_seen_key(message_sid)))
+def _open_redis() -> AbstractAsyncContextManager[KitAsyncRedis]:
+    """A pooled client on the correlation store."""
+    return tai42_app.clients.client_ctx(RedisClient, _redis_settings())
 
 
-async def mark_seen(message_sid: str) -> None:
-    """Remember a handled ``MessageSid`` for the configured dedupe window."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_seen_key(message_sid), "1", ex=twilio_settings().dedupe_ttl)
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (a ``MessageSid``, or a sid's per-item notice key) before handling it.
+
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
+    """
+    async with _open_redis() as redis:
+        return await claim_inbound_delivery(redis, _seen_key(delivery_id))
+
+
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_open_redis, claim, window_seconds=twilio_settings().dedupe_ttl)
 
 
 async def mark_reply_window(twilio_number: str, human_number: str, message_sid: str) -> None:

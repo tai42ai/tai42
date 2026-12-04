@@ -194,9 +194,7 @@ async def _resolve_answer(
     ``message_id`` of the message the reply quotes (for a button tap, the message holding
     the keyboard), ``None`` when it quotes none; the bridge carries it on both arms.
     """
-    update_id = update.get("update_id")
-    if not isinstance(update_id, int):
-        return JSONResponse({"error": "update carries no integer update_id"}, status_code=400)
+    update_id = update["update_id"]
     our_identity = _our_identity(settings)
     if isinstance(our_identity, JSONResponse):
         return our_identity
@@ -253,9 +251,7 @@ async def _bridge(
     non-blank: every caller has read it from the update first. No route bound -> ack + log; a
     transient failure propagates (500).
     """
-    update_id = update.get("update_id")
-    if not isinstance(update_id, int):
-        return JSONResponse({"error": "update carries no integer update_id"}, status_code=400)
+    update_id = update["update_id"]
     our_identity = _our_identity(settings)
     if isinstance(our_identity, JSONResponse):
         return our_identity

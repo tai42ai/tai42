@@ -12,21 +12,22 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     PendingQuestionExistsError,
-    already_seen,
     bump_rejections,
     cache_flow_id,
+    claim_delivery,
     correlation_key,
     get_cached_flow_id,
     is_known_contact,
     mark_known_contact,
-    mark_seen,
     peek_pending,
     release_pending,
     reserve_pending,
+    settle_delivery,
     whatsapp_correlation_store,
 )
 
@@ -350,16 +351,31 @@ async def test_bump_rejections_past_deadline_writes_nothing(fake_redis: FakeRedi
     assert not fake_redis.store
 
 
-# -- the dedupe set, flow-id cache, known-contact marker (unchanged families) ----
+# -- the delivery guard, flow-id cache, known-contact marker (unchanged families) ----
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis: FakeRedis):
-    assert await already_seen("wamid.ABC") is False
+async def test_a_claimed_wamid_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    claim = await claim_delivery("wamid.ABC")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("wamid.ABC")
 
-    await mark_seen("wamid.ABC")
+    async with settle_delivery(claim):
+        pass
 
-    assert await already_seen("wamid.ABC") is True
+    assert await claim_delivery("wamid.ABC") is None
+    assert fake_redis.store["channel:whatsapp:seen:wamid.ABC"] == "done"
     assert fake_redis.ttls["channel:whatsapp:seen:wamid.ABC"] == 172_800
+
+
+async def test_a_failed_wamid_releases_its_claim_for_the_redelivery(fake_redis: FakeRedis):
+    claim = await claim_delivery("wamid.ABC")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
+
+    assert await claim_delivery("wamid.ABC") is not None
 
 
 async def test_flow_id_cache_round_trip_has_no_ttl(fake_redis: FakeRedis):
@@ -409,8 +425,7 @@ async def test_missing_redis_url_raises_on_every_store_function(fake_redis: Fake
         release_pending(_PNID, _WA),
         peek_pending(_PNID, _WA),
         bump_rejections(_PNID, _WA, question),
-        already_seen("wamid.ABC"),
-        mark_seen("wamid.ABC"),
+        claim_delivery("wamid.ABC"),
         mark_known_contact(_PNID, _WA),
         is_known_contact(_PNID, _WA),
         get_cached_flow_id("WABA-1", "hash-abc"),

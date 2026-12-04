@@ -45,7 +45,7 @@ class TelegramSettings(TaiBaseSettings):
     # still resolves its option text into a bridged visitor message (a notify carries
     # no deadline of its own). A select ask uses its remaining answer budget instead.
     option_tap_ttl_seconds: int = Field(default=86_400, gt=0)
-    # How long a refused media's notice marker stays remembered (replay guard; 48h default).
+    # How long a handled update id stays remembered (replay guard; 48h default).
     dedupe_ttl: int = Field(default=172_800, gt=0)
 
     @field_validator("allowed_recipients", mode="before")

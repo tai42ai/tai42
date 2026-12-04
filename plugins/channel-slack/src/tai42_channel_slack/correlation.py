@@ -2,7 +2,7 @@
 
 Two correlation surfaces, each a contract :class:`~tai42_contract.channels.CorrelationStore`
 so the shared inbound-answer ladder reads both through the same minimal port, plus the
-Events-API dedupe claim:
+Events-API delivery guard:
 
 * ``channel:slack:corr:<ts>`` -> the shared correlation record
   (``tai42_kit.conversations.correlation_record``). Written after a successful
@@ -17,36 +17,40 @@ Events-API dedupe claim:
   :class:`SlackFormCorrelationStore` is the port over its correlation part, while the channel
   reads the whole record through :func:`get_form_record` for the modal open and submission
   decode. TTL = the question's remaining budget; keyed by the interaction id.
-* ``channel:slack:event:<event_id>`` -> ``"1"``. Events API dedupe claim (SET NX EX)
-  whose TTL outlives Slack's retry ladder. A handler that fails AFTER claiming releases
-  the claim before re-raising, so the retry reprocesses the event.
+* ``channel:slack:event:<event_id>`` -> the kit's inbound-delivery guard
+  (``tai42_kit.conversations.inbound_delivery``): a lease while the event is handled, ``done``
+  for ``dedupe_ttl`` once it was. A handler that fails releases the lease, so Slack's retry
+  reprocesses the event. A per-file notice is guarded the same way under ``<event_id>-<index>``.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
 from tai42_kit.conversations.correlation_record import (
     correlation_lifetime_seconds,
     encode_correlation_record,
     read_correlation_record,
     reserve_correlation_record,
 )
+from tai42_kit.conversations.inbound_delivery import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
+)
 
-from tai42_channel_slack.settings import SlackRedisSettings, slack_redis_settings
+from tai42_channel_slack.settings import SlackRedisSettings, slack_redis_settings, slack_settings
 
 _CORR_KEY = "channel:slack:corr:{key}"
 _DEDUPE_KEY = "channel:slack:event:{event_id}"
 _FORM_KEY = "channel:slack:form:{key}"
-
-# Outlives Slack's full retry ladder (immediate, ~1 min, ~5 min) with margin.
-DEDUPE_TTL_SECONDS = 900
 
 
 def _redis_settings() -> SlackRedisSettings:
@@ -218,19 +222,20 @@ async def delete_form_record(interaction_id: str) -> None:
         await redis.delete(_FORM_KEY.format(key=interaction_id))
 
 
-async def claim_dedupe(event_id: str) -> bool:
-    """Atomically claim ``event_id`` (SET NX EX).
+def _open_redis() -> AbstractAsyncContextManager[KitAsyncRedis]:
+    """A pooled client on the correlation store."""
+    return tai42_app.clients.client_ctx(RedisClient, _redis_settings())
 
-    ``False`` = already processed or currently in flight — the caller acks the retry without reprocessing.
+
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (an event id, or an event's per-file key) before handling it.
+
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
     """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        return bool(await redis.set(_DEDUPE_KEY.format(event_id=event_id), "1", ex=DEDUPE_TTL_SECONDS, nx=True))
+    async with _open_redis() as redis:
+        return await claim_inbound_delivery(redis, _DEDUPE_KEY.format(event_id=delivery_id))
 
 
-async def release_dedupe(event_id: str) -> None:
-    """Release a claim whose processing failed.
-
-    Slack's retry then reprocesses the event instead of hitting the duplicate ack.
-    """
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.delete(_DEDUPE_KEY.format(event_id=event_id))
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_open_redis, claim, window_seconds=slack_settings().dedupe_ttl)

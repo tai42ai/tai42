@@ -268,7 +268,8 @@ class FakeRedis:
     """In-memory stand-in for the async Redis commands the correlation store uses.
 
     ``set`` honours ``nx`` (the store reserves NX for one-pending-per-anchor): a
-    reserve on a held key returns ``None`` (redis-py's miss signal), else ``True``."""
+    reserve on a held key returns ``None`` (redis-py's miss signal), else ``True``; ``eval``
+    runs the kit's inbound-delivery scripts."""
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
@@ -291,6 +292,31 @@ class FakeRedis:
     async def delete(self, key: str) -> None:
         self.data.pop(key, None)
         self.ttls.pop(key, None)
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """Run the kit's inbound-delivery scripts in Python; refuse any other script."""
+        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
+
+        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
+        held = self.data.get(key)
+        if script == _CLAIM_LUA:
+            token, lease_seconds, done = args
+            if held is None:
+                self.data[key], self.ttls[key] = token, int(lease_seconds)
+                return 1
+            return 0 if held == done else -1
+        if script == _COMPLETE_LUA:
+            token, window_seconds, done = args
+            if held != token:
+                return 0
+            self.data[key], self.ttls[key] = done, int(window_seconds)
+            return 1
+        if script == _RELEASE_LUA:
+            if held != args[0]:
+                return 0
+            await self.delete(key)
+            return 1
+        raise AssertionError(f"FakeRedis.eval was handed an unknown script: {script!r}")
 
 
 @pytest.fixture

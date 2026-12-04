@@ -27,6 +27,7 @@ connection-tuning fields) point the plugin-owned correlation store.
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | unset | Conversation a question without a caller-requested recipient goes to; not allowlist-checked. |
 | `CHANNEL_SLACK_API_BASE_URL` | `https://slack.com/api` | Slack Web API origin. Overridable so a test stub can stand in; production leaves the default. |
 | `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
+| `CHANNEL_SLACK_DEDUPE_TTL` | `172800` | Seconds a handled `event_id` stays remembered (replay guard). |
 | `CHANNEL_SLACK_REDIS_URL` | unset | Connection for the correlation store. |
 
 `CHANNEL_SLACK_BOT_USER_ID` is **required** whenever the channel is loaded. The
@@ -69,6 +70,10 @@ the whole set at most 2048 bytes). Because Slack redelivers a failed webhook, th
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
 `tai_entry_params_dropped_total{door="channel:slack"}`.
+
+A redelivered event already handled is acked as a duplicate; one that arrives while the
+first delivery is still being handled is answered `503`, so Slack retries it once that
+delivery has finished or failed.
 
 A fetch that fails temporarily (a Slack 5xx, a timeout, a torn download) makes the
 door answer non-2xx so Slack redelivers and the turn is ingested on the retry. A

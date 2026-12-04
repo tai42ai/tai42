@@ -14,7 +14,7 @@ from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.entry_params import put_entry_param
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
-from tai42_channel_whatsapp.correlation import PendingQuestion, already_seen, peek_pending
+from tai42_channel_whatsapp.correlation import PendingQuestion, peek_pending
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.forms import handle_form_reply
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
@@ -151,8 +151,6 @@ async def handle_text(
     A text with no or a blank body gets the one unreadable notice (kind ``text``), deduped per
     ``wamid``, with or without a question pending (the question stays open).
     """
-    if await already_seen(wamid):
-        return
     words = _read_text(message)
     if words is None:
         await _refuse_unreadable(phone_number_id, wa_id, wamid, "text")
@@ -203,8 +201,6 @@ async def handle_interactive(
     or ``interactive`` when the message names none) and leaves a pending question untouched.
     Every notice is deduped per ``wamid``.
     """
-    if await already_seen(wamid):
-        return
     raw_interactive = message.get("interactive")
     interactive: dict[str, Any] = raw_interactive if isinstance(raw_interactive, dict) else {}
     subtype = _interactive_subtype(interactive)
@@ -253,8 +249,6 @@ async def handle_button(
     outer whitespace answers the ask. A button with no or a blank text gets the one unreadable
     notice (kind ``button``), deduped per ``wamid``, and leaves a pending question open.
     """
-    if await already_seen(wamid):
-        return
     words = _read_button(message)
     if words is None:
         await _refuse_unreadable(phone_number_id, wa_id, wamid, "button")

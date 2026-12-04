@@ -329,10 +329,13 @@ class FakeRedis:
         """Run the Lua scripts the correlation store sends, in Python; refuse any other script."""
         import json
 
+        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
         from tai42_kit.conversations.reply_window import _ADVANCE_REPLY_WINDOW_LUA
 
         from tai42_channel_twilio.correlation import _FIRST_RECEIVED_LUA, _RELEASE_PENDING_FOR_LUA
 
+        if script in (_CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA):
+            return await self._inbound_delivery(script, numkeys, *keys_and_args)
         if script == _ADVANCE_REPLY_WINDOW_LUA:
             return self._advance_reply_window(numkeys, *keys_and_args)
         if script == _FIRST_RECEIVED_LUA:
@@ -345,6 +348,27 @@ class FakeRedis:
         if raw is None or json.loads(raw).get("interaction_id") != interaction_id:
             return 0
         return await self.delete(key)
+
+    async def _inbound_delivery(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """The kit's inbound-delivery scripts: claim (lease or done), complete, release (compare-and-delete)."""
+        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA
+
+        self.events.append(("redis_eval", keys_and_args[0]))
+        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
+        held = self.store.get(key)
+        if script == _CLAIM_LUA:
+            token, lease_seconds, done = args
+            if held is None:
+                self.store[key], self.ttls[key] = token, int(lease_seconds)
+                return 1
+            return 0 if held == done else -1
+        if script == _COMPLETE_LUA:
+            token, window_seconds, done = args
+            if held != token:
+                return 0
+            self.store[key], self.ttls[key] = done, int(window_seconds)
+            return 1
+        return await self.delete(key) if held == args[0] else 0
 
     def _first_received(self, numkeys: int, *keys_and_args: Any) -> str:
         """The store's first-receipt record: ``SET NX EX`` the receipt time, then return what is stored."""

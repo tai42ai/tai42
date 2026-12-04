@@ -39,7 +39,10 @@ never mutates your Twilio account):
 
 Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of at least 1) so a message
 refused while the server reloads is delivered again: Twilio retries only on the failures its
-retry policy names, and a reload answers a retriable `503`.
+retry policy names, and a reload answers a retriable `503`. The same override covers a
+redelivery that arrives while the first delivery of its `MessageSid` is still being handled:
+it is answered `503`, and Twilio retries it once that delivery has finished or failed; a
+redelivery of a `MessageSid` already handled is acknowledged.
 
 The status callback surfaces a **late** delivery outcome. For a **bridge**
 message Twilio accepts the send, then posts a `failed`/`undelivered` status,
@@ -85,7 +88,7 @@ or no configured store reads as *could not receive*; a file over the platform ca
 *too large*; a disallowed content type as *unsupported*. A caption on a rejected
 first item is still bridged as its own text turn. A transient fault (a `5xx` or
 timeout from Twilio or its CDN, a torn read) instead returns a non-2xx webhook so
-Twilio redelivers; the `MessageSid` dedupe keeps the redelivery from
+Twilio redelivers; the `MessageSid` claim keeps the redelivery from
 double-processing. A message with no body and no media (a location shared over
 WhatsApp arrives so) is not bridged and is never taken as an answer: the user gets
 one *unsupported* notice, the rejection event names its kind (`location` when it

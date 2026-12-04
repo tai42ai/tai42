@@ -11,14 +11,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.channels import Correlation
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 
 from tai42_channel_telegram.correlation import (
     StoredOption,
-    already_seen,
+    claim_delivery,
     get_options,
-    mark_seen,
     scoped_correlation_key,
     set_options,
+    settle_delivery,
 )
 from tai42_channel_telegram.correlation import telegram_correlation_store as store
 
@@ -157,10 +158,25 @@ async def test_default_namespace_redis_url_configures_the_store(fake_redis, monk
     assert await store.get_correlation("99") is None
 
 
-async def test_seen_round_trip_uses_dedupe_ttl(fake_redis):
-    assert await already_seen("4242:rejected") is False
+async def test_a_claimed_update_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis):
+    claim = await claim_delivery("4242")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("4242")
 
-    await mark_seen("4242:rejected")
+    async with settle_delivery(claim):
+        pass
 
-    assert await already_seen("4242:rejected") is True
-    assert fake_redis.ttls["channel:telegram:seen:4242:rejected"] == 172_800
+    assert await claim_delivery("4242") is None
+    assert fake_redis.data["channel:telegram:seen:4242"] == "done"
+    assert fake_redis.ttls["channel:telegram:seen:4242"] == 172_800
+
+
+async def test_a_failed_update_releases_its_claim_for_the_redelivery(fake_redis):
+    claim = await claim_delivery("4242")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
+
+    assert await claim_delivery("4242") is not None

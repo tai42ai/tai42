@@ -22,6 +22,9 @@ the reply shape gate only the ask path, never the bridge.
 Telegram redelivers until a 2xx, so each branch picks its status deliberately:
 verification failures deny (401/500), an unrouted or out-of-scope update acks
 (200, logged), and a transient failure raises (500) so redelivery is the recovery.
+Each update is claimed on its ``update_id`` before any work: an update already handled
+is acked, one another delivery is handling now answers 503 so Telegram repeats it after
+that delivery, and an update answered with anything but a 2xx is released for the repeat.
 """
 
 from __future__ import annotations
@@ -38,11 +41,12 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_telegram.client import answer_callback_query
-from tai42_channel_telegram.correlation import get_options
+from tai42_channel_telegram.correlation import claim_delivery, get_options, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
     _ignored,
@@ -70,6 +74,14 @@ class StatusAck(BaseModel):
     """The webhook's ack status naming which branch handled the update."""
 
     status: Literal["accepted", "forwarded", "ignored", "rejected"]
+
+
+class _UpdateNotHandledError(Exception):
+    """The update was answered with a non-2xx response, so its claim is released for Telegram's repeat."""
+
+    def __init__(self, response: Response) -> None:
+        super().__init__(response.status_code)
+        self.response = response
 
 
 def _denied() -> JSONResponse:
@@ -448,7 +460,34 @@ async def inbound(request: Request) -> Response:
         update = await _read_update(request)
     except _UpdateRejectedError as rejected:
         return rejected.response
+    update_id = update.get("update_id")
+    if not isinstance(update_id, int):
+        return JSONResponse({"error": "update carries no integer update_id"}, status_code=400)
 
+    try:
+        claim = await claim_delivery(str(update_id))
+    except DeliveryInFlightError:
+        logger.info("telegram inbound: update %s is being handled by another delivery; answered 503", update_id)
+        return JSONResponse({"error": "update in flight"}, status_code=503)
+    if claim is None:
+        return _ignored(f"update {update_id} already handled")
+    try:
+        async with settle_delivery(claim):
+            return await _route_handled_update(settings, update)
+    except _UpdateNotHandledError as unhandled:
+        return unhandled.response
+
+
+async def _route_handled_update(settings: TelegramSettings, update: dict[str, object]) -> Response:
+    """Route one claimed update, raising :class:`_UpdateNotHandledError` for an answer that is not a 2xx."""
+    response = await _route_update(settings, update)
+    if not 200 <= response.status_code < 300:
+        raise _UpdateNotHandledError(response)
+    return response
+
+
+async def _route_update(settings: TelegramSettings, update: dict[str, object]) -> Response:
+    """Route one claimed update: a button tap, a refused content, a media message or a text message."""
     # An inline-keyboard button tap arrives as a callback_query, not a message: it
     # maps the tapped option's index back to its text and resolves/bridges it.
     if isinstance(update.get("callback_query"), dict):

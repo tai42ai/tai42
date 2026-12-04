@@ -44,13 +44,12 @@ async def test_inbound_unknown_type_records_marker_before_type_drop(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A participant who sent an unmodelled type still opened Meta's window: the marker is
-    # written even though that message itself is dropped (no bridge turn, not seen).
+    # written even though that message itself is dropped (no bridge turn).
     result = await handler(signed_request(message_payload(msg_type="system")))
 
     assert result.status_code == 200
     assert _CONTACT_KEY in fake_redis.store  # marker written before the type drop
     assert stub_app.conversations.accept_calls == []  # unmodelled type dropped
-    assert _SEEN_KEY not in fake_redis.store
 
 
 async def test_inbound_interactive_tap_records_known_contact_marker(
@@ -211,14 +210,14 @@ async def test_non_content_notice_type_stays_info_only(
     msg_type: str, handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # A vendor non-content notification (system / welcome-request) is not participant content:
-    # logged at INFO, never replied to, never marked seen.
+    # logged at INFO, never replied to; its wamid is handled, so a redelivery is skipped.
     with caplog.at_level("INFO"):
         result = await handler(signed_request(message_payload(msg_type=msg_type)))
 
     assert result.status_code == 200
     assert stub_app.conversations.rejected_calls == []
     assert stub_app.conversations.accept_calls == []
-    assert _SEEN_KEY not in fake_redis.store
+    assert fake_redis.store[_SEEN_KEY] == "done"
     assert any(
         record.levelname == "INFO" and msg_type in record.getMessage() and "unhandled" in record.getMessage()
         for record in caplog.records
@@ -229,7 +228,7 @@ async def test_duplicate_unsupported_delivery_sends_no_second_reply(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A Meta redelivery of the same unsupported-type notice (same wamid) is short-circuited by
-    # already_seen: exactly one reply, never a second.
+    # the wamid claim: exactly one reply, never a second.
     message = {
         "id": _WAMID,
         "from": WA_ID,

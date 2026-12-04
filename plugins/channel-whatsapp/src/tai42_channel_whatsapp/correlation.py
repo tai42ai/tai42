@@ -36,7 +36,8 @@ Each completion-payload key is the field's human-readable label (its schema ``ti
 the property key, disambiguated ``_2``, ``_3`` … on a collision). An endpoint-driven form
 ask keeps an :class:`EndpointForm` sidecar under its interaction id for the data endpoint.
 
-A handled-``wamid`` set is the replay guard (a redelivered webhook repeats the id).
+Each ``wamid`` is claimed through the kit's inbound-delivery guard (:func:`claim_delivery` /
+:func:`settle_delivery`) — the replay guard, since a redelivered webhook repeats the id.
 
 A KNOWN-CONTACT marker records that a ``(phone_number_id, wa_id)`` pair sent an
 inbound message within a rolling window (TTL refreshed per inbound); the
@@ -54,7 +55,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, cast
@@ -63,7 +64,7 @@ from redis.exceptions import LockError, LockNotOwnedError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
 from tai42_kit.conversations.correlation_record import (
     correlation_lifetime_seconds,
     decode_correlation_record,
@@ -71,6 +72,11 @@ from tai42_kit.conversations.correlation_record import (
     read_correlation_record,
     remaining_lifetime_seconds,
     reserve_correlation_record,
+)
+from tai42_kit.conversations.inbound_delivery import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
 )
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
@@ -623,16 +629,23 @@ async def drop_endpoint_form(interaction_id: str) -> None:
         await redis.delete(_endpoint_form_key(interaction_id))
 
 
-async def already_seen(wamid: str) -> bool:
-    """Whether this ``wamid`` was already handled (webhook retry or replay)."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        return bool(await redis.exists(_seen_key(wamid)))
+def _open_redis() -> AbstractAsyncContextManager[KitAsyncRedis]:
+    """A pooled client on the correlation store."""
+    return tai42_app.clients.client_ctx(RedisClient, _redis_settings())
 
 
-async def mark_seen(wamid: str) -> None:
-    """Remember a handled ``wamid`` for the configured dedupe window."""
-    async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        await redis.set(_seen_key(wamid), "1", ex=whatsapp_settings().dedupe_ttl)
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (a ``wamid``, or a wamid's notice key) before handling it.
+
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
+    """
+    async with _open_redis() as redis:
+        return await claim_inbound_delivery(redis, _seen_key(delivery_id))
+
+
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_open_redis, claim, window_seconds=whatsapp_settings().dedupe_ttl)
 
 
 async def mark_known_contact(phone_number_id: str, wa_id: str) -> None:

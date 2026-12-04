@@ -40,6 +40,7 @@ from tai42_contract.interactions import (
     MediaOrigin,
 )
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
+from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import (
@@ -54,10 +55,10 @@ from tai42_kit.settings import require, require_secret
 from tai42_channel_twilio.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_twilio.correlation import (
     WHATSAPP_ADDRESS_PREFIX,
-    already_seen,
+    claim_delivery,
     correlation_key,
     mark_reply_window,
-    mark_seen,
+    settle_delivery,
     twilio_correlation_store,
 )
 from tai42_channel_twilio.settings import twilio_settings
@@ -175,18 +176,19 @@ async def twilio_inbound(request: Request) -> Response:
     """Receive a Twilio inbound message and resolve the pair's pending question, or route it to the bridge.
 
     Order is load-bearing: bounded body read (413) → signature (nothing trusted
-    before it) → MessageSid dedupe → the WhatsApp reply-window mark → the blank check →
-    the media check → the shared inbound-answer ladder. A message with no body and no media is
+    before it) → the ``MessageSid`` claim → the WhatsApp reply-window mark → the blank check →
+    the media check → the shared inbound-answer ladder. A sid already handled acks 204; a sid
+    another delivery is handling now answers 503, so Twilio retries it (under the ``#rp=5xx``
+    override) once that delivery has finished. A message with no body and no media is
     content this channel cannot read and never an answer: it skips the ladder (a pending question
-    stays parked), gets one unsupported-type notice, acks 204 and marks the sid seen. A message
+    stays parked), gets one unsupported-type notice and acks 204. A message
     that carries media is never an answer either: it skips the ladder (a pending question stays
     parked) and bridges as one turn per media item, its caption riding the first. A text-only
     correlated reply is resolved by the ladder (forward / retry-in-place / bridge over the
     plugin's :class:`CorrelationStore`); a correlation MISS (``NO_CORRELATION``)
-    goes to this channel's bridge. Every resolved/kept/bridged
-    outcome acks 204 and marks the ``MessageSid`` seen; an ``AnswerForwardError``
-    (401/413/5xx / transport fault) propagates so Twilio's retry re-runs the ladder —
-    the answer is never silently lost, and the sid is NOT marked seen on that raise.
+    goes to this channel's bridge. Every resolved/kept/bridged outcome acks 204 and marks the
+    ``MessageSid`` handled; an ``AnswerForwardError`` (401/413/5xx / transport fault) propagates
+    and releases the claim, so Twilio's retry re-runs the ladder — the answer is never silently lost.
     """
     try:
         form_pairs = await _authenticated_form_pairs(request)
@@ -199,9 +201,19 @@ async def twilio_inbound(request: Request) -> Response:
     if not message_sid:
         return PlainTextResponse("missing MessageSid", status_code=400)
 
-    if await already_seen(message_sid):
+    try:
+        claim = await claim_delivery(message_sid)
+    except DeliveryInFlightError:
+        logger.info("Twilio inbound %s is being handled by another delivery; answered 503", message_sid)
+        return PlainTextResponse("delivery in flight", status_code=503)
+    if claim is None:
         return Response(status_code=204)
+    async with settle_delivery(claim):
+        return await _handle_inbound(form, message_sid)
 
+
+async def _handle_inbound(form: dict[str, str], message_sid: str) -> Response:
+    """Route one claimed inbound: the reply-window mark, then the blank, media or ladder path."""
     # Inbound direction: To = the deployment's Twilio number, From = the human.
     twilio_number = form.get("To", "")
     human_number = form.get("From", "")
@@ -240,9 +252,7 @@ async def twilio_inbound(request: Request) -> Response:
     if result.outcome is InboundAnswerOutcome.NO_CORRELATION:
         # No pending question (unrelated text or expired) — route to the bridge.
         return await _bridge_inbound(form, message_sid, reply_to_medium_message_id=quoted_sid)
-    # FORWARDED / RETRY_KEPT / BRIDGED: the ladder resolved (or already bridged) the
-    # reply; ack 204 and mark the sid seen so a redelivery is not re-processed.
-    await mark_seen(message_sid)
+    # FORWARDED / RETRY_KEPT / BRIDGED: the ladder resolved (or already bridged) the reply.
     return Response(status_code=204)
 
 
@@ -291,7 +301,6 @@ async def _bridge_inbound(
         await _accept_inbound(form, message_sid, reply_to_medium_message_id=reply_to_medium_message_id)
     except LookupError as exc:
         logger.warning("unrouted Twilio inbound %s dropped: %s", message_sid, exc)
-    await mark_seen(message_sid)
     return Response(status_code=204)
 
 
@@ -301,7 +310,7 @@ def _is_blank_inbound(form: dict[str, str]) -> bool:
 
 
 async def _reject_blank_inbound(form: dict[str, str], message_sid: str) -> Response:
-    """Answer a blank inbound with one unsupported-type notice, success-ack it and mark it seen.
+    """Answer a blank inbound with one unsupported-type notice and success-ack it.
 
     A pending question to the user is left parked, so their next message still answers it.
     """
@@ -313,7 +322,6 @@ async def _reject_blank_inbound(form: dict[str, str], message_sid: str) -> Respo
         kind=_blank_inbound_kind(form),
         reason=InboundRejectionReason.UNSUPPORTED_TYPE,
     )
-    await mark_seen(message_sid)
     return Response(status_code=204)
 
 
@@ -409,7 +417,7 @@ async def _accept_media_item(
     except MEDIA_FETCH_AND_INGEST_FAULTS as exc:
         if media_fault_is_transient(exc):
             # Transient (a 5xx/timeout at fetch, a torn body read): propagate so Twilio
-            # redelivers — the ``MessageSid`` stays unmarked, so the redelivery is re-processed
+            # redelivers — the ``MessageSid`` claim is released, so the redelivery is re-processed
             # rather than deduped away.
             raise
         await _reject_media_item(
@@ -469,26 +477,26 @@ async def _reject_media_item(
 ) -> None:
     """Notify the participant once that one media could not be received, then keep any caption.
 
-    The notice is guarded by a per-item seen marker (``f"{message_sid}:media:{index}:rejected"`` —
-    which cannot collide with a bare ``MessageSid``, as Twilio sids carry no colon): the marker is
-    set once the rejection seam returns, so a redelivery driven by a SIBLING item's transient fault
+    The notice is claimed under a per-item delivery key (``f"{message_sid}:media:{index}:rejected"`` —
+    which cannot collide with a bare ``MessageSid``, as Twilio sids carry no colon) and marked handled
+    once the rejection seam returns, so a redelivery driven by a SIBLING item's transient fault
     never repeats a rejection already handled. The seam logs a failed send of the notice and does
     not raise, so that item is not notified again; a fault the seam propagates (a route-resolution
-    store fault) leaves the marker unset and reaches the door's guard, so the retry notifies. When
+    store fault) releases the item's claim and reaches the door's guard, so the retry notifies. When
     the item carried the message ``Body`` as a caption, that text is still bridged as a turn (with
     the kind/mime parity params but no served reference — the media does not exist); that turn is
     idempotent under its ``provider_message_id``.
     """
-    item_key = f"{message_sid}:media:{index}:rejected"
-    if not await already_seen(item_key):
-        await tai42_app.conversations.notify_inbound_rejected(
-            channel_id="twilio",
-            recipient=client_address,
-            sender_identity=our_identity,
-            kind=kind.value,
-            reason=reason,
-        )
-        await mark_seen(item_key)
+    claim = await claim_delivery(f"{message_sid}:media:{index}:rejected")
+    if claim is not None:
+        async with settle_delivery(claim):
+            await tai42_app.conversations.notify_inbound_rejected(
+                channel_id="twilio",
+                recipient=client_address,
+                sender_identity=our_identity,
+                kind=kind.value,
+                reason=reason,
+            )
     if caption is not None:
         await tai42_app.conversations.accept(
             channel="twilio",

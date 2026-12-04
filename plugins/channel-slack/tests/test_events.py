@@ -4,6 +4,7 @@ the test secret — the flow always crosses real verification first."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -269,6 +270,40 @@ async def test_ladder_forward_error_releases_claim_then_retry_recovers(fake_redi
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
     assert body_json(response) == {"status": "forwarded"}
+
+
+async def test_a_redelivery_during_the_first_delivery_is_refused_503_and_a_failed_first_is_reprocessed(
+    fake_redis, channels, monkeypatch
+):
+    # Slack retries an event it did not see answered within 3 s while the first delivery is still
+    # running. That retry is answered 503 (never acked), so when the first then fails and releases,
+    # Slack's next retry reprocesses the event instead of it being lost.
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
+    entered, resume = asyncio.Event(), asyncio.Event()
+    ladder = channels.handle_inbound_answer
+
+    async def parked_ladder(**kwargs: Any) -> Any:
+        entered.set()
+        await resume.wait()
+        return await ladder(**kwargs)
+
+    monkeypatch.setattr(channels, "handle_inbound_answer", parked_ladder)
+
+    first = asyncio.ensure_future(slack_inbound(_signed(_event_body(event=_reply_event()))))
+    await entered.wait()
+    second = await slack_inbound(_signed(_event_body(event=_reply_event())))
+    assert second.status_code == 503
+    resume.set()
+    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+        await first
+    assert _DEDUPE_KEY not in fake_redis.store
+
+    channels.inbound_error = None
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    third = await slack_inbound(_signed(_event_body(event=_reply_event())))
+    assert body_json(third) == {"status": "forwarded"}
+    assert len(channels.inbound_calls) == 2  # the failed first and the reprocessing retry; never the 503'd one
 
 
 async def test_transport_error_wrapped_by_ladder_releases_claim(fake_redis, channels):

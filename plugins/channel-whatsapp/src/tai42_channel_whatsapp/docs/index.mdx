@@ -360,7 +360,7 @@ If the bytes cannot be received, the participant is told once and the media is n
 
 When a caption rode with a rejected media, the caption still bridges as a text-only turn so
 the message is never lost. A **transient** fetch fault (a `5xx`, a timeout, or a torn read)
-is not rejected: the webhook returns non-2xx, Meta redelivers, and the per-message dedupe
+is not rejected: the webhook returns non-2xx, Meta redelivers, and the per-message claim
 guards against a double turn.
 
 Params ride only on the bridge path — a tap or quick-reply that **answers** a
@@ -378,7 +378,9 @@ participant message whose text is blank (a reply button or list row with a blank
 a text with no body, a quick-reply with no text) is not bridged, with or without a
 question pending (the question stays open): it gets the one `unreadable` reply ("That
 message could not be read. Please send it again.") and a rejection event of kind `text`,
-`button`, or `button_reply`/`list_reply`. Each reply is sent once, deduped per message.
+`button`, or `button_reply`/`list_reply`. Each reply is sent once, deduped per message. A redelivery of a message already
+handled is acknowledged; one that arrives while the first delivery of its `wamid` is still
+being handled is answered `503`, so Meta retries it once that delivery has finished or failed.
 
 ## The 24-hour window and templates
 

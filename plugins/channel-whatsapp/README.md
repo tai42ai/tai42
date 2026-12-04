@@ -403,7 +403,7 @@ beside the unchanged answer; the answer arm sends no entry parameters, so the as
 > `attachments` entry (a `MediaItem` at the served URL) and the parity `media_*` params
 > off that one ingest. A **transient** fetch fault (a `5xx`, a timeout, a torn read)
 > raises so the webhook `5xx`s and Meta redelivers (idempotent through the per-`wamid`
-> dedupe); a **permanent** fault rejects with a participant notice — `too_large` (over
+> claim); a **permanent** fault rejects with a participant notice — `too_large` (over
 > the operator's per-kind cap), `unsupported_type` (the sniffed content is not on its
 > allowlist), or `could_not_receive` (the media is gone, the URL is guarded, or no store
 > is configured) — and, when a caption rode with it, bridges the caption as a text-only
@@ -436,7 +436,10 @@ the one `unsupported_type` notice, like an unknown message type; a participant m
 whose text is blank (a reply with a blank title, a text with no body, a quick-reply
 with no text) is not bridged and gets the one `unreadable` notice, with or without a
 question pending (the question stays open); its rejection event names the kind `text`,
-`button`, or `button_reply`/`list_reply`. Each notice is sent once per `wamid`.
+`button`, or `button_reply`/`list_reply`. Each notice is sent once per `wamid`. A
+redelivery of a message already handled is acknowledged; one that arrives while the first
+delivery of its `wamid` is still being handled is answered `503`, so Meta retries it once
+that delivery has finished or failed.
 
 ## Delivery statuses
 
