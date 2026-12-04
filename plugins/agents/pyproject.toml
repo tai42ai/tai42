@@ -98,7 +98,7 @@ dev = [
     # dependency, NEVER a runtime one — the shipped wheel stays contract-facing and
     # never imports tai42-skeleton (the ruff banned-api guard enforces that for src;
     # the e2e test is the sole, per-file-exempted importer).
-    "tai42-skeleton>=46.0,<47",
+    "tai42-skeleton>=47.0,<48",
 ]
 
 [tool.setuptools]
