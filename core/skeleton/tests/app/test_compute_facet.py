@@ -56,6 +56,7 @@ async def _probe(job: str, arg: int, timeout: float | None = None) -> object:
     return await app.tools.run_tool("compute_probe", {"job": job, "arg": arg, "timeout": timeout})
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_a_gil_holding_job_leaves_the_serving_loop_ticking(monkeypatch: pytest.MonkeyPatch) -> None:
     async with served(monkeypatch, COMPUTE_MANIFEST):
         await _probe("backtrack", 10)  # the worker has imported the job's module
@@ -66,6 +67,7 @@ async def test_a_gil_holding_job_leaves_the_serving_loop_ticking(monkeypatch: py
     assert ratio >= 0.8
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_health_answers_within_100_ms_while_a_compute_job_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     async with (
         served(monkeypatch, COMPUTE_MANIFEST) as server,
@@ -88,12 +90,14 @@ async def test_health_answers_within_100_ms_while_a_compute_job_runs(monkeypatch
     assert answered_in < 0.1
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_the_jobs_exception_reaches_the_tools_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     async with served(monkeypatch, COMPUTE_MANIFEST):
         with pytest.raises(ValueError, match="the job refused input 0"):
             await app.tools.run_tool("compute_probe", {"job": "refuse", "arg": 0})
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_a_timeout_terminates_the_job_and_the_next_job_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     async with served(monkeypatch, COMPUTE_MANIFEST):
         with pytest.raises(TimeoutError, match="its worker was terminated"):

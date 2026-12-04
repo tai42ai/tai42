@@ -39,7 +39,7 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ..versioning.conftest import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @pytest.fixture(autouse=True)

@@ -31,6 +31,7 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 
+from .._fakes.caller_identity import bound_caller_identity
 from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
 
 
@@ -131,7 +132,8 @@ async def test_admin_projection_is_total_without_jq(env: _Env):
     env.pg.add_route("/api/run-tool", "tools-run")
     env.routes(("/api/tools", ["GET"]), ("/api/run-tool", ["POST"]), ("/api/auth/me", ["GET"]))
     env.tools(["alpha", "beta"])
-    result = await build_projection("admin1", ["*"], {})
+    with bound_caller_identity("admin1", is_admin=True):
+        result = await build_projection("admin1", ["*"], {})
     assert result.admin is True
     assert result.owner_user_id is None
     assert {r.path for r in result.routes} == {"/api/tools", "/api/run-tool", "/api/auth/me"}
@@ -244,7 +246,8 @@ async def test_sub_mcp_filtered_by_mount_coverage(env: _Env):
             "secret": SimpleNamespace(tools=["t2"], transport="http"),
         }
     )
-    result = await build_projection("u1", ["mcp-app"], {})
+    with bound_caller_identity("u1"):
+        result = await build_projection("u1", ["mcp-app"], {})
     assert {e.slug for e in result.sub_mcp} == {"relay"}  # secret mount uncovered
     # No global tool door → tools is the union of the ALLOWED sub-MCP mounts' tools.
     assert result.tools == ["t1"]
@@ -293,7 +296,8 @@ async def test_global_tool_door_projects_every_registry_tool(env: _Env):
     env.pg.add_route("/api/tool-runs", "tools-run")
     env.routes(("/api/tool-runs", ["POST"]))
     env.tools(["a", "b", "c"])
-    result = await build_projection("admin1", ["*"], {})
+    with bound_caller_identity("admin1", is_admin=True):
+        result = await build_projection("admin1", ["*"], {})
     assert result.tools == ["a", "b", "c"]
 
 

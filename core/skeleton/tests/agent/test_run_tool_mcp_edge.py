@@ -25,7 +25,7 @@ from tai42_skeleton.manifest import Manifest
 
 from .conftest import _budget_flag, _LogCapture, _ManualClock, _plain_tools_manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 # The longest a test waits on a worker-thread signal before failing.
 _THREAD_SIGNAL_TIMEOUT = 30.0

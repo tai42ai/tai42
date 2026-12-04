@@ -11,7 +11,7 @@ carrying per-door copies that drift.
 
 The three live doors (the synchronous run-tool door, the MCP edge, the agent SSE doors) wrap their
 run in :func:`live_door_scope` — the run attribution and the subject context, both read from the
-identity the HTTP guard bound — and refuse an un-encodable failed outcome through
+identity the door bound — and refuse an un-encodable failed outcome through
 :func:`unencodable_outcome`.
 """
 
@@ -79,7 +79,7 @@ def api_state_context(door: str, subject: StateSubject | None, actor: str | None
 
 @contextmanager
 def live_door_scope(door: str, subject: StateSubject | None, *, attribute: bool) -> Iterator[None]:
-    """The scope a live door runs its caller's tool or agent in, under the identity the guard bound.
+    """The scope a live door runs its caller's tool or agent in, under the identity its door bound.
 
     When ``attribute`` and an identity is bound, its key (or account) as the run's attribution,
     so the run's trace is tagged with it; then the subject

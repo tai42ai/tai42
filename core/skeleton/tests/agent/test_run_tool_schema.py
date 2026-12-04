@@ -25,7 +25,7 @@ from tai42_skeleton.tools.binding.schema import _derive_input_schema
 
 from .conftest import _fixture_flag
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _manifest() -> Manifest:

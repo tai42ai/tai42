@@ -24,7 +24,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.result import _serialize_result
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MOD = "tests.app._fixtures.suspend_tool"
 

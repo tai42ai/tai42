@@ -23,7 +23,7 @@ from tai42_skeleton.tools.binding import UnknownToolError
 
 
 @pytest.fixture(autouse=True)
-def _entered_through_the_tools_door(door_context: StateContext) -> None:
+def _entered_through_the_tools_door(door_context: StateContext, as_the_platform: None) -> None:
     """The run-tool door reads the door its request entered through, as the route's entry deposited it."""
 
 

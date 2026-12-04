@@ -36,7 +36,7 @@ from tai42_skeleton.tools.stage_frames import (
     stage_frame,
 )
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 KEY = "tai42:chained-park:k"
 OTHER = "tai42:chained-park:other"

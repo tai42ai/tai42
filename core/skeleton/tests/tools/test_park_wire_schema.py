@@ -37,7 +37,7 @@ from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, val
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MOD = "tests.app._fixtures.suspend_tool"
 _STRICT = {"type": "object", "properties": {"v": {"type": "integer"}}, "required": ["v"]}

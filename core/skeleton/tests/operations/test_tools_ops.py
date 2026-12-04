@@ -225,7 +225,7 @@ async def test_run_tool_reveals_wrapped_secrets_for_the_live_caller(monkeypatch:
     assert result == RunResultAnswer(result={"token": "tok-4242-xyzzy"})
 
 
-@pytest.mark.usefixtures("preset_use_admitted")
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     # A real PRESET run by name through the sync door: the in-process dispatch carries
     # the wrapper out intact, and the door reveals it — the live caller gets the real
@@ -246,7 +246,7 @@ async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     assert result == RunResultAnswer(result={"account": "acme", "token": "tok-acme"})
 
 
-@pytest.mark.usefixtures("preset_use_admitted")
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 async def test_run_tool_of_a_preset_over_a_failed_connector_answers_the_error_envelope() -> None:
     # A connector's failed call keeps its error flag through a preset over it: the sync door
     # answers the same error envelope for the preset as for the connector itself, and a preset
@@ -323,6 +323,7 @@ async def test_run_tool_unencodable_key_502_body_is_ascii_safe_and_encodes(monke
     json.dumps(body).encode("utf-8")
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_run_tool_of_an_unencodable_model_leaf_is_a_502_with_the_field_path() -> None:
     # A tool whose result holds a model the encoder cannot render (a surrogate dict key inside) is
     # refused at the real dispatch seam and mapped by the sync door to a 502 naming the tool and

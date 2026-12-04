@@ -33,6 +33,7 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
 
@@ -159,7 +160,7 @@ def _entered_through(door: str) -> AbstractContextManager[None]:
 
 
 async def _submit_and_wait() -> None:
-    with _entered_through(API_TOOLS_DOOR.name):
+    with _entered_through(API_TOOLS_DOOR.name), bound_caller_identity("alice"):
         await ops.submit_run("alpha", {"x": 1})
     await _drain_supervisors()
 

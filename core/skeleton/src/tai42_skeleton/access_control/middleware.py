@@ -20,10 +20,8 @@ from tai42_skeleton.access_control.request_scopes import (
     set_request_is_admin,
 )
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, refusal_route
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.authz.execution import execution_identity_scope
-from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.authz.execution import deployment_identity_scope
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
@@ -320,10 +318,8 @@ class DeploymentPrincipalMiddleware:
     its per-request bind — never runs; the deployment's own account is then the one principal
     every request acts as. Installed only when access control is disabled, at the seam every
     HTTP door (REST + MCP transport) flows through and outside the audit entry, it binds for
-    the request span the caller id (:func:`~tai42_contract.access_control.context.set_request_user_id`)
-    and the execution identity — both the deployment's own, the identity the execution-identity
-    builder builds with access control off, which also opens the secret-read capability — and
-    restores both in the ``finally``.
+    the request span the deployment's own identity
+    (:func:`~tai42_skeleton.authz.execution.deployment_identity_scope`).
     """
 
     def __init__(self, app: ASGIApp):
@@ -335,9 +331,5 @@ class DeploymentPrincipalMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        token = set_request_user_id(DEPLOYMENT_PRINCIPAL)
-        try:
-            with execution_identity_scope(DEPLOYMENT_IDENTITY):
-                await self.app(scope, receive, send)
-        finally:
-            reset_request_user_id(token)
+        with deployment_identity_scope():
+            await self.app(scope, receive, send)

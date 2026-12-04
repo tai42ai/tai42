@@ -26,6 +26,8 @@ _MANIFEST = Manifest.model_validate(
 )
 _UNDER_NO_SUBJECT = {"thread": None, "has_subject": False, "actor": None}
 
+pytestmark = pytest.mark.usefixtures("as_the_platform")
+
 
 async def _call(server: FastMCP) -> dict[str, Any]:
     async with Client(server) as client:

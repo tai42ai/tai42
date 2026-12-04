@@ -18,7 +18,7 @@ from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _function_tool(fn):

@@ -33,7 +33,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @dataclass

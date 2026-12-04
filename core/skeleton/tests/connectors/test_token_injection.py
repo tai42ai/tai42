@@ -1043,6 +1043,7 @@ def _run_beside_the_managed_ping(
 
 @pytest.mark.parametrize("cardinality", ["one", "many"])
 @pytest.mark.usefixtures("preset_use_admitted", "door_context")
+@pytest.mark.usefixtures("as_the_platform")
 def test_a_managed_tool_resolves_per_request_and_its_run_row_records_the_connection(
     monkeypatch, mcp_server: mcp_fakes.FakeMcpServer, run_rows, cardinality: ConnectorCardinality
 ):
@@ -1073,6 +1074,7 @@ def test_a_managed_tool_resolves_per_request_and_its_run_row_records_the_connect
 
 
 @pytest.mark.usefixtures("preset_use_admitted", "door_context")
+@pytest.mark.usefixtures("as_the_platform")
 def test_a_managed_tool_called_as_a_nested_step_records_its_connection_on_the_outer_run_row(
     monkeypatch, mcp_server: mcp_fakes.FakeMcpServer, run_rows
 ):

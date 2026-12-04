@@ -192,6 +192,17 @@ def reset_tool_edge_verifier() -> None:
     _verifier = None
 
 
+def external_caller_id(caller_identity: CallerIdentity) -> str:
+    """The user id an external ``caller_identity`` dispatches as.
+
+    Raises :class:`PermissionDeniedError` when it has none: no caller is logged in.
+    """
+    user_id = caller_identity.user_id
+    if user_id is None:
+        raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+    return user_id
+
+
 async def check(
     caller_identity: CallerIdentity,
     operation_metadata: OperationMetadata,
@@ -221,9 +232,7 @@ async def check(
         return
     if caller_identity.is_internal:
         return
-    user_id = caller_identity.user_id
-    if user_id is None:
-        raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+    user_id = external_caller_id(caller_identity)
 
     # An identity the execution-identity builder built (it alone carries a fingerprint)
     # rather than the request-scope caller; keys several terms of the shared tail.

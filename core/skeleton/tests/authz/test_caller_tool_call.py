@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 import tai42_skeleton.authz.caller as caller_mod
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -62,6 +65,16 @@ def _op_registry() -> OperationRegistry:
     return reg
 
 
+@contextmanager
+def _logged_in(user_id: str) -> Iterator[None]:
+    """The request caller ``user_id``, bound as the guard binds an authenticated request's."""
+    token = set_request_user_id(user_id)
+    try:
+        yield
+    finally:
+        reset_request_user_id(token)
+
+
 async def _call(app: _FakeApp, name: str) -> None:
     await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
 
@@ -87,15 +100,26 @@ def test_projected_op_allowed_when_access_control_disabled(monkeypatch):
     asyncio.run(_call(_FakeApp(), "wipe"))
 
 
-def test_non_operation_tool_passes_through(monkeypatch):
+def test_a_logged_in_callers_non_operation_tool_takes_no_decision(monkeypatch):
     import tai42_skeleton.authz.resolver as resolver_mod
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
     monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
 
-    # A tool name that resolves to no operation is not op-authz's concern.
-    asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
+    with _logged_in("alice"):
+        asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
+
+
+def test_a_non_operation_tool_is_refused_with_no_caller_logged_in(monkeypatch):
+    import tai42_skeleton.authz.resolver as resolver_mod
+
+    reg = _op_registry()
+    monkeypatch.setattr(resolver_mod, "operation_registry", reg)
+    monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
+
+    with pytest.raises(PermissionDeniedError, match="no caller identity"):
+        asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
 
 
 def test_an_unclassifiable_dispatch_is_refused_instead_of_passed_through(monkeypatch):
@@ -106,7 +130,7 @@ def test_an_unclassifiable_dispatch_is_refused_instead_of_passed_through(monkeyp
     monkeypatch.setattr(resolver_mod, "operation_registry", OperationRegistry())
     monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
 
-    with pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
+    with _logged_in("alice"), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         asyncio.run(_call(_FakeApp(), "wipe"))
 
 
@@ -122,38 +146,26 @@ def test_an_unsettled_surface_is_not_refused_when_access_control_disabled(monkey
 
 def test_preset_over_projected_op_resolves_and_runs_authz_on_base(monkeypatch):
     """A preset whose ``base_tool`` is a projected operation resolves to that base op and
-    runs ``authz.check`` against the BASE op's metadata — DENY parity with dispatching the
-    base op directly (real check, no identity)."""
+    runs ``authz.check`` against the BASE op's metadata, as dispatching the base op directly does."""
     import tai42_skeleton.authz.resolver as resolver_mod
 
     reg = _op_registry()
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
     monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
 
-    # Capture which operation metadata the check runs against, delegating to the REAL
-    # check so the deny/allow outcome is the base op's, not a stub's.
     seen: list[str] = []
-    real_check = caller_mod.check
 
     async def spy_check(identity, op, arguments, **kwargs):
         seen.append(op.name)
-        return await real_check(identity, op, arguments, **kwargs)
 
     monkeypatch.setattr(caller_mod, "check", spy_check)
 
     app = _FakeApp(preset_manager=_FakePresetManager({"my_preset": "wipe"}))
 
-    # Dispatching the PRESET denies (no identity) — the base op's decision.
-    with pytest.raises(PermissionDeniedError, match="no caller identity"):
+    with _logged_in("alice"):
         asyncio.run(_call(app, "my_preset"))
-    # The check keyed on the BASE op's metadata (name "wipe"), not the preset name.
-    assert seen == ["wipe"]
-
-    # Parity: dispatching the base op DIRECTLY denies identically.
-    seen.clear()
-    with pytest.raises(PermissionDeniedError, match="no caller identity"):
         asyncio.run(_call(app, "wipe"))
-    assert seen == ["wipe"]
+    assert seen == ["wipe", "wipe"]
 
 
 def test_preset_over_projected_op_allowed_when_access_control_disabled(monkeypatch):

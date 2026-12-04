@@ -48,7 +48,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 
 class _FakeStates:

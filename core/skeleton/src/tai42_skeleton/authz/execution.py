@@ -13,8 +13,9 @@ owner lands on the very next fire.
 * :func:`execution_identity_scope` — the set/``finally``-reset of the contextvar, with the
   secret-read capability rebound, which :func:`bind_execution_identity` (a door's
   ``runs_as``), :func:`bind_job_identity` (the identity a worker job carries),
-  :func:`bind_internal_identity` (the platform acting for itself) and the HTTP entries bind
-  through. The crash-resume re-drive and the tool-run supervisor's rebind of a
+  :func:`bind_internal_identity` (the platform acting for itself),
+  :func:`deployment_identity_scope` (the deployment's own, with access control off) and the
+  HTTP guard bind through. The crash-resume re-drive and the tool-run supervisor's rebind of a
   captured identity set the contextvar and the capability themselves.
 * :func:`runs_as_to_bind` — the ``runs_as`` write rule both write doors of a fire-later
   record apply first: required with access control on, refused with it off.
@@ -40,6 +41,7 @@ from tai42_contract.access_control import (
     reset_request_secret_capability,
     set_request_secret_capability,
 )
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.errors import ErrorKind
 
@@ -54,7 +56,8 @@ from tai42_skeleton.access_control.standing import (
     _fingerprint_matches,
     resolve_standing,
 )
-from tai42_skeleton.authz.check import _authorize_pinned_route, check
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.authz.check import _authorize_pinned_route, check, external_caller_id
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity
@@ -235,6 +238,22 @@ def execution_identity_scope(identity: CallerIdentity) -> Iterator[CallerIdentit
     finally:
         reset_request_secret_capability(secret_capability_token)
         reset_execution_identity(token)
+
+
+@contextmanager
+def deployment_identity_scope() -> Iterator[CallerIdentity]:
+    """Bind the deployment's own identity, as the caller id and the execution identity, for the ``with`` body.
+
+    Entered only with access control off, where the deployment is the one principal; with it on
+    the deployment is no principal at all. A task created inside the body inherits the bind, so a
+    serve loop opened inside it binds every request it handles.
+    """
+    token = set_request_user_id(DEPLOYMENT_PRINCIPAL)
+    try:
+        with execution_identity_scope(DEPLOYMENT_IDENTITY) as identity:
+            yield identity
+    finally:
+        reset_request_user_id(token)
 
 
 @asynccontextmanager
@@ -452,18 +471,17 @@ async def authorize_execution_tool_call(
     if resolved is None:
         # A capability tool takes no scope/jq/LEVEL decision, but the identity was built
         # once at fire-open and a turn outlives that moment, so the liveness question is
-        # still asked. The identity's own terms are re-spelled here: no check() to defer to.
+        # still asked. The identity's own terms are asked here: no check() to defer to.
         if identity.is_internal:
             return
-        if identity.user_id is None:
-            raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+        user_id = external_caller_id(identity)
         if identity.key_fingerprint is None:
             # An invariant breach: a gate-on execution identity always carries one — ""
             # for a fingerprint-less ACCOUNT principal (resolved by the ONE equality),
             # None never. Refuse rather than re-read with no anchor at all.
             raise PermissionDeniedError("access denied: bound execution identity carries no key fingerprint")
         await assert_key_carries_authority(
-            policy_enforcer(settings), identity.user_id, bound_fingerprint=identity.key_fingerprint
+            policy_enforcer(settings), user_id, bound_fingerprint=identity.key_fingerprint
         )
         return
 

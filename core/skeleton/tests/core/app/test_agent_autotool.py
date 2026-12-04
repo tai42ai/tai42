@@ -14,7 +14,7 @@ import pytest
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 _MANIFEST = {
     "agents": [

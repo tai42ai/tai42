@@ -26,7 +26,7 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import call_connection as call_connection_module
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 
 def _install(cardinality: str) -> None:

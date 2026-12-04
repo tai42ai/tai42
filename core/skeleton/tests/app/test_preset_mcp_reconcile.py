@@ -203,6 +203,7 @@ def test_deregister_store_less_reconcile_opens_no_store(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_reload_mcp_refuses_name_owned_by_registered_preset(pg, monkeypatch):
     async def run():
         # The MCP is DOWN at boot, so ``svc_ping`` is unbound; a preset then takes
@@ -248,6 +249,7 @@ def _raise_on_population_read(monkeypatch) -> None:
     monkeypatch.setattr(type(instance.app.presets), "list_active_versioned_bodies", broken)
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_boot_never_binds_an_mcp_tool_under_a_stored_preset_name(pg, monkeypatch):
     # A stored preset owns ``svc_ping`` before the server serving ``ping`` boots: the
     # binder skips the name, so the preset registers over ``echo`` on every worker
@@ -410,6 +412,7 @@ def test_boot_refuses_a_pending_migration_before_any_probe_or_store_read(pg, mon
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_full_reload_refuses_a_pending_migration_and_the_live_epoch_keeps_serving(pg, monkeypatch):
     async def run():
         probe = AsyncMock(return_value=[_FakeMcpTool()])

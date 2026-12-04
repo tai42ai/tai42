@@ -34,6 +34,8 @@ from .._fakes.ownership_check import set_ownership_gate
 _SUBJECT = StateSubject(target_kind="tool", target_name="probe_door", kind="thread", key="t-1")
 _KEY = subject_key("tool", "probe_door", "thread", "t-1")
 
+pytestmark = pytest.mark.usefixtures("as_the_platform")
+
 
 def _register_probe_tools(inner_calls: list[str]) -> None:
     @app.tools.tool(force=True)

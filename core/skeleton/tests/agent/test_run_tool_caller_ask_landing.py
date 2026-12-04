@@ -20,7 +20,7 @@ from tai42_skeleton.manifest import Manifest
 
 from .conftest import _fixture_flag
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _manifest() -> Manifest:

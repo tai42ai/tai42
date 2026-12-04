@@ -2,12 +2,12 @@
 
 Every door binds it before its run starts, through
 :func:`~tai42_skeleton.authz.execution.execution_identity_scope`: the HTTP guard for an
-authenticated request, the access-control-off request entry for every request, a record's or
-a continuation's bind for a fire, a platform job for itself. The crash-resume re-drive sets it
-directly with the rebuilt identity of the run it re-drives. The tool-dispatch seam decides on
-it; ``None`` (the default) means the seam's decision does not run — under a door whose principal is
-the caller (no caller logged in) the dispatch gate decides on the request caller instead, which with
-access control on refuses a projected operation.
+authenticated request, the access-control-off request entry for every request and the stdio
+serve for its whole span, a record's or a continuation's bind for a fire, a platform job for
+itself. The crash-resume re-drive sets it directly with the rebuilt identity of the run it
+re-drives. The tool-dispatch seam decides on it; ``None`` (the default) means the seam's decision
+does not run — under a door whose principal is the caller (no caller logged in) the dispatch gate
+decides on the request caller instead, which with access control on refuses the dispatch.
 
 DELIBERATELY DISTINCT from the request-scope identity vars —
 :func:`~tai42_skeleton.authz.identity.resolve_caller_identity` never reads this one — so a

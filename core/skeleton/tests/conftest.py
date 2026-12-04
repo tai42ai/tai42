@@ -62,6 +62,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.doors import register_door
@@ -132,6 +133,16 @@ def as_the_platform() -> Iterator[None]:
     """The test's dispatches run as the platform acting for itself: what a tool does is tested, not who runs it."""
     with execution_identity_scope(INTERNAL_PRINCIPAL):
         yield
+
+
+@pytest.fixture
+def a_logged_in_caller() -> Iterator[None]:
+    """The request's caller is logged in, its id bound as the guard binds it: a door deciding on it admits it."""
+    token = set_request_user_id("alice")
+    try:
+        yield
+    finally:
+        reset_request_user_id(token)
 
 
 @pytest.fixture

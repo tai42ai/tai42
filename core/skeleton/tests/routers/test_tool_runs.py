@@ -57,8 +57,8 @@ def _interactions_double() -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
-def _entered_through_the_tools_door(door_context: StateContext) -> None:
-    """The submit door reads the door its request entered through, as the route's entry deposited it."""
+def _entered_through_the_tools_door(door_context: StateContext, a_logged_in_caller: None) -> None:
+    """The submit door reads the door its request entered through and its logged-in caller, as its entry binds them."""
 
 
 @pytest.fixture(autouse=True)
@@ -848,6 +848,7 @@ async def test_restricted_list_prunes_the_per_identity_index_not_the_shared_one(
     assert await wired.fake.zrevrange(wired.store.recent_key("alpha"), 0, -1) == ["ghost"]
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
     """A genuinely blocking SYNC tool running LONGER than ``liveness_ttl_seconds``
     must never be reconciled to ``lost`` — the exact regression the thread-offload

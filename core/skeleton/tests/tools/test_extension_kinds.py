@@ -21,7 +21,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 _EXTENDED_TOOLS = "tests.app._fixtures.extended_tools"
 

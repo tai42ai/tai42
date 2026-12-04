@@ -863,6 +863,7 @@ def test_tool_registry_info_forwarders():
 # -- run_tool / get_client_tools guards (patched lookups) ---------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_run_tool_rejects_non_function_tool():
     a = _fresh()
     a._tool_binding.get_tool = AsyncMock(return_value=MagicMock())  # not a FunctionTool
@@ -911,6 +912,7 @@ def test_get_client_tools_non_branchable_tool_raises():
 # -- started-app integration --------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_started_app_tool_extension_agent_and_client_tools():
     manifest = Manifest.model_validate(
         {
@@ -985,6 +987,7 @@ def test_stacked_extensions_compose_descriptions():
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_force_binds_tool_outside_manifest():
     async def run():
         async with app.app_context(Manifest.model_validate({})):
@@ -1018,6 +1021,7 @@ def test_tool_with_explicit_description_overrides_docstring():
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_toolkit_binds_adapted_tools():
     manifest = Manifest.model_validate(
         {"tools": [{"title": "widgets", "module": "tests.app._fixtures.toolkit_mod", "include": ["widgets_echo"]}]}

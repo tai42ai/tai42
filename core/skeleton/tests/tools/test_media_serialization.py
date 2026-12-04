@@ -24,7 +24,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MEDIA_MODULE = "tests.app._fixtures.media_tools"
 _PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()

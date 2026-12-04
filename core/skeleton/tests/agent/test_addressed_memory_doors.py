@@ -17,7 +17,7 @@ from tai42_skeleton.manifest import Manifest
 
 from .conftest import _fixture_flag
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MODULE = "tests.agent._addressed_memory_fixtures"
 

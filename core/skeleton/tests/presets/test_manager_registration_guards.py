@@ -16,7 +16,7 @@ from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 
 def test_name_conflict_raises_before_store_write(pg: FakeVersioningPg):

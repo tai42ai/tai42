@@ -1,4 +1,4 @@
-"""Bind a caller's execution identity shaped as the HTTP guard binds it for a request.
+"""Bind a caller as the HTTP guard binds it for a request: its execution identity and its caller id.
 
 ``owner`` set makes the caller a minted key acting as that owner (a non-administrator's owned
 key is restricted to its OWN key); ``owner=None`` an account, or an ownerless key, acting as
@@ -13,6 +13,7 @@ from contextlib import contextmanager
 
 import pytest
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -36,12 +37,16 @@ def caller_identity(user_id: str, *, owner: str | None = None, is_admin: bool = 
 def bound_caller_identity(
     user_id: str | None, *, owner: str | None = None, is_admin: bool = False
 ) -> Iterator[CallerIdentity | None]:
-    """Bind :func:`caller_identity` for the block; bind nothing when ``user_id`` is ``None``."""
+    """Bind :func:`caller_identity` and ``user_id`` as the request's caller for the block; nothing for ``None``."""
     if user_id is None:
         yield None
         return
-    with execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity:
-        yield identity
+    token = set_request_user_id(user_id)
+    try:
+        with execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity:
+            yield identity
+    finally:
+        reset_request_user_id(token)
 
 
 def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:

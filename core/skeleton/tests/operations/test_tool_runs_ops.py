@@ -143,7 +143,7 @@ class _FakeTools:
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, a_logged_in_caller):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
@@ -589,6 +589,7 @@ async def test_background_run_masks_wrapped_secrets_in_the_stored_record(wired):
     assert "tok-4242-xyzzy" not in record["result"]
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired):
     # A PRESET run by name through the in-process dispatch. Its forwarding fn
     # re-enters the parent tool's convert_result in-process,
@@ -615,6 +616,7 @@ async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_re
             await app.preset_manager.remove("acme_vault")
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secret(wired):
     # A preset baking a ``!ENV ${VAR}`` reference into its fixed_kwargs resolves the
     # variable to a wrapped ``SecretValue`` at bind and forwards it to the base tool;
@@ -649,6 +651,7 @@ async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secr
             await app.preset_manager.remove("ref_payload")
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_record_error(wired):
     # A secret preset whose output_schema the REAL value violates: the guard raises,
     # the background recorder persists the failure — but the durable ``error`` text must
@@ -936,17 +939,22 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
     assert get_execution_identity() is None
 
 
-async def test_submit_unauthenticated_binds_nothing(wired):
-    # No identity bound (an anonymous caller): the run stays identity-less — the async-ask
-    # seam then fail-closes loudly inside the tool.
+async def test_a_submit_with_no_caller_logged_in_is_refused_and_starts_no_run(wired):
+    from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+
     tools = _IdentityReadingTools()
     _bind_impl(wired.monkeypatch, tools)
     wired.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
 
-    await ops.submit_run("alpha", {"x": 1})
+    token = set_request_user_id(None)
+    try:
+        with pytest.raises(PermissionDeniedError, match="no caller identity"):
+            await ops.submit_run("alpha", {"x": 1})
+    finally:
+        reset_request_user_id(token)
     await _drain()
 
-    assert tools.seen_identities == [None]
+    assert tools.seen_identities == []
 
 
 async def test_a_background_submit_drains_its_subject_once_in_its_supervised_run(wired):

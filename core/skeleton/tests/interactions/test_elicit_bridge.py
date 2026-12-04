@@ -20,7 +20,7 @@ from tai42_skeleton.interactions.helper import InteractionTimeoutError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import context_bridge
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _bridge_ctx() -> context_bridge.PlatformBridgeContext:

@@ -8,7 +8,8 @@ import socket
 import stat
 import sys
 import uuid
-from typing import Any, cast
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 import uvicorn
@@ -27,6 +28,10 @@ from tai42_skeleton.connectors.meta_log_redactor import register_connector_log_r
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.settings.cache import app_args_settings
 from tai42_skeleton.settings.cache import manifest_path as default_manifest_path
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.server import TaiMCP
+    from tai42_skeleton.manifest import Manifest
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +146,22 @@ async def run_stdio():
     # resolve the manifest under it in one seam, so a store-only ``!ENV ${VAR}``
     # marker resolves to its real value before ``start()`` probes any mount.
     manifest = await app.lifecycle.read_boot_manifest()
-    async with app.app_context(manifest):
-        await app.run_async(transport="stdio")
+    await serve_stdio(app, manifest)
     return 0
+
+
+async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
+    """Serve ``app`` started with ``manifest`` over the stdio transport until its client closes the pipes.
+
+    No guard fronts stdio, so no request binds an identity: with access control off the serve binds
+    the deployment's own once, and every request it handles inherits it; with it on nothing is bound.
+    """
+    from tai42_skeleton.access_control.settings import access_control_settings
+    from tai42_skeleton.authz.execution import deployment_identity_scope
+
+    async with app.app_context(manifest):
+        with nullcontext() if access_control_settings().enable else deployment_identity_scope():
+            await app.run_async(transport="stdio")
 
 
 async def run_debug(config_kwargs: dict[str, Any]) -> int:

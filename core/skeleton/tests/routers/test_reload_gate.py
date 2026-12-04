@@ -526,6 +526,7 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
 # -- the serving loop is NOT frozen during a reload --------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_serving_loop_not_frozen_during_reload(monkeypatch: pytest.MonkeyPatch) -> None:
     """While a reload holds the gate and its body awaits on the serving loop, /health and a
     read-only GET both answer 200 on that same, still-running loop."""

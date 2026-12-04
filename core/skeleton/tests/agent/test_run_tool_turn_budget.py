@@ -17,7 +17,7 @@ from tai42_skeleton.tools.turn_budget import _turn_budget_armed, turn_budget
 
 from .conftest import _budget_flag, _fixture_flag, _ManualClock, _plain_tools_manifest
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 # -- deterministic budget expiry against a parked tool ------------------------
 # The turn budget arms an ``asyncio.timeout`` the moment a dispatch reaches the shared

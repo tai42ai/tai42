@@ -1,7 +1,7 @@
 """One authorization decision per MCP ``tools/call``, on the ``mcp`` and ``sub-mcp`` doors.
 
 An authenticated call is decided once, on the execution identity the door bound; a call with no
-logged-in caller is refused a projected operation before it runs, with the decision's own text.
+logged-in caller is refused before it runs, whatever tool it names, with the decision's own text.
 """
 
 from __future__ import annotations

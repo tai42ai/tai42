@@ -212,6 +212,7 @@ def test_list_surfaces_conflicted_badge(pg, emit):
 # -- create: happy paths + emit ----------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_persists_registers_emits(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -335,6 +336,7 @@ def test_create_residual_register_fail_preserves_soft_deleted_ghost(pg, emit, mo
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_over_existing_preset_409(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -439,6 +441,7 @@ def test_create_explicit_empty_extensions_400(pg, emit):
 # -- get / versions ----------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_over_stale_requested_unbound_name_seeds_extensions(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -499,6 +502,7 @@ def test_versions_list_and_get(pg, emit):
 # -- save-version + rollback -------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_reloads_and_serves_new_kwargs(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -533,6 +537,7 @@ def test_save_version_absent_404(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_rollback_serves_old_kwargs(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -563,6 +568,7 @@ def test_rollback_missing_version_404(pg, emit):
 # -- edit-path re-register atomicity -----------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_bad_extension_rejected_before_write(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -635,6 +641,7 @@ def test_save_version_residual_reload_failure_repoints_active_no_emit(pg, emit, 
 # -- delete ------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_delete_unregisters_base_and_branches_emits(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -683,6 +690,7 @@ def test_delete_absent_404(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_delete_conflicted_store_side_only_no_emit(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -706,6 +714,7 @@ def test_delete_conflicted_store_side_only_no_emit(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -766,6 +775,7 @@ def test_emit_baked_key_change_emits(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_emit_baked_value_only_change_emits_nothing(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -800,6 +810,7 @@ def test_emit_description_only_change_emits(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_emit_extensions_only_change_emits(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -825,6 +836,7 @@ def test_emit_extensions_only_change_emits(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_omitting_extensions_carries_them_forward(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -846,6 +858,7 @@ def test_save_version_omitting_extensions_carries_them_forward(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_clearing_extensions_tears_branch_and_emits(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -901,6 +914,7 @@ def test_emit_rollback_baked_key_change_emits(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_emit_rollback_extensions_only_change_emits(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -1319,6 +1333,7 @@ def test_two_concurrent_creates_one_wins_one_409(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_reload_completes_without_deadlock(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -1336,6 +1351,7 @@ def test_reload_completes_without_deadlock(pg, emit):
 # -- delete frees the name ---------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_delete_removes_and_frees_name(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -1423,6 +1439,7 @@ def test_delete_store_less_404_without_opening_store(store_less, emit):
 # -- rename ------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_rename_moves_row_rebinds_and_emits_once(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -1519,6 +1536,7 @@ def test_rename_store_less_404_without_opening_store(store_less, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_rename_onto_foreign_live_tool_409(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -1658,6 +1676,7 @@ def test_rename_rejected_while_reloading(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_rename_register_failure_compensates_repoints_store_no_emit(pg, emit, monkeypatch, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -2120,6 +2139,7 @@ def test_delete_conflicted_response_embeds_remove_fanout_report(pg, emit, backen
 # -- preset tool-reloader (backend-bus dispatch target) ----------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_preset_tool_reloader_reload_rebinds_from_active_body(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -2159,6 +2179,7 @@ def test_preset_tool_reloader_remove_drops_quarantine(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -2640,6 +2661,7 @@ def test_validate_store_less_501(monkeypatch, emit):
 # -- version-tags door -------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_set_version_tags_reflected_in_list_no_rebind(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -3537,6 +3559,7 @@ async def _save(name: str, body: dict[str, Any]):
     return await router.save_version(_request("POST", f"/api/presets/{name}/versions", name=name, body=body))
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_with_maps_binds_the_mapped_tool_and_answers_them(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
@@ -3556,6 +3579,7 @@ def test_create_with_maps_binds_the_mapped_tool_and_answers_them(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(pg, emit):
     # ``echo`` registers no input-schema support: the input map builds its whole argument object.
     text_schema = {
@@ -3586,6 +3610,7 @@ def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_takes_a_map_as_a_templated_text_object(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
@@ -3657,6 +3682,7 @@ def test_create_refuses_a_map_that_does_not_compile(pg, emit, field):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_carries_clears_and_sets_the_maps(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
@@ -3685,6 +3711,7 @@ def test_save_version_carries_clears_and_sets_the_maps(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_judges_a_map_against_the_carried_input_schema(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
@@ -3730,6 +3757,7 @@ def test_the_save_version_emptiness_refusal_names_the_maps(pg, emit):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_rollback_restores_the_target_versions_maps(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
@@ -3848,6 +3876,7 @@ def test_create_refuses_an_input_schema_its_extensions_cannot_present(pg, emit, 
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_an_open_input_schema_without_extensions_still_creates(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):

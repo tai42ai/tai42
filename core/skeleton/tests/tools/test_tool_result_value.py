@@ -21,7 +21,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import result as result_module
 from tai42_skeleton.tools.binding.result import _tool_result_value
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MARK = "reduce-probe"
 

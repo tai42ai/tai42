@@ -15,7 +15,7 @@ from tai42_skeleton.runs import chokepoint
 
 from .conftest import FakeRunIndexPg
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _list_request() -> Request:

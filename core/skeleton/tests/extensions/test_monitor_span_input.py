@@ -22,7 +22,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.recording_monitoring import RecordingMonitoring
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @pytest.fixture(autouse=True)

@@ -34,7 +34,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from .._fakes.bus import FakeBus
 from .._writer_exit_edge import stand_in_edge
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 _EXT_MODULE = "tests.app._fixtures.ext_kinds"
 _EXTENDED_TOOLS = "tests.app._fixtures.extended_tools"

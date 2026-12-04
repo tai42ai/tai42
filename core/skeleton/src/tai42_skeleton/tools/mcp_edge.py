@@ -207,10 +207,11 @@ class McpToolEdgeMiddleware(Middleware):
     tool's declared schema. Registered INNERMOST (after the reload middleware) so a
     reload-rejected call reaches no seam.
 
-    The call runs under the execution identity the HTTP guard bound: the run is attributed to the
-    caller and the surface's door is deposited (``mcp`` at the serving core, ``sub-mcp`` at a
-    sub-MCP mount) with the caller's ``_meta["tai42/subject"]`` as its subject, so a park
-    indexes under the caller's named subject. A refusal of the seam — the gate's, the door
+    The call runs under the execution identity its transport bound — over HTTP the access-control
+    entry's, over stdio the serving process's: the run is attributed to the caller and the
+    surface's door is deposited (``mcp`` at the serving core, ``sub-mcp`` at a sub-MCP mount) with
+    the caller's ``_meta["tai42/subject"]`` as its subject, so a park indexes under the caller's
+    named subject. A refusal of the seam — the gate's, the door
     admission's, the authorization's — is the edge's tool error of the same words.
     """
 

@@ -25,7 +25,7 @@ from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
 tai42_app.bind(app)
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 
 
 @pytest.fixture(autouse=True)
@@ -216,6 +216,28 @@ def test_a_preset_the_caller_may_not_use_is_left_out_of_the_listing(monkeypatch:
             return await tools_in_reach(app, ["plain_job", "saved_plain"])
 
     assert asyncio.run(run()) == {"plain_job"}
+
+
+def test_with_access_control_on_and_no_identity_bound_the_reach_is_empty_and_no_caller_is_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
+    async def no_caller_to_resolve() -> _Caller:
+        raise AssertionError("no caller is resolved for an empty reach")
+
+    monkeypatch.setattr(authority, "resolve_caller", no_caller_to_resolve)
+
+    async def run() -> set[str]:
+        async with app.app_context(_manifest()):
+            token = set_execution_identity(None)
+            try:
+                return await tools_in_reach(app, ["plain_job", "fenced_job"])
+            finally:
+                reset_execution_identity(token)
+
+    assert asyncio.run(run()) == set()
 
 
 def test_mcp_tool_edge_middleware_installed_on_main_server() -> None:

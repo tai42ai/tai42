@@ -175,7 +175,7 @@ def emit(monkeypatch) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def _entered_through_the_agents_door() -> Iterator[None]:
+def _entered_through_the_agents_door(as_the_platform: None) -> Iterator[None]:
     """The run doors read the door their request entered through, as the route's entry deposits it."""
     with state_context(StateContext(door=agents_router.API_AGENTS_DOOR.name, candidates=None, thread=None)):
         yield

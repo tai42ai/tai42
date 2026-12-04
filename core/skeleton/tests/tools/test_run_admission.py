@@ -24,7 +24,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.run_admission import detached_submit_run
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 
 tai42_app.bind(app)
 
@@ -166,9 +166,14 @@ def test_a_background_submit_of_a_model_call_is_checked_as_the_model_call():
     assert refusal == "a model-call started through door test:submits-tools, which is not declared to start it"
 
 
-def test_a_lost_submits_crash_resume_re_drive_is_checked_as_tool_submit():
+def test_a_lost_submits_crash_resume_re_drive_is_checked_as_tool_submit(monkeypatch: pytest.MonkeyPatch):
+    from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
     from tai42_skeleton.operations.tool_runs import reconcile
 
+    async def rebuilt(_key: str) -> Any:
+        return INTERNAL_PRINCIPAL
+
+    monkeypatch.setattr(reconcile, "_rebuild_crash_resume_identity", rebuilt)
     REPLAYED_RUNS.clear()
 
     async def dispatch() -> None:
@@ -176,6 +181,7 @@ def test_a_lost_submits_crash_resume_re_drive_is_checked_as_tool_submit():
         record = {
             "tool_name": "replayed_job",
             "arguments": '{"q": "replayed"}',
+            "principal": "alice",
             "state_context": _through(submits_only).model_dump_json(),
         }
         await reconcile._crash_resume("r-lost", record)

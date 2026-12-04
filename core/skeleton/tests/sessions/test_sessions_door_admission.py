@@ -22,6 +22,8 @@ from .conftest import SESSIONS_DOOR
 
 tai42_app.bind(app)
 
+pytestmark = pytest.mark.usefixtures("as_the_platform")
+
 _TOOLS = "tests.app._fixtures.run_kind_tools"
 
 

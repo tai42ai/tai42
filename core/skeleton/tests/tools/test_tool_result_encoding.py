@@ -29,7 +29,7 @@ from tai42_skeleton.tools.binding.result import (
     find_lone_surrogate,
 )
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 # A real lone high surrogate: a Python ``str`` code point in U+D800-U+DFFF that
 # ``json.dumps(...).encode("utf-8")`` rejects with "surrogates not allowed".

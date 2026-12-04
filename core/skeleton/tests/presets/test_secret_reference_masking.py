@@ -34,7 +34,7 @@ from tai42_skeleton.monitoring import (
 
 from ._manager_fixtures import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _VAR = "PRESET_MONITOR_SECRET_VAR"
 _RESOLVED = "resolved-monitor-credential"

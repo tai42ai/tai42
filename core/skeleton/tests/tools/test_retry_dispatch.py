@@ -27,7 +27,7 @@ from tai42_skeleton.tools.retry import ToolRetryRegistry
 
 from .._fakes.recording_monitoring import RecordingMonitoring
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @pytest.fixture

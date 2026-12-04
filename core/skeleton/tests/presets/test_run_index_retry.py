@@ -31,7 +31,7 @@ from tai42_skeleton.manifest import Manifest
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ..versioning.conftest import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _FIXTURES_MODULE = "tests.presets._retry_fixtures"
 

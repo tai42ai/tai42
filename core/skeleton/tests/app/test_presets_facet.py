@@ -107,6 +107,7 @@ def _reset_preset_registry():
 # -- create ------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_create_persists_and_registers(pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -181,6 +182,7 @@ def test_create_response_shape_equals_http_door(pg) -> None:
 # -- save_version ------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_save_version_creates_new_active_keeping_earlier(pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
