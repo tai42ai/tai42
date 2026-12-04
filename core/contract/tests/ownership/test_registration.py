@@ -168,3 +168,23 @@ def test_the_existence_view_lists_another_s_private_or_disabled_record_and_the_c
     record = _Widget.model_validate({"owner": owner, **fields})
     assert existence_listed("root", record) is listed
     assert bool(ExistenceQuery(caller="root", owners=None, after_name=None, limit=5).page([("w", record)])) is listed
+
+
+@pytest.mark.parametrize(
+    ("after_name", "limit", "page"),
+    [(None, 2, ["a", "c"]), ("a", 2, ["c", "d"]), ("c", 5, ["d", "f"])],
+    ids=["first", "after-a-name", "short-of-the-limit"],
+)
+def test_an_existence_page_is_the_listed_records_after_the_name_in_name_order_cut_at_the_limit(
+    after_name: str | None, limit: int, page: list[str]
+):
+    records = [
+        ("f", _Widget(owner="alice")),
+        ("d", _Widget(owner="alice", enabled=False)),
+        ("b", _Widget(owner="alice", visibility="shared", shared_with="*")),
+        ("c", _Widget(owner="bob")),
+        ("a", _Widget(owner="alice")),
+    ]
+    query = ExistenceQuery(caller="root", owners=None, after_name=after_name, limit=limit)
+
+    assert [row.name for row in query.page(records)] == page
