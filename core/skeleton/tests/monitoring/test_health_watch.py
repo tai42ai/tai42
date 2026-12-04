@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,29 @@ def _total(field: str) -> int:
 
 def _install(writer: Any) -> None:
     init_monitoring(_Backend(writer))  # type: ignore[arg-type]
+
+
+def _run_poll_loop_here(monkeypatch: pytest.MonkeyPatch, *, polls: int) -> None:
+    """Run ``_poll_loop`` on this thread for ``polls`` polls.
+
+    Installing a recording writer starts the process's daemon poll thread, which runs the
+    same loop; it keeps the real wait, so only this thread's loop is cut short.
+    """
+    real_wait = hw._wait_for_next_poll
+    here = threading.get_ident()
+    waits: list[int] = []
+
+    def wait() -> None:
+        if threading.get_ident() != here:
+            real_wait()
+            return
+        waits.append(1)
+        if len(waits) > polls:
+            raise SystemExit
+
+    monkeypatch.setattr(hw, "_wait_for_next_poll", wait)
+    with pytest.raises(SystemExit):
+        hw._poll_loop()
 
 
 def test_flush_and_poll_advance_the_counters_by_the_delta_never_twice():
@@ -344,16 +368,7 @@ def test_the_poll_thread_records_the_active_writer(monkeypatch: pytest.MonkeyPat
     _install(writer)
     before = _total("records_failed")
     writer.grow(records_failed=2)
-    calls: list[int] = []
-
-    def wait_once() -> None:
-        calls.append(1)
-        if len(calls) > 1:
-            raise SystemExit
-
-    monkeypatch.setattr(hw, "_wait_for_next_poll", wait_once)
-    with pytest.raises(SystemExit):
-        hw._poll_loop()
+    _run_poll_loop_here(monkeypatch, polls=1)
     assert _total("records_failed") - before == 2
 
 
@@ -377,17 +392,11 @@ def test_a_failed_poll_is_logged_and_the_thread_keeps_polling(
     writer = FakeWriter()
     _install(writer)
     monkeypatch.setattr(writer, "export_health", lambda: (_ for _ in ()).throw(RuntimeError("health read broke")))
-    calls: list[int] = []
-
-    def wait_twice() -> None:
-        calls.append(1)
-        if len(calls) > 2:
-            raise SystemExit
-
-    monkeypatch.setattr(hw, "_wait_for_next_poll", wait_twice)
-    with caplog.at_level(logging.ERROR), pytest.raises(SystemExit):
-        hw._poll_loop()
-    assert caplog.text.count("monitoring health poll failed") == 2
+    with caplog.at_level(logging.ERROR):
+        _run_poll_loop_here(monkeypatch, polls=2)
+    here = threading.get_ident()
+    failures = [r for r in caplog.records if r.thread == here and r.getMessage() == "monitoring health poll failed"]
+    assert len(failures) == 2
 
 
 async def test_in_process_totals_alert_once_and_an_unemitted_growth_is_restored(monkeypatch: pytest.MonkeyPatch):
