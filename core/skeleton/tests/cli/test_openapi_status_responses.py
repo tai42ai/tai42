@@ -133,7 +133,7 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/mcp-status/{title}/advertised-tools"),
     # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
     # reload-gated, so it carries that 503 alone.
-    ("POST", "/api/ownership/team-things/{kind}/{name}/transfer"),
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
     # The send door declares the transient channel-delivery UnavailableError (503,
     # retryable, carrying the medium's retry_after); it is not reload-gated, so it
@@ -438,7 +438,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),
     ("PUT", "/api/limits/{person}"),
-    ("POST", "/api/ownership/team-things/{kind}/{name}/transfer"),
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
     ("POST", "/api/login/claim"),
     ("POST", "/api/manifest/replace"),
     ("POST", "/api/marketplace/install"),

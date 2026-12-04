@@ -14,6 +14,7 @@ from tai42_contract.sandbox import SandboxError
 from tai42_contract.sessions import ForkedFrom
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 from tai42_skeleton.operations.limits import effective_limits
 from tai42_skeleton.operations.sessions import close_session, fork_session, rewind_session
@@ -27,7 +28,7 @@ from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, s
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 
 from .conftest import (
     DESTROY_FAILURE,
@@ -46,7 +47,7 @@ pytestmark = pytest.mark.integration
 
 
 async def _commands_done(session_id: str) -> bool:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT count(*) FROM session_commands WHERE session_id = %s AND kind = 'fork' AND done_at IS NULL",
             (session_id,),
@@ -128,7 +129,7 @@ async def test_a_fork_whose_turn_a_rewind_ahead_dropped_is_refused_on_both_logs(
     await world.idle(source)
     await world.released(source)
     template = await template_at(world.agent, 1)
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute(
             "INSERT INTO session_commands (session_id, kind, payload) VALUES (%s, 'rewind', '{\"turn\": 1}')",
             (source,),
@@ -253,7 +254,7 @@ async def test_a_source_hold_stopped_while_its_fork_opens_writes_nothing_more_an
 
 
 async def _holder_token(session_id: str) -> str | None:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute("SELECT holder FROM sessions WHERE id = %s", (session_id,))
         (holder,) = await cursor.fetchone()
     return holder

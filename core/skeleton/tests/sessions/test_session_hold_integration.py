@@ -20,6 +20,7 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.sessions import queue as queue_module
 from tai42_skeleton.sessions import writes
@@ -34,7 +35,7 @@ from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands, take_hold
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
 from .._fakes.hanging_call import hang_signalling
@@ -74,7 +75,7 @@ pytestmark = pytest.mark.integration
 
 async def _row_deleted(session_id: str) -> None:
     """Delete ``session_id``'s row, and with it every row of the session."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
 
 

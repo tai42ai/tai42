@@ -8,7 +8,8 @@ worker's hold and landing on a record not done alone. A step that finds the reco
 nothing and stops: the enable ended the act. The pass's write sets ``done_at``; then the record's
 readers are told — its administrator, or the remaining administrators where the principal ended
 itself — where the reader stands enabled, and a ``disabled`` principal enabled again is told of
-its end. Whoever holds the record completes it from where it stopped.
+its end, under one share of the guard's lock from the record's read through its told writes.
+Whoever holds the record completes it from where it stopped.
 """
 
 from __future__ import annotations
@@ -16,11 +17,13 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.connectors import CONNECTION_KIND
 from tai42_contract.ownership import OwnerRewrite
 
+from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.service.connection_service.revocation import (
@@ -32,19 +35,18 @@ from tai42_skeleton.ownership.end_rows import (
     EndRow,
     KindNames,
     RevokedConnection,
-    mark_administrator_told,
-    mark_owner_told,
+    mark_administrator_told_on,
+    mark_owner_told_on,
     read_end_on,
-    release_end,
+    release_end_on,
     write_step_on,
 )
+from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.tells import tell_administrator, tell_ended_principal
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
-from tai42_skeleton.sessions.ended import has_ended
-from tai42_skeleton.sessions.store import read_record
-from tai42_skeleton.sessions.writes import session_write
+from tai42_skeleton.sessions.expire_now import expire_session_now
 
-Step = Callable[[EndRow], Awaitable[EndRow]]
+Step = Callable[[EndRow, SharedPrincipalGuard], Awaitable[EndRow]]
 
 
 def _tallied(groups: list[KindNames], kind: str, noun: str, names: list[str]) -> list[KindNames]:
@@ -55,28 +57,16 @@ def _tallied(groups: list[KindNames], kind: str, noun: str, names: list[str]) ->
     return [*others, KindNames(kind=kind, noun=noun, names=merged)] if merged else others
 
 
-async def _expire_sessions(row: EndRow) -> EndRow:
-    """Expire each listed session not ended: ``expires_at`` now, cause ``account_ended``, and an ``expire`` command."""
+async def _expire_sessions(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
+    """Expire each listed session not ended for ``account_ended``, through the sessions' own operation."""
     expired = list(row.expired)
     for session_id in row.works_on.expire:
-        if session_id in expired:
-            continue
-        record = await read_record(session_id)
-        if record is None:
-            continue
-        if record.expiry_cause == "account_ended":
+        if session_id not in expired and await expire_session_now(session_id, "account_ended"):
             expired.append(session_id)
-            continue
-        if has_ended(record, datetime.now(UTC)):
-            continue
-        async with session_write() as write:
-            await write.set(session_id, expires_at=await write.now(), expiry_cause="account_ended")
-            await write.write_command(session_id, "expire", {})
-        expired.append(session_id)
     return dataclasses.replace(row, expired=expired)
 
 
-async def _revoke_connections(row: EndRow) -> EndRow:
+async def _revoke_connections(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
     """Revoke each listed private connection at the vendor first, keeping the vendor's answer on the record."""
     revoked = list(row.revoked)
     done = {item.name for item in revoked}
@@ -92,7 +82,7 @@ async def _revoke_connections(row: EndRow) -> EndRow:
     return dataclasses.replace(row, revoked=revoked)
 
 
-async def _remove_with_account(row: EndRow) -> EndRow:
+async def _remove_with_account(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
     """A removal's private connections and personal records of a removable kind, removed with the account."""
     removed = list(row.removed_with_account)
     for group in row.works_on.remove:
@@ -109,8 +99,12 @@ async def _remove_with_account(row: EndRow) -> EndRow:
     return dataclasses.replace(row, removed_with_account=removed)
 
 
-async def _pass_things(row: EndRow) -> EndRow:
-    """Pass each listed shared connection and team thing to the record's administrator as it stands."""
+async def _pass_things(row: EndRow, share: SharedPrincipalGuard) -> EndRow:
+    """Pass each listed shared connection and team thing to the record's administrator as it stands.
+
+    Each kind's listed records are locked before they are read, so a record an administrator's act
+    moved meanwhile is read as that act left it.
+    """
     passed = list(row.passed)
     needs_key = list(row.needs_key)
     if row.administrator == row.principal:
@@ -118,6 +112,7 @@ async def _pass_things(row: EndRow) -> EndRow:
     for group in row.works_on.passes:
         registration = instance.app.ownership.registration(group.kind)
         moved: list[str] = []
+        await lock_owned_records(share.connection, group.kind, group.names)
         for name, record in await registration.records_named(group.names):
             if record.owner == row.principal:
                 await registration.rewrite_owner(
@@ -146,7 +141,7 @@ async def _run_step(end_id: str, holder: str, step: Step, *, done: bool) -> EndR
         row = await read_end_on(share.connection, end_id)
         if row.done_at is not None:
             return None
-        stepped = await step(row)
+        stepped = await step(row, share)
         if not await write_step_on(share.connection, stepped, holder, done=done):
             return None
     return stepped
@@ -168,36 +163,38 @@ async def _run_steps(end_id: str, holder: str, kind: str) -> EndRow | None:
     return await _run_step(end_id, holder, _pass_things, done=True)
 
 
-async def _standing_enabled(principal: str) -> bool:
-    row = await access_control_store().get_principal(principal)
+def _stands_enabled(principals: dict[str, dict[str, Any]], principal: str) -> bool:
+    row = principals.get(principal)
     return row is not None and not row["disabled"]
 
 
-async def _owner_tell_owed(row: EndRow) -> bool:
-    return row.kind == "disabled" and row.owner_told_at is None and await _standing_enabled(row.principal)
+async def _tell(end_id: str, holder: str) -> None:
+    """Write the record's owed notifications, each with its told write; release the hold where a reader cannot read.
 
-
-async def _tell(row: EndRow, holder: str) -> None:
-    """Write the record's owed notifications, each with its told write; release the hold where a reader cannot read."""
-    owner_owed = await _owner_tell_owed(row)
-    if row.administrator_told_at is None:
-        readers: list[tuple[str, PrincipalKind]] = []
-        if row.self_ended:
-            readers = [
-                (admin, kind) for admin, kind in await access_control_store().enabled_admins() if admin != row.principal
-            ]
-        elif await _standing_enabled(row.administrator):
-            readers = [(row.administrator, row.administrator_kind)]
-        if readers:
-            for reader, kind in readers:
-                await tell_administrator(row, reader, kind)
-            if not await mark_administrator_told(row.id, holder, release=not owner_owed):
-                return
-    if owner_owed:
-        await tell_ended_principal(row)
-        await mark_owner_told(row.id, holder)
-        return
-    await release_end(row.id, holder)
+    One share of the guard's lock is held from the record's read through its told writes, so no
+    end re-points the record or ends a reader between the reader's choice and its told write.
+    """
+    async with access_control_store().shared_guard_txn(()) as share:
+        conn = share.connection
+        row = await read_end_on(conn, end_id)
+        standing = await share.read_principals({row.principal, row.administrator})
+        owner_owed = row.kind == "disabled" and row.owner_told_at is None and _stands_enabled(standing, row.principal)
+        if row.administrator_told_at is None:
+            readers: list[tuple[str, PrincipalKind]] = []
+            if row.self_ended:
+                readers = [(admin, kind) for admin, kind in await share.enabled_admins() if admin != row.principal]
+            elif _stands_enabled(standing, row.administrator):
+                readers = [(row.administrator, row.administrator_kind)]
+            if readers:
+                for reader, kind in readers:
+                    await tell_administrator(row, reader, kind)
+                if not await mark_administrator_told_on(conn, row, holder, release=not owner_owed):
+                    return
+        if owner_owed:
+            await tell_ended_principal(row)
+            await mark_owner_told_on(conn, row.id, holder)
+            return
+        await release_end_on(conn, row.id, holder)
 
 
 async def complete_end(row: EndRow, holder: str) -> None:
@@ -205,12 +202,9 @@ async def complete_end(row: EndRow, holder: str) -> None:
 
     A step that fails raises, the record not done and its hold lapsing with the lease.
     """
-    if row.done_at is None:
-        stepped = await _run_steps(row.id, holder, row.kind)
-        if stepped is None:
-            return
-        row = stepped
-    await _tell(row, holder)
+    if row.done_at is None and await _run_steps(row.id, holder, row.kind) is None:
+        return
+    await _tell(row.id, holder)
 
 
 __all__ = ["complete_end"]

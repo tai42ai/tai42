@@ -25,7 +25,6 @@ from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.ownership.settings import ownership_complete_settings
 from tai42_skeleton.ownership.tells import tell_former_owner
 from tai42_skeleton.ownership.transfer_rows import mark_transfer_told, take_untold_transfers
-from tai42_skeleton.sessions.settings import sessions_settings
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +32,7 @@ _LOCK_KEY: Final = "tai42:ownership:complete"
 
 
 async def _complete_lock(interval: int) -> bool:
-    async with client_ctx(RedisClient, sessions_settings().redis) as redis:
+    async with client_ctx(RedisClient, ownership_complete_settings().redis) as redis:
         return bool(await redis.set(_LOCK_KEY, secrets.token_hex(8), nx=True, px=interval * 1000))
 
 

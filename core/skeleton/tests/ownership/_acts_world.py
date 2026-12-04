@@ -3,8 +3,8 @@
 Principals and the two act tables live in the real database; the owned kinds are neutral
 in-memory ones registered as a plugin registers them — a team kind, a removable personal kind and
 a connection kind — beside the real session kind over the real session table. A connection's
-revocation at its vendor and its removal, a session's holder, the notification sink and the
-enforcement refresh are recorded: each is proven by its own module's tests.
+read through its service, its revocation at its vendor and its removal, a session's holder, the
+notification sink and the enforcement refresh are recorded: each is proven by its own module's tests.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any, ClassVar
 
 import pytest
 from tai42_contract.connectors import CONNECTION_KIND
-from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.ownership import OwnedKind, OwnedRecord
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.ownership import whole_store_registration
@@ -31,24 +31,13 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.db import skeleton_entry
-from tai42_skeleton.ownership import completer, end_steps, tells
+from tai42_skeleton.ownership import completer, end_steps, principal_end, tells
 from tai42_skeleton.sessions.ownership import session_registration
 
 from .._fakes.caller_identity import caller_identity
-from .._fakes.team_kinds import TeamKindStore
+from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
 
 OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-GADGETS = OwnedKind(level=OwnershipLevel.TEAM, key="gadgets", noun=KindNoun(one="gadget", many="gadgets"))
-KEEPSAKES = OwnedKind(level=OwnershipLevel.PERSONAL, key="keepsakes", noun=KindNoun(one="keepsake", many="keepsakes"))
-
-
-class Gadget(OwnedRecord):
-    ownership_kind: ClassVar[OwnedKind] = GADGETS
-
-
-class Keepsake(OwnedRecord):
-    ownership_kind: ClassVar[OwnedKind] = KEEPSAKES
 
 
 class Link(OwnedRecord):
@@ -139,7 +128,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     keepsakes = whole_store_registration(KEEPSAKES, read_all=keepsakes_read_all, rewrite=keepsakes_rewrite)
     for registration in (
         whole_store_registration(GADGETS, read_all=world.gadgets.read_all, rewrite=world.gadgets.rewrite),
-        whole_store_registration(CONNECTION_KIND, read_all=world.links.read_all, rewrite=world.links.rewrite),
+        whole_store_registration(CONNECTION_KIND, read_all=lambda: world.links.read_all(), rewrite=world.links.rewrite),
         type(keepsakes)(
             kind=KEEPSAKES,
             list_by_owner=keepsakes.list_by_owner,
@@ -166,6 +155,10 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
         world.removed.append(connection_id)
         return world.links.records.pop(connection_id, None) is not None
 
+    async def load_link(connection_id: str, *, include_expired: bool) -> OwnedRecord:
+        assert include_expired
+        return world.links.records[connection_id]
+
     async def serve(session_id: str) -> None:
         world.served.append(session_id)
 
@@ -181,6 +174,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
 
     monkeypatch.setattr(end_steps, "revoke_connection", revoke)
     monkeypatch.setattr(end_steps, "remove_revoked_connection", remove)
+    monkeypatch.setattr(principal_end, "load_record", load_link)
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
     monkeypatch.setattr(roles, "refresh_enforcement", refreshed)

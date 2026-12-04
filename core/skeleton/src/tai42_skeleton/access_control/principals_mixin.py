@@ -178,12 +178,36 @@ async def _insert_principal_on_cursor(
     return _principal_row(row)
 
 
+async def _principal_rows_on(conn: AsyncConnection[TupleRow], user_ids: Collection[str]) -> dict[str, dict[str, Any]]:
+    """The rows of ``user_ids`` by id, read on ``conn``; an id with no row is absent."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"SELECT {_PRINCIPAL_COLUMNS} FROM access_control_principals WHERE user_id = ANY(%s)",  # noqa: S608 constant column list, not user input
+            (sorted(set(user_ids)),),
+        )
+        rows = await cur.fetchall()
+    return {row[0]: _principal_row(row) for row in rows}
+
+
 @dataclass(frozen=True, slots=True)
 class SharedPrincipalGuard:
-    """A share of the principal guard's lock: its transaction's connection and the principal rows read under it."""
+    """A share of the principal guard's lock: its transaction's connection and the principal rows read under it.
+
+    Every read made through it is made under the share, so no guarded mutation lands between it
+    and a write the share's holder makes on the connection.
+    """
 
     connection: AsyncConnection[TupleRow]
     principals: dict[str, dict[str, Any]]
+
+    async def read_principals(self, user_ids: Collection[str]) -> dict[str, dict[str, Any]]:
+        """The rows of ``user_ids`` by id as they stand under the share; an id with no row is absent."""
+        return await _principal_rows_on(self.connection, user_ids)
+
+    async def enabled_admins(self) -> list[tuple[str, PrincipalKind]]:
+        """Each enabled admin principal's id and kind as they stand under the share, in id order."""
+        async with self.connection.cursor() as cur:
+            return await _enabled_admins_on_cursor(cur, None)
 
 
 class PrincipalGuard:
@@ -393,14 +417,10 @@ class PrincipalsStoreMixin(ABC):
         yielded connection commits or rolls back with the block.
         """
         pool = await self._guard_pool()
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
-            await cur.execute(
-                f"SELECT {_PRINCIPAL_COLUMNS} FROM access_control_principals WHERE user_id = ANY(%s)",  # noqa: S608 constant column list, not user input
-                (sorted(set(user_ids)),),
-            )
-            rows = await cur.fetchall()
-            yield SharedPrincipalGuard(connection=conn, principals={row[0]: _principal_row(row) for row in rows})
+        async with pool.connection() as conn, conn.transaction():
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
+            yield SharedPrincipalGuard(connection=conn, principals=await _principal_rows_on(conn, user_ids))
 
     @asynccontextmanager
     async def principals_under_shared_guard(
@@ -409,11 +429,6 @@ class PrincipalsStoreMixin(ABC):
         """The rows of ``user_ids`` by id, held under :meth:`shared_guard_txn`'s share through the block."""
         async with self.shared_guard_txn(user_ids) as share:
             yield share.principals
-
-    async def enabled_admins(self) -> list[tuple[str, PrincipalKind]]:
-        """Each enabled admin principal's id and kind, in id order."""
-        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
-            return await _enabled_admins_on_cursor(cur, None)
 
     async def principal_policies(self, user_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Each existing principal's own policy body, by principal id, in one query.

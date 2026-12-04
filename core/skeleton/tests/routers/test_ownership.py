@@ -1,0 +1,56 @@
+"""The existence view's act routes address a record by the key its kind's own routes address it by."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.testclient import TestClient
+from tai42_contract.access_control.models import AccessPolicy
+from tai42_kit.settings import reset_all_settings
+
+import tai42_skeleton.routers.ownership as router
+from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.operations import team_things as ops
+from tai42_skeleton.operations._authority import Caller
+
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.team_kinds import ADMIN, MAKER, Gadget, TeamKindStore, installed_team_kinds
+
+_NESTED = "docs/report.pdf"
+
+
+@pytest.fixture
+def gadgets(monkeypatch: pytest.MonkeyPatch) -> Iterator[TeamKindStore]:
+    async def _admin() -> Caller:
+        return Caller(caller_id=ADMIN, policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
+
+    monkeypatch.setattr(ops, "resolve_caller", _admin)
+    stores = installed_team_kinds(monkeypatch)
+    stores["gadgets"].records[_NESTED] = Gadget(owner=MAKER, enabled=False)
+    set_ownership_gate(monkeypatch, enable=True)
+    with bound_caller_identity(ADMIN, is_admin=True):
+        yield stores["gadgets"]
+    reset_all_settings()
+
+
+def _client() -> TestClient:
+    routes = [
+        Route(operation_metadata_of(op).route_template or "", handler, methods=["POST"])
+        for op, handler in (
+            (ops.disable_team_thing, router.disable_team_thing),
+            (ops.enable_team_thing, router.enable_team_thing),
+        )
+    ]
+    return TestClient(Starlette(routes=routes))
+
+
+def test_an_act_reaches_a_stored_file_in_a_folder_by_its_resource_id(gadgets: TeamKindStore) -> None:
+    answer = _client().post(f"/api/ownership/team-things/gadgets/{_NESTED}/enable")
+
+    assert answer.status_code == 200, answer.text
+    assert gadgets.writes == [(_NESTED, True)]
+    assert gadgets.locked == [_NESTED]

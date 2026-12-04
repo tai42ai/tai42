@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
+from typing import Any
 
 from tai42_contract.ownership import OwnedKind, OwnerEndedError, OwnerUnboundError
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
+
+
+def refuse_ended_owners(kind: OwnedKind, owners: Collection[str], principals: Mapping[str, dict[str, Any]]) -> None:
+    """Raise :class:`~tai42_contract.ownership.OwnerEndedError` for the first of ``owners`` in id order that has ended.
+
+    ``principals`` holds the rows read under the share; an owner whose row is absent or disabled has ended.
+    """
+    for owner in sorted(owners):
+        principal = principals.get(owner)
+        if principal is None or principal["disabled"]:
+            raise OwnerEndedError(kind, owner)
 
 
 @asynccontextmanager
@@ -36,10 +48,7 @@ async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> Async
         yield
         return
     async with access_control_store().principals_under_shared_guard(named) as principals:
-        for owner in sorted(named):
-            principal = principals.get(owner)
-            if principal is None or principal["disabled"]:
-                raise OwnerEndedError(kind, owner)
+        refuse_ended_owners(kind, named, principals)
         yield
 
 

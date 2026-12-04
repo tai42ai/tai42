@@ -32,6 +32,16 @@ class OwnedRecordRow(BaseModel):
     enabled: bool
 
 
+def existence_listed(caller: PrincipalId, record: OwnedRecord) -> bool:
+    """Whether the existence view lists ``record`` to the administrator ``caller``.
+
+    Another principal's record that is private or disabled, and the caller's own disabled one.
+    """
+    if record.owner == caller:
+        return not record.enabled
+    return record.visibility == "private" or not record.enabled
+
+
 class ExistenceQuery(BaseModel):
     """One page of a kind's records an administrator may see exist.
 
@@ -54,11 +64,7 @@ class ExistenceQuery(BaseModel):
             for name, record in records
             if (self.owners is None or record.owner in self.owners)
             and (self.after_name is None or name > self.after_name)
-            and (
-                not record.enabled
-                if record.owner == self.caller
-                else record.visibility == "private" or not record.enabled
-            )
+            and existence_listed(self.caller, record)
         ]
         return sorted(rows, key=lambda row: row.name)[: self.limit]
 
@@ -101,4 +107,4 @@ class OwnedKindRegistration:
             raise ValueError(f"{self.kind.key}: a team kind passes with its owner's end and is never removed with it")
 
 
-__all__ = ["ExistenceQuery", "OwnedKindRegistration", "OwnedRecordRow", "OwnerRewrite"]
+__all__ = ["ExistenceQuery", "OwnedKindRegistration", "OwnedRecordRow", "OwnerRewrite", "existence_listed"]

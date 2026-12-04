@@ -619,6 +619,8 @@ CREATE TABLE IF NOT EXISTS principal_ends (
 CREATE INDEX IF NOT EXISTS principal_ends_principal_idx ON principal_ends (principal) WHERE done_at IS NULL;
 CREATE INDEX IF NOT EXISTS principal_ends_administrator_idx ON principal_ends (administrator)
     WHERE administrator_told_at IS NULL;
+CREATE INDEX IF NOT EXISTS principal_ends_owner_untold_idx ON principal_ends (principal)
+    WHERE kind = 'disabled' AND owner_told_at IS NULL;
 
 -- ============================================================
 -- Tool metadata overlay — folders + per-tool organizational row

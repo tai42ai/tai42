@@ -27,7 +27,7 @@ API_LIMITS_DOOR = DoorDeclaration(
     identity="caller",
     thread="none",
     may_start=(),
-    studio_page=None,
+    studio_page="members",
     owner=__name__,
 )
 register_door(API_LIMITS_DOOR)

@@ -593,7 +593,8 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     re-enable needs no count. A disable is the principal's end: what it holds is listed under
     the guard and the end refused as :func:`~tai42_skeleton.ownership.principal_end.list_principal_end`
     refuses it, nothing written; its record is written with the change, and its steps run after the
-    commit, a failing step raised with the account disabled. A re-enable ends every act on the
+    commit, a failing step raised with the account disabled. A disable of a disabled principal lists
+    nothing and writes no record. A re-enable ends every act on the
     principal not done, in its transaction. The guard writes both the authoritative
     ``access_control_principals.disabled`` column and its ``policy_data['disabled']``
     projection in one transaction; enforcement is refreshed after it commits. Raises
@@ -608,9 +609,13 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     async with access_control_store().principal_guard_txn() as guard:
         if disabled:
             await guard.refuse_if_last_admin(user_id)
-            listed = await list_principal_end(guard, user_id, "disabled")
-            committed = await guard.set_disabled(user_id, True)
-            opened = await record_principal_end(guard, listed)
+            standing = await guard.read(user_id)
+            if standing is not None and standing["disabled"]:
+                committed = await guard.set_disabled(user_id, True)
+            else:
+                listed = await list_principal_end(guard, user_id, "disabled")
+                committed = await guard.set_disabled(user_id, True)
+                opened = await record_principal_end(guard, listed)
         else:
             committed = await guard.set_disabled(user_id, False)
             await close_ends_on(guard.connection, user_id)

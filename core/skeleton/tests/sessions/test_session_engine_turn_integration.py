@@ -22,13 +22,13 @@ from tai42_contract.agent_kinds import (
     UsageEvent,
 )
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import engine_turns
 from tai42_skeleton.sessions.actor.held import HoldEndedError
 from tai42_skeleton.sessions.actor.running_holders import held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
-from tai42_skeleton.sessions.store import sessions_transaction
 from tai42_skeleton.sessions.streams import wake_holder
 
 from .conftest import (
@@ -126,7 +126,7 @@ async def test_an_engine_event_during_a_turn_is_refused_at_the_call(world: Sessi
 
 
 async def _engine_turn_commands(session_id: str) -> int:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT count(*) FROM session_commands WHERE session_id = %s AND kind = 'engine_turn'", (session_id,)
         )
@@ -172,7 +172,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
 
 
 async def _engine_turn_command_taken(session_id: str) -> bool:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT count(*) FROM session_commands"
             " WHERE session_id = %s AND kind = 'engine_turn' AND taken_at IS NOT NULL",

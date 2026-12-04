@@ -1,4 +1,4 @@
-"""The skeleton database's transaction the ownership acts' two tables are written in outside the principal guard."""
+"""One transaction on a connection of the skeleton database's app pool."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 
 
 @asynccontextmanager
-async def act_transaction() -> AsyncIterator[Any]:
+async def skeleton_transaction() -> AsyncIterator[Any]:
     """A connection of the skeleton's pool inside one transaction, committed whole or not at all."""
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -24,4 +24,4 @@ async def act_transaction() -> AsyncIterator[Any]:
         yield conn
 
 
-__all__ = ["act_transaction"]
+__all__ = ["skeleton_transaction"]

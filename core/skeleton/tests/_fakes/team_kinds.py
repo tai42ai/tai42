@@ -6,6 +6,9 @@ for an administrator, two makers and a service principal, and the person each be
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -41,11 +44,12 @@ class Keepsake(OwnedRecord):
 
 
 class TeamKindStore:
-    """One kind's records by name, and every ``enabled`` write the registration made."""
+    """One kind's records by name, every ``enabled`` write the registration made, and every record an act locked."""
 
     def __init__(self, records: dict[str, OwnedRecord]) -> None:
         self.records = records
         self.writes: list[tuple[str, bool]] = []
+        self.locked: list[str] = []
 
     async def read_all(self) -> list[tuple[str, OwnedRecord]]:
         return list(self.records.items())
@@ -88,6 +92,16 @@ def installed_team_kinds(monkeypatch: pytest.MonkeyPatch) -> dict[str, TeamKindS
         async def get_principal(self, principal: str) -> dict[str, Any] | None:
             return rows.get(principal)
 
+        @asynccontextmanager
+        async def shared_guard_txn(self, _user_ids: Collection[str]) -> AsyncIterator[SimpleNamespace]:
+            yield SimpleNamespace(connection=None, principals={})
+
+    stores = {"gadgets": gadgets, "widgets": widgets, "keepsakes": keepsakes}
+
+    async def lock(_conn: object, kind: str, names: Collection[str]) -> None:
+        if kind in stores:
+            stores[kind].locked.extend(names)
+
     async def person_of(principal: str) -> Person:
         if principal not in rows:
             raise PersonNotFoundError(principal)
@@ -98,4 +112,5 @@ def installed_team_kinds(monkeypatch: pytest.MonkeyPatch) -> dict[str, TeamKindS
     monkeypatch.setattr(team_things, "access_control_settings", lambda: settings)
     monkeypatch.setattr(team_things, "access_control_store", _Principals)
     monkeypatch.setattr(team_things, "person_of_principal", person_of)
-    return {"gadgets": gadgets, "widgets": widgets, "keepsakes": keepsakes}
+    monkeypatch.setattr(team_things, "lock_owned_records", lock)
+    return stores

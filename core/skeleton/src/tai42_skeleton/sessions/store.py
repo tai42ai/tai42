@@ -12,6 +12,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 #: The record's columns, in the order :func:`record_of` reads them.
 RECORD_COLUMNS: Final = (
@@ -51,17 +52,6 @@ _COUNT_OPEN_OF_AGENT_SQL: Final = "SELECT count(*) FROM sessions WHERE agent = %
 def record_of(row: Sequence[Any]) -> SessionRecord:
     """The record a ``RECORD_COLUMNS`` row holds."""
     return SessionRecord.model_validate(dict(zip(_FIELDS, row, strict=True)))
-
-
-@asynccontextmanager
-async def sessions_transaction() -> AsyncIterator[Any]:
-    """A connection of the skeleton's pool inside one transaction, committed whole or not at all."""
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-    ):
-        yield conn
 
 
 @asynccontextmanager
@@ -111,7 +101,7 @@ async def newest_event_seq(session_id: str) -> int:
 
 async def mark_files_act(session_id: str) -> bool:
     """Write ``last_files_at`` now, one statement on the record; ``False`` where the session no longer exists."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(_FILES_CLOCK_SQL, (session_id,))
         return bool(cursor.rowcount == 1)
 
@@ -144,5 +134,4 @@ __all__ = [
     "read_record_on",
     "record_of",
     "sessions_read",
-    "sessions_transaction",
 ]

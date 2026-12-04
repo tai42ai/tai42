@@ -2,8 +2,8 @@
 
 The row's ``works_on`` is what the act works on; ``expired``, ``revoked``, ``removed_with_account``,
 ``passed`` and ``needs_key`` are what each step did, each written by the step that did it in one
-write fenced by the worker's hold. The writes made in the principal guard's transaction take its
-connection; the rest open their own.
+write fenced by the worker's hold. Every write is made on the connection of the principal guard's
+transaction it runs under, exclusive or shared; the completer's take opens its own.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, cast
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.ownership.act_db import act_transaction
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.ownership.holds import LAPSED, LEASE_AHEAD, lease_seconds
 
 EndKind = Literal["disabled", "removed"]
@@ -147,31 +147,36 @@ _STEP_SQL: Final = (
     "WHERE id = %(id)s AND holder = %(holder)s AND done_at IS NULL"
 )
 
-# A told write releases the hold unless the record's other tell is still owed and written next by this worker.
+# A told write releases the hold unless the record's other tell is still owed and written next by this worker;
+# the administrator's lands only on the record still naming the administrator told.
 _ADMINISTRATOR_TOLD_SQL: Final = (
     "UPDATE principal_ends SET administrator_told_at = now(), "
-    "holder = CASE WHEN %(release)s THEN NULL ELSE holder END WHERE id = %(id)s AND holder = %(holder)s"
+    "holder = CASE WHEN %(release)s THEN NULL ELSE holder END "
+    "WHERE id = %(id)s AND holder = %(holder)s AND administrator = %(administrator)s"
 )
 
 _OWNER_TOLD_SQL: Final = (
-    "UPDATE principal_ends SET owner_told_at = now(), "
-    "holder = CASE WHEN %(release)s THEN NULL ELSE holder END WHERE id = %(id)s AND holder = %(holder)s"
+    "UPDATE principal_ends SET owner_told_at = now(), holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 )
 
 _RELEASE_SQL: Final = "UPDATE principal_ends SET holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
 # A record owed: not done; done and its administrator's tell not written while its reader stands enabled
 # (the remaining administrators, who stand, for a self-ended principal's); a ``disabled`` record done whose
-# principal stands enabled again and is not yet told.
+# principal stands enabled again and is not yet told. The candidates are read off the three partial indexes
+# into an array first, so the take never scans the records done and told.
 _TAKE_OWED_SQL: Final = (
     f"UPDATE principal_ends SET holder = %(holder)s, lease_until = {LEASE_AHEAD} "  # noqa: S608 -- constant fragment
-    "WHERE id IN (SELECT e.id FROM principal_ends e "
-    f"WHERE {LAPSED} AND (e.done_at IS NULL "
+    "WHERE id = ANY(ARRAY(SELECT e.id FROM principal_ends e "
+    "WHERE e.id = ANY(ARRAY(SELECT id FROM principal_ends WHERE done_at IS NULL "
+    "UNION SELECT id FROM principal_ends WHERE administrator_told_at IS NULL "
+    "UNION SELECT id FROM principal_ends WHERE kind = 'disabled' AND owner_told_at IS NULL)) "
+    f"AND {LAPSED} AND (e.done_at IS NULL "
     "OR (e.administrator_told_at IS NULL AND (e.performed_by = e.principal OR EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.administrator AND NOT p.disabled))) "
     "OR (e.kind = 'disabled' AND e.owner_told_at IS NULL AND EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.principal AND NOT p.disabled))) "
-    f"ORDER BY e.written_at FOR UPDATE OF e SKIP LOCKED) RETURNING {_COLUMNS}"
+    f"ORDER BY e.written_at FOR UPDATE OF e SKIP LOCKED)) RETURNING {_COLUMNS}"
 )
 
 
@@ -302,30 +307,34 @@ async def write_step_on(conn: Any, row: EndRow, holder: str, *, done: bool) -> b
         return bool(cursor.rowcount == 1)
 
 
-async def _fenced(sql: str, end_id: str, holder: str, release: bool = True) -> bool:
-    async with act_transaction() as conn:
-        cursor = await conn.execute(sql, {"id": end_id, "holder": holder, "release": release})
-        return bool(cursor.rowcount == 1)
+async def _fenced_on(conn: Any, sql: str, values: dict[str, Any]) -> bool:
+    cursor = await conn.execute(sql, values)
+    return bool(cursor.rowcount == 1)
 
 
-async def mark_administrator_told(end_id: str, holder: str, *, release: bool) -> bool:
-    """Set ``administrator_told_at``, fenced by ``holder``; ``release`` releases the hold with it."""
-    return await _fenced(_ADMINISTRATOR_TOLD_SQL, end_id, holder, release)
+async def mark_administrator_told_on(conn: Any, row: EndRow, holder: str, *, release: bool) -> bool:
+    """Set ``administrator_told_at`` on ``conn``, fenced by ``holder`` and the ``administrator`` ``row`` names.
+
+    ``release`` releases the hold with it. ``False`` where the hold is another's or the record
+    names another administrator now: nothing written.
+    """
+    values = {"id": row.id, "holder": holder, "administrator": row.administrator, "release": release}
+    return await _fenced_on(conn, _ADMINISTRATOR_TOLD_SQL, values)
 
 
-async def mark_owner_told(end_id: str, holder: str) -> bool:
-    """Set ``owner_told_at`` and release the hold, fenced by ``holder``."""
-    return await _fenced(_OWNER_TOLD_SQL, end_id, holder)
+async def mark_owner_told_on(conn: Any, end_id: str, holder: str) -> bool:
+    """Set ``owner_told_at`` on ``conn`` and release the hold, fenced by ``holder``."""
+    return await _fenced_on(conn, _OWNER_TOLD_SQL, {"id": end_id, "holder": holder})
 
 
-async def release_end(end_id: str, holder: str) -> bool:
-    """Release the hold, fenced by ``holder``, the record left owed."""
-    return await _fenced(_RELEASE_SQL, end_id, holder)
+async def release_end_on(conn: Any, end_id: str, holder: str) -> bool:
+    """Release the hold on ``conn``, fenced by ``holder``, the record left owed."""
+    return await _fenced_on(conn, _RELEASE_SQL, {"id": end_id, "holder": holder})
 
 
 async def take_owed_ends(holder: str) -> list[EndRow]:
     """Take the hold of every lapsed record owed a step or a tell, oldest first."""
-    async with act_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(_TAKE_OWED_SQL, {"holder": holder, "lease": lease_seconds()})
         rows = [_row(values) for values in await cursor.fetchall()]
     return sorted(rows, key=lambda row: row.written_at)
@@ -340,11 +349,11 @@ __all__ = [
     "WorksOn",
     "close_ends_on",
     "insert_end_on",
-    "mark_administrator_told",
-    "mark_owner_told",
+    "mark_administrator_told_on",
+    "mark_owner_told_on",
     "pending_receipts_on",
     "read_end_on",
-    "release_end",
+    "release_end_on",
     "repoint_receipts_on",
     "take_owed_ends",
     "works_on_of",

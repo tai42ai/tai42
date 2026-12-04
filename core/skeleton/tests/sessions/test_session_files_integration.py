@@ -16,6 +16,7 @@ from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.session import PathEntry
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.sessions import close_session, open_session, session_files
 from tai42_skeleton.operations.sessions.session_files import (
@@ -26,7 +27,7 @@ from tai42_skeleton.operations.sessions.session_files import (
 )
 from tai42_skeleton.sessions.actor.compute import ComputeState, compute_state
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 
 from ..sandbox.in_memory_provider import InMemorySandbox
 from .conftest import PreparingSandbox, SessionWorld, TarringSession, moment_past, walked
@@ -63,7 +64,7 @@ async def test_a_put_waiting_on_an_open_the_deadline_passed_under_is_refused_exp
 
     async def build_past_the_deadline(rt: Any, template: Any, previous: Any) -> None:
         await build(rt, template, previous)
-        async with sessions_transaction() as conn:
+        async with skeleton_transaction() as conn:
             await conn.execute(
                 "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE agent = %s", (world.agent,)
             )

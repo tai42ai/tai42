@@ -58,13 +58,13 @@ def test_team_things_renders_a_row_per_record(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(("argv", "body"), [([], {}), (["--to", "usr-2"], {"to": "usr-2"})], ids=["default", "to"])
-def test_transfer_names_the_record_as_segments_and_sends_the_receiver(
+def test_transfer_names_a_nested_record_as_its_path_and_sends_the_receiver(
     monkeypatch: pytest.MonkeyPatch, argv: list[str], body: dict[str, str]
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert (request.method, request.url.raw_path) == (
             "POST",
-            b"/api/ownership/team-things/files/a%2Fb.txt/transfer",
+            b"/api/ownership/team-things/files/a/b.txt/transfer",
         )
         assert json.loads(request.content) == body
         return data_response(_ROW | {"transferred_by": "usr-0", "transferred_at": "2026-12-04T10:00:00Z"})

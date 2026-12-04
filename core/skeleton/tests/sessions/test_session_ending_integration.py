@@ -14,10 +14,11 @@ from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult, TurnRunti
 from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, move_session_version, stop_session
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import LeaseLostError, SessionWrite
 
@@ -37,7 +38,7 @@ pytestmark = pytest.mark.integration
 
 
 async def _expire_in(session_id: str, seconds: float) -> None:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute(
             "UPDATE sessions SET expires_at = now() + make_interval(secs => %s) WHERE id = %s", (seconds, session_id)
         )
@@ -58,7 +59,7 @@ async def _a_queued_input_past_the_deadline(world: SessionWorld) -> tuple[str, s
 
 async def _expire_commands_and_the_input_taker(session_id: str, input_id: str) -> tuple[list[tuple[bool, str]], str]:
     """The session's ``expire`` commands as ``(done, taken_by)``, and the holder that took the queued input."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT done_at IS NOT NULL, taken_by FROM session_commands WHERE session_id = %s AND kind = 'expire'",
             (session_id,),
@@ -273,7 +274,7 @@ async def test_an_expiry_that_stops_a_turn_writes_only_its_own_commands(
     await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute("SELECT id FROM session_commands WHERE session_id = %s", (session_id,))
         rows = {int(command_id) for (command_id,) in await cursor.fetchall()}
     assert written
@@ -325,7 +326,7 @@ async def test_a_forced_close_waiting_on_an_engine_turn_whose_lease_is_lost_ends
 
 
 async def _row(session_id: str) -> tuple[str, str]:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute("SELECT holder, state FROM sessions WHERE id = %s", (session_id,))
         (holder, state) = await cursor.fetchone()
     return str(holder), str(state)

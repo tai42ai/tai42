@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING, Any, cast
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.connectors import CONNECTION_KIND
-from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipLevel
 from tai42_contract.sessions import SESSION_KIND, SessionRecord
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.service.connection_service import load_record
 from tai42_skeleton.ownership.end_rows import (
     EndKind,
     EndParty,
@@ -68,7 +68,10 @@ def _group(registration: OwnedKindRegistration, names: list[str]) -> list[KindNa
 
 
 async def _works_on(principal: str, kind: EndKind, *, passes: bool) -> WorksOn:
-    """What ``principal``'s end works on, read through every registered kind's listing by owner."""
+    """What ``principal``'s end works on, read through every registered kind's listing by owner, once per kind.
+
+    A listed connection's sharing and state are read through the connection service's read of it.
+    """
     works_on = WorksOn()
     now = datetime.now(UTC)
     for registration in instance.app.ownership.registrations():
@@ -80,7 +83,7 @@ async def _works_on(principal: str, kind: EndKind, *, passes: bool) -> WorksOn:
             records = cast("list[tuple[str, SessionRecord]]", await registration.records_named(names))
             works_on.expire.extend(name for name, record in records if not has_ended(record, now))
         elif key == CONNECTION_KIND.key:
-            connections = cast("list[tuple[str, ConnectionRecord]]", await registration.records_named(names))
+            connections = [(name, await load_record(name, include_expired=True)) for name in names]
             private = [(name, record) for name, record in connections if record.visibility == "private"]
             works_on.revoke.extend(name for name, record in private if record.state != "revoked")
             if kind == "removed":

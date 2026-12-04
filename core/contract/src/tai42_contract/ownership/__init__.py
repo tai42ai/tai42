@@ -17,6 +17,7 @@ from tai42_contract.ownership.registration import (
     OwnedKindRegistration,
     OwnedRecordRow,
     OwnerRewrite,
+    existence_listed,
 )
 
 __all__ = [
@@ -37,6 +38,7 @@ __all__ = [
     "PrincipalId",
     "RecordDisabledError",
     "RecordOutOfReachError",
+    "existence_listed",
     "no_owner_message",
     "sharing_act",
 ]

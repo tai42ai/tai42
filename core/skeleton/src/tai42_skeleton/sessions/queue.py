@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import lock_record_on, sessions_read, sessions_transaction
+from tai42_skeleton.sessions.store import lock_record_on, sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
 
 #: Every kind of command a session's queue carries.
@@ -90,7 +91,7 @@ async def take_hold(session_id: str, token: str) -> bool:
     it.
     """
     lease = sessions_settings().lease_seconds
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await lock_record_on(conn, session_id)
         cursor = await conn.execute(_TAKE_HOLD_SQL, {"token": token, "lease": lease, "id": session_id})
         return cursor.rowcount == 1

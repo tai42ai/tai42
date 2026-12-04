@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 import typer
 
-from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, seg
+from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, seg, subpath
 
 app = typer.Typer(
     name="ownership",
@@ -24,7 +24,7 @@ _NAME_HELP = "The record's name, the key the kind's own routes address it by."
 
 
 def _act_path(kind: str, name: str, act: str) -> str:
-    return f"/api/ownership/team-things/{seg(kind)}/{seg(name)}/{act}"
+    return f"/api/ownership/team-things/{seg(kind)}/{subpath(name)}/{act}"
 
 
 @app.command("team-things")
@@ -58,7 +58,7 @@ def list_team_things(
 
 
 @app.command("transfer")
-@covers(("POST", "/api/ownership/team-things/{kind}/{name}/transfer"))
+@covers(("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"))
 def transfer_team_thing(
     ctx: typer.Context,
     kind: Annotated[str, typer.Argument(help=_KIND_HELP)],
@@ -78,7 +78,7 @@ def transfer_team_thing(
 
 
 @app.command("disable")
-@covers(("POST", "/api/ownership/team-things/{kind}/{name}/disable"))
+@covers(("POST", "/api/ownership/team-things/{kind}/{name:path}/disable"))
 def disable_team_thing(
     ctx: typer.Context,
     kind: Annotated[str, typer.Argument(help=_KIND_HELP)],
@@ -95,7 +95,7 @@ def disable_team_thing(
 
 
 @app.command("enable")
-@covers(("POST", "/api/ownership/team-things/{kind}/{name}/enable"))
+@covers(("POST", "/api/ownership/team-things/{kind}/{name:path}/enable"))
 def enable_team_thing(
     ctx: typer.Context,
     kind: Annotated[str, typer.Argument(help=_KIND_HELP)],

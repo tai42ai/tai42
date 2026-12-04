@@ -12,9 +12,9 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import SessionRuntime
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import engine_turns, turns
-from tai42_skeleton.sessions.store import sessions_transaction
 
 from .conftest import (
     ENGINE_ORIGIN,
@@ -138,7 +138,7 @@ async def test_a_kind_s_failure_whose_write_fails_leaves_its_row_unexecuted_and_
     await listener_fails(world)
     await world.until_holder_failed(caplog, session_id)
     assert holder_failures(caplog, session_id) == [gone]
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT taken_at FROM session_commands WHERE session_id = %s AND kind = 'fail'", (session_id,)
         )

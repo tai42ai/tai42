@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from tai42_skeleton.app.lifecycle import lifespan
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.ownership import completer
 
 
@@ -81,3 +84,53 @@ async def test_a_pass_another_worker_runs_takes_nothing(
     monkeypatch.setattr(completer, "_complete_lock", held)
     await completer.complete_once()
     assert owed["taken"] == []
+
+
+async def test_the_loop_passes_once_per_interval_and_a_failed_pass_waits_for_the_next(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    passes: list[int] = []
+    second = asyncio.Event()
+
+    async def complete_once() -> None:
+        passes.append(len(passes) + 1)
+        if len(passes) == 1:
+            raise ConnectionError("store down")
+        second.set()
+
+    monkeypatch.setattr(completer, "ownership_complete_settings", lambda: SimpleNamespace(interval_seconds=0.01))
+    monkeypatch.setattr(completer, "complete_once", complete_once)
+    with caplog.at_level(logging.ERROR, logger=completer.__name__):
+        loop = asyncio.create_task(completer.run_ownership_complete_loop())
+        await asyncio.wait_for(second.wait(), 5)
+        loop.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await loop
+
+    assert passes[:2] == [1, 2]
+    assert [record.getMessage() for record in caplog.records] == [
+        "ownership completer failed; the loop restarts at the next tick"
+    ]
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["store", "no-store"])
+async def test_the_lifespan_starts_the_completer_where_the_skeleton_store_holds_its_records(
+    monkeypatch: pytest.MonkeyPatch, configured: bool
+) -> None:
+    running = asyncio.Event()
+
+    async def loop() -> None:
+        running.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifespan, "component_store_configured", lambda _component: configured)
+    monkeypatch.setattr(completer, "run_ownership_complete_loop", loop)
+    app = TaiMCP(name="ownership-completer")
+
+    app._spawn_ownership_completer()  # pyright: ignore[reportPrivateUsage]
+    if configured:
+        await asyncio.wait_for(running.wait(), 5)
+    await app._cancel_ownership_completer()  # pyright: ignore[reportPrivateUsage]
+
+    assert running.is_set() is configured
+    assert app._ownership_completer_task is None  # pyright: ignore[reportPrivateUsage]

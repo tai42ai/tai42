@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.actor.opening import logged_acknowledgement
 from tai42_skeleton.sessions.log import (
     bridge_result_of,
@@ -17,7 +18,6 @@ from tai42_skeleton.sessions.log import (
     open_turn_started,
     unanswered_bridge_calls,
 )
-from tai42_skeleton.sessions.store import sessions_transaction
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
 
 from .conftest import SessionWorld
@@ -26,7 +26,7 @@ pytestmark = pytest.mark.integration
 
 
 async def _logged(session_id: str, *events: tuple[int, str, dict[str, Any], str | None]) -> None:
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         for turn, name, data, frame_id in events:
             await insert_event(conn, session_id, turn, name, data, frame_id)
 

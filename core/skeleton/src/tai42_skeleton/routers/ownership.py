@@ -24,7 +24,7 @@ API_OWNERSHIP_DOOR = DoorDeclaration(
     identity="caller",
     thread="none",
     may_start=(),
-    studio_page=None,
+    studio_page="members",
     owner=__name__,
 )
 register_door(API_OWNERSHIP_DOOR)
@@ -42,7 +42,7 @@ transfer_team_thing = register_operation_route(
     tai42_app,
     operation_metadata_of(_transfer_team_thing_op),
     door=API_OWNERSHIP_DOOR.name,
-    path="/api/ownership/team-things/{kind}/{name}/transfer",
+    path="/api/ownership/team-things/{kind}/{name:path}/transfer",
     method="POST",
     action="fenced",
 )
@@ -51,7 +51,7 @@ disable_team_thing = register_operation_route(
     tai42_app,
     operation_metadata_of(_disable_team_thing_op),
     door=API_OWNERSHIP_DOOR.name,
-    path="/api/ownership/team-things/{kind}/{name}/disable",
+    path="/api/ownership/team-things/{kind}/{name:path}/disable",
     method="POST",
     action="fenced",
 )
@@ -60,7 +60,7 @@ enable_team_thing = register_operation_route(
     tai42_app,
     operation_metadata_of(_enable_team_thing_op),
     door=API_OWNERSHIP_DOOR.name,
-    path="/api/ownership/team-things/{kind}/{name}/enable",
+    path="/api/ownership/team-things/{kind}/{name:path}/enable",
     method="POST",
     action="fenced",
 )

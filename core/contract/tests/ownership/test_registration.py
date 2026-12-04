@@ -24,6 +24,7 @@ from tai42_contract.ownership import (
     OwnerUnboundError,
     RecordDisabledError,
     RecordOutOfReachError,
+    existence_listed,
 )
 
 TEAM_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
@@ -147,3 +148,23 @@ def test_the_ownership_facet_raises_before_the_app_is_bound():
 
     with pytest.raises(AttributeError, match="accessed before bind"):
         _ = handle.ownership
+
+
+@pytest.mark.parametrize(
+    ("owner", "fields", "listed"),
+    [
+        ("bob", {}, True),
+        ("bob", {"enabled": False}, True),
+        ("bob", {"visibility": "shared", "shared_with": "*", "enabled": False}, True),
+        ("bob", {"visibility": "shared", "shared_with": "*"}, False),
+        ("root", {"enabled": False}, True),
+        ("root", {}, False),
+    ],
+    ids=["other-private", "other-disabled", "other-shared-disabled", "other-shared", "own-disabled", "own-enabled"],
+)
+def test_the_existence_view_lists_another_s_private_or_disabled_record_and_the_caller_s_own_disabled_one(
+    owner: str, fields: dict[str, object], listed: bool
+):
+    record = _Widget.model_validate({"owner": owner, **fields})
+    assert existence_listed("root", record) is listed
+    assert bool(ExistenceQuery(caller="root", owners=None, after_name=None, limit=5).page([("w", record)])) is listed

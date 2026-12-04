@@ -21,6 +21,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions import (
     close_session,
@@ -41,7 +42,6 @@ from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
-from tai42_skeleton.sessions.store import sessions_transaction
 from tai42_skeleton.sessions.streams import wake_holder
 
 from .conftest import (
@@ -231,7 +231,7 @@ async def test_a_delete_meeting_an_open_between_its_template_read_and_its_insert
 
 async def test_a_session_past_its_deadline_reads_expired_and_refuses_an_input(world: SessionWorld) -> None:
     session_id = await world.opened()
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute(
             "UPDATE sessions SET expires_at = %s WHERE id = %s", (datetime.now(UTC) - timedelta(seconds=1), session_id)
         )

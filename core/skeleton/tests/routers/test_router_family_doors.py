@@ -182,3 +182,8 @@ def test_a_door_starting_nothing_declares_its_row(
 )
 def test_a_tool_door_may_start_a_model_call_beside_a_tool_run(declared: dict[str, DoorDeclaration], name: str) -> None:
     assert {"tool-run", "model-call"} <= set(declared[name].may_start)
+
+
+@pytest.mark.parametrize("name", ["api:ownership", "api:limits"])
+def test_a_door_of_the_members_page_names_it(declared: dict[str, DoorDeclaration], name: str) -> None:
+    assert declared[name].studio_page == "members"

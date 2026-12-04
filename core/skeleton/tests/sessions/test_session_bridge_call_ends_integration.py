@@ -26,6 +26,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.runs import store as run_store_module
 from tai42_skeleton.runs.connections_used import note_connection_used
@@ -37,7 +38,7 @@ from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.tools import retry as retry_module
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
@@ -831,7 +832,7 @@ async def test_a_call_whose_bind_raises_ends_the_hold_on_it_and_is_written_lost_
 async def _turn_row_held(session_id: str, turn: int) -> AsyncIterator[None]:
     """Hold the row of turn ``turn`` locked from a transaction of the test's own: a write of it waits until the block
     exits."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute("SELECT 1 FROM run_index WHERE run_id = %s FOR UPDATE", (turn_run_id(session_id, turn),))
         yield
 

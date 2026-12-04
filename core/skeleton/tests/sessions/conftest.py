@@ -40,10 +40,12 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
@@ -61,7 +63,7 @@ from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kin
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.store import read_record, sessions_transaction
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
@@ -437,7 +439,7 @@ async def listener_fails(world: SessionWorld) -> None:
 
 async def lease_lapsed(*session_ids: str) -> None:
     """Lapse the lease on each of ``session_ids``: its holder lost, the session the next holder's to take."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute(
             "UPDATE sessions SET lease_until = now() - interval '1 second' WHERE id = ANY(%s)", (list(session_ids),)
         )
@@ -467,7 +469,7 @@ async def taken_by_the_next_holder(session_id: str, *also_lapsed: str) -> Holder
 
 async def taken_by_another_worker(session_id: str) -> None:
     """Another worker takes the hold on ``session_id``: the row's holder is no longer this worker's."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute("UPDATE sessions SET holder = 'another-worker' WHERE id = %s", (session_id,))
 
 
@@ -484,7 +486,7 @@ _PAST_MOMENTS: dict[str, LiteralString] = {
 async def moment_past(session_id: str, moment: str) -> None:
     """Put ``session_id``'s ``moment`` in the past: ``expires_at``, ``removal_at``, ``opened_at``, or ``idle`` — its
     last turn and its open."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute(_PAST_MOMENTS[moment], (session_id,))
 
 
@@ -516,7 +518,7 @@ async def owner_notices(session_id: str) -> list[str]:
 
 async def lease_until(session_id: str) -> datetime | None:
     """The end of the lease on ``session_id`` as the store holds it."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute("SELECT lease_until FROM sessions WHERE id = %s", (session_id,))
         (until,) = await cursor.fetchone()
     return until
@@ -524,7 +526,7 @@ async def lease_until(session_id: str) -> datetime | None:
 
 async def pending_fails(session_id: str) -> list[dict[str, Any]]:
     """The payloads of ``session_id``'s ``fail`` commands not done, in the order they were written."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT payload FROM session_commands WHERE session_id = %s AND kind = 'fail' AND done_at IS NULL "
             "ORDER BY id",
@@ -546,7 +548,7 @@ async def next_holder_executes_the_fail(world: SessionWorld, session_id: str, *,
 
 async def a_statement_waits_on_a_row_lock() -> bool:
     """Whether a statement of the store waits on a lock another transaction holds."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
         )
@@ -556,7 +558,7 @@ async def a_statement_waits_on_a_row_lock() -> bool:
 
 async def commands_taken_by(session_id: str, kind: str) -> list[str | None]:
     """The token each ``kind`` command of ``session_id`` was taken by, in the order they were written."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT taken_by FROM session_commands WHERE session_id = %s AND kind = %s ORDER BY id", (session_id, kind)
         )
@@ -565,7 +567,7 @@ async def commands_taken_by(session_id: str, kind: str) -> list[str | None]:
 
 async def commands_taken_and_done(session_id: str, kind: str) -> list[tuple[bool, bool]]:
     """Each ``kind`` command of ``session_id`` as ``(taken, done)``, in the order they were written."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT taken_at IS NOT NULL, done_at IS NOT NULL FROM session_commands"
             " WHERE session_id = %s AND kind = %s ORDER BY id",
@@ -911,7 +913,7 @@ async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncI
     with execution_identity_scope(DEPLOYMENT_IDENTITY):
         yield SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
     await stop_holders()
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
         await conn.execute("DELETE FROM run_index WHERE session_id IS NOT NULL")
     reset_kind_registry()

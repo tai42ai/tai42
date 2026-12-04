@@ -6,6 +6,8 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 
@@ -82,6 +84,26 @@ async def test_a_disable_ends_what_the_principal_held_and_tells_its_administrato
         "FROM principal_ends WHERE principal = %s",
         world.maker,
     )
+
+
+async def test_an_end_lists_a_whole_store_kind_with_one_read_of_its_store(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.links.records["c-private"] = link(world.maker)
+    reads: list[str] = []
+    read_all = world.links.read_all
+
+    async def counted() -> list[tuple[str, Any]]:
+        reads.append("links")
+        return await read_all()
+
+    monkeypatch.setattr(world.links, "read_all", counted)
+    with acting_as(world.admin):
+        await roles.set_principal_disabled(world.maker, True)
+
+    assert world.revoked == ["c-private"]
+    assert reads == ["links"]
 
 
 async def test_the_re_enabled_principal_reads_one_notification_of_its_end(acts_world: ActsWorld) -> None:
@@ -184,6 +206,26 @@ async def test_a_failed_step_leaves_the_record_to_the_completer(acts_world: Acts
     assert await column(
         "SELECT administrator_told_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker
     )
+
+
+async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_record(acts_world: ActsWorld) -> None:
+    world = acts_world
+    world.links.records["c-down"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.failing.add("c-down")
+    with acting_as(world.admin), pytest.raises(RuntimeError, match="vendor down"):
+        await roles.set_principal_disabled(world.maker, True)
+    world.failing.clear()
+
+    with acting_as(world.admin):
+        await roles.set_principal_disabled(world.maker, True)
+
+    assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 1
+    await _lapse(world)
+    await complete_once()
+    assert world.told_to(world.admin) == [
+        "Max's account was disabled. Revoked: 1 connections (c-down). Passed to you: 1 gadgets (g-private)."
+    ]
 
 
 async def test_an_ended_receiver_s_pending_receipts_re_point_to_the_administrator_ending_them(

@@ -8,7 +8,7 @@ from typing import Any, Final, cast
 
 from tai42_contract.access_control.models import PrincipalKind
 
-from tai42_skeleton.ownership.act_db import act_transaction
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.ownership.holds import LAPSED, LEASE_AHEAD, lease_seconds
 
 _COLUMNS: Final = (
@@ -88,14 +88,14 @@ async def insert_transfer_on(conn: Any, row: TransferRow, holder: str) -> None:
 
 async def mark_transfer_told(row_id: str, holder: str) -> bool:
     """Set ``told_at`` and release the hold, fenced by ``holder``; ``False`` where the hold is another's."""
-    async with act_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(_TOLD_SQL, {"id": row_id, "holder": holder})
         return bool(cursor.rowcount == 1)
 
 
 async def take_untold_transfers(holder: str) -> list[TransferRow]:
     """Take the hold of every row not yet told whose hold has lapsed, oldest first."""
-    async with act_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(_TAKE_UNTOLD_SQL, {"holder": holder, "lease": lease_seconds()})
         rows = [_row(values) for values in await cursor.fetchall()]
     return sorted(rows, key=lambda row: row.transferred_at)

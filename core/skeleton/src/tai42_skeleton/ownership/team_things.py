@@ -4,21 +4,31 @@ The view lists, of every kind registered as a team thing, another principal's re
 private or disabled, and the caller's own disabled ones; it names each record's ``name``, its
 kind's key, its ``owner`` and ``enabled``, and nothing else of it. The enable reaches every record
 the view lists; the transfer and the disable reach another principal's alone. An act on anything
-else is one refusal, whatever the record is.
+else is one refusal, whatever the record is. Each act reads the record, decides and writes under
+the record's lock (:func:`team_thing_act`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from tai42_contract.ownership import ExistenceQuery, OwnedKindRegistration, OwnedRecord, OwnershipLevel
+from tai42_contract.ownership import (
+    ExistenceQuery,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnershipLevel,
+    existence_listed,
+)
 
+from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.limits.person import PersonNotFoundError, person_of_principal
+from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.settings import ownership_view_settings
 from tai42_skeleton.ownership.team_thing_refusals import (
     AlreadyOwnedError,
@@ -147,14 +157,22 @@ async def _team_thing(kind: str, name: str) -> TeamThing:
     raise TeamThingOutOfReachError(registration.kind, name)
 
 
-def _is_another_makers_listed(caller: str, record: OwnedRecord) -> bool:
-    return record.owner != caller and (record.visibility == "private" or not record.enabled)
+@asynccontextmanager
+async def team_thing_act(kind: str, name: str) -> AsyncIterator[SharedPrincipalGuard]:
+    """The share of the principal guard's lock an act on ``kind``'s record ``name`` runs under, the record locked.
+
+    The act reads the record, decides and writes inside the block, so it decides on the record
+    as the act or the pass before it left it, and an end waits for it.
+    """
+    async with access_control_store().shared_guard_txn(()) as share:
+        await lock_owned_records(share.connection, kind, (name,))
+        yield share
 
 
 async def another_makers_team_thing(caller: str, kind: str, name: str) -> TeamThing:
     """The record the transfer and the disable reach: another principal's, private or disabled."""
     thing = await _team_thing(kind, name)
-    if not _is_another_makers_listed(caller, thing.record):
+    if thing.record.owner == caller or not existence_listed(caller, thing.record):
         raise TeamThingOutOfReachError(thing.registration.kind, name)
     return thing
 
@@ -162,25 +180,26 @@ async def another_makers_team_thing(caller: str, kind: str, name: str) -> TeamTh
 async def listed_team_thing(caller: str, kind: str, name: str) -> TeamThing:
     """The record the enable reaches: every record the view lists, the caller's own disabled ones among them."""
     thing = await _team_thing(kind, name)
-    own_disabled = thing.record.owner == caller and not thing.record.enabled
-    if not (own_disabled or _is_another_makers_listed(caller, thing.record)):
+    if not existence_listed(caller, thing.record):
         raise TeamThingOutOfReachError(thing.registration.kind, name)
     return thing
 
 
 async def disable_team_thing(caller: str, kind: str, name: str) -> TeamThingRow:
     """Disable another principal's private or disabled record; one disabled already is answered unchanged."""
-    thing = await another_makers_team_thing(caller, kind, name)
-    if thing.record.enabled:
-        await thing.registration.write_enabled(name, False)
+    async with team_thing_act(kind, name):
+        thing = await another_makers_team_thing(caller, kind, name)
+        if thing.record.enabled:
+            await thing.registration.write_enabled(name, False)
     return TeamThingRow(name=name, kind=kind, owner=thing.record.owner, enabled=False)
 
 
 async def enable_team_thing(caller: str, kind: str, name: str) -> TeamThingRow:
     """Enable a record the view lists; one enabled already is answered unchanged."""
-    thing = await listed_team_thing(caller, kind, name)
-    if not thing.record.enabled:
-        await thing.registration.write_enabled(name, True)
+    async with team_thing_act(kind, name):
+        thing = await listed_team_thing(caller, kind, name)
+        if not thing.record.enabled:
+            await thing.registration.write_enabled(name, True)
     return TeamThingRow(name=name, kind=kind, owner=thing.record.owner, enabled=True)
 
 
@@ -214,5 +233,6 @@ __all__ = [
     "listed_team_thing",
     "require_principal",
     "team_registration",
+    "team_thing_act",
     "transfer_receiver",
 ]

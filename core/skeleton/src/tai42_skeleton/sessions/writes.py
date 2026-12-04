@@ -16,9 +16,10 @@ from typing import Any, Final, LiteralString
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.store import lock_record_on, read_record_on, sessions_transaction
+from tai42_skeleton.sessions.store import lock_record_on, read_record_on
 from tai42_skeleton.sessions.streams import publish_events, wake_holder
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ async def _after_commit(write: SessionWrite) -> None:
 @asynccontextmanager
 async def session_write() -> AsyncIterator[SessionWrite]:
     """One transaction a door writes in, unfenced: the open's insert, an input, a command."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         write = SessionWrite(conn)
         yield write
     await _after_commit(write)
@@ -184,7 +185,7 @@ async def session_write() -> AsyncIterator[SessionWrite]:
 async def fenced_write(token: str, session_ids: Sequence[str]) -> AsyncIterator[SessionWrite]:
     """One transaction of the holder ``token``, its first statements the renewal of its lease on each session."""
     lease = sessions_settings().lease_seconds
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         for session_id in session_ids:
             cursor = await conn.execute(_RENEW_SQL, (lease, session_id, token))
             if cursor.rowcount != 1:
