@@ -323,8 +323,9 @@ class DockerSandboxSession(ManagedSandboxSession):
     async def stat_path(self, path: str) -> PathEntry | None:
         """What is at the container ``path``: the engine's stat of its archive, the archive closed unread.
 
-        A link's target is the one the engine evaluates — as far as it evaluated it where its evaluation met a
-        non-directory; a link whose evaluation never ends is answered with why.
+        A link's target is the one the engine evaluates; where the engine's lstat met a non-directory, the answer is a
+        link to the path it reached — through a link's target, or ``path`` itself; a link whose evaluation never ends
+        is answered with why.
         """
         async with self._archive(path) as archive:
             if archive is None or isinstance(archive, PathEntry):
@@ -370,8 +371,8 @@ class DockerSandboxSession(ManagedSandboxSession):
                     )
                 )
             except DockerError as exc:
-                # The engine reports each of these facts by its message alone, no structured code; the path its
-                # evaluation of a link reached, by its lstat's error alone.
+                # The engine reports each of these facts by its message alone, no structured code; the path its lstat
+                # reached — through a link's target, or the target itself — by that lstat's error alone.
                 if exc.status == 404 and exc.message.startswith("Could not find the file "):
                     yield None
                 elif (
