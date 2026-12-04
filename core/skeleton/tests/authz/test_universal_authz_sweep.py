@@ -7,9 +7,12 @@ through the REAL ``McpToolEdgeMiddleware.on_call_tool`` installed on the booted
 FastMCP surfaces — proving that, with access control ENABLED, a call with no
 logged-in caller is DENIED and the denial surfaces as a ``ToolError`` specifically
 backed by :class:`PermissionDeniedError` (never a generic error, never a silent
-allow). The request caller's decision the edge takes for such a call is swept over
-the same modalities: insufficient scope denies, a sufficient identity and
-``ACCESS_CONTROL_ENABLE=false`` allow.
+allow).
+
+The submitted-tool decision — the request caller's decision the submit and
+schedule-create doors take on a caller-supplied tool name — is swept over the same
+tool names: insufficient scope denies, an owned key's attenuated scopes deny, a
+sufficient identity and access control off allow.
 
 The modalities (cases a-e):
   (a) a plain projected op dispatched via MCP (``remove_tool``);
@@ -24,8 +27,8 @@ The modalities (cases a-e):
   (e) the same projected op reachable through a SUB-MCP MOUNT (``/app/{slug}``),
       proving the sub-app's own edge decides it, not only the main server's.
 
-For every modality the denial is asserted to be the ``PermissionDeniedError``-backed
-``ToolError`` SPECIFICALLY (type + message), and ``call_next`` is proven NOT
+For every modality the denial is asserted to be a ``ToolError`` caused SPECIFICALLY
+by ``PermissionDeniedError``, and ``call_next`` is proven NOT
 reached on a deny — mechanically enforcing "no projected tool is dispatchable
 externally without a check, on any MCP surface, through any derivative".
 """
@@ -52,14 +55,13 @@ from tai42_skeleton.access_control.request_scopes import (
     set_request_identity_claims,
 )
 from tai42_skeleton.access_control.role_gate import reset_route_index
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz import caller as caller_module
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
+from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 # Infra router modules carrying no projectable op; excluded so the stack loads only
@@ -92,7 +94,8 @@ def _all_router_modules() -> list[str]:
 # included tier-2 op keys on ``/api/manifest/replace``. ``admin`` is the scope both
 # guard. Both routes are FENCED, so the per-tag level pass admits only the admin
 # discriminator: ``alice`` is an unowned condition-free ``"*"``, ``bob`` holds nothing.
-def _seed_ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+def _seed_ac(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> FakeAccessControlPg:
+    set_access_control(monkeypatch, enable=enable)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
     pg.add_route("/api/tools/remove", "admin")
@@ -176,7 +179,7 @@ def _main_dispatcher() -> _Dispatcher:
 
 
 async def _decide(name: str) -> None:
-    """The request caller's decision the edge takes on ``name`` for a call with no execution identity."""
+    """The request caller's decision on ``name`` that the submit and schedule-create doors take."""
     await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
 
 
@@ -212,7 +215,7 @@ def _tear_down_sweep_preset():
 def test_authz_sweep_deny_without_identity_over_every_modality(monkeypatch: pytest.MonkeyPatch):
     """Access control ENABLED, no resolvable identity: every modality is DENIED
     with the ``PermissionDeniedError``-backed ``ToolError`` before ``call_next``."""
-    _seed_ac(monkeypatch)
+    _seed_ac(monkeypatch, enable=True)
 
     async def run():
         async with app.app_context(_sweep_manifest()):
@@ -251,7 +254,7 @@ def test_authz_sweep_deny_covers_every_default_projected_op(monkeypatch: pytest.
     the REAL MCP edge. This is the mechanical proof that no projected
     tool is dispatchable without a check; a router/sub-mcp/preset gap fails HERE, not
     in production. Cheap: caller-side only, no backend."""
-    _seed_ac(monkeypatch)
+    _seed_ac(monkeypatch, enable=True)
 
     async def run():
         async with app.app_context(_sweep_manifest()):
@@ -268,10 +271,11 @@ def test_authz_sweep_deny_covers_every_default_projected_op(monkeypatch: pytest.
     asyncio.run(run())
 
 
-def test_authz_sweep_deny_with_insufficient_scope_over_every_modality(monkeypatch: pytest.MonkeyPatch):
+def test_submitted_tool_decision_denies_insufficient_scope_for_every_derivative(monkeypatch: pytest.MonkeyPatch):
     """A resolvable caller whose scope does NOT cover the op's resource is denied
-    identically (insufficient scope), on every modality."""
-    _seed_ac(monkeypatch)
+    (insufficient scope) by the submitted-tool decision, for the plain op and every
+    derivative over it."""
+    _seed_ac(monkeypatch, enable=True)
 
     async def run():
         async with app.app_context(_sweep_manifest()):
@@ -287,10 +291,11 @@ def test_authz_sweep_deny_with_insufficient_scope_over_every_modality(monkeypatc
     asyncio.run(run())
 
 
-def test_authz_sweep_allow_with_sufficient_identity_over_every_modality(monkeypatch: pytest.MonkeyPatch):
-    """ALLOW parity: a caller the whole edge decision admits (the swept ops are fenced, so
-    that is the admin discriminator) is allowed on every modality."""
-    _seed_ac(monkeypatch)
+def test_submitted_tool_decision_allows_sufficient_identity_for_every_derivative(monkeypatch: pytest.MonkeyPatch):
+    """ALLOW parity: a caller the whole submitted-tool decision admits (the swept ops are
+    fenced, so that is the admin discriminator) is allowed for the plain op and every
+    derivative over it."""
+    _seed_ac(monkeypatch, enable=True)
 
     async def run():
         async with app.app_context(_sweep_manifest()):
@@ -306,10 +311,9 @@ def test_authz_sweep_allow_with_sufficient_identity_over_every_modality(monkeypa
 
 
 def test_authz_sweep_allow_when_access_control_disabled(monkeypatch: pytest.MonkeyPatch):
-    """With ``ACCESS_CONTROL_ENABLE=false`` the decision allows everything — the
+    """With access control off the submitted-tool decision allows everything — the
     deny-on-no-identity rule applies only when access control is enabled."""
-    _seed_ac(monkeypatch)
-    monkeypatch.setattr(caller_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    _seed_ac(monkeypatch, enable=False)
 
     async def run():
         async with app.app_context(_sweep_manifest()):
@@ -343,7 +347,7 @@ def test_authz_sweep_sub_mcp_mount_deny(monkeypatch: pytest.MonkeyPatch):
     """Case (e): the projected op reached through a SUB-MCP mount is denied without
     identity by the edge installed on the SUB-app's own FastMCP. Proves the main
     server's edge is not the only guard (a missing sub-app edge would let this through)."""
-    _seed_ac(monkeypatch)
+    _seed_ac(monkeypatch, enable=True)
     built: list = []
     _sub_dispatcher(monkeypatch, built)
 
@@ -365,24 +369,19 @@ def test_authz_sweep_sub_mcp_mount_deny(monkeypatch: pytest.MonkeyPatch):
     asyncio.run(run())
 
 
-# -- owned-key OWNER-attenuation parity on the MCP edge -------------
+# -- owned-key OWNER-attenuation parity on the submitted-tool decision ---------
 
 
-def test_owned_key_attenuation_holds_on_the_mcp_dispatch_edge(monkeypatch: pytest.MonkeyPatch):
-    """The request caller's decision consumes the HTTP edge's owner-attenuated effective
+def test_owned_key_attenuation_holds_on_the_submitted_tool_decision(monkeypatch: pytest.MonkeyPatch):
+    """The submitted-tool decision consumes the HTTP edge's owner-attenuated effective
     scopes (bound as a pair with the caller id), so an owned/delegated key attenuated
-    BELOW an op's requirement is denied at the tool edge even though its OWN policy
-    scopes would allow it — a tool dispatch never out-permits HTTP.
+    BELOW an op's requirement is denied even though its OWN policy scopes would allow
+    it — a submitted or scheduled tool never out-permits HTTP.
 
     On a FENCED op the fence keys on the CALLER, not the owner: an admin cannot delegate
     fence access by minting a broad owned key. The two legs therefore deny for two distinct
-    reasons — insufficient scope, then the hard fence.
-
-    (The full HTTP↔MCP owner-attenuation parity is pinned end-to-end through the
-    real guard in ``tests/authz/test_check.py::test_owned_key_attenuation_parity_
-    http_mcp``; this asserts the same attenuation is honored by the request caller's
-    decision for a projected op.)"""
-    pg = _seed_ac(monkeypatch)
+    reasons — insufficient scope, then the hard fence."""
+    pg = _seed_ac(monkeypatch, enable=True)
     # A delegated key whose OWN policy scopes include "admin", but whose
     # owner-attenuated effective scopes do NOT. Its owner is the admin discriminator, yet
     # the swept ops are FENCED, so it never clears the fence.

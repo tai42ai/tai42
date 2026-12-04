@@ -6,13 +6,12 @@ import asyncio
 
 import pytest
 
-import tai42_skeleton.authz.caller as caller_module
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.runs import chokepoint
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import FakeRunIndexPg
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -23,7 +22,7 @@ _OPERATION = "list_system_kinds"
 def test_a_projected_operation_refused_with_no_caller_logged_in_leaves_no_row(
     pg: FakeRunIndexPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(caller_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_access_control(monkeypatch, enable=True)
     monkeypatch.setattr(chokepoint, "component_store_configured", lambda _component: True)
     manifest = Manifest.model_validate(
         {
