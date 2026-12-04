@@ -12,7 +12,6 @@
   "packages": {
     "core/contract": {
       "package-name": "tai42-contract",
-      "release-as": "31.4.0",
       "component": "tai42-contract",
       "skip-changelog": true,
       "extra-files": [
@@ -44,7 +43,6 @@
     },
     "core/skeleton": {
       "package-name": "tai42-skeleton",
-      "release-as": "46.0.1",
       "component": "tai42-skeleton",
       "skip-changelog": true,
       "extra-files": [
@@ -101,7 +99,6 @@
     },
     "plugins/backend-arq": {
       "package-name": "tai42-backend-arq",
-      "release-as": "11.0.10",
       "component": "tai42-backend-arq",
       "skip-changelog": true,
       "extra-files": [
@@ -122,7 +119,6 @@
     },
     "plugins/backend-celery": {
       "package-name": "tai42-backend-celery",
-      "release-as": "11.0.10",
       "component": "tai42-backend-celery",
       "skip-changelog": true,
       "extra-files": [
@@ -223,7 +219,6 @@
     },
     "plugins/channel-web": {
       "package-name": "tai42-channel-web",
-      "release-as": "16.1.4",
       "component": "tai42-channel-web",
       "skip-changelog": true,
       "extra-files": [
@@ -341,7 +336,6 @@
     },
     "plugins/monitoring-langfuse": {
       "package-name": "tai42-monitoring-langfuse",
-      "release-as": "8.1.3",
       "component": "tai42-monitoring-langfuse",
       "skip-changelog": true,
       "extra-files": [
@@ -503,7 +497,6 @@
     },
     "plugins/tools-stripe": {
       "package-name": "tai42-tools-stripe",
-      "release-as": "5.0.4",
       "component": "tai42-tools-stripe",
       "skip-changelog": true,
       "extra-files": [
