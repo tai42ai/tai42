@@ -9,10 +9,8 @@ passes; a grantable operation passes for a caller holding its scope.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
 
 import pytest
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import policy as policy_module
@@ -25,6 +23,7 @@ from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 
+from .._fakes.caller_identity import bound_request_caller_id
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
@@ -91,24 +90,13 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     return pg
 
 
-@contextmanager
-def _as_caller(user_id: str):
-    """Bind ``user_id`` as the request caller for the block — the identity
-    :func:`authorize_submitted_tool` reads through ``resolve_caller_identity``."""
-    token = set_request_user_id(user_id)
-    try:
-        yield
-    finally:
-        reset_request_user_id(token)
-
-
 def test_a_fenced_tool_is_denied_for_a_non_admin_submitter(ac) -> None:
     # The submitter HOLDS the route's scope, so the scope pass allows: the deny is purely
     # the per-tag LEVEL pass fencing the operation to an admin.
     async def run() -> None:
         async with app.app_context(_manifest()):
             with (
-                _as_caller("k-scoped"),
+                bound_request_caller_id("k-scoped"),
                 pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"),
             ):
                 await authorize_submitted_tool(_FENCED_OP, _FENCED_ARGS)
@@ -121,7 +109,7 @@ def test_a_fenced_tool_is_allowed_for_an_admin_submitter(ac) -> None:
     # key is authorized (no raise).
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _as_caller("k-admin"):
+            with bound_request_caller_id("k-admin"):
                 await authorize_submitted_tool(_FENCED_OP, _FENCED_ARGS)
 
     asyncio.run(run())
@@ -132,9 +120,9 @@ def test_a_capability_tool_passes_for_either_submitter(ac) -> None:
     # it passes for the scope-holder and the admin alike.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _as_caller("k-scoped"):
+            with bound_request_caller_id("k-scoped"):
                 await authorize_submitted_tool(_CAPABILITY_TOOL, {"text": "hi"})
-            with _as_caller("k-admin"):
+            with bound_request_caller_id("k-admin"):
                 await authorize_submitted_tool(_CAPABILITY_TOOL, {"text": "hi"})
 
     asyncio.run(run())
@@ -145,7 +133,7 @@ def test_a_grantable_operation_the_caller_holds_passes(ac) -> None:
     # denies the fence, not every submission.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with _as_caller("k-scoped"):
+            with bound_request_caller_id("k-scoped"):
                 await authorize_submitted_tool(_GRANTABLE_OP, _GRANTABLE_ARGS)
 
     asyncio.run(run())

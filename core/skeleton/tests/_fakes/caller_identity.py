@@ -34,6 +34,16 @@ def caller_identity(user_id: str, *, owner: str | None = None, is_admin: bool = 
 
 
 @contextmanager
+def bound_request_caller_id(user_id: str | None) -> Iterator[None]:
+    """Bind ``user_id`` as the request's caller id for the block, as the guard binds it (``None``: no caller)."""
+    token = set_request_user_id(user_id)
+    try:
+        yield
+    finally:
+        reset_request_user_id(token)
+
+
+@contextmanager
 def bound_caller_identity(
     user_id: str | None, *, owner: str | None = None, is_admin: bool = False
 ) -> Iterator[CallerIdentity | None]:
@@ -41,12 +51,11 @@ def bound_caller_identity(
     if user_id is None:
         yield None
         return
-    token = set_request_user_id(user_id)
-    try:
-        with execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity:
-            yield identity
-    finally:
-        reset_request_user_id(token)
+    with (
+        bound_request_caller_id(user_id),
+        execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity,
+    ):
+        yield identity
 
 
 def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:

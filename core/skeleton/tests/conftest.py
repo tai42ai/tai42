@@ -62,7 +62,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.doors import register_door
@@ -91,6 +90,7 @@ from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
 from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
+from ._fakes.caller_identity import bound_caller_identity
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
 from ._fakes.ownership_check import admit_every_use, every_registered_preset
@@ -137,12 +137,9 @@ def as_the_platform() -> Iterator[None]:
 
 @pytest.fixture
 def a_logged_in_caller() -> Iterator[None]:
-    """The request's caller is logged in, its id bound as the guard binds it: a door deciding on it admits it."""
-    token = set_request_user_id("alice")
-    try:
+    """The request's caller ``alice`` is logged in, bound as the guard binds it: its execution identity and its id."""
+    with bound_caller_identity("alice"):
         yield
-    finally:
-        reset_request_user_id(token)
 
 
 @pytest.fixture

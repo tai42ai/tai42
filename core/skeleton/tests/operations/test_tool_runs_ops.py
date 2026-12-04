@@ -143,7 +143,7 @@ class _FakeTools:
 
 
 @pytest.fixture
-def wired(monkeypatch, a_logged_in_caller):
+def wired_with_no_caller(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
@@ -167,6 +167,12 @@ def wired(monkeypatch, a_logged_in_caller):
 
     for task in list(ops._SUPERVISORS):
         task.cancel()
+
+
+@pytest.fixture
+def wired(wired_with_no_caller, a_logged_in_caller):
+    """The wired tool-run surface, its request's caller logged in."""
+    return wired_with_no_caller
 
 
 async def _drain() -> None:
@@ -500,7 +506,7 @@ async def test_crash_resume_skips_a_record_with_no_stored_context(wired, caplog)
     assert await ops.list_tool_runs("alpha") == []
 
 
-async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired):
+async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired, as_the_platform):
     # A crash-resume-declared tool submitted in the BACKGROUND is a detached record: it goes through
     # the SAME shared create seam the hook door does, so the submit record carries the crash-resume
     # flag, its arguments/extras, and the subject context rebuilt from the submitted ``StateSubject``.
@@ -589,8 +595,7 @@ async def test_background_run_masks_wrapped_secrets_in_the_stored_record(wired):
     assert "tok-4242-xyzzy" not in record["result"]
 
 
-@pytest.mark.usefixtures("as_the_platform")
-async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired):
+async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired, as_the_platform):
     # A PRESET run by name through the in-process dispatch. Its forwarding fn
     # re-enters the parent tool's convert_result in-process,
     # which must NOT reveal here — the wrapper has to survive to the background recorder
@@ -616,8 +621,7 @@ async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_re
             await app.preset_manager.remove("acme_vault")
 
 
-@pytest.mark.usefixtures("as_the_platform")
-async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secret(wired):
+async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secret(wired, as_the_platform):
     # A preset baking a ``!ENV ${VAR}`` reference into its fixed_kwargs resolves the
     # variable to a wrapped ``SecretValue`` at bind and forwards it to the base tool;
     # a background run of that preset records the masked placeholder, never the resolved
@@ -651,8 +655,7 @@ async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secr
             await app.preset_manager.remove("ref_payload")
 
 
-@pytest.mark.usefixtures("as_the_platform")
-async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_record_error(wired):
+async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_record_error(wired, as_the_platform):
     # A secret preset whose output_schema the REAL value violates: the guard raises,
     # the background recorder persists the failure — but the durable ``error`` text must
     # carry only the redacted judgement (json path), never the real token the schema
@@ -928,6 +931,7 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
     _bind_impl(wired.monkeypatch, tools)
     bound = CallerIdentity(user_id="key-caller", principal="alice", key_fingerprint="fp-live")
 
+    outer = get_execution_identity()
     with execution_identity_scope(bound):
         out = await ops.submit_run("alpha", {"x": 1})
     await _drain()
@@ -936,22 +940,16 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
     record = await wired.store.get_run(wired.fake, out["run_id"])
     assert (record["principal"], record["key"]) == ("alice", "key-caller")
     # The submit request itself is released — the binding lives only in the copy.
-    assert get_execution_identity() is None
+    assert get_execution_identity() is outer
 
 
-async def test_a_submit_with_no_caller_logged_in_is_refused_and_starts_no_run(wired):
-    from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
-
+async def test_a_submit_with_no_caller_logged_in_is_refused_and_starts_no_run(wired_with_no_caller):
     tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
+    _bind_impl(wired_with_no_caller.monkeypatch, tools)
+    wired_with_no_caller.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
 
-    token = set_request_user_id(None)
-    try:
-        with pytest.raises(PermissionDeniedError, match="no caller identity"):
-            await ops.submit_run("alpha", {"x": 1})
-    finally:
-        reset_request_user_id(token)
+    with pytest.raises(PermissionDeniedError, match="no caller identity"):
+        await ops.submit_run("alpha", {"x": 1})
     await _drain()
 
     assert tools.seen_identities == []

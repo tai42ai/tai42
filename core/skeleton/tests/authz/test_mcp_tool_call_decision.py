@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -24,6 +23,10 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
 _OPERATION = "list_system_kinds"
+_PLAIN_TOOL = "echo"
+_CALLS = pytest.mark.parametrize(
+    ("tool", "arguments"), [(_OPERATION, {}), (_PLAIN_TOOL, {"text": "hi"})], ids=["operation", "plain-tool"]
+)
 _NO_CALLER = "access denied: no caller identity for an external tool dispatch"
 
 
@@ -31,6 +34,7 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(
         {
             "routers_modules": ["tai42_skeleton.routers.system_kinds"],
+            "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": [_PLAIN_TOOL]}],
             "api_tools": {"enabled": True},
             "default_routers": "none",
         }
@@ -39,14 +43,14 @@ def _manifest() -> Manifest:
 
 def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Access control on for every decision; each decision past the route pin is counted and allowed."""
-    from tai42_skeleton.authz import caller as caller_module
     from tai42_skeleton.authz import execution as execution_module
+    from tai42_skeleton.tools import dispatch_gate
 
     check_module = sys.modules["tai42_skeleton.authz.check"]
     settings = AccessControlSettings(enable=True)
     monkeypatch.setattr(check_module, "access_control_settings", lambda: settings)
     monkeypatch.setattr(execution_module, "access_control_settings", lambda: settings)
-    monkeypatch.setattr(caller_module, "access_control_settings", lambda: settings)
+    monkeypatch.setattr(dispatch_gate, "access_control_settings", lambda: settings)
     reset_route_index()
     decisions: list[str] = []
 
@@ -63,21 +67,18 @@ def test_an_authenticated_mcp_call_is_decided_once(monkeypatch: pytest.MonkeyPat
     async def run() -> None:
         async with app.app_context(_manifest()):
             # Bound as the access decision binds an authenticated request: its caller and its identity.
-            token = set_request_user_id("alice")
-            try:
-                with bound_caller_identity("alice", is_admin=True):
-                    async with Client(app._fast_mcp) as client:
-                        result = await client.call_tool(_OPERATION, {})
-            finally:
-                reset_request_user_id(token)
+            with bound_caller_identity("alice", is_admin=True):
+                async with Client(app._fast_mcp) as client:
+                    result = await client.call_tool(_OPERATION, {})
             assert not result.is_error
 
     asyncio.run(run())
     assert decisions == ["/api/system/kinds"]
 
 
-def test_an_mcp_call_with_no_logged_in_caller_is_refused_a_projected_operation(
-    monkeypatch: pytest.MonkeyPatch,
+@_CALLS
+def test_an_mcp_call_with_no_logged_in_caller_is_refused_whatever_tool_it_names(
+    monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any]
 ) -> None:
     decisions = _access_control_on(monkeypatch)
 
@@ -85,24 +86,25 @@ def test_an_mcp_call_with_no_logged_in_caller_is_refused_a_projected_operation(
         async with app.app_context(_manifest()):
             async with Client(app._fast_mcp) as client:
                 with pytest.raises(ToolError) as refused:
-                    await client.call_tool(_OPERATION, {})
+                    await client.call_tool(tool, arguments)
             return str(refused.value)
 
     assert asyncio.run(run()) == _NO_CALLER
     assert decisions == []
 
 
-def test_a_sub_mcp_call_with_no_logged_in_caller_is_refused_a_projected_operation(
-    monkeypatch: pytest.MonkeyPatch, built_sub_mcp_servers: list[Any]
+@_CALLS
+def test_a_sub_mcp_call_with_no_logged_in_caller_is_refused_whatever_tool_it_names(
+    monkeypatch: pytest.MonkeyPatch, built_sub_mcp_servers: list[Any], tool: str, arguments: dict[str, Any]
 ) -> None:
     decisions = _access_control_on(monkeypatch)
 
     async def run() -> str:
         async with app.app_context(_manifest()):
-            await build_sub_mcp_server("decision", [_OPERATION])
+            await build_sub_mcp_server("decision", [tool])
             async with Client(built_sub_mcp_servers[-1]) as client:
                 with pytest.raises(ToolError) as refused:
-                    await client.call_tool(_OPERATION, {})
+                    await client.call_tool(tool, arguments)
             return str(refused.value)
 
     assert asyncio.run(run()) == _NO_CALLER

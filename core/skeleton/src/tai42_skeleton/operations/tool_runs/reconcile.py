@@ -185,9 +185,10 @@ async def _crash_resume(run_id: str, record: dict[str, str]) -> None:
     have and a caller ask can still be raised. It then replays
     ``run_recorded(tool_name, persisted arguments, extras=persisted extras)`` as the submit's detached
     run, which its door starts as ``tool-submit``: every crash-resume record is a background submit's.
-    When the principal's live grants no longer carry authority the reconstruction binds ``None`` (identity-less) — the
-    re-drive then fail-closes loudly on any credential seam, never a silent principal
-    substitution under a revoked key. An unreadable or missing arguments/extras/context blob is logged
+    When the principal's live grants no longer carry authority the reconstruction binds ``None`` (identity-less),
+    never a silent principal substitution under a revoked key: with access control on the dispatch
+    gate refuses the re-drive whatever the tool, its tool-run record failing loudly; with it off the
+    re-drive fail-closes loudly on any credential seam. An unreadable or missing arguments/extras/context blob is logged
     and the re-drive skipped, the same loud path the persisted input takes.
     """
     from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity

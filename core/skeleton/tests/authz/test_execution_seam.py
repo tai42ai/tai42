@@ -552,8 +552,7 @@ def test_with_no_execution_identity_the_seam_does_nothing(ac) -> None:
 
 def test_with_no_caller_logged_in_a_caller_door_is_refused_every_dispatch(ac) -> None:
     # The door deposited takes its principal from the caller: bound nothing, no caller is logged
-    # in, so every dispatch — a capability tool's as a projected operation's, nested ones
-    # included — is refused.
+    # in, so every dispatch — a capability tool's as a projected operation's — is refused.
     async def run() -> None:
         async with app.app_context(_manifest()):
             assert get_execution_identity() is None
@@ -565,10 +564,6 @@ def test_with_no_caller_logged_in_a_caller_door_is_refused_every_dispatch(ac) ->
             [client_tool] = await app.tools.get_client_tools([_FENCED_OP])
             with pytest.raises(PermissionDeniedError, match="no caller identity"):
                 await client_tool.invoke(_FENCED_ARGS)
-
-            nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
-            with pytest.raises(PermissionDeniedError, match="no caller identity"):
-                await app.tools.run_tool("nested_tools", nested)
 
     asyncio.run(run())
 

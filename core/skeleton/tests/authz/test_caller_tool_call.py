@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 import tai42_skeleton.authz.caller as caller_mod
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -17,6 +14,8 @@ from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import PermissionDeniedError
+
+from .._fakes.caller_identity import bound_request_caller_id
 
 
 class _FakeToolRegistry:
@@ -65,16 +64,6 @@ def _op_registry() -> OperationRegistry:
     return reg
 
 
-@contextmanager
-def _logged_in(user_id: str) -> Iterator[None]:
-    """The request caller ``user_id``, bound as the guard binds an authenticated request's."""
-    token = set_request_user_id(user_id)
-    try:
-        yield
-    finally:
-        reset_request_user_id(token)
-
-
 async def _call(app: _FakeApp, name: str) -> None:
     await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
 
@@ -107,7 +96,7 @@ def test_a_logged_in_callers_non_operation_tool_takes_no_decision(monkeypatch):
     monkeypatch.setattr(resolver_mod, "operation_registry", reg)
     monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
 
-    with _logged_in("alice"):
+    with bound_request_caller_id("alice"):
         asyncio.run(_call(_FakeApp(), "some_toolbox_tool"))
 
 
@@ -130,7 +119,7 @@ def test_an_unclassifiable_dispatch_is_refused_instead_of_passed_through(monkeyp
     monkeypatch.setattr(resolver_mod, "operation_registry", OperationRegistry())
     monkeypatch.setattr(caller_mod, "access_control_settings", lambda: AccessControlSettings())
 
-    with _logged_in("alice"), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
+    with bound_request_caller_id("alice"), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         asyncio.run(_call(_FakeApp(), "wipe"))
 
 
@@ -162,7 +151,7 @@ def test_preset_over_projected_op_resolves_and_runs_authz_on_base(monkeypatch):
 
     app = _FakeApp(preset_manager=_FakePresetManager({"my_preset": "wipe"}))
 
-    with _logged_in("alice"):
+    with bound_request_caller_id("alice"):
         asyncio.run(_call(app, "my_preset"))
         asyncio.run(_call(app, "wipe"))
     assert seen == ["wipe", "wipe"]

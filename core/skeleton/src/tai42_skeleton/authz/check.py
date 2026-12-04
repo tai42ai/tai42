@@ -21,7 +21,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from starlette.authentication import AuthenticationError
 from tai42_contract.template import TemplatedText, TemplateRenderError
@@ -192,6 +192,14 @@ def reset_tool_edge_verifier() -> None:
     _verifier = None
 
 
+def refuse_a_dispatch_with_no_caller() -> NoReturn:
+    """Refuse an external tool dispatch made with no caller logged in.
+
+    Raises :class:`PermissionDeniedError`.
+    """
+    raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+
+
 def external_caller_id(caller_identity: CallerIdentity) -> str:
     """The user id an external ``caller_identity`` dispatches as.
 
@@ -199,7 +207,7 @@ def external_caller_id(caller_identity: CallerIdentity) -> str:
     """
     user_id = caller_identity.user_id
     if user_id is None:
-        raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+        refuse_a_dispatch_with_no_caller()
     return user_id
 
 
