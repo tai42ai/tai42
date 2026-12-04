@@ -10,7 +10,7 @@ the session left as it was for the next walk.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from tai42_contract.sessions import SESSION_KIND
@@ -45,16 +45,17 @@ if TYPE_CHECKING:
 _NOTIFICATION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "tai42:sessions")
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
+def _removal_at_expiry(expires_at: datetime) -> datetime:
+    """When a session ended by its deadline ``expires_at`` is removed."""
+    return expires_at + timedelta(seconds=sessions_settings().retention_seconds)
 
 
 async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
     record = holder.held.record
-    removal = record.removal_at or (_now() + timedelta(seconds=sessions_settings().retention_seconds))
     if end == "closed":
         text = f"Your session {record.id} ({record.agent}) was closed; its engine's shutdown failed: {cause}."
     else:
+        removal = record.removal_at or _removal_at_expiry(record.expires_at)
         text = (
             f"Your session {record.id} ({record.agent}) has ended; its engine's shutdown failed: {cause}. "
             f"Its disks are kept as they are until {removal.isoformat()}, or until you close it."
@@ -145,7 +146,7 @@ async def execute_expire(holder: Holder, command: Command) -> None:
         await write.take(command.id, held.token)
         await _drop_queued_inputs(holder, write, "expired")
         await close_open_work(held, write, "expired")
-        removal_at = record.expires_at + timedelta(seconds=sessions_settings().retention_seconds)
+        removal_at = _removal_at_expiry(record.expires_at)
         await write.append(
             held.session_id,
             0,

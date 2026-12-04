@@ -149,14 +149,18 @@ async def test_a_stop_ends_an_engine_turn_through_its_interrupt_and_its_end(worl
     assert await commands_taken_and_done(session_id, "stop") == [(True, True)]
 
 
-def _shutdown_failing_first(world: SessionWorld, cause: str | None) -> list[str]:
-    """Have the kind's first ``kind.shutdown`` fail with ``cause``; the list records each call's start and end."""
+def _shutdown_failing_first(world: SessionWorld, cause: str | None, hold: asyncio.Event | None = None) -> list[str]:
+    """Have the kind's first ``kind.shutdown`` fail with ``cause``, every later one succeed; each call runs until
+    ``hold`` is set, or 0.2 s without one. The list records each call's start and end."""
     calls: list[str] = []
 
     async def shutdown(rt: SessionRuntime) -> ShutdownResult:
         number = sum(1 for call in calls if call == "start") + 1
         calls.append("start")
-        await asyncio.sleep(0.2)
+        if hold is None:
+            await asyncio.sleep(0.2)
+        else:
+            await hold.wait()
         calls.append("end")
         return ShutdownResult(failure=cause if number == 1 else None)
 
@@ -429,6 +433,7 @@ async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expi
     await moment_past(session_id, "expires_at")
     world.kind.start_raises = "engine down"
     world.kind.hold_start.set()
+    await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
     events = await world.events(session_id)
@@ -456,23 +461,6 @@ async def test_a_take_over_of_a_keep_running_session_past_its_deadline_starts_no
     await world.released(session_id)
     assert world.kind.calls.count("start") == starts
     await _expired_asleep(session_id)
-
-
-def _first_shutdown_held_then_failing(world: SessionWorld, cause: str) -> tuple[asyncio.Event, list[str]]:
-    """Have the kind's first ``kind.shutdown`` wait for the event returned and fail with ``cause``, every later one
-    succeed; the list records each call."""
-    release = asyncio.Event()
-    calls: list[str] = []
-
-    async def shutdown(rt: SessionRuntime) -> ShutdownResult:
-        calls.append("shutdown")
-        if len(calls) > 1:
-            return ShutdownResult(failure=None)
-        await release.wait()
-        return ShutdownResult(failure=cause)
-
-    world.kind.shutdown = shutdown  # type: ignore[method-assign]
-    return release, calls
 
 
 async def _deadline_passed_during_the_first_shutdown(
@@ -506,10 +494,12 @@ async def test_an_engine_s_end_between_turns_whose_shutdown_fails_past_the_deadl
     notifications_on_the_real_redis(monkeypatch)
     session_id = await world.opened()
     await world.released(session_id)
-    release, calls = _first_shutdown_held_then_failing(world, "boom")
+    release = asyncio.Event()
+    calls = _shutdown_failing_first(world, "boom", release)
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
     await _deadline_passed_during_the_first_shutdown(world, session_id, release, calls)
+    await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
     await _expired_with_the_shutdown_s_failure_told(world, session_id, "boom")
@@ -522,9 +512,11 @@ async def test_a_version_move_whose_shutdown_fails_once_the_deadline_passed_noti
     session_id = await world.opened()
     await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
     await world.released(session_id)
-    release, calls = _first_shutdown_held_then_failing(world, "boom")
+    release = asyncio.Event()
+    calls = _shutdown_failing_first(world, "boom", release)
     await move_session_version(session_id)
     await _deadline_passed_during_the_first_shutdown(world, session_id, release, calls)
+    await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
     await _expired_with_the_shutdown_s_failure_told(world, session_id, "boom")

@@ -1,9 +1,9 @@
 """When the engine is up — the one rule — and its start, its credentials' placement and its shutdown.
 
-A start or a placement that raises fails the session, ``start_failed`` or ``placement_failed``,
-with the step's ending; one the kind fails on its own terms is its ``rt.fail``, written through the
-holder with the same ending. While the engine stays up between turns, the credentials are resolved
-and placed again before the first connection's token expires.
+On a session that has not ended, a start or a placement that raises fails the session, ``start_failed``
+or ``placement_failed``, with the step's ending; one the kind fails on its own terms is its ``rt.fail``,
+written through the holder with the same ending. While the engine stays up between turns, the credentials
+are resolved and placed again before the first connection's token expires.
 """
 
 from __future__ import annotations

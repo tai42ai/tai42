@@ -129,7 +129,7 @@ async def credentials_for_turn(holder: Holder, command: Command, identity: Any, 
     """Resolve the kind's credentials fresh and have the kind place them; the refusal's text, or ``None``.
 
     A resolution that refuses leaves the command done with its ``error {code: "credential_unresolved"}``
-    and the session as it is; a placement that fails fails the session with ``ending``.
+    and the session as it is; a placement that fails on a session that has not ended fails it with ``ending``.
     """
     held = holder.held
     try:
