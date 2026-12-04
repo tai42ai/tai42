@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
 from starlette.applications import Starlette
@@ -15,6 +16,7 @@ import tai42_skeleton.routers.ownership as router
 from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.ownership.team_thing_transfer import TransferredThing
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
@@ -41,6 +43,7 @@ def _client() -> TestClient:
     routes = [
         Route(operation_metadata_of(op).route_template or "", handler, methods=["POST"])
         for op, handler in (
+            (ops.transfer_team_thing, router.transfer_team_thing),
             (ops.disable_team_thing, router.disable_team_thing),
             (ops.enable_team_thing, router.enable_team_thing),
         )
@@ -48,9 +51,24 @@ def _client() -> TestClient:
     return TestClient(Starlette(routes=routes))
 
 
-def test_an_act_reaches_a_stored_file_in_a_folder_by_its_resource_id(gadgets: TeamKindStore) -> None:
-    answer = _client().post(f"/api/ownership/team-things/gadgets/{_NESTED}/enable")
+def test_each_act_route_reaches_a_record_whose_name_holds_a_slash(
+    gadgets: TeamKindStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transferred: list[tuple[str, str]] = []
 
-    assert answer.status_code == 200, answer.text
+    async def transfer(caller: str, kind: str, name: str, to: str | None) -> TransferredThing:
+        transferred.append((kind, name))
+        return TransferredThing(
+            name=name, kind=kind, owner=caller, enabled=False, transferred_by=caller, transferred_at=datetime.now(UTC)
+        )
+
+    monkeypatch.setattr(ops, "_transfer_team_thing", transfer)
+    client = _client()
+
+    for act, body in (("transfer", {}), ("disable", None), ("enable", None)):
+        answer = client.post(f"/api/ownership/team-things/gadgets/{_NESTED}/{act}", json=body)
+        assert answer.status_code == 200, (act, answer.text)
+
+    assert transferred == [("gadgets", _NESTED)]
     assert gadgets.writes == [(_NESTED, True)]
-    assert gadgets.locked == [_NESTED]
+    assert gadgets.locked == [_NESTED, _NESTED]

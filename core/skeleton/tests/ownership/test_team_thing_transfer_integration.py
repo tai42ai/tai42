@@ -6,15 +6,16 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, LiteralString
 
 import pytest
 from tai42_contract.ownership import OwnerEndedError
 from tests._store_sql import execute_store_sql
 
+from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import team_things, tells
 from tai42_skeleton.ownership.completer import complete_once
-from tai42_skeleton.ownership.team_thing_refusals import FormerOwnerNotToldError
+from tai42_skeleton.ownership.team_thing_refusals import FormerOwnerNotToldError, PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
 from ._acts_world import ActsWorld, acts_world, column, gadget
@@ -84,6 +85,30 @@ async def test_a_transfer_to_an_ended_principal_is_refused_with_nothing_written(
 
     with pytest.raises(OwnerEndedError):
         await transfer_team_thing(world.admin, "gadgets", "g-private", world.second_admin)
+
+    assert world.gadgets.records["g-private"].owner == world.maker
+    assert await column("SELECT count(*) FROM owner_transfers WHERE former_owner = %s", world.maker) == 0
+
+
+_CALLER_ENDED: dict[str, tuple[LiteralString, type[Exception]]] = {
+    "removed": ("DELETE FROM access_control_principals WHERE user_id = %s", PrincipalMissingError),
+    "disabled": ("UPDATE access_control_principals SET disabled = true WHERE user_id = %s", OwnerEndedError),
+}
+
+
+@pytest.mark.parametrize("ended", sorted(_CALLER_ENDED))
+async def test_a_caller_ended_after_its_bind_is_refused_as_its_standing_changed_with_nothing_written(
+    receivers: ActsWorld, ended: str
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    end_the_caller, refused_as_receiver = _CALLER_ENDED[ended]
+    await execute_store_sql(end_the_caller, (world.second_admin,))
+
+    with pytest.raises(PermissionDeniedError, match=r"^access denied: principal standing changed during the request$"):
+        await transfer_team_thing(world.second_admin, "gadgets", "g-private", world.admin)
+    with pytest.raises(refused_as_receiver):
+        await transfer_team_thing(world.second_admin, "gadgets", "g-private", None)
 
     assert world.gadgets.records["g-private"].owner == world.maker
     assert await column("SELECT count(*) FROM owner_transfers WHERE former_owner = %s", world.maker) == 0

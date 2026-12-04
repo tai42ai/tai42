@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 
 from tai42_contract.ownership import (
@@ -43,6 +43,20 @@ class AccessOffOwnership:
         return list(keyed)
 
     @asynccontextmanager
-    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
-        """The write is owned by ``owner`` as given."""
-        yield owner
+    async def owners_write[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+    ) -> AsyncIterator[R]:
+        """Yield the record ``read`` answers once the one check passes it for ``act``."""
+        record = await read()
+        await self.check(record, act, name=name, feature=feature)
+        yield record
+
+    @asynccontextmanager
+    async def owners_upsert[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+    ) -> AsyncIterator[R | None]:
+        """Yield the record ``read`` answers, checked for an edit, or ``None`` for a create."""
+        record = await read()
+        if record is not None:
+            await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
+        yield record

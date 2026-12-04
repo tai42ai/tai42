@@ -6,10 +6,11 @@ from collections.abc import Callable
 
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS
+from tai42_e2e.principals import ensure_human
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
 
-from ._limits_support import ensure_human, key_of
+from ._limits_support import key_of
 
 
 async def test_the_create_past_the_person_s_templates_limit_is_refused(

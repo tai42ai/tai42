@@ -1,17 +1,17 @@
-"""The administrator's transfer, disable and enable (R27, R28, R31) through the chokepoint's routes.
+"""The administrator's transfer, disable and enable through the chokepoint's routes.
 
 Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds loaded):
 
 - on every registered team-thing kind, the plugin's board among them, a disable writes ``enabled: false``, an enable
   ``enabled: true``, and a transfer with no ``to`` makes the record the caller's;
 - a transfer to a person's principal named — a hand-provisioned ``human`` principal, a member's second principal —
-  makes it theirs with ``runs_as`` kept (R28);
+  makes it theirs with ``runs_as`` kept;
 - a route transferred away from its live owner refuses its next turn at the bind, its ``runs_as`` its former
   owner's key, until its new owner names a key of their own;
 - a receiver that is a service principal is refused ``400``, one that has ended ``409``, nothing written;
 - a retried default transfer answers ``404`` (the record is the caller's own then), and one to the receiver it
   already reached ``409 … is <to>'s already`` with ``transferred_at`` unmoved and no second notification;
-- the caller's own disabled record answers a disable and a transfer ``404`` and is enabled by the caller (R31);
+- the caller's own disabled record answers a disable and a transfer ``404`` and is enabled by the caller;
 - another maker's private record already enabled is answered unchanged by an enable;
 - each act on a shared enabled record or on a personal kind's record answers ``404``;
 - a member's every act is refused ``403``.
@@ -146,7 +146,7 @@ async def test_a_member_s_second_principal_receives_a_transfer(
     admin = await sign_in_person(stack, uniq, role="admin")
     maker = seed_principal(stack, uniq)
     root = stack.api()
-    _first, second = await two_principals_of_a_member(stack, uniq)
+    _first, second = await two_principals_of_a_member(stack)
     name = slug(uniq, "to-second")
     await create_owned(stack, PRESETS, maker, name)
 

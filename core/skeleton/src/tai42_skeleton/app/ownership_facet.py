@@ -1,20 +1,22 @@
 """The app's ownership facet — the ``app.ownership`` namespace (``AppOwnership``).
 
 Forwards to the serving generation's :class:`~tai42_skeleton.ownership.registry.OwnershipRegistry`,
-to the one check, :func:`~tai42_skeleton.ownership.check.check_act`, and its list helper, and to the
-owner-standing read, :func:`~tai42_skeleton.ownership.standing.owned_write`.
+to the one check, :func:`~tai42_skeleton.ownership.check.check_act`, and its list helper, to the
+owner's write of a named record, :mod:`~tai42_skeleton.ownership.owner_write`, and to the create's
+owner-standing read, :func:`~tai42_skeleton.ownership.standing.owned_create`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING
 
 from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct
 
 from tai42_skeleton.ownership.check import check_act, records_in_reach
-from tai42_skeleton.ownership.standing import owned_create, owned_write
+from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
+from tai42_skeleton.ownership.standing import owned_create
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
@@ -50,9 +52,19 @@ class OwnershipFacet:
         """The pairs among ``keyed`` whose record the principal reads in a list (:meth:`AppOwnership.in_reach`)."""
         return await records_in_reach(keyed, feature=feature)
 
-    def owned_write(self, kind: OwnedKind, owner: str | None) -> AbstractAsyncContextManager[str]:
-        """Hold a request's write of a ``kind`` record under its owner's standing (:meth:`AppOwnership.owned_write`)."""
-        return owned_write(kind, owner)
+    def owners_write[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+    ) -> AbstractAsyncContextManager[R]:
+        """Hold the owner's ``act`` on ``kind``'s record ``name`` under its lock (:meth:`AppOwnership.owners_write`)."""
+        self._app._ownership_registry.get(kind.key)
+        return owners_write(kind, name, act, feature=feature, read=read)
+
+    def owners_upsert[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+    ) -> AbstractAsyncContextManager[R | None]:
+        """Hold a write naming ``kind``'s record ``name`` under its lock (:meth:`AppOwnership.owners_upsert`)."""
+        self._app._ownership_registry.get(kind.key)
+        return owners_upsert(kind, name, feature=feature, read=read)
 
     def owned_create(self, kind: OwnedKind) -> AbstractAsyncContextManager[str]:
         """Hold a request's create of a ``kind`` record; yield its owner (:meth:`AppOwnership.owned_create`)."""

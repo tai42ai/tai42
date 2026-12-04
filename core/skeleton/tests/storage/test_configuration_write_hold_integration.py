@@ -40,7 +40,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.ownership.standing import owned_write
+from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage import configuration_hold
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.ownership import (
@@ -131,7 +131,7 @@ async def _policy_naming(governed: str, resource_id: str) -> None:
 
 async def _owner_unshares(resource_id: str, maker: str) -> None:
     as_read = _everyone(maker)
-    async with owned_write(FILE_KIND, maker):
+    async with owned_writes(FILE_KIND, [maker]):
         await replace_stored_file_record(
             resource_id,
             as_read,
@@ -389,7 +389,7 @@ async def test_with_access_control_off_an_unshare_started_while_a_policy_write_h
 
 async def _owner_shares_with_named(resource_id: str, maker: str) -> None:
     as_read = _everyone(maker)
-    async with owned_write(FILE_KIND, maker):
+    async with owned_writes(FILE_KIND, [maker]):
         await replace_stored_file_record(
             resource_id, as_read, as_read.model_copy(update={"shared_with": ["bob"]}), act="share"
         )
@@ -850,7 +850,7 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
     entered: list[bool] = []
 
     async def share() -> None:
-        async with store.principals_under_shared_guard([]):
+        async with store.shared_guard_txn(()):
             entered.append(True)
             if len(entered) == 2:
                 both.set()

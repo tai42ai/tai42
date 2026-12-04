@@ -9,10 +9,10 @@ import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel, OwnerUnboundError
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.ownership import standing as standing_module
-from tai42_skeleton.ownership.standing import owned_write, owned_writes
+from tai42_skeleton.ownership.standing import owned_writes
 
 from .._deployment_settings import turn_default_database_on
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
@@ -37,21 +37,21 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
 def share_reads(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg) -> list[list[str]]:
     """The ids each share of the principal guard's lock read, one entry per share."""
     reads: list[list[str]] = []
-    real = PostgresAccessControlStore.principals_under_shared_guard
+    real = SharedPrincipalGuard.read_principals
 
-    def recording(self: PostgresAccessControlStore, user_ids: Collection[str]) -> Any:
+    def recording(self: SharedPrincipalGuard, user_ids: Collection[str]) -> Any:
         reads.append(sorted(user_ids))
         return real(self, user_ids)
 
-    monkeypatch.setattr(PostgresAccessControlStore, "principals_under_shared_guard", recording)
+    monkeypatch.setattr(SharedPrincipalGuard, "read_principals", recording)
     return reads
 
 
 async def test_a_live_owner_writes_under_a_share_of_the_principal_guard(pg: FakeAccessControlPg):
     written: list[str] = []
 
-    async with owned_write(KIND, "alice") as owner:
-        written.append(owner)
+    async with owned_writes(KIND, ["alice"]):
+        written.append("alice")
 
     assert written == ["alice"]
     assert pg.executed[0] == "SELECT pg_advisory_xact_lock_shared(%s)"
@@ -66,7 +66,7 @@ async def test_a_write_owned_by_an_ended_principal_is_refused(pg: FakeAccessCont
         OwnerEndedError,
         match=f"^a record of kind widget cannot be owned by principal {owner}: the principal has ended$",
     ):
-        async with owned_write(KIND, owner):
+        async with owned_writes(KIND, [owner]):
             entered = True
 
     assert not entered
@@ -77,7 +77,7 @@ async def test_a_write_with_no_owner_is_refused(pg: FakeAccessControlPg, owner: 
     with pytest.raises(
         OwnerUnboundError, match=r"^a record of kind widget has no owner: the acting principal is unbound$"
     ):
-        async with owned_write(KIND, owner):
+        async with owned_writes(KIND, [owner]):
             pass
 
     assert pg.executed == []
@@ -124,8 +124,6 @@ async def test_with_access_control_off_nothing_is_read(monkeypatch: pytest.Monke
     install_access_control_pg(monkeypatch, fake)
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
-    async with owned_write(KIND, "deployment") as owner:
-        assert owner == "deployment"
     async with owned_writes(KIND, ["deployment", "alice"]):
         pass
 

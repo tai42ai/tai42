@@ -24,6 +24,15 @@ async def create_principal(
     return str(created["user_id"]), display_name
 
 
+async def ensure_human(root: ApiClient, user_id: str) -> None:
+    """Create the editor-role ``human`` principal ``user_id`` through the door unless it stands."""
+    standing = {row["user_id"] for row in await root.get(PRINCIPALS_PATH)}
+    if user_id not in standing:
+        await root.post(
+            PRINCIPALS_PATH, json={"kind": "human", "user_id": user_id, "display_name": user_id, "role": "editor"}
+        )
+
+
 async def principal_row(api: ApiClient, principal: str) -> dict[str, Any]:
     """The row the principals door lists for ``principal``."""
     (row,) = [row for row in await api.get(PRINCIPALS_PATH) if row["user_id"] == principal]
@@ -56,6 +65,7 @@ __all__ = [
     "disable_principal",
     "display_name_of",
     "enable_principal",
+    "ensure_human",
     "principal_row",
     "remove_principal",
 ]

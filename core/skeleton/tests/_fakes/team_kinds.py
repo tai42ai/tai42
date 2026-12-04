@@ -115,15 +115,13 @@ def installed_team_kinds(monkeypatch: pytest.MonkeyPatch) -> dict[str, TeamKindS
         async def get_principal(self, principal: str) -> dict[str, Any] | None:
             return rows.get(principal)
 
-        @asynccontextmanager
-        async def shared_guard_txn(self, _user_ids: Collection[str]) -> AsyncIterator[SimpleNamespace]:
-            yield SimpleNamespace(connection=None, principals={})
-
     stores = {"gadgets": gadgets, "widgets": widgets, "keepsakes": keepsakes}
 
-    async def lock(_conn: object, kind: str, names: Collection[str]) -> None:
+    @asynccontextmanager
+    async def lock(kind: str, names: Collection[str]) -> AsyncIterator[SimpleNamespace]:
         if kind in stores:
             stores[kind].locked.extend(names)
+        yield SimpleNamespace(connection=None, principals={})
 
     async def person_of(principal: str) -> Person:
         if principal not in rows:
@@ -135,5 +133,5 @@ def installed_team_kinds(monkeypatch: pytest.MonkeyPatch) -> dict[str, TeamKindS
     monkeypatch.setattr(team_things, "access_control_settings", lambda: settings)
     monkeypatch.setattr(team_things, "access_control_store", _Principals)
     monkeypatch.setattr(team_things, "person_of_principal", person_of)
-    monkeypatch.setattr(team_things, "lock_owned_records", lock)
+    monkeypatch.setattr(team_things, "records_locked_under_share", lock)
     return stores

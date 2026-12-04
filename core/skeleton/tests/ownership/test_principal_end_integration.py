@@ -6,16 +6,33 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
+from tai42_contract.sessions import ExpiryCause
 
 from tai42_skeleton.access_control import roles
+from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.ownership import end_steps
 from tai42_skeleton.ownership.completer import complete_once
+from tai42_skeleton.ownership.end_rows import EndRow
 
-from ._acts_world import ActsWorld, Keepsake, acting_as, acts_world, add_session, column, gadget, lapse_ends, link
+from ._acts_world import (
+    ActsWorld,
+    Keepsake,
+    acting_as,
+    acts_world,
+    add_session,
+    column,
+    disable_the_maker,
+    gadget,
+    held_at_the_pass_s_lock,
+    interleave,
+    lapse_ends,
+    link,
+)
 from ._held import Held, lost_at
 
 pytestmark = pytest.mark.integration
@@ -49,8 +66,7 @@ async def test_a_disable_ends_what_the_principal_held_and_tells_its_administrato
     live = await add_session(world.maker)
     ended = await add_session(world.maker, ended=True)
 
-    with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
+    await disable_the_maker(world)
 
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
     assert await column("SELECT expiry_cause FROM sessions WHERE id = %s", live) == "account_ended"
@@ -92,8 +108,7 @@ async def test_an_end_lists_a_whole_store_kind_with_one_read_of_its_store(
         return await read_all()
 
     monkeypatch.setattr(world.links, "read_all", counted)
-    with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
+    await disable_the_maker(world)
 
     assert world.revoked == ["c-private"]
     assert reads == ["links"]
@@ -102,8 +117,8 @@ async def test_an_end_lists_a_whole_store_kind_with_one_read_of_its_store(
 async def test_the_re_enabled_principal_reads_one_notification_of_its_end(acts_world: ActsWorld) -> None:
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
+    await disable_the_maker(world)
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
         await roles.set_principal_disabled(world.maker, False)
 
     await complete_once()
@@ -208,14 +223,7 @@ async def test_an_end_lost_after_its_revocations_is_completed_without_asking_the
     world.links.records["c-refused"] = link(world.maker)
     world.vendor_answers["c-refused"] = "failed"
     world.gadgets.records["g-private"] = gadget(world.maker)
-    held = Held(end_steps.lock_owned_records)
-    monkeypatch.setattr(end_steps, "lock_owned_records", held)
-
-    async def end_the_maker() -> None:
-        with acting_as(world.admin):
-            await roles.set_principal_disabled(world.maker, True)
-
-    await lost_at(held, end_the_maker())
+    await lost_at(held_at_the_pass_s_lock(monkeypatch), disable_the_maker(world))
 
     recorded = "SELECT revoked::text || '/' || (done_at IS NULL)::text FROM principal_ends WHERE principal = %s"
     assert await column(recorded, world.maker) == '[{"name": "c-refused", "vendor_revocation": "failed"}]/true'
@@ -231,6 +239,127 @@ async def test_an_end_lost_after_its_revocations_is_completed_without_asking_the
     ]
 
 
+def _lost_at_a_step_s_write(monkeypatch: pytest.MonkeyPatch, landed: Callable[[EndRow], bool]) -> Held:
+    """The end's worker held at the fenced write of the first step whose row ``landed`` accepts."""
+    held = Held(end_steps.write_step_on, when=lambda _conn, row, *_args, **_kwargs: landed(row))
+    monkeypatch.setattr(end_steps, "write_step_on", held)
+    return held
+
+
+async def _completed_while_held(held: Held, act: Awaitable[Any], *principals: str) -> None:
+    """Run ``act`` up to ``held``; the completer completes the lapsed record meanwhile; then the act goes on."""
+
+    async def complete() -> None:
+        await lapse_ends(*principals)
+        await complete_once()
+
+    acted, completed = await interleave(held, act, complete)
+    assert acted is None, acted
+    assert completed is None, completed
+
+
+async def test_an_end_lost_after_its_expiries_is_completed_without_expiring_again(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    live = await add_session(world.maker)
+    expiries: list[str] = []
+    expire = end_steps.expire_session_now
+
+    async def expiring(session_id: str, cause: ExpiryCause) -> bool:
+        expiries.append(session_id)
+        return await expire(session_id, cause)
+
+    monkeypatch.setattr(end_steps, "expire_session_now", expiring)
+    await lost_at(_lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.expired)), disable_the_maker(world))
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert expiries == [live]
+    assert world.told_to(world.admin) == ["Max's account was disabled. Expired: 1 sessions."]
+
+
+async def test_an_end_whose_connection_is_gone_before_its_revocation_tallies_nothing_of_it(
+    acts_world: ActsWorld,
+) -> None:
+    world = acts_world
+    world.links.records["c-down"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.failing.add("c-down")
+    with acting_as(world.admin), pytest.raises(RuntimeError, match="vendor down"):
+        await roles.set_principal_disabled(world.maker, True)
+    del world.links.records["c-down"]
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert world.revoked == []
+    assert world.told_to(world.admin) == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
+
+
+async def test_a_removal_lost_after_its_removals_is_completed_without_removing_again(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.links.records["c-1"] = link(world.maker)
+
+    async def remove_the_maker() -> None:
+        with acting_as(world.admin):
+            await roles.delete_principal(world.maker)
+
+    landed = _lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.removed_with_account))
+    await lost_at(landed, remove_the_maker())
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert world.removed == ["c-1"]
+    assert world.told_to(world.admin) == [
+        "Max's account was removed. Revoked: 1 connections (c-1). Removed with the account: 1 connections (c-1)."
+    ]
+
+
+async def test_a_worker_whose_record_was_completed_before_its_step_read_it_writes_nothing(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.links.records["c-1"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    held = Held(end_steps.read_end_on)
+    monkeypatch.setattr(end_steps, "read_end_on", held)
+
+    await _completed_while_held(held, disable_the_maker(world), world.maker)
+
+    assert world.revoked == ["c-1"]
+    assert world.told_to(world.admin) == [
+        "Max's account was disabled. Revoked: 1 connections (c-1). Passed to you: 1 gadgets (g-private)."
+    ]
+
+
+async def test_a_worker_whose_hold_was_lost_in_a_step_before_the_pass_passes_nothing(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.links.records["c-1"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    passes: list[str] = []
+    pass_things = end_steps._pass_things
+
+    async def passing(row: EndRow, share: SharedPrincipalGuard) -> EndRow:
+        passes.append(row.id)
+        return await pass_things(row, share)
+
+    monkeypatch.setattr(end_steps, "_pass_things", passing)
+    held = _lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.revoked))
+
+    await _completed_while_held(held, disable_the_maker(world), world.maker)
+
+    assert len(passes) == 1
+    assert world.revoked == ["c-1"]
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert world.told_to(world.admin) == [
+        "Max's account was disabled. Revoked: 1 connections (c-1). Passed to you: 1 gadgets (g-private)."
+    ]
+
+
 async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_record(acts_world: ActsWorld) -> None:
     world = acts_world
     world.links.records["c-down"] = link(world.maker)
@@ -240,8 +369,7 @@ async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_
         await roles.set_principal_disabled(world.maker, True)
     world.failing.clear()
 
-    with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
+    await disable_the_maker(world)
 
     assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 1
     await lapse_ends(world.maker)
@@ -378,18 +506,13 @@ def _lost_at_the_revocations_write(monkeypatch: pytest.MonkeyPatch) -> Held:
     return held
 
 
-async def _disable_the_maker(world: ActsWorld) -> None:
-    with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
-
-
 async def test_a_removal_after_a_disable_s_worker_lost_after_its_pass_leaves_the_pass_named_by_the_disable(
     acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.keepsakes["k-1"] = Keepsake(owner=world.maker)
-    await lost_at(_lost_at_the_pass_s_write(monkeypatch), _disable_the_maker(world))
+    await lost_at(_lost_at_the_pass_s_write(monkeypatch), disable_the_maker(world))
     assert world.gadgets.records["g-private"].owner == world.admin
     await lapse_ends(world.maker)
 
@@ -409,7 +532,7 @@ async def test_a_removal_after_a_disable_s_worker_lost_after_its_revocation_leav
     world = acts_world
     world.links.records["c-down"] = link(world.maker)
     world.vendor_answers["c-down"] = "failed"
-    await lost_at(_lost_at_the_revocations_write(monkeypatch), _disable_the_maker(world))
+    await lost_at(_lost_at_the_revocations_write(monkeypatch), disable_the_maker(world))
     assert world.links.records["c-down"].state == "revoked"
     await lapse_ends(world.maker)
 
@@ -429,7 +552,7 @@ async def test_an_enable_after_a_disable_s_worker_lost_after_its_pass_names_the_
 ) -> None:
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
-    await lost_at(_lost_at_the_pass_s_write(monkeypatch), _disable_the_maker(world))
+    await lost_at(_lost_at_the_pass_s_write(monkeypatch), disable_the_maker(world))
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.ownership import OwnedKind, OwnerEndedError, OwnerUnboundError
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
+
+if TYPE_CHECKING:
+    from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 
 
 def refuse_ended_owners(kind: OwnedKind, owners: Collection[str], principals: Mapping[str, dict[str, Any]]) -> None:
@@ -22,6 +25,23 @@ def refuse_ended_owners(kind: OwnedKind, owners: Collection[str], principals: Ma
         principal = principals.get(owner)
         if principal is None or principal["disabled"]:
             raise OwnerEndedError(kind, owner)
+
+
+def owners_have_standing() -> bool:
+    """Whether an owner's standing is read at its write: with access control off the one principal never ends."""
+    return access_control_settings().enable
+
+
+async def read_owners_standing(
+    share: SharedPrincipalGuard, kind: OwnedKind, owners: Collection[str], *, others: Collection[str] = ()
+) -> dict[str, dict[str, Any]]:
+    """The rows of ``owners`` and ``others`` read under ``share``, once no owner of ``kind``'s records has ended.
+
+    Raises :class:`~tai42_contract.ownership.OwnerEndedError` as :func:`refuse_ended_owners` does.
+    """
+    principals = await share.read_principals({*owners, *others})
+    refuse_ended_owners(kind, owners, principals)
+    return principals
 
 
 @asynccontextmanager
@@ -44,23 +64,23 @@ async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> Async
         if not owner:
             raise OwnerUnboundError(kind)
         named.add(owner)
-    if not access_control_settings().enable:
+    if not owners_have_standing():
         yield
         return
-    async with access_control_store().principals_under_shared_guard(named) as principals:
-        refuse_ended_owners(kind, named, principals)
+    async with access_control_store().shared_guard_txn(()) as share:
+        await read_owners_standing(share, kind, named)
         yield
 
 
-@asynccontextmanager
-async def owned_write(kind: OwnedKind, owner: str | None) -> AsyncIterator[str]:
-    """Run the ``async with`` body — a request's write of a ``kind`` record owned by ``owner`` — and yield the owner.
+def creating_owner(kind: OwnedKind) -> str:
+    """The owner a request's create of a ``kind`` record stamps, :func:`acting_owner`'s.
 
-    The owner's standing is held as :func:`owned_writes` holds it for one owner, with its refusals.
+    Raises :class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts.
     """
-    async with owned_writes(kind, (owner,)):
-        assert owner is not None  # noqa: S101 — owned_writes refuses an empty owner before the body
-        yield owner
+    owner = acting_owner()
+    if not owner:
+        raise OwnerUnboundError(kind)
+    return owner
 
 
 def acting_owner() -> str | None:
@@ -76,8 +96,9 @@ def acting_owner() -> str | None:
 async def owned_create(kind: OwnedKind) -> AsyncIterator[str]:
     """Run the ``async with`` body — a request's create of a ``kind`` record — and yield its owner.
 
-    The owner is :func:`acting_owner`'s. The owner's standing is held as :func:`owned_write`
-    holds it; raises :class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts.
+    The owner is :func:`creating_owner`'s, its standing held as :func:`owned_writes` holds it,
+    with its refusals.
     """
-    async with owned_write(kind, acting_owner()) as owner:
+    owner = creating_owner(kind)
+    async with owned_writes(kind, (owner,)):
         yield owner

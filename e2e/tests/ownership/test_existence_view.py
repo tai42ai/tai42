@@ -1,4 +1,4 @@
-"""The administrator's existence view (R27): another maker's private and disabled team things, and nothing else of them.
+"""The administrator's existence view: another maker's private and disabled team things, and nothing else of them.
 
 Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds loaded, the view's page
 ``OWNERSHIP_VIEW_PAGE_SIZE`` rows):
@@ -139,7 +139,7 @@ async def test_one_call_lists_both_principals_of_a_person_with_owner_twice(
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
     root = stack.api()
-    first, second = await two_principals_of_a_member(stack, uniq)
+    first, second = await two_principals_of_a_member(stack)
     names: dict[str, str] = {}
     for principal in (first, second):
         key = root.with_token((await mint_key_for(root, uniq, principal))[1])

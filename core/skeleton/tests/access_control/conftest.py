@@ -649,7 +649,7 @@ class _PgCursor:
                     p["condition"],
                 )
             )
-        elif norm.startswith("SELECT pg_advisory_xact_lock"):
+        elif norm.startswith(("SELECT pg_advisory_xact_lock", "SELECT count(pg_advisory_xact_lock(")):
             # A no-op in the single-threaded fake — it cannot model advisory locks.
             self._one = (None,)
         elif norm.startswith("SELECT count(*) FROM access_control_principals"):
@@ -760,6 +760,11 @@ class _PgConn:
 
     def cursor(self) -> _PgCursor:
         return _PgCursor(self._pg)
+
+    async def execute(self, sql: str, params: tuple = ()) -> _PgCursor:
+        cursor = _PgCursor(self._pg)
+        await cursor.execute(sql, params)
+        return cursor
 
     def transaction(self) -> _PgTxn:
         return _PgTxn(self._pg)

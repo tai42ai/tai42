@@ -10,19 +10,21 @@ record's ownership fields beside them, which every backend reads back through
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.schedule_store import ScheduleStore, ScheduleWriter, StoredSchedule
 from tai42_contract.backend.scheduling import (
+    SCHEDULE_KIND,
     CrontabCadence,
     IntervalCadence,
     OwnedSchedule,
     ScheduleOwnership,
     ScheduleRecord,
 )
-from tai42_contract.ownership import OwnershipAct
 
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.utils.schedule_subject import (
@@ -69,18 +71,26 @@ def owned_schedule(schedule: StoredSchedule | ScheduleRecord) -> OwnedSchedule:
     )
 
 
-async def written_ownership(store: ScheduleStore, name: str, stamped: Any) -> ScheduleOwnership:
-    """The ownership a write of the schedule ``name`` stores: a new schedule's ``stamped`` fields, or the stored ones.
+async def owned_stored_schedule(store: ScheduleStore, name: str) -> OwnedSchedule | None:
+    """The schedule ``name`` as the one ownership check reads it; ``None`` where none is stored."""
+    stored = await store.read(name)
+    return None if stored is None else owned_schedule(stored)
 
-    A name already stored is its owner's edit, asked of the one ownership check, and keeps its
-    ownership; a new one takes the ownership the create door stamped, which it must carry.
+
+@asynccontextmanager
+async def written_ownership(store: ScheduleStore, name: str, stamped: Any) -> AsyncIterator[ScheduleOwnership]:
+    """Run the ``async with`` body — a write of the schedule ``name`` — and yield the ownership it stores.
+
+    The schedule is read under its lock, held through the body. A name already stored is its
+    owner's edit, asked of the one ownership check, and keeps its ownership; a new one takes the
+    ownership the create door stamped, which it must carry.
     """
-    existing = await store.read(name)
-    if existing is not None:
-        await tai42_app.ownership.check(
-            owned_schedule(existing), OwnershipAct.EDIT, name=name, feature=SCHEDULE_FEATURE
-        )
-        return existing.ownership
-    if stamped is None:
-        raise ValueError(f"{SCHEDULE_OWNERSHIP_ARG} is required")
-    return ScheduleOwnership.model_validate(stamped)
+    async with tai42_app.ownership.owners_upsert(
+        SCHEDULE_KIND, name, feature=SCHEDULE_FEATURE, read=lambda: owned_stored_schedule(store, name)
+    ) as existing:
+        if existing is not None:
+            yield existing.stored_ownership()
+            return
+        if stamped is None:
+            raise ValueError(f"{SCHEDULE_OWNERSHIP_ARG} is required")
+        yield ScheduleOwnership.model_validate(stamped)

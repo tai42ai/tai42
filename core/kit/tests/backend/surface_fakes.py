@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -67,7 +67,7 @@ class SurfaceTools:
 class SurfaceOwnership:
     """The ``app.ownership`` a surface test binds: the one check's owner and sharee rows for :attr:`acting`.
 
-    Every owner-standing write is recorded in :attr:`writes` by the owner it names.
+    Every owner's write and upsert is recorded in :attr:`writes` by the owner whose standing it holds.
     """
 
     def __init__(self) -> None:
@@ -99,9 +99,23 @@ class SurfaceOwnership:
         ]
 
     @asynccontextmanager
-    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
-        self.writes.append(owner)
-        yield owner
+    async def owners_write[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+    ) -> AsyncIterator[R]:
+        record = await read()
+        await self.check(record, act, name=name, feature=feature)
+        self.writes.append(record.owner)
+        yield record
+
+    @asynccontextmanager
+    async def owners_upsert[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+    ) -> AsyncIterator[R | None]:
+        record = await read()
+        if record is not None:
+            await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
+        self.writes.append(self.acting if record is None else record.owner)
+        yield record
 
 
 class SurfaceApp:

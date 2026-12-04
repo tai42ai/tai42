@@ -10,13 +10,13 @@ a store that honours none.
 
 Every tool that names a schedule asks the one ownership check of it: the list answers the
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
-share, unshare — the owner's, made under the owner's standing. A schedule the caller does not
-reach answers as one that is not stored. The import writes the records the platform door that
+share, unshare — the owner's, decided and made under the schedule's lock. A schedule the caller
+does not reach answers as one that is not stored. The import writes the records the platform door that
 entered it decided (the backup restore), as they are given, and is refused outside one; the export
 answers every stored schedule to the platform's own export alone.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -41,7 +41,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
-from tai42_kit.backend.schedule_writes import check_cadence_supported, owned_schedule
+from tai42_kit.backend.schedule_writes import check_cadence_supported, owned_schedule, owned_stored_schedule
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool, backend_tool
 from tai42_kit.backend.worker_fire import register_schedule_fire_store
@@ -129,6 +129,23 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return None
         return stored
 
+    async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[OwnedSchedule], Awaitable[T]]) -> T | None:
+        """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached."""
+
+        async def read() -> OwnedSchedule:
+            stored = await owned_stored_schedule(store, name)
+            if stored is None:
+                raise RecordOutOfReachError(SCHEDULE_KIND, name)
+            return stored
+
+        try:
+            async with tai42_app.ownership.owners_write(
+                SCHEDULE_KIND, name, act, feature=SCHEDULE_FEATURE, read=read
+            ) as record:
+                return await write(record)
+        except RecordOutOfReachError:
+            return None
+
     @tool
     async def backend_list_schedules() -> list[dict[str, Any]]:
         """List every schedule in the caller's reach, paused or not.
@@ -189,8 +206,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             check_cadence_supported(store, cadence, label)
         if next_run_in_ms is not None:
             next_run_at_ts = datetime.now(UTC).timestamp() + next_run_in_ms / 1000.0
-        async with tai42_app.ownership.owned_write(SCHEDULE_KIND, previous.ownership.owner):
-            updated = await store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
+        updated = await owner_wrote(
+            name, OwnershipAct.EDIT, lambda _: store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
+        )
         if not updated:
             return status("not_found", name)
         current = await store.read(name)
@@ -218,8 +236,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return status("not_found", name)
         if not store.holds_paused:
             return status("resumed", name)
-        async with tai42_app.ownership.owned_write(SCHEDULE_KIND, stored.ownership.owner):
-            resumed = await store.set_paused(name, False)
+        resumed = await owner_wrote(name, OwnershipAct.EDIT, lambda _: store.set_paused(name, False))
         return status("resumed" if resumed else "not_found", name)
 
     @tool
@@ -232,11 +249,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         """
         if not store.holds_paused:
             raise UnsupportedBackendTool(label, "backend_pause_schedule")
-        stored = await reached(name, OwnershipAct.EDIT)
-        if stored is None:
-            return status("not_found", name)
-        async with tai42_app.ownership.owned_write(SCHEDULE_KIND, stored.ownership.owner):
-            paused = await store.set_paused(name, True)
+        paused = await owner_wrote(name, OwnershipAct.EDIT, lambda _: store.set_paused(name, True))
         return status("paused" if paused else "not_found", name)
 
     @tool
@@ -265,22 +278,16 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "deleted", "name"}``, or ``not_found`` when no schedule of that name is
         the caller's own.
         """
-        stored = await reached(name, OwnershipAct.DELETE)
-        if stored is None:
-            return status("not_found", name)
-        async with tai42_app.ownership.owned_write(SCHEDULE_KIND, stored.ownership.owner):
-            deleted = await store.delete(name)
+        deleted = await owner_wrote(name, OwnershipAct.DELETE, lambda _: store.delete(name))
         return status("deleted" if deleted else "not_found", name)
 
     async def reshare_schedule(name: str, share_with: list[str] | Literal["*"] | None) -> dict[str, Any]:
-        stored = await reached(name, sharing_act(share_with))
-        if stored is None:
-            return status("not_found", name)
-        record = owned_schedule(stored)
-        updated = record.reshared(share_with)
-        async with tai42_app.ownership.owned_write(SCHEDULE_KIND, record.owner):
-            written = await store.set_ownership(name, updated.stored_ownership())
-        if not written:
+        async def reshare(record: OwnedSchedule) -> OwnedSchedule | None:
+            updated = record.reshared(share_with)
+            return updated if await store.set_ownership(name, updated.stored_ownership()) else None
+
+        updated = await owner_wrote(name, sharing_act(share_with), reshare)
+        if updated is None:
             return status("not_found", name)
         return {
             **status("shared" if updated.visibility == "shared" else "private", name),

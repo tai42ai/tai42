@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 
-from tai42_contract.ownership import OwnedKindRegistration, RecordOutOfReachError
+from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplateOwnership
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.db import component_store_configured
@@ -26,14 +26,16 @@ from tai42_skeleton.operations.ownership_acts import (
     ShareWith,
     share_record,
 )
-from tai42_skeleton.ownership import owned_write
+from tai42_skeleton.ownership import owners_write
 from tai42_skeleton.sessions.template_reach import AGENT_TEMPLATE_FEATURE, stored_template_ownership
 from tai42_skeleton.sessions.template_store import agent_template_store
 
 
-def template_owner_write(ownership: AgentTemplateOwnership) -> AbstractAsyncContextManager[str]:
-    """The owner-standing read a store write of a template owned as ``ownership`` says is made under."""
-    return owned_write(AGENT_TEMPLATE_KIND, ownership.owner)
+def template_owner_write(name: str, act: OwnershipAct) -> AbstractAsyncContextManager[AgentTemplateOwnership]:
+    """The owner's ``act`` on template ``name``: its record read, decided and written under the record's lock."""
+    return owners_write(
+        AGENT_TEMPLATE_KIND, name, act, feature=AGENT_TEMPLATE_FEATURE, read=lambda: stored_template_ownership(name)
+    )
 
 
 async def count_owned_templates(principal_ids: Sequence[str]) -> int:
@@ -74,7 +76,12 @@ async def _share(name: str, share_with: ShareWith | None) -> SharedRecordView:
         await _rewrite_ownership(name, ownership)
 
     return await share_record(
-        await stored_template_ownership(name), share_with, name=name, feature=AGENT_TEMPLATE_FEATURE, write=write
+        AGENT_TEMPLATE_KIND,
+        name,
+        share_with,
+        feature=AGENT_TEMPLATE_FEATURE,
+        read=lambda: stored_template_ownership(name),
+        write=write,
     )
 
 

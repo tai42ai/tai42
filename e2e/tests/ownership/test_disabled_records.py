@@ -1,4 +1,4 @@
-"""A disabled record (R31, R36): used by nobody, read by its owner alone, and used again once enabled.
+"""A disabled record: used by nobody, read by its owner alone, and used again once enabled.
 
 Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds loaded), an administrator disables
 another maker's record:

@@ -116,7 +116,7 @@ from tai42_skeleton.operations.ownership_acts import (
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
-from tai42_skeleton.ownership import acting_owner, owned_write
+from tai42_skeleton.ownership import acting_owner
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.time import server_time
@@ -531,11 +531,10 @@ async def create_schedule(
     async def _dispatch() -> Any:
         # Mark the branch dispatch as the platform's own schedule write: the branch preparer trusts
         # the reserved keys stamped just above only when this marker is on the stack, so a caller who
-        # names the ``schedule_task`` branch directly can never forge them. The branch's store
-        # write is held under the owner's standing.
-        async with owned_write(SCHEDULE_KIND, owner):
-            with platform_schedule_write():
-                return await tai42_app.tools.run_tool(dispatch_name, arguments)
+        # names the ``schedule_task`` branch directly can never forge them. The branch reads, decides
+        # and writes the schedule under its lock, its owner's standing held.
+        with platform_schedule_write():
+            return await tai42_app.tools.run_tool(dispatch_name, arguments)
 
     return await _dispatch_schedule_creation(dispatch_name, _dispatch)
 

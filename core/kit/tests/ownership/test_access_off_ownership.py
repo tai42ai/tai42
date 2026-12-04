@@ -1,5 +1,5 @@
 """The access-off ownership stand-in: it records each registration and check, refuses a use of a
-disabled record, keeps every record in reach and owns a write by the owner given."""
+disabled record, keeps every record in reach and yields the record an owner's write reads, checked."""
 
 from __future__ import annotations
 
@@ -33,9 +33,36 @@ async def test_a_use_of_a_disabled_record_is_refused_and_every_check_recorded() 
     assert ownership.checks == [(OwnershipAct.USE, "a"), (OwnershipAct.READ, "b"), (OwnershipAct.USE, "c")]
 
 
-async def test_every_record_is_in_reach_and_a_write_is_owned_as_given() -> None:
+async def _reading(record: _Widget | None) -> _Widget | None:
+    return record
+
+
+async def test_every_record_is_in_reach() -> None:
     ownership = AccessOffOwnership()
     keyed = [("a", _Widget(owner="alice")), ("b", _Widget(owner="bob"))]
     assert await ownership.in_reach(keyed, feature="f") == keyed
-    async with ownership.owned_write(_KIND, "bob") as owner:
-        assert owner == "bob"
+
+
+async def test_an_owner_s_write_yields_the_record_read_once_its_act_is_checked() -> None:
+    ownership = AccessOffOwnership()
+    widget = _Widget(owner="bob")
+    async with ownership.owners_write(
+        _KIND, "a", OwnershipAct.EDIT, feature="f", read=lambda: _reading(widget)
+    ) as held:
+        assert held is widget
+    with pytest.raises(RecordDisabledError):
+        async with ownership.owners_write(
+            _KIND, "b", OwnershipAct.USE, feature="f", read=lambda: _reading(_Widget(owner="bob", enabled=False))
+        ):
+            pytest.fail("a refused write enters no body")
+    assert ownership.checks == [(OwnershipAct.EDIT, "a"), (OwnershipAct.USE, "b")]
+
+
+async def test_an_upsert_checks_an_existing_record_for_an_edit_and_yields_none_for_a_create() -> None:
+    ownership = AccessOffOwnership()
+    async with ownership.owners_upsert(_KIND, "new", feature="f", read=lambda: _reading(None)) as created:
+        assert created is None
+    widget = _Widget(owner="bob")
+    async with ownership.owners_upsert(_KIND, "old", feature="f", read=lambda: _reading(widget)) as edited:
+        assert edited is widget
+    assert ownership.checks == [(OwnershipAct.EDIT, "old")]

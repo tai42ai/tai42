@@ -1,4 +1,4 @@
-"""What a transfer's former owner reads (R34): one notification of it, from the transfer's own record.
+"""What a transfer's former owner reads: one notification of it, from the transfer's own record.
 
 Over ``ownership_stack`` (access control on, the ownership completer every ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS``):
 
@@ -7,11 +7,11 @@ Over ``ownership_stack`` (access control on, the ownership completer every ``OWN
 - a transfer whose notification write fails answers ``503 … its former owner is not yet told: <cause>``, the record
   the receiver's, and the completer tells the former owner once from the row;
 - a service principal's former owner's notification names the principal, read by every administrator on the
-  deployment-wide feed and by no member (R42);
+  deployment-wide feed and by no member;
 - a transfer whose former owner is removed before the completer tells them: a person's tell written to nobody,
-  a service principal's read by every administrator on the deployment-wide feed, ``told_at`` set either way (R42);
+  a service principal's read by every administrator on the deployment-wide feed, ``told_at`` set either way;
 - the notice of a failed hook run stays its owner's at the write once the hook is transferred: its former owner
-  still reads it and its new owner does not (R38).
+  still reads it and its new owner does not.
 """
 
 from __future__ import annotations

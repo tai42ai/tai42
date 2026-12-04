@@ -1,4 +1,4 @@
-"""An ended principal (R24 d): a disable and a removal each work on what the principal holds, under one record.
+"""An ended principal: a disable and a removal each work on what the principal holds, under one record.
 
 Over ``ownership_stack`` (access control on, the ownership completer every ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS``),
 an administrator ends a principal through the principals door, the member actions or by its own act:
@@ -12,6 +12,7 @@ an administrator ends a principal through the principals door, the member action
 - a removal removes the plugin's personal records through the registration and names them;
 - a service principal's removal through ``DELETE /api/auth/principals/{user_id}`` and a member's end through the
   member actions are the same act;
+- a member removed through the member actions takes its limits override with it: ``/api/limits`` no longer finds it;
 - an administrator removing their own principal with things held is refused, and disabling it passes nothing;
 - a repeated disable writes no second record, and a removal after a disable names nothing the disable did;
 - an invite of an email already registered rolls back the principal it created: no record, no notification;
@@ -273,6 +274,23 @@ async def test_a_member_s_end_through_the_member_actions_is_the_same_act(
     assert (await PRESETS.listed(admin.key))[name]["owner"] == admin.principal
     told = f"{member_name}'s account was {act}. Passed to you: 1 presets ({name})."
     assert len(await notifications_with_message(admin.account, told)) == 1
+
+
+async def test_a_member_removed_through_the_member_actions_takes_its_limits_override_with_it(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    member = await sign_in_person(stack, uniq, role="editor")
+    limits = f"/api/limits/{member.principal}"
+    written = await root.put(limits, json={"idle_shutdown_seconds": 60})
+    assert written["override"] == {"idle_shutdown_seconds": 60}
+
+    removed = await remove_member_raw(admin.account, await handle_for_user(admin.account, member.principal))
+    assert removed.status_code == 200, removed.text
+
+    assert await root.get(limits, expect=404) == {"error": f"person {member.principal} does not exist"}
 
 
 async def test_an_administrator_s_own_removal_with_things_held_is_refused_and_their_own_disable_passes_nothing(

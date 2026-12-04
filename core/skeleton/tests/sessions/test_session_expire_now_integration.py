@@ -19,7 +19,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import skeleton_entry
-from tai42_skeleton.sessions.expire_now import expire_session_now
+from tai42_skeleton.sessions.expire_now import expire_session_now, session_expired_for
 
 pytestmark = pytest.mark.integration
 
@@ -70,6 +70,18 @@ async def test_a_session_expired_for_the_cause_already_stands_expired_and_writes
     assert await expire_session_now(session_id, "account_ended") is True
 
     assert await _value("SELECT count(*) FROM session_commands WHERE session_id = %s", session_id) == 1
+
+
+async def test_a_session_stands_expired_for_the_cause_that_expired_it_and_for_no_other() -> None:
+    session_id = await _session()
+    assert await session_expired_for(session_id, "account_ended") is False
+
+    await expire_session_now(session_id, "account_ended")
+
+    assert await session_expired_for(session_id, "account_ended") is True
+    assert await session_expired_for(session_id, "lifetime") is False
+    assert await session_expired_for(await _session(ended=True), "lifetime") is True
+    assert await session_expired_for("s-none", "account_ended") is False
 
 
 @pytest.mark.parametrize(("ended", "state"), [(True, "idle"), (False, "closed")], ids=["past-deadline", "closed"])

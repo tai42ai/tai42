@@ -389,16 +389,21 @@ async def delete_stored_dir(dir_path: str, manager: ResourceManager) -> dict[str
 
 async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedRecordView:
     checked_store_key(resource_id)
-    ownership = await stored_file_ownership().get(resource_id)
-    if ownership is None:
-        raise RecordOutOfReachError(FILE_KIND, resource_id)
+    as_read: list[StoredFileOwnership] = []
+
+    async def read() -> StoredFileOwnership:
+        ownership = await stored_file_ownership().get(resource_id)
+        if ownership is None:
+            raise RecordOutOfReachError(FILE_KIND, resource_id)
+        as_read.append(ownership)
+        return ownership
 
     async def write(updated: StoredFileOwnership) -> None:
         await replace_stored_file_record(
-            resource_id, ownership, updated, act="unshare" if share_with is None else "share"
+            resource_id, as_read[-1], updated, act="unshare" if share_with is None else "share"
         )
 
-    return await share_record(ownership, share_with, name=resource_id, feature=FILE_FEATURE, write=write)
+    return await share_record(FILE_KIND, resource_id, share_with, feature=FILE_FEATURE, read=read, write=write)
 
 
 @operation(

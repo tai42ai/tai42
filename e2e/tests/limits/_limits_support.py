@@ -11,16 +11,6 @@ from tai42_e2e.stack import TaiStack
 _SCOPE = "e2e-all"
 
 
-async def ensure_human(root: ApiClient, user_id: str) -> None:
-    """Create the editor-role human ``user_id`` where the principals door does not hold it."""
-    standing = {row["user_id"] for row in await root.get("/api/auth/principals")}
-    if user_id not in standing:
-        await root.post(
-            "/api/auth/principals",
-            json={"kind": "human", "user_id": user_id, "display_name": user_id, "role": "editor"},
-        )
-
-
 async def key_of(stack: TaiStack, root: ApiClient, uniq: Callable[[str], str], owner: str) -> ApiClient:
     """A client acting through a fresh key of ``owner``."""
     created = await root.post(
@@ -35,4 +25,4 @@ async def key_of(stack: TaiStack, root: ApiClient, uniq: Callable[[str], str], o
     return ApiClient(stack.origin(stack.port_a), auth_token=created["api_key"])
 
 
-__all__ = ["ensure_human", "key_of"]
+__all__ = ["key_of"]

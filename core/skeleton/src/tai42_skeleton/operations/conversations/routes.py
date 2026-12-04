@@ -38,9 +38,8 @@ from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
     ShareWith,
-    owners_write,
     share_record,
-    write_ownership,
+    upserted_ownership,
 )
 from tai42_skeleton.operations.reference_check import RegistryReference, assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import (
@@ -50,7 +49,7 @@ from tai42_skeleton.operations.response_models.conversations import (
     ConversationRouteViewBody,
     RouteRemoveResult,
 )
-from tai42_skeleton.ownership import check_act, owned_write, records_in_reach
+from tai42_skeleton.ownership import check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
 from .target_reference import conversation_target_reference
@@ -141,7 +140,12 @@ async def share_conversation_route(route_name: str, share_with: ShareWith) -> Sh
     """Share the route ``route_name`` with the principals named, or with ``*``, its owner's act."""
     _validate_route_name(route_name)
     return await share_record(
-        await _route_named(route_name), share_with, name=route_name, feature=ROUTE_FEATURE, write=_rewrite_route
+        ROUTE_KIND,
+        route_name,
+        share_with,
+        feature=ROUTE_FEATURE,
+        read=lambda: _route_named(route_name),
+        write=_rewrite_route,
     )
 
 
@@ -155,7 +159,7 @@ async def unshare_conversation_route(route_name: str) -> SharedRecordView:
     """Return the route ``route_name`` to private, its owner's act."""
     _validate_route_name(route_name)
     return await share_record(
-        await _route_named(route_name), None, name=route_name, feature=ROUTE_FEATURE, write=_rewrite_route
+        ROUTE_KIND, route_name, None, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name), write=_rewrite_route
     )
 
 
@@ -287,24 +291,24 @@ async def create_conversation_route(
         refs.append(RegistryReference("route channel", channel, "channel"))
     await assert_references_resolve(refs)
     caller = await _pkg.resolve_caller()
-    existing = await manager.get_route(create.route_name)
-    ownership = await write_ownership(existing, ROUTE_KIND, name=create.route_name, feature=ROUTE_FEATURE)
-    runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
-        caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
-    )
-    route = ConversationRouteBody.model_validate(
-        {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
-    ).root
-    # The write service runs the route's save rules (bind check, expressions, identity claim), mints
-    # the callback secret and stores the row; each refusal keeps its own status here.
-    with definition_door("conversation route"):
-        try:
-            async with owned_write(ROUTE_KIND, route.owner):
+    async with upserted_ownership(
+        ROUTE_KIND, create.route_name, feature=ROUTE_FEATURE, read=lambda: manager.get_route(create.route_name)
+    ) as ownership:
+        runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
+            caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
+        )
+        route = ConversationRouteBody.model_validate(
+            {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
+        ).root
+        # The write service runs the route's save rules (bind check, expressions, identity claim), mints
+        # the callback secret and stores the row; each refusal keeps its own status here.
+        with definition_door("conversation route"):
+            try:
                 result = await write_route(route, manager=manager)
-        except RouteBindRefusedError as exc:
-            raise ValidationRejectedError("\n".join(exc.lines)) from exc
-        except DoorFlipRefusedError as refused:
-            raise _door_flip_refusal(refused) from refused
+            except RouteBindRefusedError as exc:
+                raise ValidationRejectedError("\n".join(exc.lines)) from exc
+            except DoorFlipRefusedError as refused:
+                raise _door_flip_refusal(refused) from refused
     created, route, callback_secret = result.created, result.route, result.callback_secret
     return {
         "created": created,
@@ -361,9 +365,10 @@ async def delete_conversation_route(route_name: str) -> dict[str, Any]:
     """
     _validate_route_name(route_name)
     manager = _require_backend()
-    route = await manager.get_route(route_name)
-    if route is not None:
-        async with owners_write(route, OwnershipAct.DELETE, name=route_name, feature=ROUTE_FEATURE):
+    if await manager.get_route(route_name) is not None:
+        async with owners_write(
+            ROUTE_KIND, route_name, OwnershipAct.DELETE, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name)
+        ):
             return await _delete_route(route_name, manager)
     return await _delete_route(route_name, manager)
 

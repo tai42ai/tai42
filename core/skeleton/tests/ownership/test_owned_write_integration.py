@@ -25,7 +25,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import standing as standing_module
-from tai42_skeleton.ownership.standing import owned_write
+from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
 from tai42_skeleton.storage.stored_files import delete_stored_files
 
@@ -70,7 +70,7 @@ async def _add_principal(user_id: str) -> None:
 
 
 async def _hold_owned_write(owner: str, entered: asyncio.Event) -> None:
-    async with owned_write(KIND, owner):
+    async with owned_writes(KIND, [owner]):
         entered.set()
         await asyncio.sleep(HOLD_SECONDS)
 
@@ -82,7 +82,7 @@ async def test_two_owned_writes_hold_their_shares_together(principal: str):
 
     loop = asyncio.get_running_loop()
     started = loop.time()
-    async with owned_write(KIND, principal):
+    async with owned_writes(KIND, [principal]):
         waited = loop.time() - started
     await holder
 
@@ -118,7 +118,7 @@ async def test_an_owned_write_after_the_guard_reads_the_ended_standing(principal
     await entered.wait()
 
     with pytest.raises(OwnerEndedError):
-        async with owned_write(KIND, principal):
+        async with owned_writes(KIND, [principal]):
             pass
     assert ending.done()
 
@@ -138,7 +138,7 @@ async def test_as_many_owned_writes_as_the_pool_holds_each_leasing_it_all_land(o
     all_entered = asyncio.Event()
 
     async def _write(owner: str) -> None:
-        async with owned_write(KIND, owner):
+        async with owned_writes(KIND, [owner]):
             entered.append(owner)
             if len(entered) == len(owners):
                 all_entered.set()

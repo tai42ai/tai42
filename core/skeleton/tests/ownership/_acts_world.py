@@ -10,9 +10,10 @@ recorded: each is proven by its own module's tests.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -38,8 +39,11 @@ from tai42_skeleton.sessions.ownership import session_registration
 
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
+from ._held import Held
 
 OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+
+_WAITING_ON_A_LOCK = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
 
 
 class Link(OwnedRecord):
@@ -119,6 +123,38 @@ def acting_as(principal: str | None) -> Iterator[None]:
         return
     with execution_identity_scope(caller_identity(principal, is_admin=True)):
         yield
+
+
+async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
+    for _ in range(500):
+        if task.done() or await column(_WAITING_ON_A_LOCK):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the second act neither finished nor waited on a lock")
+
+
+async def interleave(held: Held, first: Awaitable[Any], second: Callable[[], Awaitable[Any]]) -> tuple[Any, Any]:
+    """Run ``first`` up to ``held``, ``second`` until it finished or waits on a lock, then both to their end."""
+    first_task = asyncio.ensure_future(first)
+    await asyncio.wait_for(held.reached.wait(), 10)
+    second_task = asyncio.ensure_future(second())
+    await _until_finished_or_waiting(second_task)
+    held.release()
+    results = await asyncio.gather(first_task, second_task, return_exceptions=True)
+    return results[0], results[1]
+
+
+async def disable_the_maker(world: ActsWorld) -> None:
+    """The administrator disables the maker."""
+    with acting_as(world.admin):
+        await roles.set_principal_disabled(world.maker, True)
+
+
+def held_at_the_pass_s_lock(monkeypatch: pytest.MonkeyPatch) -> Held:
+    """An end's worker held where its pass locks the records it passes."""
+    held = Held(end_steps.lock_owned_records)
+    monkeypatch.setattr(end_steps, "lock_owned_records", held)
+    return held
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
@@ -258,7 +294,10 @@ __all__ = [
     "add_principal",
     "add_session",
     "column",
+    "disable_the_maker",
     "gadget",
+    "held_at_the_pass_s_lock",
+    "interleave",
     "lapse_ends",
     "link",
 ]

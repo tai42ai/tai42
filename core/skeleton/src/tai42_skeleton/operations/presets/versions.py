@@ -162,10 +162,10 @@ async def _save_version_core(
     behavior). ``tags`` labels the new version in the SAME save commit (``None`` is the door's
     untagged save).
     ``enforce_tier`` runs the caller-authorization fence. A new version is the owner's act,
-    asked before anything else is read; the store write is made under the owner's standing read.
+    asked before anything else is read and again under the record's lock, where the store write is made.
     """
     store = instance.app.presets.store
-    ownership = await reached_preset(name, OwnershipAct.NEW_VERSION)
+    await reached_preset(name, OwnershipAct.NEW_VERSION)
     if instance.app.preset_manager.is_quarantined(name):
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
@@ -224,7 +224,7 @@ async def _save_version_core(
     census = await fanout._census_at_start(fanout._RELOAD_OP)
 
     try:
-        async with preset_owner_write(ownership):
+        async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
             row = await store.save_version(
                 name,
                 fixed_kwargs=fixed_kwargs,
@@ -328,10 +328,10 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     409 if the record is conflicted, 404 for an absent name or version, 400 if
     the target version cannot bind against the current live registry. The
     response embeds the per-worker fleet report under ``fanout``. The owner's act: the
-    re-point is a new active version, made under the owner's standing read.
+    re-point is a new active version, made under the record's lock.
     """
     store = instance.app.presets.store
-    ownership = await reached_preset(name, OwnershipAct.NEW_VERSION)
+    await reached_preset(name, OwnershipAct.NEW_VERSION)
     if instance.app.preset_manager.is_quarantined(name):
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
@@ -378,7 +378,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     prior_active = prior_record.active_version
     # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
     census = await fanout._census_at_start(fanout._RELOAD_OP)
-    async with preset_owner_write(ownership):
+    async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
         record = await store.rollback(name, version)
 
     # Residual re-register failure: re-point the active version back to the prior
@@ -416,7 +416,7 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
     annotation and never rebinds the live tool (no reload / no fan-out). 404 for
     an unknown preset or version; a 501 ``NotSupportedError``
     (versioning-not-configured) on a store-less deploy, exactly as the create
-    route refuses. The owner's edit, made under the owner's standing read.
+    route refuses. The owner's edit, made under the record's lock.
     """
     try:
         version_num = int(version)
@@ -425,9 +425,8 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
 
     require_versioned_store()
 
-    ownership = await reached_preset(name, OwnershipAct.EDIT)
     try:
-        async with preset_owner_write(ownership):
+        async with preset_owner_write(name, OwnershipAct.EDIT):
             await instance.app.presets.set_version_tags(name, version_num, tags)
     except DocumentVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version_num}") from exc

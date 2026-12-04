@@ -48,7 +48,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
     """
     mgr = instance.app.preset_manager
     quarantined = mgr.is_quarantined(name)
-    ownership = await require_preset(name, OwnershipAct.DELETE)
+    await require_preset(name, OwnershipAct.DELETE)
 
     # The one read of the branch tools the delete removes; the gate, the cascades and the
     # overlay cleanup all walk it.
@@ -80,7 +80,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
         # a store to talk to.
         census = await fanout._census_at_start(fanout._REMOVE_OP)
         try:
-            async with preset_owner_write(ownership):
+            async with preset_owner_write(name, OwnershipAct.DELETE):
                 await instance.app.versioning.store.delete("preset", name)
         except Exception:
             logger.exception("failed to hard-delete conflicted preset record %r", name)
@@ -94,7 +94,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
 
     census = await fanout._census_at_start(fanout._REMOVE_OP)
     try:
-        async with preset_owner_write(ownership):
+        async with preset_owner_write(name, OwnershipAct.DELETE):
             await instance.app.presets.store.soft_delete(name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc

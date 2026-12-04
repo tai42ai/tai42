@@ -9,7 +9,7 @@ account ended and the record done, its administrators not told:
   another administrator enables them again, and where another administrator removes them first it is re-pointed to
   the remover, who reads it once;
 - a self-disabled administrator's own record one remaining administrator's feed refused is told by the completer to
-  every remaining administrator once, the ended administrator still disabled (R32).
+  every remaining administrator once, the ended administrator still disabled.
 """
 
 from __future__ import annotations

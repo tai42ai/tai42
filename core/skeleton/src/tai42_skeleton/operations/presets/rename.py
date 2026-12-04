@@ -8,7 +8,6 @@ from typing import Any, NoReturn
 
 from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import OwnershipAct
-from tai42_contract.presets import PresetOwnership
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -60,22 +59,20 @@ async def _check_rename_target(mgr: Any, new_name: str) -> None:
         raise ConflictError(f"preset {new_name!r} already exists")
 
 
-async def _rebind_new_then_drop_old(
-    mgr: Any, store: Any, name: str, new_name: str, branches: list[str], ownership: PresetOwnership
-) -> Any:
+async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: str, branches: list[str]) -> Any:
     """The local apply of a rename, NEW FIRST.
 
     Move the store key, bind ``new_name`` from the moved row's active body (compensating by re-pointing the
     store back on a re-register failure so store + live never diverge), run every rename cascade for the
     preset and each extension branch pair (undoing the rename when one raises), tear the OLD binding down
     — the point of no return — then re-key the tool_meta overlay of ``name`` and of each of its extension
-    ``branches``. The store move is made under the standing read of the preset's owner, ``ownership``'s.
+    ``branches``. The store move is the owner's edit, made under the record's lock.
     Returns the moved store record; raises the mapped 409s and a cascade failure's 500.
     """
     # Move the store key. The pre-checks make the typed conflicts race-window catches,
     # mapped exactly as create maps its post-write errors.
     try:
-        async with preset_owner_write(ownership):
+        async with preset_owner_write(name, OwnershipAct.EDIT):
             record = await store.rename_preset(name, new_name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
@@ -227,7 +224,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
         raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
 
     # The owner's edit; a name out of the caller's reach (none on a store-less deploy) is a 404.
-    ownership = await require_preset(name, OwnershipAct.EDIT)
+    await require_preset(name, OwnershipAct.EDIT)
 
     store = instance.app.presets.store
     try:
@@ -256,7 +253,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # assembled after the reload below.
     census = await fanout._census_at_start(fanout._RELOAD_OP)
 
-    record = await _rebind_new_then_drop_old(mgr, store, name, new_name, branches, ownership)
+    record = await _rebind_new_then_drop_old(mgr, store, name, new_name, branches)
 
     # A rename changes the tool listing by definition (old gone, new present), so the
     # emit is unconditional — no wire-diff guard.

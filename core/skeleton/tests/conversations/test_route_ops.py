@@ -27,6 +27,7 @@ from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, Not
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
@@ -779,6 +780,7 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
         return authority.Caller(caller_id="alice", policy=account, is_admin=False, owner_claim=None)
 
     set_access_control(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
     monkeypatch.setattr(authority, "policy_enforcer", _Enforcer)
     monkeypatch.setattr(management, "get_principal", _get_principal)
     monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
@@ -1754,6 +1756,7 @@ async def test_create_without_runs_as_with_access_control_on_is_refused(wired, m
     from tai42_skeleton.operations import _authority as authority
 
     set_access_control(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
     monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
     with bound_caller_identity("root"), pytest.raises(BadRequestError) as refused:
         await _create_api_route()

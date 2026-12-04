@@ -578,7 +578,7 @@ async def commands_taken_and_done(session_id: str, kind: str) -> list[tuple[bool
 
 async def command_payloads(session_id: str, kind: str) -> list[dict[str, Any]]:
     """The payload of each ``kind`` command of ``session_id``, in the order they were written."""
-    async with sessions_transaction() as conn:
+    async with skeleton_transaction() as conn:
         cursor = await conn.execute(
             "SELECT payload FROM session_commands WHERE session_id = %s AND kind = %s ORDER BY id", (session_id, kind)
         )

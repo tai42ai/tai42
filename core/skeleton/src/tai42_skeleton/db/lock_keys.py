@@ -28,7 +28,7 @@ PRESET_LOCK_NAMESPACE: Final = 0x70736574  # "pset"
 # The namespace a person's counted-limit seams lock the person in (``advisory_name_lock``).
 PERSON_LIMIT_LOCK_NAMESPACE: Final = 0x7072736E  # "prsn"
 
-# The namespace an administrator's act and an ended principal's pass lock an owned record in.
+# The namespace every writer of an owned record locks it in: an administrator's act, an end's pass, its owner's write.
 OWNED_RECORD_LOCK_NAMESPACE: Final = 0x6F776E64  # "ownd"
 
 # The namespace a template's open-sessions count and a session's insert of it lock the template in.

@@ -67,5 +67,7 @@ async def test_a_write_over_another_s_stored_name_is_refused_and_a_new_name_take
     store.seed("bobs", ownership=OWNERSHIP.model_copy(update={"owner": "bob"}))
     with tai42_app.bound(SurfaceApp()):
         with pytest.raises(RecordOutOfReachError):
-            await written_ownership(store, "bobs", OWNERSHIP.model_dump(mode="json"))
-        assert await written_ownership(store, "new", OWNERSHIP.model_dump(mode="json")) == OWNERSHIP
+            async with written_ownership(store, "bobs", OWNERSHIP.model_dump(mode="json")):
+                pass
+        async with written_ownership(store, "new", OWNERSHIP.model_dump(mode="json")) as ownership:
+            assert ownership == OWNERSHIP

@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import OperationError
-from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, OwnerUnboundError, RecordOutOfReachError
+from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.hooks import trigger_links
@@ -29,7 +29,6 @@ from tai42_skeleton.operations.ownership_acts import (
     ShareRequest,
     ShareWith,
     created_ownership,
-    owners_write,
     share_record,
 )
 from tai42_skeleton.operations.response_models.hooks import (
@@ -38,7 +37,7 @@ from tai42_skeleton.operations.response_models.hooks import (
     TriggerLinkListView,
     TriggerLinkView,
 )
-from tai42_skeleton.ownership import acting_owner, owned_write, records_in_reach
+from tai42_skeleton.ownership import creating_owner, owned_create, owners_write, records_in_reach
 
 
 class TriggerLinkCreate(BaseModel):
@@ -140,12 +139,10 @@ async def create_trigger_link(
     The link is owned by the acting principal, never a request field, and private.
     """
     caller = await resolve_caller()
-    owner = acting_owner()
-    if not owner:
-        raise OwnerUnboundError(TRIGGER_LINK_KIND)
+    owner = creating_owner(TRIGGER_LINK_KIND)
     runs_as_fingerprint = await assert_runs_as_bindable(caller, TRIGGER_LINK_KIND.noun.one, runs_as, owner=owner)
     try:
-        async with owned_write(TRIGGER_LINK_KIND, owner):
+        async with owned_create(TRIGGER_LINK_KIND):
             return await trigger_links.create_trigger_link(
                 topic=topic,
                 name=name,
@@ -200,8 +197,9 @@ async def delete_trigger_link(name: str) -> dict[str, Any]:
     A permanent tombstone keeps a restored backup from re-arming it. A link not in the
     caller's reach is a loud 404. Returns ``{"removed", "name"}``.
     """
-    link = await _reached_trigger_link(name)
-    async with owners_write(link, OwnershipAct.DELETE, name=name, feature=HOOK_FEATURE):
+    async with owners_write(
+        TRIGGER_LINK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_trigger_link(name)
+    ):
         try:
             await trigger_links.revoke_trigger_link(name)
         except TriggerLinkError as exc:
@@ -219,7 +217,12 @@ async def delete_trigger_link(name: str) -> dict[str, Any]:
 async def share_trigger_link(name: str, share_with: ShareWith) -> SharedRecordView:
     """Share the trigger link ``name`` with the principals named, or with ``*``, its owner's act."""
     return await share_record(
-        await _reached_trigger_link(name), share_with, name=name, feature=HOOK_FEATURE, write=_rewrite_trigger_link
+        TRIGGER_LINK_KIND,
+        name,
+        share_with,
+        feature=HOOK_FEATURE,
+        read=lambda: _reached_trigger_link(name),
+        write=_rewrite_trigger_link,
     )
 
 
@@ -232,7 +235,12 @@ async def share_trigger_link(name: str, share_with: ShareWith) -> SharedRecordVi
 async def unshare_trigger_link(name: str) -> SharedRecordView:
     """Return the trigger link ``name`` to private, its owner's act."""
     return await share_record(
-        await _reached_trigger_link(name), None, name=name, feature=HOOK_FEATURE, write=_rewrite_trigger_link
+        TRIGGER_LINK_KIND,
+        name,
+        None,
+        feature=HOOK_FEATURE,
+        read=lambda: _reached_trigger_link(name),
+        write=_rewrite_trigger_link,
     )
 
 

@@ -9,14 +9,14 @@ eviction and broadcast.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.storage import StoragePathConflictError, directory_prefix
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
-from tai42_skeleton.operations.ownership_acts import owners_write, write_ownership
-from tai42_skeleton.ownership import check_act, owned_write, owned_writes, records_in_reach
+from tai42_skeleton.operations.ownership_acts import created_ownership
+from tai42_skeleton.ownership import check_act, creating_owner, owned_writes, owners_upsert, records_in_reach
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.ownership import (
     FILE_FEATURE,
@@ -200,15 +200,10 @@ async def _edit_stored_file[T](
     """The owner's edit of the stored file ``resource_id``: its object written while its record is held as read.
 
     Its record is left as it is; a record not as read — gone, or changed since — is a ``409``,
-    nothing written, as is a file a configuration holds; a key under the platform's reserved
-    prefix is a ``400``, nothing held; a key or content the provider refuses is a ``400`` in the
-    provider's words, the record as it is.
+    nothing written, as is a file a configuration holds; a key or content the provider refuses is a
+    ``400`` in the provider's words, the record as it is.
     """
-    _refuse_reserved_key(resource_id)
-    async with (
-        owners_write(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE),
-        stored_file_ownership().held([resource_id]) as held,
-    ):
+    async with stored_file_ownership().held([resource_id]) as held:
         _as_read(held, [(resource_id, existing)], "store")
         await refuse_held_edit(resource_id, existing)
         async with store_refusal_as_bad_request():
@@ -218,22 +213,24 @@ async def _edit_stored_file[T](
 async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
     """Write the stored file ``resource_id``: a create owned by the acting principal and private, or its owner's edit.
 
-    A key that holds an object that is no stored file is refused; a second first write of one key
-    waits for the first to land and is then its owner's edit. The write runs under the owner's
-    standing; answers the object's write.
+    The record is read, decided and written under its lock
+    (:func:`~tai42_skeleton.ownership.owner_write.owners_upsert`), its owner's standing held. A key
+    that holds an object that is no stored file is refused; a record a write that takes no lock
+    landed after the read makes the write its owner's edit. A key under the platform's reserved
+    prefix is a ``400``, nothing held. Answers the object's write.
     """
-    existing = await stored_file_ownership().get(resource_id)
-    if existing is None:
-        ownership = StoredFileOwnership(
-            **await write_ownership(None, FILE_KIND, name=resource_id, feature=FILE_FEATURE)
-        )
-        try:
-            return await create_stored_file(
-                resource_id, ownership, write_object, standing=owned_write(FILE_KIND, ownership.owner)
-            )
-        except StoredFileClaimedError as exc:
-            existing = exc.record
-    return await _edit_stored_file(resource_id, existing, write_object)
+    _refuse_reserved_key(resource_id)
+    async with owners_upsert(
+        FILE_KIND, resource_id, feature=FILE_FEATURE, read=lambda: stored_file_ownership().get(resource_id)
+    ) as existing:
+        if existing is None:
+            ownership = StoredFileOwnership(**created_ownership(creating_owner(FILE_KIND)))
+            try:
+                return await create_stored_file(resource_id, ownership, write_object, standing=nullcontext())
+            except StoredFileClaimedError as exc:
+                existing = exc.record
+                await check_act(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE)
+        return await _edit_stored_file(resource_id, existing, write_object)
 
 
 def _as_read(held: HeldStoredFileRecords, files: Sequence[tuple[str, StoredFileOwnership]], act: str) -> None:

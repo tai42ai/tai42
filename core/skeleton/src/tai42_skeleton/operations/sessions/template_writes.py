@@ -2,7 +2,7 @@
 
 A create, a new version and a validate share the template's refusals; a create is also counted
 against its owner's templates limit, the count and the insert under the person's lock. Every
-write but the create is the owner's act, made under the owner's standing read.
+write but the create is the owner's act, made under the record's lock.
 """
 
 from __future__ import annotations
@@ -170,9 +170,9 @@ async def save_agent_version(
     """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
     body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
     require_versioned_store()
-    ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
+    await reached_template(name, OwnershipAct.NEW_VERSION)
     await refuse_template(body)
-    async with template_owner_write(ownership):
+    async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
             await agent_template_store().save_version(name, body)
         except DocumentNotFoundError as exc:
@@ -213,8 +213,7 @@ async def validate_agent(
 async def rollback_agent(name: str, version: int) -> dict[str, Any]:
     """Make an existing version of the agent template ``name`` the active one; no copy is made."""
     require_versioned_store()
-    ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
-    async with template_owner_write(ownership):
+    async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
             await agent_template_store().rollback(name, version)
         except DocumentVersionNotFoundError as exc:
@@ -236,8 +235,8 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
     """
     _refuse_name(new_name)
     require_versioned_store()
-    ownership = await reached_template(name, OwnershipAct.EDIT)
-    async with _template_without_open_sessions(name), template_owner_write(ownership):
+    await reached_template(name, OwnershipAct.EDIT)
+    async with _template_without_open_sessions(name), template_owner_write(name, OwnershipAct.EDIT):
         try:
             await agent_template_store().rename(name, new_name)
         except DocumentNotFoundError as exc:
@@ -257,8 +256,8 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
 async def delete_agent(name: str) -> dict[str, Any]:
     """Delete the agent template ``name``; its version history is kept. A template with open sessions is not deleted."""
     require_versioned_store()
-    ownership = await reached_template(name, OwnershipAct.DELETE)
-    async with _template_without_open_sessions(name), template_owner_write(ownership):
+    await reached_template(name, OwnershipAct.DELETE)
+    async with _template_without_open_sessions(name), template_owner_write(name, OwnershipAct.DELETE):
         try:
             await agent_template_store().soft_delete(name)
         except DocumentNotFoundError as exc:
@@ -277,8 +276,7 @@ async def set_agent_version_tags(name: str, version: str, tags: list[str]) -> di
     """Replace one version's tags; the version's body is never touched."""
     number = version_number(version)
     require_versioned_store()
-    ownership = await reached_template(name, OwnershipAct.EDIT)
-    async with template_owner_write(ownership):
+    async with template_owner_write(name, OwnershipAct.EDIT):
         try:
             await agent_template_store().set_version_tags(name, number, tags)
         except DocumentVersionNotFoundError as exc:

@@ -22,7 +22,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.keys import mint_key_for, mint_owned, provision_human
 from tai42_e2e.manifests import OWNERSHIP_MEMBERS
-from tai42_e2e.principals import create_principal
+from tai42_e2e.principals import create_principal, ensure_human
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND, SIGNIN_CONNECTOR
@@ -337,14 +337,12 @@ def transfer_told(by: str, whose: str, noun: str, name: str, receiver: str, tran
     return f"{by} transferred {whose} {noun} {name} to {receiver} at {at}."
 
 
-async def two_principals_of_a_member(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, str]:
+async def two_principals_of_a_member(stack: TaiStack) -> tuple[str, str]:
     """The ownership stack's member of two principals: both principals, each created through the principals door
     unless it stands, an editor."""
     root = stack.api()
     principals = OWNERSHIP_MEMBERS["e2e-own-two"]
-    standing = {row["user_id"] for row in await root.get("/api/auth/principals")}
     for principal in principals:
-        if principal not in standing:
-            await create_principal(root, uniq, kind="human", user_id=principal)
+        await ensure_human(root, principal)
     first, second = principals
     return first, second

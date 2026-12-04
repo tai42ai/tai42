@@ -74,9 +74,8 @@ from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
     ShareWith,
-    owners_write,
     share_record,
-    write_ownership,
+    upserted_ownership,
 )
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
@@ -92,7 +91,7 @@ from tai42_skeleton.operations.response_models.hooks import (
     TopicVerifierView,
 )
 from tai42_skeleton.operations.response_models.shared import StringListResponse
-from tai42_skeleton.ownership import owned_write, records_in_reach
+from tai42_skeleton.ownership import owners_write, records_in_reach
 
 logger = logging.getLogger(__name__)
 
@@ -282,31 +281,33 @@ async def register_hook(
     what ``start_expr`` builds at fire is judged at fire.
     """
     caller = await resolve_caller()
-    existing = (await get_hooks_manager().list_hooks()).get(name)
-    ownership = await write_ownership(existing, HOOK_KIND, name=name, feature=HOOK_FEATURE)
-    runs_as_fingerprint = await assert_runs_as_bindable(caller, HOOK_KIND.noun.one, runs_as, owner=ownership["owner"])
-    await assert_blob_references_resolve(RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs")
-    # The model parse and the write service both run inside the definition mapping: a field the
-    # model refuses, a jq that does not compile and a binding the states store refuses are each a
-    # 4xx that stores no hook; a store or transport failure stays unmapped (a 500).
-    with definition_door("hook params"):
-        params = HookParams(
-            **ownership,
-            name=name,
-            topic=topic,
-            tool=tool,
-            runs_as=runs_as,
-            runs_as_fingerprint=runs_as_fingerprint,
-            tool_kwargs=tool_kwargs or {},
-            subject=subject,
-            state_binding=state_binding,
-            condition=condition,
-            start_expr=start_expr,
-            cancel_expr=cancel_expr,
-            resume_expr=resume_expr,
-            extras_expr=extras_expr,
+    async with upserted_ownership(HOOK_KIND, name, feature=HOOK_FEATURE, read=lambda: _hook_named(name)) as ownership:
+        runs_as_fingerprint = await assert_runs_as_bindable(
+            caller, HOOK_KIND.noun.one, runs_as, owner=ownership["owner"]
         )
-        async with owned_write(HOOK_KIND, params.owner):
+        await assert_blob_references_resolve(
+            RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs"
+        )
+        # The model parse and the write service both run inside the definition mapping: a field the
+        # model refuses, a jq that does not compile and a binding the states store refuses are each a
+        # 4xx that stores no hook; a store or transport failure stays unmapped (a 500).
+        with definition_door("hook params"):
+            params = HookParams(
+                **ownership,
+                name=name,
+                topic=topic,
+                tool=tool,
+                runs_as=runs_as,
+                runs_as_fingerprint=runs_as_fingerprint,
+                tool_kwargs=tool_kwargs or {},
+                subject=subject,
+                state_binding=state_binding,
+                condition=condition,
+                start_expr=start_expr,
+                cancel_expr=cancel_expr,
+                resume_expr=resume_expr,
+                extras_expr=extras_expr,
+            )
             registered = await get_hooks_manager().register(params)
     return {"registered": registered, "name": name}
 
@@ -323,8 +324,9 @@ async def unregister_hook(name: str) -> dict[str, Any]:
     Returns ``{"removed", "name"}``.
     """
     manager = get_hooks_manager()
-    hook = await _reached_hook(name)
-    async with owners_write(hook, OwnershipAct.DELETE, name=name, feature=HOOK_FEATURE):
+    async with owners_write(
+        HOOK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_hook(name)
+    ):
         if not await manager.unregister(name=name):
             raise RecordOutOfReachError(HOOK_KIND, name)
     return {"removed": True, "name": name}
@@ -340,7 +342,7 @@ async def unregister_hook(name: str) -> dict[str, Any]:
 async def share_hook(name: str, share_with: ShareWith) -> SharedRecordView:
     """Share the hook ``name`` with the principals named, or with ``*`` (the whole deployment), its owner's act."""
     return await share_record(
-        await _reached_hook(name), share_with, name=name, feature=HOOK_FEATURE, write=_rewrite_hook
+        HOOK_KIND, name, share_with, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
     )
 
 
@@ -352,11 +354,17 @@ async def share_hook(name: str, share_with: ShareWith) -> SharedRecordView:
 )
 async def unshare_hook(name: str) -> SharedRecordView:
     """Return the hook ``name`` to private, its owner's act."""
-    return await share_record(await _reached_hook(name), None, name=name, feature=HOOK_FEATURE, write=_rewrite_hook)
+    return await share_record(
+        HOOK_KIND, name, None, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
+    )
+
+
+async def _hook_named(name: str) -> HookParams | None:
+    return (await get_hooks_manager().list_hooks()).get(name)
 
 
 async def _reached_hook(name: str) -> HookParams:
-    hook = (await get_hooks_manager().list_hooks()).get(name)
+    hook = await _hook_named(name)
     if hook is None:
         raise RecordOutOfReachError(HOOK_KIND, name)
     return hook

@@ -74,6 +74,11 @@ class PermissionDeniedError(OperationError):
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAUTHORIZED
 
 
+def standing_changed_refusal() -> PermissionDeniedError:
+    """The refusal of a caller that lost its standing after its request was admitted: disabled, removed or unpoliced."""
+    return PermissionDeniedError("access denied: principal standing changed during the request")
+
+
 class ForbiddenError(OperationError):
     """The authenticated caller is not authorized for this operation by the operation's OWN rules.
 
@@ -212,5 +217,6 @@ __all__ = [
     "ValidationRejectedError",
     "operator_message",
     "refusals_as_tool_errors",
+    "standing_changed_refusal",
     "translate_orphan_env_write",
 ]

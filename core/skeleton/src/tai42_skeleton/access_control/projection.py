@@ -79,7 +79,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
-from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.errors import standing_changed_refusal
 from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH, agent_run_path
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
@@ -381,7 +381,7 @@ async def _build_uncached(
         logger.error(  # noqa: TRY400 a refusal outcome with its reason, not an unexpected error — no traceback
             "access_control: projection refused for %s — %s", user_id, denied
         )
-        raise PermissionDeniedError("access denied: principal standing changed during the request") from denied
+        raise standing_changed_refusal() from denied
     owner_claim = standing.owner
     admin = standing.is_admin
 

@@ -10,8 +10,6 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -22,33 +20,23 @@ from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
-from ._acts_world import ActsWorld, acting_as, acts_world, column, gadget, lapse_ends, link
+from ._acts_world import (
+    ActsWorld,
+    acting_as,
+    acts_world,
+    column,
+    disable_the_maker,
+    gadget,
+    held_at_the_pass_s_lock,
+    interleave,
+    lapse_ends,
+    link,
+)
 from ._held import Held, lost_at
 
 pytestmark = pytest.mark.integration
 
 __all__ = ["acts_world"]
-
-_WAITING_ON_A_LOCK = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
-
-
-async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
-    for _ in range(500):
-        if task.done() or await column(_WAITING_ON_A_LOCK):
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("the second act neither finished nor waited on a lock")
-
-
-async def _interleave(held: Held, first: Awaitable[Any], second: Callable[[], Awaitable[Any]]) -> tuple[Any, Any]:
-    """Run ``first`` up to ``held``, ``second`` until it finished or waits, then both to their end."""
-    first_task = asyncio.ensure_future(first)
-    await asyncio.wait_for(held.reached.wait(), 10)
-    second_task = asyncio.ensure_future(second())
-    await _until_finished_or_waiting(second_task)
-    held.release()
-    results = await asyncio.gather(first_task, second_task, return_exceptions=True)
-    return results[0], results[1]
 
 
 @pytest.fixture
@@ -79,7 +67,7 @@ async def test_two_transfers_of_one_record_each_tell_whom_they_took_it_from(
     world.gadgets.records["g-private"] = gadget(world.maker)
     held = _held_receiver(monkeypatch)
 
-    first, second = await _interleave(
+    first, second = await interleave(
         held,
         transfer_team_thing(world.admin, "gadgets", "g-private", world.second_admin),
         lambda: transfer_team_thing(world.admin, "gadgets", "g-private", None),
@@ -103,7 +91,7 @@ async def test_a_transfer_and_the_end_of_the_owner_tell_whom_the_record_was_take
         with acting_as(world.second_admin):
             await roles.set_principal_disabled(world.maker, True)
 
-    transferred, ended = await _interleave(
+    transferred, ended = await interleave(
         held, transfer_team_thing(world.admin, "gadgets", "g-private", None), end_the_maker
     )
 
@@ -127,7 +115,7 @@ async def test_a_transfer_and_an_end_s_pass_move_one_record_once(
     await lapse_ends(world.maker)
     held = _held_receiver(monkeypatch)
 
-    transferred, completed = await _interleave(
+    transferred, completed = await interleave(
         held, transfer_team_thing(world.admin, "gadgets", "g-private", None), complete_once
     )
 
@@ -151,7 +139,7 @@ async def test_a_transfer_of_a_removed_owner_s_record_before_the_removal_s_pass_
     await lapse_ends(world.maker)
     held = _held_receiver(monkeypatch)
 
-    transferred, completed = await _interleave(
+    transferred, completed = await interleave(
         held, transfer_team_thing(world.admin, "gadgets", "g-private", None), complete_once
     )
 
@@ -177,7 +165,7 @@ async def test_a_disable_after_a_transfer_to_the_caller_is_the_caller_s_own_reco
     world.gadgets.records["g-private"] = gadget(world.maker)
     held = _held_receiver(monkeypatch)
 
-    transferred, disabled = await _interleave(
+    transferred, disabled = await interleave(
         held,
         transfer_team_thing(world.admin, "gadgets", "g-private", None),
         lambda: team_things.disable_team_thing(world.admin, "gadgets", "g-private"),
@@ -197,15 +185,11 @@ async def test_an_administrator_s_tell_lands_on_the_record_naming_the_administra
     held = Held(end_steps.tell_administrator)
     monkeypatch.setattr(end_steps, "tell_administrator", held)
 
-    async def end_the_maker() -> None:
-        with acting_as(world.admin):
-            await roles.set_principal_disabled(world.maker, True)
-
     async def remove_the_administrator() -> None:
         with acting_as(world.second_admin):
             await roles.delete_principal(world.admin)
 
-    ended, removed = await _interleave(held, end_the_maker(), remove_the_administrator)
+    ended, removed = await interleave(held, disable_the_maker(world), remove_the_administrator)
 
     assert not isinstance(ended, BaseException), ended
     assert not isinstance(removed, BaseException), removed
@@ -219,8 +203,7 @@ async def test_an_end_s_worker_whose_hold_lapsed_writes_nothing_after_the_comple
 ) -> None:
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
-    held = Held(end_steps.lock_owned_records)
-    monkeypatch.setattr(end_steps, "lock_owned_records", held)
+    held = held_at_the_pass_s_lock(monkeypatch)
     passes: list[tuple[str, bool]] = []
     write_step_on = end_steps.write_step_on
 
@@ -232,15 +215,11 @@ async def test_an_end_s_worker_whose_hold_lapsed_writes_nothing_after_the_comple
 
     monkeypatch.setattr(end_steps, "write_step_on", recorded)
 
-    async def end_the_maker() -> None:
-        with acting_as(world.admin):
-            await roles.set_principal_disabled(world.maker, True)
-
     async def complete_after_the_lapse() -> None:
         await lapse_ends(world.maker)
         await complete_once()
 
-    ended, completed = await _interleave(held, end_the_maker(), complete_after_the_lapse)
+    ended, completed = await interleave(held, disable_the_maker(world), complete_after_the_lapse)
 
     assert not isinstance(ended, BaseException), ended
     assert not isinstance(completed, BaseException), completed
@@ -274,7 +253,7 @@ async def test_a_receiver_removed_between_the_pass_and_the_tell_leaves_the_tell_
         with acting_as(world.admin):
             await roles.delete_principal(world.second_admin)
 
-    ended, removed = await _interleave(held, end_the_maker(), remove_the_receiver)
+    ended, removed = await interleave(held, end_the_maker(), remove_the_receiver)
 
     assert not isinstance(ended, BaseException), ended
     assert not isinstance(removed, BaseException), removed
@@ -287,14 +266,7 @@ async def test_a_receiver_removed_between_the_pass_and_the_tell_leaves_the_tell_
 
 async def _the_maker_s_disable_lost_before_its_pass(world: ActsWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     """The maker disabled by the administrator, the end's worker lost before its pass and its hold lapsed."""
-    held = Held(end_steps.lock_owned_records)
-    monkeypatch.setattr(end_steps, "lock_owned_records", held)
-
-    async def end_the_maker() -> None:
-        with acting_as(world.admin):
-            await roles.set_principal_disabled(world.maker, True)
-
-    await lost_at(held, end_the_maker())
+    await lost_at(held_at_the_pass_s_lock(monkeypatch), disable_the_maker(world))
     await lapse_ends(world.maker)
 
 
@@ -330,7 +302,7 @@ async def test_an_end_s_pass_waiting_on_a_transfer_s_lock_acts_on_the_claim_the_
     held = Held(team_thing_transfer.insert_transfer_on)
     monkeypatch.setattr(team_thing_transfer, "insert_transfer_on", held)
 
-    transferred, completed = await _interleave(
+    transferred, completed = await interleave(
         held, transfer_team_thing(world.admin, "gadgets", "g-private", None), complete_once
     )
 

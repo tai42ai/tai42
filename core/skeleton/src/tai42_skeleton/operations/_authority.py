@@ -39,7 +39,7 @@ from tai42_skeleton.operations.errors import (
     ForbiddenError,
     NotFoundError,
     OperationFailedError,
-    PermissionDeniedError,
+    standing_changed_refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -118,7 +118,7 @@ async def resolve_caller() -> Caller:
             denied.reason.value,
             denied.subject,
         )
-        raise PermissionDeniedError("access denied: principal standing changed during the request") from denied
+        raise standing_changed_refusal() from denied
     return Caller(
         caller_id=caller_id,
         policy=standing.policy,

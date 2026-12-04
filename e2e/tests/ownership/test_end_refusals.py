@@ -4,7 +4,7 @@ Over its own ``ownership_stack``, whose one administrator is the seeded root pri
 
 - the root principal's own disable and its own removal, holding a session, a connection and a preset, are each
   refused by the last-admin guard, the session, the connection and the preset left as they were and no end
-  recorded (R32);
+  recorded;
 - with access control off the acting principal is the deployment's, which no principal row binds: an end of a
   principal holding a preset, disable or removal, is refused ``principal <id> holds 1 things and no administrator
   is bound to receive them``, the principal and its preset left as they were and no end recorded.

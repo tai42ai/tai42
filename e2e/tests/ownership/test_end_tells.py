@@ -1,4 +1,4 @@
-"""What an ended principal's act tells (R32, R35, R42): the administrators' record, and the principal's once enabled.
+"""What an ended principal's act tells: the administrators' record, and the principal's once enabled.
 
 Over ``ownership_stack`` (access control on, the ownership completer every ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS``):
 
@@ -9,11 +9,10 @@ Over ``ownership_stack`` (access control on, the ownership completer every ``OWN
 - a service principal disabled and enabled again: its notification addressed to it, read by every administrator on
   the deployment-wide feed and by no member, naming the principal;
 - a removed principal's record and a disabled one's not enabled again tell the principal nothing;
-- a self-disabled administrator's record is read by every remaining administrator (R32);
+- a self-disabled administrator's record is read by every remaining administrator;
 - a re-enabled person's tell names a performer removed since, and the remover's record names the removed
   administrator, each by the name the record carries;
-- an administrator removed by another while a pass to them is not done: the pass reaches the remover, told once
-  (R35);
+- an administrator removed by another while a pass to them is not done: the pass reaches the remover, told once;
 - an enable arriving while the disable's vendor revocation is in flight waits for the step: the connection
   ``revoked`` and named in the administrator's notification.
 """

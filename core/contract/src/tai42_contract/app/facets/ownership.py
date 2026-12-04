@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
 
     from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct
@@ -41,21 +41,37 @@ class AppOwnership(Protocol):
         """
         ...
 
-    def owned_write(self, kind: OwnedKind, owner: str | None) -> AbstractAsyncContextManager[str]:
-        """Hold a request's write of a ``kind`` record owned by ``owner`` under the owner's standing; yield the owner.
+    def owners_write[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, act: OwnershipAct, *, feature: str, read: Callable[[], Awaitable[R]]
+    ) -> AbstractAsyncContextManager[R]:
+        """Hold the owner's ``act`` on ``kind``'s record ``name``; yield the record ``read`` answers under its lock.
 
-        The ``async with`` body makes the store write. Raises
-        :class:`~tai42_contract.ownership.OwnerUnboundError` for no ``owner`` and
-        :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body
-        never entered.
+        The record is read, the one check asked of it (``feature`` as :meth:`check` takes it) and
+        its owner's standing read with the record locked against every other writer, and the
+        ``async with`` body makes the store write. ``read`` raises for a name no record holds.
+        Raises the one check's refusals and :class:`~tai42_contract.ownership.OwnerEndedError` for
+        an owner that has ended, the body never entered.
+        """
+        ...
+
+    def owners_upsert[R: OwnedRecord](
+        self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
+    ) -> AbstractAsyncContextManager[R | None]:
+        """Hold a write naming ``kind``'s record ``name``; yield the record ``read`` answers under its lock or ``None``.
+
+        ``None``: a create by the acting principal, under its standing
+        (:class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts). A record:
+        its owner's edit, held as :meth:`owners_write` holds it. The ``async with`` body makes the
+        store write.
         """
         ...
 
     def owned_create(self, kind: OwnedKind) -> AbstractAsyncContextManager[str]:
         """Hold a request's create of a ``kind`` record; yield its owner, the acting principal.
 
-        The ``async with`` body makes the store write under the owner's standing, as
-        :meth:`owned_write` holds it. Raises :class:`~tai42_contract.ownership.OwnerUnboundError`
-        when no principal acts.
+        The ``async with`` body makes the store write under the owner's standing. Raises
+        :class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts and
+        :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body
+        never entered.
         """
         ...

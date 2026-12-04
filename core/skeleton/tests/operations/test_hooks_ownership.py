@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
-from contextlib import asynccontextmanager
+from collections.abc import Collection
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -18,12 +17,11 @@ from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.operations import ownership_acts
 from tai42_skeleton.ownership import check as check_module
-from tai42_skeleton.ownership import standing as standing_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.live_principals import every_owner_live
 
 _GATE_OFF = AccessControlSettings(enable=False)
 
@@ -42,7 +40,7 @@ def _hook_tools_served(serve_tools) -> None:
 
 @pytest.fixture
 def gate_on(monkeypatch: pytest.MonkeyPatch) -> list[Collection[str]]:
-    """Access control on; the write rule reads the canned keys; every role reads ``hooks``; no standing is read."""
+    """Access control on; the write rule reads the canned keys; every role reads ``hooks``; every owner is live."""
     asked: list[Collection[str]] = []
 
     async def _readable(tags: Collection[str]) -> frozenset[str]:
@@ -57,13 +55,7 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> list[Collection[str]]:
 
     set_access_control(monkeypatch, enable=True)
 
-    @asynccontextmanager
-    async def _standing_unread(_kind: object, owner: str | None) -> AsyncIterator[str | None]:
-        yield owner
-
-    monkeypatch.setattr(standing_module, "owned_write", _standing_unread)
-    monkeypatch.setattr(ownership_acts, "owned_write", _standing_unread)
-    monkeypatch.setattr(hooks_ops, "owned_write", _standing_unread)
+    every_owner_live(monkeypatch)
     monkeypatch.setattr(hooks_ops, "resolve_caller", _caller)
     monkeypatch.setattr(check_module, "readable_feature_tags", _readable)
     monkeypatch.setattr(hooks_ops, "assert_runs_as_bindable", _fingerprint)

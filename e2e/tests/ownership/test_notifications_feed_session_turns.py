@@ -1,4 +1,4 @@
-"""The notifications feed per principal (R41, R44) for a note a session turn writes, as for one a key writes.
+"""The notifications feed per principal for a note a session turn writes, as for one a key writes.
 
 Over ``ownership_stack`` (access control on, the sessions family, a member of two principals in the neutral accounts
 provider), a session's turn calls ``notify_user`` through the bridge, bound as the session's opener:
@@ -90,7 +90,7 @@ async def test_a_member_s_turn_lands_on_their_person_s_other_principal_and_is_re
 ) -> None:
     stack = ownership_stack
     root = stack.api()
-    first, second = await two_principals_of_a_member(stack, uniq)
+    first, second = await two_principals_of_a_member(stack)
     first_key = root.with_token((await mint_key_for(root, uniq, first, scopes=["*"]))[1])
     second_key = root.with_token((await mint_key_for(root, uniq, second, scopes=["*"]))[1])
     outsider = await sign_in_person(stack, uniq, role="editor")

@@ -28,7 +28,7 @@ from tai42_skeleton.operations.ownership_acts import (
     created_ownership,
     share_record,
 )
-from tai42_skeleton.ownership import check_act, owned_create, owned_write, records_in_reach, records_permitting
+from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_in_reach, records_permitting
 
 #: The feature a sharee's role must read to reach a preset shared with it.
 PRESET_FEATURE = "presets"
@@ -83,9 +83,9 @@ async def assert_dispatch_usable(tool_name: str) -> None:
         await reached_preset(preset, OwnershipAct.USE)
 
 
-def preset_owner_write(ownership: PresetOwnership) -> AbstractAsyncContextManager[str]:
-    """The owner-standing read a store write of a preset owned as ``ownership`` says is made under."""
-    return owned_write(PRESET_KIND, ownership.owner)
+def preset_owner_write(name: str, act: OwnershipAct) -> AbstractAsyncContextManager[PresetOwnership]:
+    """The owner's ``act`` on preset ``name``: its record read, decided and written under the record's lock."""
+    return owners_write(PRESET_KIND, name, act, feature=PRESET_FEATURE, read=lambda: stored_ownership(name))
 
 
 async def presets_in_reach(ownership: Mapping[str, PresetOwnership]) -> set[str]:
@@ -134,7 +134,9 @@ async def _share(name: str, share_with: ShareWith | None) -> SharedRecordView:
     async def write(ownership: PresetOwnership) -> None:
         await _rewrite_ownership(name, ownership)
 
-    return await share_record(await stored_ownership(name), share_with, name=name, feature=PRESET_FEATURE, write=write)
+    return await share_record(
+        PRESET_KIND, name, share_with, feature=PRESET_FEATURE, read=lambda: stored_ownership(name), write=write
+    )
 
 
 @operation(

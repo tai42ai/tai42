@@ -15,9 +15,8 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
+from tai42_e2e.principals import ensure_human
 from tai42_e2e.stack import TaiStack
-
-from ._limits_support import ensure_human
 
 # The catch-all scope the auth seed registers and maps every non-public route to.
 _SCOPE = "e2e-all"

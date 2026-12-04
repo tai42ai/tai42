@@ -70,11 +70,10 @@ from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
     ShareWith,
-    owners_write,
     share_record,
 )
 from tai42_skeleton.operations.response_models.connectors import ConnectorReencryptResult, StartConnectOutcome
-from tai42_skeleton.ownership import check_act, owned_create, records_permitting
+from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_permitting
 
 logger = logging.getLogger(__name__)
 
@@ -422,8 +421,9 @@ async def reconnect(
     return_url: str | None = None,
 ) -> dict[str, Any]:
     """Re-run the connection's recorded way, or re-make it under another; the owner's act."""
-    record = await _record_or_404(connection_id)
-    async with owners_write(record, OwnershipAct.EDIT, name=connection_id, feature=FEATURE):
+    async with owners_write(
+        CONNECTION_KIND, connection_id, OwnershipAct.EDIT, feature=FEATURE, read=lambda: _record_or_404(connection_id)
+    ):
         result = await _service_call(
             connection_service.start_reconnect(
                 connection_id=connection_id, way=way, fields=fields or {}, return_url=return_url, origin=origin
@@ -447,8 +447,9 @@ async def patch_sub_services(
     return_url: str | None = None,
 ) -> dict[str, Any]:
     """Toggle a connection's enabled sub-services; the owner's act."""
-    record = await _record_or_404(connection_id)
-    async with owners_write(record, OwnershipAct.EDIT, name=connection_id, feature=FEATURE):
+    async with owners_write(
+        CONNECTION_KIND, connection_id, OwnershipAct.EDIT, feature=FEATURE, read=lambda: _record_or_404(connection_id)
+    ):
         result = await _service_call(
             connection_service.patch_sub_services(
                 connection_id=connection_id, desired=enabled_sub_services, return_url=return_url, origin=origin
@@ -471,8 +472,13 @@ async def patch_sub_services(
 )
 async def disconnect(connection_id: str) -> dict[str, Any]:
     """Disconnect (purge) a connection, its grant revoked at the vendor; the owner's act."""
-    record = await _purgeable_record_or_404(connection_id)
-    async with owners_write(record, OwnershipAct.DELETE, name=connection_id, feature=FEATURE):
+    async with owners_write(
+        CONNECTION_KIND,
+        connection_id,
+        OwnershipAct.DELETE,
+        feature=FEATURE,
+        read=lambda: _purgeable_record_or_404(connection_id),
+    ):
         result = await _service_call(connection_service.disconnect(connection_id=connection_id))
     return DisconnectResponse(
         connection_id=result.connection_id,
@@ -482,12 +488,17 @@ async def disconnect(connection_id: str) -> dict[str, Any]:
 
 
 async def _share(connection_id: str, share_with: ShareWith | None) -> dict[str, Any]:
-    record = await _record_or_404(connection_id)
-
     async def write(updated: ConnectionRecord) -> None:
         await _service_call(connection_service.write_sharing(updated))
 
-    view = await share_record(record, share_with, name=connection_id, feature=FEATURE, write=write)
+    view = await share_record(
+        CONNECTION_KIND,
+        connection_id,
+        share_with,
+        feature=FEATURE,
+        read=lambda: _record_or_404(connection_id),
+        write=write,
+    )
     return view.model_dump(mode="json")
 
 

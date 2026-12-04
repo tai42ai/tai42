@@ -122,19 +122,20 @@ def register_task_branches(
                 raise ValueError(f"{SCHEDULE_NAME_KEY} is required")
             cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(kwargs.pop(SCHEDULE_CADENCE_KEY))
             check_cadence_supported(schedules, cadence, label)
-            ownership = await written_ownership(schedules, schedule_name, kwargs.pop(SCHEDULE_OWNERSHIP_ARG, None))
+            stamped = kwargs.pop(SCHEDULE_OWNERSHIP_ARG, None)
             # The record names the fired tool on its own; the writer stores it under the tool-name argument.
             del kwargs[tool_name_arg]
-            record = ScheduleRecord(
-                name=schedule_name,
-                tool=name,
-                args=list(args),
-                kwargs=kwargs,
-                cadence=cadence,
-                paused=False,
-                ownership=ownership,
-            )
-            await schedules.write(record)
+            async with written_ownership(schedules, schedule_name, stamped) as ownership:
+                record = ScheduleRecord(
+                    name=schedule_name,
+                    tool=name,
+                    args=list(args),
+                    kwargs=kwargs,
+                    cadence=cadence,
+                    paused=False,
+                    ownership=ownership,
+                )
+                await schedules.write(record)
 
         # The branch accepts its own options PLUS the reserved keys the create door stamps (identity
         # and contract), or the tool binding refuses the stamped dispatch as unexpected kwargs.
