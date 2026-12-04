@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-skeleton"
-version = "46.0.1"
+version = "47.0.0"
 description = "Open-source implementation of tai42-contract: the extended MCP server hosting tools, agents, extensions, connectors, hooks, and storage for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -37,7 +37,7 @@ dependencies = [
     "tai42-kit[llm,jq,uvicorn,redis,postgres]>=24.0,<25",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.
-    "tai42-cli>=23.1,<24",
+    "tai42-cli>=24.0,<25",
     # Direct third-party deps imported by the orchestrator + copied-in impl.
     "click>=8.3",
     # The local commands the skeleton contributes are Typer apps. Typer builds on
