@@ -12,38 +12,14 @@ import asyncio
 import json
 from collections.abc import Callable
 
-import httpx
 import pytest
-import redis as redis_lib
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.interaction_records import callback_ticket
+from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:interactions", "topology:replicas")
-
-
-async def _find_pending(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> dict:
-    """Poll the paged pending-list door on ``port`` until a pending interaction whose
-    payload carries ``question`` appears; return its list-item data."""
-    url = f"{stack.origin(port)}/api/interactions"
-
-    async def probe() -> dict | None:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            try:
-                resp = await client.get(url, params={"page": 1, "pageSize": 200})
-                resp.raise_for_status()
-            except httpx.HTTPError:
-                return None
-            for item in resp.json()["data"]["items"]:
-                if question in json.dumps(item):
-                    return item
-        return None
-
-    found = await wait_for_async(
-        probe, deadline=deadline, message=f"pending interaction for {question!r} never appeared on B"
-    )
-    assert found is not None
-    return found
 
 
 async def test_ask_blocked_on_a_answered_via_b(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:
@@ -61,7 +37,7 @@ async def test_ask_blocked_on_a_answered_via_b(replicas_stack: TaiStack, uniq: C
     )
     run_id = submitted["run_id"]
 
-    add = await _find_pending(replicas_stack, replicas_stack.port_b, question)
+    add = await find_pending(replicas_stack, replicas_stack.port_b, None, question)
     # Attribution rides the add frame: ``origin`` IS the submitting run; no recipient or
     # audience was passed, so both keys are ABSENT (the additive-wire idiom).
     assert add["origin"] == run_id
@@ -102,12 +78,12 @@ async def test_external_callback_answer_is_single_use(replicas_stack: TaiStack, 
 
     ask_task = asyncio.create_task(ask())
     try:
-        add = await _find_pending(replicas_stack, replicas_stack.port_b, question)
+        add = await find_pending(replicas_stack, replicas_stack.port_b, None, question)
         interaction_id = add["interaction_id"]
         api_b = replicas_stack.api(port=replicas_stack.port_b)
         # Resolve the ticket for this interaction, then answer via the public
         # callback route twice: first answers, second is an idempotent duplicate.
-        ticket = _resolve_ticket(replicas_stack, interaction_id)
+        ticket = callback_ticket(replicas_stack, interaction_id)
         first = await api_b.request_raw("POST", f"/api/interactions/callback/{ticket}", json={"answer": "once"})
         assert first.status_code == 200
         assert first.json()["data"]["status"] == "answered"
@@ -121,20 +97,3 @@ async def test_external_callback_answer_is_single_use(replicas_stack: TaiStack, 
     # The waiter woke exactly once, with the FIRST answer.
     assert "once" in json.dumps(answer)
     assert "twice" not in json.dumps(answer)
-
-
-def _resolve_ticket(stack: TaiStack, interaction_id: str) -> str:
-    """Recover the callback ticket for ``interaction_id`` from Redis.
-
-    The ticket is a bearer capability the admin API never serializes; the store
-    maps ``interactions:ticket:<ticket> -> interaction_id`` (a ``SET`` with a
-    TTL), so scan those keys for the one pointing at this interaction."""
-    host, port = stack.infra.settings.redis_host_port
-    client = redis_lib.Redis(host=host, port=port, db=stack.resources.redis_idx, decode_responses=True)
-    try:
-        for key in client.scan_iter(match=f"{stack.resources.bus_namespace}:interactions:ticket:*"):
-            if client.get(key) == interaction_id:
-                return key.rsplit(":", 1)[-1]
-    finally:
-        client.close()
-    raise AssertionError(f"no callback ticket in Redis for interaction {interaction_id}")

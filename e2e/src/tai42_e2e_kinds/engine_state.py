@@ -1,10 +1,11 @@
 """The scripted engine's state of a session, kept in the session's workspace so it outlives the worker that ran it.
 
-An engine runs beside the platform's worker: the frames of a turn it has not seen acknowledged and the
-event it raised and has not run to its end stay with it when the worker is lost, and it presents them
-again to the next holder's kind. The scripted engine keeps that state in the workspace, ends its own
-worker at the point its script names — once per session —, and writes what each ``attach`` was handed,
-and where its script says each start, placement, fork and shutdown of its engine, where the files door reads it.
+An engine runs beside the platform's worker: the frames of a turn it has not seen acknowledged, the event it raised
+and has not run to its end, and the turn's own ask it still waits on stay with it when the worker is lost, and it
+presents them again to the next holder's kind. The scripted engine keeps that state in the workspace, ends its own
+worker at the point its script names — once per session —, and writes what each ``attach`` was handed, and where its
+script says each start, placement, fork and shutdown of its engine and each ask end it read, where the files door
+reads it.
 It counts the calls of each step its script fails there too, so the count goes on across workers.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 import os
 import signal
-from typing import Literal, NoReturn
+from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.agent_kinds import Acknowledged
@@ -22,11 +23,12 @@ from tai42_contract.sandbox.base import SessionSandbox
 #: The workspace file the engine's state lives in.
 STATE_FILE = ".engine-state.json"
 
-#: The workspace file the engine's starts, placements, forks and shutdowns are written to, one per line, in order.
+#: The workspace file the engine's starts, placements, forks, shutdowns and the ask ends it read are written to, one
+#: per line, in order.
 ENGINE_ACTS_FILE = ".engine-acts"
 
 #: An act of the engine the script records.
-EngineAct = Literal["start", "place", "fork", "shutdown"]
+EngineAct = Literal["start", "place", "fork", "shutdown", "answer"]
 
 #: The workspace file counting the calls of each step the script fails, by the step's name.
 STEP_CALLS_FILE = ".step-calls.json"
@@ -38,8 +40,9 @@ ATTACHED_FILE = ".attached.json"
 #: wrote its turn's ``turn.started`` (``turn.started``), after it wrote its ``engine_turn`` command and
 #: before the holder took it (``engine_turn``), inside the engine's shutdown (``shutdown``), in a fork's
 #: ``kind.fork`` before it acts (``fork``) or after it acted (``forked``), once a step's ``rt.fail`` wrote its ``fail``
-#: and before the holder executed it (``fail_written``), or once the holder executed that ``fail`` and the record
-#: reads ``failed`` (``failed``).
+#: and before the holder executed it (``fail_written``), once the holder executed that ``fail`` and the record
+#: reads ``failed`` (``failed``), or as the holder hands the engine an ask's end, before the engine reads it
+#: (``answer``).
 LossPoint = Literal[
     "background.finished",
     "message.final",
@@ -51,6 +54,7 @@ LossPoint = Literal[
     "forked",
     "fail_written",
     "failed",
+    "answer",
 ]
 
 #: The frames a turn presents.
@@ -82,14 +86,27 @@ class EngineEvent(BaseModel):
     kind: str
 
 
+class AskBesideCall(BaseModel):
+    """A turn's own ask still waited on, and the bridge call the turn made while it waits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ask_id: str
+    call_id: str
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+
 class SessionEngineState(BaseModel):
-    """Whether the engine already lost its worker once, the turn frames it holds, and its unfinished event."""
+    """Whether the engine already lost its worker once, the turn frames it holds, its unfinished event, and the turn's
+    own ask it waits on beside a bridge call."""
 
     model_config = ConfigDict(extra="forbid")
 
     worker_lost: bool = False
     frames: list[EngineFrame] = Field(default_factory=list[EngineFrame])
     event: EngineEvent | None = None
+    asking: AskBesideCall | None = None
 
 
 class StepCalls(BaseModel):
@@ -160,6 +177,7 @@ __all__ = [
     "ENGINE_ACTS_FILE",
     "STATE_FILE",
     "STEP_CALLS_FILE",
+    "AskBesideCall",
     "EngineAct",
     "EngineEvent",
     "EngineFrame",

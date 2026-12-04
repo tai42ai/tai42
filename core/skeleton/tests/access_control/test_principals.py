@@ -222,6 +222,20 @@ async def test_create_principal_with_the_deployment_id_is_refused(
     assert pg.policy("deployment") is None
 
 
+@pytest.mark.parametrize("user_id", ["system:cancel", "system:expiry", "system:"])
+async def test_create_principal_in_the_platform_s_provenance_namespace_is_refused(
+    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, user_id: str
+) -> None:
+    # An answer's provenance names the platform where it names no principal: a principal under such an id would have
+    # its own answers read as the platform's expiry or cancel.
+    await _seed_roles(pg)
+    with pytest.raises(ConflictError) as exc:
+        await principals_ops.create_principal(user_id=user_id, kind="human", display_name="S", role="editor")
+    assert exc.value.message == f"user id {user_id!r} lies in the platform's reserved 'system:' namespace"
+    assert pg.principal(user_id) is None
+    assert pg.policy(user_id) is None
+
+
 async def test_create_unknown_role_is_400_and_writes_nothing(
     pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
 ) -> None:

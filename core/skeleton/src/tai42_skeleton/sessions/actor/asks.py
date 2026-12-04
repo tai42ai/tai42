@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
 from tai42_contract.conversations import door_channel
 from tai42_contract.interactions import AskAnswer
+from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -176,9 +177,14 @@ async def raise_session_ask(
     return RaisedAsk(ask_id=ask_id, budget=draft.window.budget)
 
 
-def call_answer(ask_id: str, outcome: AskOutcome, budget: float) -> AskAnswer:
-    """What a bridge call's ask returns for its end: the answer; an expiry or a withdrawal raises."""
+def call_answer(ask_id: str, outcome: AskOutcome, budget: float, *, sensitive: bool) -> AskAnswer:
+    """What a bridge call's ask returns for its end: the answer, wrapped where ``sensitive``; else it raises.
+
+    An expiry raises the machinery's timeout, a withdrawal its refusal.
+    """
     if isinstance(outcome, AskAnswered):
+        if sensitive:
+            return outcome.answer.model_copy(update={"answer": SecretValue(outcome.answer.answer)})
         return outcome.answer
     if isinstance(outcome, AskExpired):
         raise InteractionTimeoutError(no_answer_text(budget, ask_id))
@@ -219,7 +225,7 @@ class CallAsker:
             outcome = await waiter
         finally:
             held.ask_waiters.pop(raised.ask_id, None)
-        return call_answer(raised.ask_id, outcome, raised.budget)
+        return call_answer(raised.ask_id, outcome, raised.budget, sensitive=shape.sensitive)
 
 
 __all__ = ["OPEN_WORK_KILL_REFUSAL", "AskSite", "CallAsker", "RaisedAsk", "call_answer", "raise_session_ask"]

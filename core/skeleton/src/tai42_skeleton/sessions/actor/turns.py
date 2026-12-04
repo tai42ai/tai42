@@ -286,7 +286,9 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
         elif event.event == "background.finished":
             remaining = {key: value for key, value in record.open_work.items() if key != data["work_id"]}
             await write.set(held.session_id, open_work=remaining, last_work_at=await write.now())
-            await withdraw_work_asks(held, write, [data["work_id"]])
+            if data["work_id"] in record.open_work:
+                # A work that is not open has no ask pending on it.
+                await withdraw_work_asks(held, write, {data["work_id"]: record.open_work[data["work_id"]]})
     await held.reread()
     if event.event == "background.finished":
         holder.poke()

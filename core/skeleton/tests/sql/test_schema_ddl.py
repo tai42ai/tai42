@@ -255,3 +255,9 @@ def test_session_events_ship_the_per_event_index() -> None:
     """The log's reads of one named event, newest by ``seq``, read the ``(session_id, event, seq)`` index."""
     ddl = _baseline_sql()
     assert "CREATE INDEX IF NOT EXISTS session_events_event_idx ON session_events (session_id, event, seq)" in ddl
+
+
+def test_session_events_ship_the_per_turn_index() -> None:
+    """A turn's pending asks and their ends are read off the ``(session_id, turn, event)`` index."""
+    ddl = _baseline_sql()
+    assert "CREATE INDEX IF NOT EXISTS session_events_turn_idx ON session_events (session_id, turn, event)" in ddl

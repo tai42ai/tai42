@@ -12,7 +12,9 @@ from collections.abc import Callable
 
 import pytest
 
-from ._support import ChannelCase, await_true, cancel_and_join, find_add, is_pending, post_inbound, tool_content_text
+from tai42_e2e.pending_asks import find_pending, is_pending
+
+from ._support import ChannelCase, await_true, cancel_and_join, post_inbound, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -56,7 +58,7 @@ async def test_allowlisted_recipient_is_delivered_to(channel_case: ChannelCase, 
 
         # The in-app add frame carries the caller-supplied delivery recipient verbatim
         # (a WHERE, echoed present-value onto the stream for display).
-        add = await find_add(stack, stack.port_a, question)
+        add = await find_pending(stack, stack.port_a, None, question)
         assert add["recipient"] == case.allowlisted_recipient
 
         # An allowlisted non-default recipient's reply routes home too.
@@ -89,5 +91,5 @@ async def test_unlisted_recipient_fails_closed(channel_case: ChannelCase, uniq: 
     assert f"is not on {case.allowlist_env}" in tool_content_text(result)
     # Fail closed: nothing was sent, and the pruned question is pending nowhere.
     assert case.sends_matching(question) == []
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)

@@ -1,6 +1,7 @@
 """Shared wiring for the async-park continuation suites: the store/settings/fake
-harness, the detached-fire capture, the async-request builder, and the durable
-due-record seeder the outbox/redelivery/dispatch tests build on."""
+harness, the detached-fire capture, the wait for the detached continuation tasks,
+the async-request builder, and the durable due-record seeder the
+outbox/redelivery/dispatch tests build on."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from tai42_contract.states import StateContext
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
@@ -150,6 +152,19 @@ async def drain() -> None:
     # Let the detached continuation task run.
     await asyncio.sleep(0)
     await asyncio.sleep(0)
+
+
+async def await_continuation_tasks() -> None:
+    """Wait until every detached continuation task has ended, those a task spawns included.
+
+    A task that raised or was cancelled fails the wait with its exception.
+    """
+    awaited: set[asyncio.Task] = set()
+    while pending := set(continuation_dispatch_module._CONTINUATION_TASKS) - awaited:
+        awaited |= pending
+        for outcome in await asyncio.gather(*pending, return_exceptions=True):
+            if isinstance(outcome, BaseException):
+                raise outcome
 
 
 async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms, answered_by="alice") -> None:

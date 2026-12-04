@@ -10,7 +10,6 @@ every door that drives a park applies them once.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -53,7 +52,7 @@ from tai42_skeleton.tools.stage_frames import (
     stage_frame,
 )
 
-from ._continuation_support import configure_interactions_store, make_wired
+from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_wired
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
@@ -527,7 +526,6 @@ async def test_the_reapers_redelivery_applies_the_stage_once(wired, monkeypatch)
     )
     assert isinstance(due, ContinuationDue)
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    while continuation_dispatch_module._CONTINUATION_TASKS:
-        await asyncio.gather(*list(continuation_dispatch_module._CONTINUATION_TASKS), return_exceptions=True)
+    await await_continuation_tasks()
     assert [call["ask_result"]["answer"] for call in tools.arguments_of("resume_tool")] == [1]
     assert [call["result"] for call in tools.arguments_of("deliver_tool")] == [2]

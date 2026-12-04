@@ -1,7 +1,11 @@
-"""Reading and raising asks as a given caller: the paged pending list and the ``ask`` tool."""
+"""Reading and raising asks as a given caller: the paged pending list, the live stream and the ``ask`` tool.
+
+A ``token`` of ``None`` reads the list with no credential, as the stack's open caller.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -11,17 +15,17 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 
-async def visible_pending(stack: TaiStack, port: int, token: str, *, timeout: float = 8.0) -> list[dict]:
+async def visible_pending(stack: TaiStack, port: int, token: str | None, *, timeout: float = 8.0) -> list[dict]:
     """Every item of the paged pending list ``token``'s caller reads."""
     url = f"{stack.origin(port)}/api/interactions"
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.get(url, params={"page": 1, "pageSize": 200}, headers=headers)
         resp.raise_for_status()
         return list(resp.json()["data"]["items"])
 
 
-async def find_pending(stack: TaiStack, port: int, token: str, question: str, *, deadline: float = 8.0) -> dict:
+async def find_pending(stack: TaiStack, port: int, token: str | None, question: str, *, deadline: float = 8.0) -> dict:
     """The pending item carrying ``question`` in ``token``'s list, polled until it appears."""
 
     async def probe() -> dict | None:
@@ -39,6 +43,31 @@ async def find_pending(stack: TaiStack, port: int, token: str, question: str, *,
     return found
 
 
+async def is_pending(stack: TaiStack, port: int, token: str | None, question: str) -> bool:
+    """Whether an item carrying ``question`` is in ``token``'s list now (one read, no wait)."""
+    return any(question in json.dumps(item) for item in await visible_pending(stack, port, token))
+
+
+async def streamed_ask(
+    stack: TaiStack, port: int, token: str | None, question: str, opened: asyncio.Event, *, deadline: float = 10.0
+) -> dict:
+    """The live stream's frame carrying ``question``, read as ``token``'s caller; ``opened`` is set once the stream
+    answered, so an ask raised after it is a live frame."""
+    url = f"{stack.origin(port)}/api/interactions/stream"
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+
+    async def read() -> dict:
+        async with httpx.AsyncClient(timeout=deadline) as client, client.stream("GET", url, headers=headers) as resp:
+            resp.raise_for_status()
+            opened.set()
+            async for line in resp.aiter_lines():
+                if line.startswith("data:") and question in line:
+                    return json.loads(line[len("data:") :].strip())
+        raise AssertionError(f"the stream ended before a frame carrying {question!r}")
+
+    return await asyncio.wait_for(read(), timeout=deadline)
+
+
 async def ask_as(
     stack: TaiStack, token: str, question: str, *, timeout: float | None = None, audience: str | None = None
 ) -> object:
@@ -53,4 +82,4 @@ async def ask_as(
     return result.data.answer
 
 
-__all__ = ["ask_as", "find_pending", "visible_pending"]
+__all__ = ["ask_as", "find_pending", "is_pending", "streamed_ask", "visible_pending"]

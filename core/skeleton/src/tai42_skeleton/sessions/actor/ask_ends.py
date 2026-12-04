@@ -9,12 +9,15 @@ its ask ended by another is done and hands nothing.
 
 A withdrawal is written to the log in the write that ends what the ask waited on; once that write commits, the
 machinery closes the interaction and a bridge call waiting on the ask is handed the withdrawal.
+
+An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
+it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskWithdrawn, WithdrawCause
@@ -24,7 +27,7 @@ from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_session_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_stop import stop_turn
-from tai42_skeleton.sessions.log import LoggedEvent, ask_ended, ask_raised, pending_asks
+from tai42_skeleton.sessions.log import LoggedEvent, ask_ended, ask_raised, pending_turn_asks
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.writes import SessionWrite
 
@@ -59,26 +62,42 @@ def _is_turn_ask(asked: LoggedEvent) -> bool:
     return asked.data.get("work_id") is None
 
 
-async def leave_waiting(held: HeldSession, write: SessionWrite, turn: int) -> None:
-    """Set the session running again in ``write`` where it waits and no ask of ``turn``'s is pending any more."""
+async def _turn_goes_on(held: HeldSession, write: SessionWrite, ended: Sequence[LoggedEvent]) -> None:
+    """Set a waiting session running again in ``write`` where ``ended`` were their turn's last pending asks.
+
+    The asks ``ended`` ended with their turn going on; an ask of open work moves no state.
+    """
+    turns = {asked.turn for asked in ended if _is_turn_ask(asked)}
+    if not turns:
+        return
     record = await held.reread(write)
     if record.state != "waiting":
         return
-    pending = await pending_asks(held.session_id, conn=write.conn)
-    if not any(asked.turn == turn and _is_turn_ask(asked) for asked in pending):
-        await write.set(held.session_id, state="running")
+    for turn in turns:
+        pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
+        if any(_is_turn_ask(asked) for asked in pending):
+            return
+    await write.set(held.session_id, state="running")
 
 
-async def withdraw_asks(
+async def _log_withdrawals(
     held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
 ) -> None:
-    """Withdraw ``asks`` for ``cause`` in ``write``: each ``ask.withdrawn`` logged, the rest done once it commits."""
+    """Log each of ``asks`` withdrawn for ``cause`` in ``write``; the rest is done once it commits."""
     for asked in asks:
         data = {"ask_id": asked.data["ask_id"], "cause": cause}
         await write.append(held.session_id, asked.turn, "ask.withdrawn", data)
     if asks:
         ask_ids = [str(asked.data["ask_id"]) for asked in asks]
         write.on_commit(lambda: settle_withdrawals(held, ask_ids, cause))
+
+
+async def withdraw_asks(
+    held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
+) -> None:
+    """Withdraw ``asks`` for ``cause`` in ``write`` while what they waited on ends and their turn goes on."""
+    await _log_withdrawals(held, write, asks, cause)
+    await _turn_goes_on(held, write, asks)
 
 
 async def settle_withdrawals(held: HeldSession, ask_ids: Sequence[str], cause: WithdrawCause) -> None:
@@ -92,24 +111,26 @@ async def settle_withdrawals(held: HeldSession, ask_ids: Sequence[str], cause: W
 
 
 async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
-    """Withdraw, in ``write``, every ask pending on ``turn`` itself, for ``cause``."""
-    pending = await pending_asks(held.session_id, conn=write.conn)
-    turn_asks = [asked for asked in pending if asked.turn == turn and _is_turn_ask(asked)]
-    await withdraw_asks(held, write, turn_asks, cause)
+    """Withdraw, in ``write``, every ask pending on ``turn`` itself as the turn ends, for ``cause``."""
+    pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
+    await _log_withdrawals(held, write, [asked for asked in pending if _is_turn_ask(asked)], cause)
 
 
-async def withdraw_work_asks(held: HeldSession, write: SessionWrite, work_ids: Sequence[str]) -> None:
-    """Withdraw, in ``write``, every ask pending on the ending works ``work_ids``: ``work ended``."""
-    pending = await pending_asks(held.session_id, conn=write.conn)
-    ending = [asked for asked in pending if asked.data.get("work_id") in work_ids]
+async def withdraw_work_asks(held: HeldSession, write: SessionWrite, works: Mapping[str, int]) -> None:
+    """Withdraw, in ``write``, every ask pending on the ending works ``works``, each by its turn: ``work ended``."""
+    ending: list[LoggedEvent] = []
+    for turn in sorted(set(works.values())):
+        pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
+        ending.extend(asked for asked in pending if asked.data.get("work_id") in works)
     await withdraw_asks(held, write, ending, "work ended")
 
 
-async def withdraw_call_asks(held: HeldSession, write: SessionWrite, call_id: str, cause: WithdrawCause) -> None:
-    """Withdraw, in ``write``, every ask pending on the bridge call ``call_id``, for ``cause``."""
-    pending = await pending_asks(held.session_id, conn=write.conn)
-    call_asks = [asked for asked in pending if asked.data.get("call_id") == call_id]
-    await withdraw_asks(held, write, call_asks, cause)
+async def withdraw_call_asks(
+    held: HeldSession, write: SessionWrite, turn: int, call_id: str, cause: WithdrawCause
+) -> None:
+    """Withdraw, in ``write``, every ask pending on the bridge call ``call_id`` of ``turn``, for ``cause``."""
+    pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
+    await withdraw_asks(held, write, [asked for asked in pending if asked.data.get("call_id") == call_id], cause)
 
 
 async def execute_answer(holder: Holder, command: Command) -> None:
@@ -131,8 +152,7 @@ async def execute_answer(holder: Holder, command: Command) -> None:
                 return
             event, data = _end_event(asked, outcome, answered_by)
             await write.append(held.session_id, asked.turn, event, data)
-            if _is_turn_ask(asked):
-                await leave_waiting(held, write, asked.turn)
+            await _turn_goes_on(held, write, [asked])
         await held.reread()
     await _hand(holder, asked, outcome)
     async with held.fenced() as write:
@@ -167,7 +187,6 @@ __all__ = [
     "ASK_EXPIRED_STOP_CAUSE",
     "answer_outcome",
     "execute_answer",
-    "leave_waiting",
     "new_waiter",
     "settle_withdrawals",
     "withdraw_asks",

@@ -6,6 +6,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn
 from tai42_contract.interactions import AskAnswer
+from tai42_contract.secrets import SecretValue
 
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
@@ -30,16 +31,23 @@ def test_a_person_s_answer_of_any_value_is_an_answer(value: object) -> None:
 
 
 def test_a_bridge_call_s_answered_ask_returns_the_answer() -> None:
-    assert call_answer("a1", AskAnswered(answer=AskAnswer(answer=3, reply_to=None, params=None)), 60) == AskAnswer(
-        answer=3, reply_to=None, params=None
-    )
+    answered = AskAnswered(answer=AskAnswer(answer=3, reply_to=None, params=None))
+    assert call_answer("a1", answered, 60, sensitive=False) == AskAnswer(answer=3, reply_to=None, params=None)
+
+
+def test_a_bridge_call_s_sensitive_ask_returns_the_answer_wrapped() -> None:
+    answered = AskAnswered(answer=AskAnswer(answer="s3cr3t", reply_to=None, params={"k": "v"}))
+    returned = call_answer("a1", answered, 60, sensitive=True)
+    assert isinstance(returned.answer, SecretValue)
+    assert returned.answer.reveal() == "s3cr3t"
+    assert returned.params == {"k": "v"}
 
 
 def test_a_bridge_call_s_expired_ask_fails_with_the_machinery_s_timeout_text() -> None:
     with pytest.raises(InteractionTimeoutError, match=r"^ask timed out after 60s with no answer \(interaction a1\)$"):
-        call_answer("a1", AskExpired(), 60)
+        call_answer("a1", AskExpired(), 60, sensitive=False)
 
 
 def test_a_bridge_call_s_withdrawn_ask_fails_with_the_withdrawal() -> None:
     with pytest.raises(ToolError, match=r"^ask a1 was withdrawn \(cancelled\)$"):
-        call_answer("a1", AskWithdrawn(cause="cancelled"), 60)
+        call_answer("a1", AskWithdrawn(cause="cancelled"), 60, sensitive=False)

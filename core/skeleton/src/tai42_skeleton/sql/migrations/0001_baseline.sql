@@ -369,6 +369,9 @@ CREATE TABLE IF NOT EXISTS session_events (
 -- A session's events of one name, newest by `seq`: the log's reads that ask for one event.
 CREATE INDEX IF NOT EXISTS session_events_event_idx ON session_events (session_id, event, seq);
 
+-- A session's events of one turn by name: the reads of a turn's pending asks and their ends.
+CREATE INDEX IF NOT EXISTS session_events_turn_idx ON session_events (session_id, turn, event);
+
 -- The commands of record, in the order they were written (`id`); a command is
 -- never removed but with its session.
 CREATE TABLE IF NOT EXISTS session_commands (

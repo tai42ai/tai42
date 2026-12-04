@@ -101,7 +101,7 @@ async def close_open_work(held: HeldSession, write: SessionWrite, cause: str) ->
         await write.append(held.session_id, turn, "background.lost", {"work_id": work_id, "cause": cause})
     if record.open_work:
         await write.set(held.session_id, open_work={}, last_work_at=await write.now())
-        await withdraw_work_asks(held, write, list(record.open_work))
+        await withdraw_work_asks(held, write, record.open_work)
 
 
 async def _write_failure(held: HeldSession, write: SessionWrite, code: str, message: str, ending: Ending) -> None:

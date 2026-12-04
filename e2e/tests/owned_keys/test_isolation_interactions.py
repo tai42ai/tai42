@@ -18,9 +18,9 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 import pytest
-import redis as redis_lib
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.keys import create_service_owner, mint_key_for, provision_operator, two_service_identities
 from tai42_e2e.pending_asks import ask_as, find_pending, visible_pending
 from tai42_e2e.stack import TaiStack
@@ -80,20 +80,6 @@ async def _collect_frames(
                 event, data = _parse_frame(frame)
                 if event is not None:
                     sink.append((event, data))
-
-
-def _resolve_ticket(stack: TaiStack, interaction_id: str) -> str:
-    """Recover the callback ticket for ``interaction_id`` from Redis — proof a ticket
-    EXISTS for the interaction even though no stream frame ever carries it."""
-    host, port = stack.infra.settings.redis_host_port
-    client = redis_lib.Redis(host=host, port=port, db=stack.resources.redis_idx, decode_responses=True)
-    try:
-        for key in client.scan_iter(match=f"{stack.resources.bus_namespace}:interactions:ticket:*"):
-            if client.get(key) == interaction_id:
-                return key.rsplit(":", 1)[-1]
-    finally:
-        client.close()
-    raise AssertionError(f"no callback ticket in Redis for interaction {interaction_id}")
 
 
 # -- interactions ------------------------------------------------------------
@@ -261,7 +247,7 @@ async def test_stream_add_frame_omits_ticket_though_one_exists(
         interaction_id = add["interaction_id"]
 
         # The ticket EXISTS in Redis (the channel carries it out-of-band)...
-        ticket = _resolve_ticket(owned_keys_stack, interaction_id)
+        ticket = callback_ticket(owned_keys_stack, interaction_id)
         # ...yet its exact VALUE appears nowhere in the add-frame nor anywhere in the
         # caller's whole visible pending list — so a filtered caller can never lift another
         # identity's callback capability off the stream. The leak channel is an embedded

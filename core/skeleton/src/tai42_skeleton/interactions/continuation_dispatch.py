@@ -37,6 +37,7 @@ from tai42_contract.interactions import (
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -57,13 +58,13 @@ __all__ = [
     "redeliver_continuation",
 ]
 
-# Recorded as the answerer when the reaper resolves a park by expiry — a namespaced
-# system sentinel that cannot collide with a looked-up user id.
-EXPIRY_ANSWERED_BY: Final[str] = "system:expiry"
+# Recorded as the answerer when the reaper resolves a park by expiry — in the platform's provenance
+# namespace, which no principal id lies in.
+EXPIRY_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}expiry"
 
 # Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
-# (a session's ask): the same kind of namespaced sentinel, so no principal id can equal it.
-CANCEL_ANSWERED_BY: Final[str] = "system:cancel"
+# (a session's ask): in the same namespace, so no principal id can equal it.
+CANCEL_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}cancel"
 
 # Strong references to in-flight detached continuation tasks. The event loop holds
 # only a WEAK reference to a bare ``create_task`` result, so without this a

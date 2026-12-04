@@ -30,11 +30,12 @@ import redis as redis_lib
 from fastmcp.client.client import CallToolResult
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
+from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import cancel_and_join, is_pending, post_callback, post_inbound, tool_content_text
+from ._support import cancel_and_join, post_callback, post_inbound, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -169,7 +170,7 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
         assert bad.status_code == 400, bad.text
         assert bad.json()["error"] == "Enter a whole number"
         assert bad.json()["field"] == "amount"
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # A conforming object POSTed by the form page resolves the ask with the typed dict.
@@ -180,7 +181,7 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
         await cancel_and_join(ask_task)
 
     assert resolved == good_answer
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     # A form is a Tier-1 send (no inbound correlation): still exactly one send, ever.
     assert len(fake_telegram.sends_matching(question)) == 1
 
@@ -501,7 +502,7 @@ async def test_form_over_slack_opens_a_modal_and_a_view_submission_answers(
         await cancel_and_join(ask_task)
 
     assert resolved == good_answer
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
 
 
 # A schema whose two fields exercise slack's native date/time controls end to end.
@@ -586,7 +587,7 @@ async def test_form_over_slack_renders_native_date_and_time_pickers(
         await cancel_and_join(ask_task)
 
     assert resolved == good_answer
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
 
 
 @pytest.mark.needs(
@@ -1015,7 +1016,7 @@ async def test_form_to_a_non_advertising_channel_is_refused_and_persists_nothing
     assert "does not deliver form questions" in detail
     assert "twilio" in detail
     # The refusal is pre-persist and pre-send: nothing is pending, and no SMS was sent.
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     assert fake_twilio.sends_matching(question) == []
 
 

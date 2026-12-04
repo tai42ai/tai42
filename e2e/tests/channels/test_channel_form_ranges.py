@@ -25,11 +25,12 @@ import httpx
 import pytest
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram
+from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import cancel_and_join, is_pending, post_callback, post_inbound
+from ._support import cancel_and_join, post_callback, post_inbound
 
 pytestmark = [
     pytest.mark.backendless,
@@ -149,7 +150,7 @@ async def test_callback_page_draws_each_time_after_its_date_and_the_door_orders_
         assert refused.status_code == 400, refused.text
         assert refused.json()["error"] == _TIME_ORDER
         assert refused.json()["field"] == "end_time"
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
 
         # A later end time on the same day resolves the ask with the four plain strings.
         later = {**early, "end_time": "10:30"}
@@ -210,7 +211,7 @@ async def test_answer_door_orders_two_date_time_ends_by_instant(
         assert refused.status_code == 400, refused.text
         assert refused.json()["error"] == _TIME_ORDER
         assert refused.json()["field"] == "end"
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
     finally:
         await cancel_and_join(task)
 
@@ -299,7 +300,7 @@ async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_tim
     finally:
         await cancel_and_join(task)
     assert resolved == later
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
 
 
 @pytest.mark.needs(*_SLACK_NEEDS)

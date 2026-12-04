@@ -10,25 +10,17 @@ typed refusal at its send. Every other format is its one frame.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from urllib.parse import quote
 
 from tai42_contract.channels import Channel, ChannelDelivery
 from tai42_contract.interactions import AnswerFormat
 
-from tai42_skeleton.interactions.form_schema import check_channel_form
+from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
+from tai42_skeleton.interactions.ask.validate import refuse_unrenderable_channel_form
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class DeliveryFrames:
-    """The frame a delivery sends first, and the link frame a typed refusal of it falls to (``None``: none)."""
-
-    first: ChannelDelivery
-    fallback: ChannelDelivery | None
 
 
 def question_card_url(session_id: str) -> str:
@@ -60,24 +52,17 @@ def link_frame(frame: ChannelDelivery, card_url: str) -> ChannelDelivery:
 
 def _renders_form(channel: str, channel_obj: Channel, frame: ChannelDelivery) -> bool:
     """Whether ``channel_obj`` renders the form ``frame`` by the machinery's one check of a channel form."""
-    if not getattr(channel_obj, "supports_form_delivery", False):
-        reason = "it delivers no forms"
-    elif frame.reactions is not None and not getattr(channel_obj, "supports_form_reaction", False):
-        reason = "it routes no form reactions"
-    else:
-        if frame.schema is None:
-            raise AssertionError("a form frame carries its schema")
-        try:
-            check_channel_form(channel_obj, frame.schema, frame.question)
-        except ValueError as exc:
-            reason = str(exc)
-        else:
-            return True
-    # The link frame answers the same ask on the question card: the ask is delivered either way.
-    logger.info(
-        "session ask %s goes to channel %r as a link to its question card: %s", frame.interaction_id, channel, reason
-    )
-    return False
+    try:
+        refuse_unrenderable_channel_form(
+            channel, channel_obj, frame.schema, frame.question, reacting=frame.reactions is not None
+        )
+    except ValueError as exc:
+        # The link frame answers the same ask on the question card: the ask is delivered either way.
+        logger.info(
+            "session ask %s goes to channel %r as a link to its question card: %s", frame.interaction_id, channel, exc
+        )
+        return False
+    return True
 
 
 def session_ask_frames(channel: str, channel_obj: Channel, frame: ChannelDelivery, session_id: str) -> DeliveryFrames:
@@ -90,4 +75,4 @@ def session_ask_frames(channel: str, channel_obj: Channel, frame: ChannelDeliver
     return DeliveryFrames(first=link, fallback=None)
 
 
-__all__ = ["DeliveryFrames", "link_frame", "question_card_url", "session_ask_frames"]
+__all__ = ["link_frame", "question_card_url", "session_ask_frames"]

@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.waiting import wait_for_async
 
 from ._support import (
@@ -28,8 +29,6 @@ from ._support import (
     await_true,
     cancel_and_join,
     count_correlation_keys,
-    find_pending,
-    is_pending,
     post_callback,
     post_inbound,
 )
@@ -113,8 +112,8 @@ async def test_ask_via_channel_on_a_inbound_on_b_resolves_on_a(
     assert resolved == answer
     # The interaction left the pending set on BOTH replicas, and no duplicate send
     # ever happened (single-attempt policy — no idempotency key on these APIs).
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     assert len(case.sends_matching(question)) == 1
 
 
@@ -133,7 +132,7 @@ async def test_inbound_rejected_fail_closed(channel_case: ChannelCase, uniq: Cal
     try:
         record = await _wait_one_send(case, question)
         # Presence proof BEFORE the absence assert: the question is pending on B.
-        await find_pending(stack, stack.port_b, question)
+        await find_pending(stack, stack.port_b, None, question)
 
         # A wrong signature and a missing signature both fail closed with the
         # medium's one constant deny; the ask stays pending (unresolved).
@@ -141,7 +140,7 @@ async def test_inbound_rejected_fail_closed(channel_case: ChannelCase, uniq: Cal
             reply = case.build_reply(record, answer, recipient=case.default_recipient, signature=mode)
             response = await post_inbound(stack, case.inbound_path, reply)
             assert response.status_code == case.deny_status, f"{case.name}: {mode} signature was not denied"
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # The CORRECT reply then resolves it — the success is the ordering sentinel.

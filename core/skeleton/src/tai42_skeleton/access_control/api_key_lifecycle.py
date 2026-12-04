@@ -47,6 +47,7 @@ from tai42_skeleton.access_control.management import (
 from tai42_skeleton.access_control.policy_rows import refuse_disabled_claim_at_mint
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import refuse_provenance_user_id
 from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.utils.redis_typing import awaited
@@ -137,9 +138,10 @@ async def add_user_api_key(
     a key is switched off by revoking it.
 
     ORCHESTRATES the backends in a FAIL-CLOSED order. Raises ``ValueError`` if the
-    user id is already provisioned, if the owner is not an enabled principal (unless
-    ``owner_may_be_disabled``), if ``policy_data`` carries the ``disabled`` claim, if the
-    key has neither a scope nor a condition, if any requested scope does not exist (has
+    user id lies in the platform's provenance namespace or is already provisioned, if the
+    owner is not an enabled principal (unless ``owner_may_be_disabled``), if
+    ``policy_data`` carries the ``disabled`` claim, if the key has neither a scope nor a
+    condition, if any requested scope does not exist (has
     no url mapping), or if the condition names a stored template id the store lacks — all
     checked BEFORE any write, so a user error never leaves a half-provisioned key. Then:
 
@@ -155,6 +157,7 @@ async def add_user_api_key(
     the documented recovery is ``revoke_api_key(user_id)`` then a fresh mint (the
     mint is NOT idempotent — a plain retry hits the duplicate guard).
     """
+    refuse_provenance_user_id(user_id)
     await assert_templates_usable(condition_template_refs(condition), ValueError)
     provider = _identity_provider()
     store = access_control_store()

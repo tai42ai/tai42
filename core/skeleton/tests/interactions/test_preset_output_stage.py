@@ -46,6 +46,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
+from ._continuation_support import await_continuation_tasks
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
@@ -94,16 +95,6 @@ def _terminal_stub(output: Any):
     return _stub
 
 
-async def _drain() -> None:
-    for _ in range(50):
-        tasks = {t for t in continuation_dispatch_module._CONTINUATION_TASKS if not t.done()}
-        if not tasks:
-            break
-        await asyncio.wait(tasks, timeout=0.1)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-
 async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypatch, fake_redis):
     _wire(monkeypatch, fake_redis)
     delivered: list[dict[str, Any]] = []
@@ -147,7 +138,7 @@ async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypat
                 await ops.answer_interaction(parked.interaction_id, "go")
         finally:
             reset_request_user_id(token)
-        await _drain()
+        await await_continuation_tasks()
 
     assert len(delivered) == 1
     assert delivered[0]["status"] == PARK_COMPLETION_FAILED
@@ -282,7 +273,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
         await continuation_dispatch_module.fire_continuation_after_claim(
             fake_redis, wired.store, state.request, response
         )
-        await _drain()
+        await await_continuation_tasks()
 
     live = {"seen": {"answer": "go", "reply_to": None, "params": params}}
     assert seen_by_driver[0] == live

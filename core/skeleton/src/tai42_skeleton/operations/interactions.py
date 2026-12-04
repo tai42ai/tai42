@@ -18,7 +18,7 @@ hands this operation the already-parsed ``answer`` value.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from pydantic import BaseModel, Field
 from pydantic_core import PydanticSerializationError
@@ -51,7 +51,7 @@ from tai42_skeleton.interactions.readers import current_reader, refusal
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
-from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdrawn_refusal
+from tai42_skeleton.interactions.withdrawal import cancel_session_ask, lost_claim_refusal, withdrawn_refusal
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -276,7 +276,7 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
         if claimed is None:
             raise BadRequestError("answer payload could not be serialized")
         if not claimed:
-            raise ConflictError("Interaction already answered")
+            await _refuse_lost_claim(store, r, interaction_id)
         # This door claimed the answer: if the question is an async park, fire its
         # stored continuation ONCE (the shared post-claim seam both answer doors run,
         # so the fire happens exactly once regardless of which door claimed).
@@ -392,7 +392,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
         if state.request.session is not None:
             # A session's ask is withdrawn and its session told, never torn down as a run chain.
             if not await cancel_session_ask(r, store, state):
-                await _refuse_resolved_cancel(store, r, interaction_id)
+                await _refuse_lost_claim(store, r, interaction_id)
             return {"interaction_id": interaction_id, "status": "cancelled"}
         # Status-gated teardown routed through the kill seam on the single-park precondition
         # (``KILL_ACT_ON_PENDING``): it fires NO continuation, tags the removed event ``cancelled``
@@ -418,12 +418,12 @@ async def cancel_interaction(interaction_id: str) -> dict:
     return {"interaction_id": interaction_id, "status": "cancelled"}
 
 
-async def _refuse_resolved_cancel(store: InteractionStore, r: Any, interaction_id: str) -> None:
-    """Refuse a cancel whose ask was resolved between its read and its claim, as the door refuses an ended ask."""
-    state = await store.get_state(r, interaction_id)
-    if state is None:
-        raise NotFoundError("Interaction not found")
-    withdrawn = withdrawn_refusal(state)
+async def _refuse_lost_claim(store: InteractionStore, r: Any, interaction_id: str) -> NoReturn:
+    """Refuse an act whose ask was resolved between its read and its claim, as the door refuses an ended ask."""
+    try:
+        withdrawn = await lost_claim_refusal(r, store, interaction_id)
+    except LookupError as exc:
+        raise NotFoundError("Interaction not found") from exc
     raise ConflictError(withdrawn if withdrawn is not None else "Interaction already answered")
 
 

@@ -42,6 +42,10 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.conversations.settings import conversations_settings
+
+# The answer check is the shared ``check_answer`` (the one check every door reaches). The
+# still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
+# claim helpers, imported from the operations module.
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
@@ -52,11 +56,7 @@ from tai42_skeleton.interactions.reaction import (
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-
-# The answer check is the shared ``check_answer`` (the one check every door reaches). The
-# still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
-# claim helpers, imported from the operations module.
-from tai42_skeleton.interactions.withdrawal import withdrawn_refusal
+from tai42_skeleton.interactions.withdrawal import lost_claim_refusal, withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
@@ -151,7 +151,8 @@ async def _record_callback_answer(
 ) -> JSONResponse:
     """Atomically claim ``answer`` for the ticketed question, then record it as the ask's channel reply.
 
-    A lost race maps to the same idempotent 200 already_answered. ``params`` is the
+    A race lost to an answer maps to the same idempotent 200 already_answered, one lost to a withdrawal to the
+    withdrawn refusal. ``params`` is the
     OPTIONAL channel enrichment the inbound-answer ladder forwarded alongside the answer
     (the answer-seam counterpart of a bridged turn's entry params); it rides the stored
     :class:`InteractionResponse.params` for the asking run to read beside ``answer``.
@@ -193,6 +194,12 @@ async def _record_callback_answer(
     if claimed is None:
         return callback_json({"error": "answer payload could not be serialized"}, 400)
     if not claimed:
+        try:
+            withdrawn = await lost_claim_refusal(r, store, interaction_id)
+        except LookupError:
+            return callback_json({"error": "not found"}, 404)
+        if withdrawn is not None:
+            return callback_json({"error": withdrawn}, 409)
         return callback_json({"data": {"status": "already_answered"}}, 200)
     # This door claimed the answer: fire an async park's stored continuation ONCE
     # (the shared post-claim seam both answer doors run).

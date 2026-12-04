@@ -46,9 +46,9 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask import park, validate, wait
+from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
 from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
-from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore

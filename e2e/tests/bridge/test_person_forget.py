@@ -28,10 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import secrets
-import subprocess
-import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +40,6 @@ import redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -51,6 +47,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
 )
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -400,17 +397,6 @@ async def test_erasing_a_person_clears_the_person_it_absorbed(
         assert redis_keys_naming(bridge, [p, q, w], families=_PERSON_FAMILIES) == {}
 
 
-def _run_cli(bridge: BridgeHarness, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """``tai --server <replica A> --json <args...>``, authenticated by the root key."""
-    env = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": str(cwd),
-        "TAI_API_KEY": bridge.root_token,
-    }
-    argv = [tai_bin(), "--server", bridge.stack.origin(bridge.stack.port_a), "--json", *args]
-    return subprocess.run(argv, env=env, cwd=str(cwd), capture_output=True, text=True, timeout=90)
-
-
 async def test_the_cli_erases_a_survivor_with_its_absorbed_ids_and_refuses_an_absorbed_id(
     bridge: BridgeHarness, uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
@@ -420,11 +406,27 @@ async def test_the_cli_erases_a_survivor_with_its_absorbed_ids_and_refuses_an_ab
         q = await linked.write("twilio", q_tw)
         await linked.link(("twilio", p_tw), ("twilio", q_tw))
 
-        refused = await asyncio.to_thread(_run_cli, bridge, tmp_path, "conversations", "delete-person", q)
+        refused = await asyncio.to_thread(
+            run_tai,
+            bridge.stack.origin(bridge.stack.port_a),
+            bridge.root_token,
+            tmp_path,
+            "conversations",
+            "delete-person",
+            q,
+        )
         assert refused.returncode != 0, refused.stdout
         assert f"Error (HTTP 409): {_absorbed_refusal(q, p)}" in refused.stdout + refused.stderr
 
-        erased = await asyncio.to_thread(_run_cli, bridge, tmp_path, "conversations", "delete-person", p)
+        erased = await asyncio.to_thread(
+            run_tai,
+            bridge.stack.origin(bridge.stack.port_a),
+            bridge.root_token,
+            tmp_path,
+            "conversations",
+            "delete-person",
+            p,
+        )
         assert erased.returncode == 0, erased.stderr
         assert json.loads(erased.stdout)["absorbed_person_ids"] == [q]
 

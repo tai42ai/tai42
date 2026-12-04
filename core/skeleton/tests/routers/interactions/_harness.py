@@ -8,7 +8,7 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Literal, cast
 
 from starlette.requests import Request
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, MediaItem, MediaKind
@@ -461,22 +461,35 @@ def _off(wired) -> None:
 
 
 def _async_park(
-    store, *, iid="p1", gid="pg", channel=None, recipient=None, audience=None, key=None
+    store,
+    *,
+    iid="p1",
+    gid="pg",
+    question="proceed?",
+    continuation_tool="resume_tool",
+    on_expiry: Literal["kill", "resume"] = "kill",
+    session=None,
+    channel=None,
+    recipient=None,
+    audience=None,
+    key=None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     future = now + timedelta(hours=1)
     return InteractionRequest(
         interaction_id=iid,
         group_id=gid,
-        question="proceed?",
+        question=question,
         answer_format=AnswerFormat.TEXT,
         reply_to=store.reply_key(iid),
         created_at=now,
         timeout_at=future,
         mode="async",
-        continuation_tool="resume_tool",
+        continuation_tool=continuation_tool,
         continuation_identity="svc-key",
         expiry_at=future,
+        on_expiry=on_expiry,
+        session=session,
         channel=channel,
         recipient=recipient,
         audience=audience,

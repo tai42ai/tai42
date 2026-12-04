@@ -2,35 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, InteractionRequest
+from tai42_contract.interactions import InteractionRequest
 
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _json, make_request
+from ._harness import _async_park, _json, make_request
 
 
 def _session_ask(store: Any, iid: str = "sa1") -> InteractionRequest:
-    now = datetime.now(UTC)
-    future = now + timedelta(seconds=3600)
-    return InteractionRequest(
-        interaction_id=iid,
-        group_id="sg",
+    return _async_park(
+        store,
+        iid=iid,
+        gid="sg",
         question="go on?",
-        answer_format=AnswerFormat.TEXT,
-        reply_to=store.reply_key(iid),
-        created_at=now,
-        timeout_at=future,
-        mode="async",
         continuation_tool=SESSION_ANSWER_TOOL,
-        continuation_identity="deployment",
-        expiry_at=future,
         on_expiry="resume",
         session="s-1",
     )

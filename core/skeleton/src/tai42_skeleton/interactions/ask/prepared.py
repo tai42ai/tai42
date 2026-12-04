@@ -20,8 +20,8 @@ from tai42_kit.settings import require
 
 from tai42_skeleton.interactions.ask import delivery, persist, timing
 from tai42_skeleton.interactions.ask import payload as payload_shaping
+from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
-from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.validate import AskValidation
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -221,14 +221,13 @@ async def draft_ask(
     if validation.is_external and not caller_addressed:
         if callback is None:
             raise AssertionError
-        if channel is not None:
-            # A channel-delivered external ask: the channel presents the tappable URL and that URL
-            # IS the callback door — no link builder runs.
+        if shape.link is None:
+            # A channel-delivered external ask with no link of its own: the channel presents the
+            # tappable URL and that URL IS the callback door — no link builder runs.
             final_url = callback.callback_url
         else:
-            # ``link`` is non-None here (validated); resolve BEFORE any persist so a failed builder
-            # leaves zero state.
-            final_url = await payload_shaping.resolve_link(shape.link, callback.callback_url)  # type: ignore[arg-type]
+            # Resolved BEFORE any persist so a failed builder leaves zero state.
+            final_url = await payload_shaping.resolve_link(shape.link, callback.callback_url)
         format_payload = payload_shaping.build_payload(
             fmt, shape.options, schema, url=final_url, verifier=verifier, wording=shape.wording
         )

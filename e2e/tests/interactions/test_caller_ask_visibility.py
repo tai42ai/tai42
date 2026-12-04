@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -37,14 +38,6 @@ async def _submit(api: Any, tool_name: str, arguments: dict[str, Any], subject: 
         body["subject"] = subject
     submitted = await api.post("/api/tool-runs", json=body, expect=202)
     return submitted["run_id"]
-
-
-async def _pending_items(stack: TaiStack, port: int) -> list[dict[str, Any]]:
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200})
-        resp.raise_for_status()
-    return resp.json()["data"]["items"]
 
 
 async def _await_run_result(api: Any, run_id: str, *, deadline: float = 20.0) -> Any:
@@ -76,7 +69,7 @@ async def test_a_caller_ask_stays_off_the_human_pending_surfaces(
     caller_ask_id = list_result[0]["id"]
 
     async def _user_ask_listed_without_the_caller_ask() -> list[dict[str, Any]] | None:
-        items = await _pending_items(replicas_stack, replicas_stack.port_b)
+        items = await visible_pending(replicas_stack, replicas_stack.port_b, None)
         blob = json.dumps(items)
         if user_question not in blob:
             return None

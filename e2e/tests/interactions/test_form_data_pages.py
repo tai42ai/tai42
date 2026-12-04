@@ -24,12 +24,11 @@ import asyncio
 import json
 from collections.abc import Callable
 
-import httpx
 import pytest
-import redis as redis_lib
 from fastmcp.client.client import CallToolResult
 
-from tai42_e2e import wait_for_async
+from tai42_e2e.interaction_records import callback_ticket
+from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:interactions", "setting:tai42_e2e_fixtures.stub_channel", "topology:replicas")
@@ -44,42 +43,6 @@ _SCHEMA = {
         "when": {"type": "string", "format": "date"},
     },
 }
-
-
-async def _find_pending(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> dict:
-    url = f"{stack.origin(port)}/api/interactions"
-
-    async def probe() -> dict | None:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            try:
-                resp = await client.get(url, params={"page": 1, "pageSize": 200})
-                resp.raise_for_status()
-            except httpx.HTTPError:
-                return None
-            for item in resp.json()["data"]["items"]:
-                if question in json.dumps(item):
-                    return item
-        return None
-
-    found = await wait_for_async(
-        probe, deadline=deadline, message=f"pending interaction for {question!r} never appeared"
-    )
-    assert found is not None
-    return found
-
-
-def _resolve_ticket(stack: TaiStack, interaction_id: str) -> str:
-    """Recover the callback ticket for ``interaction_id`` from Redis (a bearer
-    capability the admin API never serializes)."""
-    host, port = stack.infra.settings.redis_host_port
-    client = redis_lib.Redis(host=host, port=port, db=stack.resources.redis_idx, decode_responses=True)
-    try:
-        for key in client.scan_iter(match=f"{stack.resources.bus_namespace}:interactions:ticket:*"):
-            if client.get(key) == interaction_id:
-                return key.rsplit(":", 1)[-1]
-    finally:
-        client.close()
-    raise AssertionError(f"no callback ticket in Redis for interaction {interaction_id}")
 
 
 @pytest.mark.needs("store:redis", "setting:TAI_PUBLIC_BASE_URL")
@@ -115,9 +78,9 @@ async def test_form_data_pages_render_prefilled_stepped_and_the_post_carries_eve
 
     ask_task = asyncio.create_task(ask())
     try:
-        add = await _find_pending(stack, stack.port_b, question)
+        add = await find_pending(stack, stack.port_b, None, question)
         interaction_id = add["interaction_id"]
-        ticket = _resolve_ticket(stack, interaction_id)
+        ticket = callback_ticket(stack, interaction_id)
         api_b = stack.api(port=stack.port_b)
 
         # GET renders the schema-driven page (a GET never mutates state).
@@ -194,8 +157,8 @@ async def test_form_shapes_ride_the_page_and_the_door_refuses_with_the_fields_se
 
     ask_task = asyncio.create_task(ask())
     try:
-        add = await _find_pending(stack, stack.port_b, question)
-        ticket = _resolve_ticket(stack, add["interaction_id"])
+        add = await find_pending(stack, stack.port_b, None, question)
+        ticket = callback_ticket(stack, add["interaction_id"])
         api_b = stack.api(port=stack.port_b)
 
         # The page carries every shape its script checks before the answer leaves it, with the
@@ -243,14 +206,6 @@ def _content_text(result: object) -> str:
     return json.dumps([block.model_dump(mode="json") for block in blocks])
 
 
-async def _is_pending(stack: TaiStack, port: int, question: str) -> bool:
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200})
-        resp.raise_for_status()
-        return any(question in json.dumps(item) for item in resp.json()["data"]["items"])
-
-
 async def test_bad_form_data_and_pages_are_refused_at_the_ask_door_before_any_state(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -274,7 +229,7 @@ async def test_bad_form_data_and_pages_are_refused_at_the_ask_door_before_any_st
     )
     assert bad_values.is_error
     assert "ghost" in _content_text(bad_values)
-    assert not await _is_pending(stack, stack.port_b, bad_values_q)
+    assert not await is_pending(stack, stack.port_b, None, bad_values_q)
 
     # A ``pages`` layout that omits a declared property is refused the same way, naming it.
     bad_pages_q = uniq("bad_pages_q")
@@ -289,4 +244,4 @@ async def test_bad_form_data_and_pages_are_refused_at_the_ask_door_before_any_st
     )
     assert missing_field.is_error
     assert "count" in _content_text(missing_field)
-    assert not await _is_pending(stack, stack.port_b, bad_pages_q)
+    assert not await is_pending(stack, stack.port_b, None, bad_pages_q)

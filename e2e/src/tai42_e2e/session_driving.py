@@ -14,7 +14,7 @@ from typing import Any, LiteralString
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import row_of
-from tai42_e2e.seeding import seed_editor_principal
+from tai42_e2e.seeding import SeededKey, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.waiting import wait_for, wait_for_async
@@ -46,11 +46,15 @@ APP_STOP_LINE = "Waiting for application shutdown."
 ACCOUNT_PASSWORD = "session-owner-password-1"
 
 
+def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
+    """An editor-role account's seeded key of its own."""
+    owner = uniq("session-owner").replace("_", "-")
+    return seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
+
+
 def person(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
     """An editor-role account acting through a seeded key of its own."""
-    owner = uniq("session-owner").replace("_", "-")
-    key = seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
-    return key.api(stack.base_url())
+    return person_key(stack, uniq).api(stack.base_url())
 
 
 async def account(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, ApiClient]:
@@ -384,6 +388,7 @@ __all__ = [
     "opened",
     "pending_commands",
     "person",
+    "person_key",
     "refusal_of",
     "respawn_after_the_engine_ended_it",
     "respawn_the_worker",

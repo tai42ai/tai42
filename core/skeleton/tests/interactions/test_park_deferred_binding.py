@@ -62,6 +62,7 @@ from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.ownership_check import set_ownership_gate
+from ._continuation_support import await_continuation_tasks
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
 
@@ -206,18 +207,6 @@ def _terminal_stub(output: Any):
     return _stub
 
 
-async def _drain() -> None:
-    # Let the detached continuation drive(s) run to completion: wait for the module's in-flight
-    # task set to empty (bounded), then settle any trailing callbacks.
-    for _ in range(50):
-        tasks = {t for t in continuation_dispatch_module._CONTINUATION_TASKS if not t.done()}
-        if not tasks:
-            break
-        await asyncio.wait(tasks, timeout=0.1)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-
 async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypatch, fake_redis):
     # A bound target whose run PARKS to ask writes NOTHING at the pause, then applies its door's
     # update ONCE at its real terminal output — the headline defect this plan closes.
@@ -269,7 +258,7 @@ async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypa
                     assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
             finally:
                 reset_request_user_id(token)
-            await _drain()
+            await await_continuation_tasks()
 
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 7}]) in fake_states.applies
 
@@ -345,7 +334,7 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
                     assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
             finally:
                 reset_request_user_id(token)
-            await _drain()
+            await await_continuation_tasks()
 
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 11}]) in fake_states.applies
 
@@ -389,7 +378,6 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
     monkeypatch.setattr(continuation_module, "_run_continuation", _block)
     with bound_caller_identity("answerer-x", is_admin=True):
         assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
-    await _drain()
 
     due = await wired.store.claim_continuation_retry(
         wired.fake, "d1", now + timedelta(hours=2), backoff_base_ms=1000, backoff_cap_ms=10000
@@ -399,7 +387,7 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
     assert due.run_input == {"x": 5, "n": 4}
     assert due.door_id == "pp"
     release.set()
-    await _drain()
+    await await_continuation_tasks()
 
 
 async def _seed_ticket(wired, interaction_id: str) -> None:
@@ -432,7 +420,7 @@ async def test_reaper_redelivery_applies_the_deferred_binding(monkeypatch, fake_
             )
             await _seed_ticket(wired, "rd1")
             continuation_dispatch_module.redeliver_continuation(wired.store, due)
-            await _drain()
+            await await_continuation_tasks()
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 9}]) in fake_states.applies
 
     await run()
@@ -465,7 +453,7 @@ async def test_failed_terminal_applies_no_deferred_updates(monkeypatch, fake_red
                 door_id="pp",
             )
             continuation_dispatch_module.redeliver_continuation(wired.store, due)
-            await _drain()
+            await await_continuation_tasks()
             assert fake_states.applies == []
 
     await run()

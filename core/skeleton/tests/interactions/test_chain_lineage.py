@@ -14,7 +14,6 @@ code runs.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
@@ -60,7 +59,7 @@ from tai42_skeleton.interactions.store import ContinuationDue, KillDue
 from tai42_skeleton.runs.chokepoint import get_resume_lineage, get_resume_origin, resume_lineage, resume_origin
 from tai42_skeleton.tools.stage_frames import stage_frame
 
-from ._continuation_support import configure_interactions_store, make_wired
+from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_wired
 
 OUTER = "tai42:chained-park:outer"
 INNER = "tai42:chained-park:inner"
@@ -235,17 +234,11 @@ async def _claim(wired: SimpleNamespace, state: InteractionState, answer: Any = 
     return response
 
 
-async def _settle() -> None:
-    # Wait for every detached continuation task the door spawned.
-    while continuation_dispatch_module._CONTINUATION_TASKS:
-        await asyncio.gather(*list(continuation_dispatch_module._CONTINUATION_TASKS), return_exceptions=True)
-
-
 async def _answer_door(wired: SimpleNamespace, state: InteractionState) -> None:
     """The HTTP answer door's path: the atomic claim, then the shared post-claim fire (detached)."""
     response = await _claim(wired, state)
     await continuation_dispatch_module.fire_continuation_after_claim(wired.fake, wired.store, state.request, response)
-    await _settle()
+    await await_continuation_tasks()
 
 
 async def _reaper_redelivery(wired: SimpleNamespace, state: InteractionState) -> None:
@@ -256,7 +249,7 @@ async def _reaper_redelivery(wired: SimpleNamespace, state: InteractionState) ->
     )
     assert isinstance(due, ContinuationDue)
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    await _settle()
+    await await_continuation_tasks()
 
 
 async def _inline_visit(wired: SimpleNamespace, state: InteractionState) -> None:

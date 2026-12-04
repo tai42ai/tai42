@@ -19,7 +19,14 @@ each act raised to the workspace. It names the image its environment
 is prepared from and the state its engine reports at a take-over, and it can end its own worker at a point it names:
 the engine keeps its state in the workspace and presents to the next holder what the log has not acknowledged. A turn
 can ask its person a question through ``rt.ask`` before it answers, its reply then the ask's end as the kind was handed
-it. Every event the script does not malform carries the engine's own frame id, unique per session across workers.
+it, and the engine can lose its worker as an ask's end is handed to it, before it reads it. A turn can call a tool
+through the bridge while its own ask waits, the ask kept in the workspace so the next holder's kind takes the turn up
+after a lost worker, presenting the call again and waiting on the same ask. A turn's tool can be called
+through the bridge several times side by side, its reply then each call's result in order; and the work a turn
+started — one work or several — can, once that turn ended, ask through the work and call a tool through the work's
+bridge, writing what each raised or returned to the workspace, and the next turn finishes every open work first or
+the oldest of them the script numbers. Every event the script does not malform carries the engine's own frame id,
+unique per session across workers.
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ from tai42_contract.agent_kinds import (
     AskOutcome,
     BackgroundFinishedEvent,
     BackgroundStartedEvent,
+    BridgeCallResult,
     EngineOrigin,
     EngineState,
     EngineToolCall,
@@ -67,6 +75,7 @@ from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
 from tai42_e2e_kinds.engine_state import (
+    AskBesideCall,
     EngineAct,
     EngineEvent,
     EngineFrame,
@@ -108,6 +117,13 @@ ENGINE_TOOL = "engine_lookup"
 #: The workspace file holding what each act through an engine turn after its end raised (``null`` where none).
 ENDED_TURN_ACTS_FILE = ".ended-turn-acts.json"
 
+#: The workspace directory holding, per work, what its ask raised (``null`` where none) and what its bridge call
+#: returned (:func:`work_acts_path`).
+WORK_ACTS_DIR = ".work-acts"
+
+#: How long the work waits for the turn that started it to end before it acts.
+_TURN_END_SECONDS = 60.0
+
 #: The workspace directory a work's whole result goes to where it passes the runtime's bound.
 WORK_RESULTS_DIR = ".work-results"
 
@@ -142,6 +158,15 @@ class ScriptedAsk(BaseModel):
     expiry_seconds: float | None = None
 
 
+class ScriptedCall(BaseModel):
+    """A tool a turn calls through the bridge, and its arguments."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class ScriptSettings(BaseModel):
     """The script a template gives the engine, every member off by default."""
 
@@ -152,12 +177,15 @@ class ScriptSettings(BaseModel):
     hold: bool = False
     call_tool: str | None = None
     call_arguments: dict[str, Any] = Field(default_factory=dict)
+    call_arguments_each: list[dict[str, Any]] | None = None
     list_reach: bool = False
     search_reach: str | None = None
     describe_tool: str | None = None
     report_credentials: bool = False
     report_template: bool = False
     background: bool = False
+    background_works: int = 1
+    finish_works: int | None = None
     background_result_bytes: int | None = None
     engine_tool: bool = False
     record_engine_acts: bool = False
@@ -183,6 +211,10 @@ class ScriptSettings(BaseModel):
     image: str = SCRIPTED_IMAGE
     attach_state: EngineState = "idle"
     ask: ScriptedAsk | None = None
+    ask_beside: ScriptedCall | None = None
+    work_ask: ScriptedAsk | None = None
+    work_call_tool: str | None = None
+    work_call_arguments: dict[str, Any] = Field(default_factory=dict)
 
 
 class UnlistedEvent(BaseModel):
@@ -421,6 +453,8 @@ class ScriptedKind:
         if state.frames and acknowledged.turn is not None:
             self._acknowledged[rt.session.id] = acknowledged.frame_id
             return "mid_turn"
+        if state.asking is not None and acknowledged.turn is not None:
+            return "mid_turn"
         if state.event is not None:
             self._spawn(self._engine_event(rt, state.event))
             if acknowledged.turn is not None and acknowledged.turn.frame_id == state.event.frame_id:
@@ -428,9 +462,12 @@ class ScriptedKind:
         return self._script(rt).attach_state
 
     async def _answer_text(self, rt: SessionRuntime, script: ScriptSettings, text: str) -> str:
+        if script.call_tool is not None and script.call_arguments_each is not None:
+            calls = [rt.bridge.call(self._frame(rt), script.call_tool, each) for each in script.call_arguments_each]
+            return json.dumps([_call_result(result) for result in await asyncio.gather(*calls)])
         if script.call_tool is not None:
             result = await rt.bridge.call(self._frame(rt), script.call_tool, script.call_arguments)
-            return json.dumps({"ok": result.ok, "result": result.result, "error": result.error})
+            return json.dumps(_call_result(result))
         if script.list_reach:
             return ",".join(tool.name for tool in await rt.bridge.list())
         if script.search_reach is not None:
@@ -463,7 +500,12 @@ class ScriptedKind:
 
     async def _finishing_frames(self, rt: SessionRuntime) -> list[EngineFrame]:
         frames: list[EngineFrame] = []
-        for work_id in self._open_work.pop(rt.session.id, []):
+        open_work = self._open_work.get(rt.session.id, [])
+        count = self._script(rt).finish_works
+        ending, self._open_work[rt.session.id] = (
+            (open_work, []) if count is None else (open_work[:count], open_work[count:])
+        )
+        for work_id in ending:
             result, path = await self._work_result(rt, work_id)
             frames.append(
                 EngineFrame(
@@ -481,9 +523,10 @@ class ScriptedKind:
     ) -> list[EngineFrame]:
         frames: list[EngineFrame] = []
         if script.background:
-            work_id = self._frame(rt)
-            self._open_work.setdefault(rt.session.id, []).append(work_id)
-            frames.append(EngineFrame(event="background.started", frame_id=self._frame(rt), work_id=work_id))
+            for _ in range(script.background_works):
+                work_id = self._frame(rt)
+                self._open_work.setdefault(rt.session.id, []).append(work_id)
+                frames.append(EngineFrame(event="background.started", frame_id=self._frame(rt), work_id=work_id))
         text = await self._answer_text(rt, script, turn_input.text or "")
         attached = "".join(f" [{item.path} {item.media_type}]" for item in turn_input.attachments)
         if script.engine_tool:
@@ -523,7 +566,8 @@ class ScriptedKind:
         if script.malformed is not None:
             yield _malformed_event(script.malformed)
             return
-        state = await read_engine_state(rt.sandbox) if script.lose_worker_at is not None else SessionEngineState()
+        kept = script.lose_worker_at is not None or script.ask_beside is not None
+        state = await read_engine_state(rt.sandbox) if kept else SessionEngineState()
         if rt.session.id in self._acknowledged:
             frames = unacknowledged(state.frames, self._acknowledged.pop(rt.session.id))
         else:
@@ -538,7 +582,12 @@ class ScriptedKind:
                     if script.act_after_hold:
                         await self._act_after_hold(rt, script)
                     raise
-            if script.ask is not None:
+            if script.ask is not None and script.ask_beside is not None:
+                beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
+                if beside is None:
+                    return
+                turn_input = ResolvedInput(text=beside)
+            elif script.ask is not None:
                 outcome = await self._asked(rt, script.ask, interrupted)
                 if outcome is None:
                     return
@@ -548,13 +597,75 @@ class ScriptedKind:
         async for event in self._present(rt, state, frames):
             yield event
         await self._keep(rt, state, [])
+        if script.work_ask is not None or script.work_call_tool is not None:
+            for frame in frames:
+                if frame.event == "background.started":
+                    self._spawn(self._act_in_work(rt, str(frame.work_id)))
+
+    async def _act_in_work(self, rt: SessionRuntime, work_id: str) -> None:
+        """Once the turn that started ``work_id`` ended, ask through the work and call the script's tool through the
+        work's bridge; what the ask raised and what the call returned to the workspace."""
+        script = self._script(rt)
+        deadline = asyncio.get_running_loop().time() + _TURN_END_SECONDS
+        while rt.session.state != "idle":
+            if asyncio.get_running_loop().time() > deadline:
+                raise RuntimeError(f"session {rt.session.id} did not read idle within {_TURN_END_SECONDS}s")
+            await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the work acts at the turn the holder ends its turn
+        work = rt.work(work_id)
+        acts: dict[str, Any] = {}
+        if script.work_ask is not None:
+            ask = script.work_ask
+            acts |= await _raised_by(
+                {
+                    "ask": lambda: work.ask(
+                        ask.question, ask.answer_format, on_expiry=ask.on_expiry, frame_id=self._frame(rt)
+                    )
+                }
+            )
+        if script.work_call_tool is not None:
+            result = await work.bridge.call(self._frame(rt), script.work_call_tool, script.work_call_arguments)
+            acts["bridge.call"] = _call_result(result)
+        await rt.sandbox.put_file(work_acts_path(work_id), json.dumps(acts).encode())
+
+    async def _raise_ask(self, rt: SessionRuntime, ask: ScriptedAsk) -> str:
+        expiry_at = None if ask.expiry_seconds is None else datetime.now(UTC) + timedelta(seconds=ask.expiry_seconds)
+        return await rt.ask(
+            ask.question, ask.answer_format, on_expiry=ask.on_expiry, expiry_at=expiry_at, frame_id=self._frame(rt)
+        )
 
     async def _asked(self, rt: SessionRuntime, ask: ScriptedAsk, interrupted: asyncio.Event) -> AskOutcome | None:
         """Ask the turn's question and wait for its end; ``None`` where the turn was interrupted first."""
-        expiry_at = None if ask.expiry_seconds is None else datetime.now(UTC) + timedelta(seconds=ask.expiry_seconds)
-        ask_id = await rt.ask(
-            ask.question, ask.answer_format, on_expiry=ask.on_expiry, expiry_at=expiry_at, frame_id=self._frame(rt)
-        )
+        return await self._ask_end(rt, await self._raise_ask(rt, ask), interrupted)
+
+    async def _asked_beside_call(
+        self,
+        rt: SessionRuntime,
+        ask: ScriptedAsk,
+        call: ScriptedCall,
+        state: SessionEngineState,
+        interrupted: asyncio.Event,
+    ) -> str | None:
+        """Ask the turn's question, call ``call`` through the bridge while it waits, then wait for its end: the call's
+        result and the ask's end as one reply; ``None`` where the turn was interrupted first.
+
+        The ask and the call are kept in the workspace before the call, so a turn taken up after a lost worker presents
+        the same call again and waits on the same ask."""
+        if state.asking is None:
+            state.asking = AskBesideCall(
+                ask_id=await self._raise_ask(rt, ask), call_id=self._frame(rt), tool=call.tool, arguments=call.arguments
+            )
+            await write_engine_state(rt.sandbox, state)
+        asking = state.asking
+        result = await rt.bridge.call(asking.call_id, asking.tool, asking.arguments)
+        outcome = await self._ask_end(rt, asking.ask_id, interrupted)
+        state.asking = None
+        await write_engine_state(rt.sandbox, state)
+        if outcome is None:
+            return None
+        return json.dumps({"call": _call_result(result), "ask": outcome.model_dump(mode="json")})
+
+    async def _ask_end(self, rt: SessionRuntime, ask_id: str, interrupted: asyncio.Event) -> AskOutcome | None:
+        """Wait for the end of the ask ``ask_id``; ``None`` where the turn was interrupted first."""
         end = self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
         stop = asyncio.ensure_future(interrupted.wait())
         try:
@@ -564,6 +675,8 @@ class ScriptedKind:
         return end.result() if end.done() else None
 
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
+        await self._lose_worker_at(rt, "answer")
+        await self._record(rt, "answer")
         end = self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
         if not end.done():
             end.set_result(outcome)
@@ -611,6 +724,16 @@ class ScriptedKind:
         if script.shutdown_raises:
             raise RuntimeError(script.fail_text)
         return ShutdownResult(failure=script.fail_text)
+
+
+def work_acts_path(work_id: str) -> str:
+    """The workspace file holding what the work ``work_id``'s acts raised and returned."""
+    return f"{WORK_ACTS_DIR}/{work_id.replace(':', '-')}.json"
+
+
+def _call_result(result: BridgeCallResult) -> dict[str, Any]:
+    """A bridge call's result as the engine reports it."""
+    return {"ok": result.ok, "result": result.result, "error": result.error}
 
 
 async def _raised_by(acts: dict[str, Callable[[], Awaitable[object]]]) -> dict[str, str | None]:
@@ -686,12 +809,16 @@ __all__ = [
     "ENDED_TURN_ACTS_FILE",
     "ENGINE_TOOL",
     "UNLISTED_EVENT",
+    "WORK_ACTS_DIR",
     "WORK_RESULTS_DIR",
     "EventCall",
     "FailingStep",
     "HeldCall",
     "Malformed",
     "ScriptSettings",
+    "ScriptedAsk",
+    "ScriptedCall",
     "ScriptedKind",
     "UnlistedEvent",
+    "work_acts_path",
 ]

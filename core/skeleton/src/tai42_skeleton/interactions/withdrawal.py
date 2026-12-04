@@ -14,6 +14,7 @@ from tai42_contract.interactions import InteractionResponse, InteractionState
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.interactions.continuation_dispatch import (
     CANCEL_ANSWERED_BY,
     continuation_due_timing,
@@ -23,7 +24,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
 #: The provenance a session records on the ask it withdraws itself: what the ask waited on ended.
-SESSION_WITHDRAWN_BY = "system:session"
+SESSION_WITHDRAWN_BY = f"{PLATFORM_PROVENANCE_PREFIX}session"
 
 #: Why a person's cancel withdrew an ask.
 CANCELLED_CAUSE = "cancelled"
@@ -41,6 +42,18 @@ def withdrawn_refusal(state: InteractionState) -> str | None:
     if state.withdrawn_cause is None:
         raise AssertionError("a withdrawn state names its cause")
     return ask_withdrawn_text(state.request.interaction_id, state.withdrawn_cause)
+
+
+async def lost_claim_refusal(r: Any, store: InteractionStore, interaction_id: str) -> str | None:
+    """Read ``interaction_id`` again after an act lost its claim on it: why the act is refused.
+
+    The withdrawn refusal where a withdrawal won the claim, ``None`` where an answer won it; a state gone since the
+    claim raises ``LookupError``.
+    """
+    state = await store.get_state(r, interaction_id)
+    if state is None:
+        raise LookupError(f"interaction {interaction_id} is gone")
+    return withdrawn_refusal(state)
 
 
 def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
@@ -90,6 +103,7 @@ __all__ = [
     "SESSION_WITHDRAWN_BY",
     "ask_withdrawn_text",
     "cancel_session_ask",
+    "lost_claim_refusal",
     "withdraw_session_ask",
     "withdrawn_refusal",
 ]

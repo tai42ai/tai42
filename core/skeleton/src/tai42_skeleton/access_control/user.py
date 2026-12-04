@@ -13,19 +13,30 @@ if TYPE_CHECKING:
 # The one principal with access control off: the deployment's own account.
 DEPLOYMENT_PRINCIPAL = "deployment"
 
+# The namespace of the platform's own provenances, recorded where an act names no principal: no principal id lies in it.
+PLATFORM_PROVENANCE_PREFIX = "system:"
+
 
 class ReservedPrincipalIdError(ValueError):
-    """A principal create naming :data:`DEPLOYMENT_PRINCIPAL`, the id that owns the deployment's own records."""
+    """A create naming the deployment's own principal id, or a user id in the platform's provenance namespace."""
 
-    def __init__(self) -> None:
-        """Carry the one refusal text."""
-        super().__init__(f"principal id {DEPLOYMENT_PRINCIPAL!r} is the deployment's own; choose another id")
+
+def refuse_provenance_user_id(user_id: str) -> None:
+    """Raise :class:`ReservedPrincipalIdError` when ``user_id`` lies in the platform's provenance namespace.
+
+    An answer recorded under such an id would read as the platform's.
+    """
+    if user_id.startswith(PLATFORM_PROVENANCE_PREFIX):
+        raise ReservedPrincipalIdError(
+            f"user id {user_id!r} lies in the platform's reserved {PLATFORM_PROVENANCE_PREFIX!r} namespace"
+        )
 
 
 def refuse_reserved_principal_id(user_id: str) -> None:
-    """Raise :class:`ReservedPrincipalIdError` when ``user_id`` is the deployment's own principal id."""
+    """Raise :class:`ReservedPrincipalIdError` when ``user_id`` is reserved: the deployment's own, or a provenance."""
     if user_id == DEPLOYMENT_PRINCIPAL:
-        raise ReservedPrincipalIdError
+        raise ReservedPrincipalIdError(f"principal id {user_id!r} is the deployment's own; choose another id")
+    refuse_provenance_user_id(user_id)
 
 
 def effective_scopes(key_scopes: list[str], owner_scopes: list[str]) -> list[str]:

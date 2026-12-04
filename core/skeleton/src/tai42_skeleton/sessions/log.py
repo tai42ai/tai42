@@ -81,6 +81,14 @@ _PENDING_ASKS_SQL: Final = (
     "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
 )
 
+# An ask's end is logged under the ask's own turn, so a turn's pending asks are read from that turn's events alone.
+_PENDING_TURN_ASKS_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events asked "  # noqa: S608 -- constant fragment
+    "WHERE session_id = %s AND turn = %s AND event = 'ask' AND NOT EXISTS (SELECT 1 FROM session_events ended "
+    f"WHERE ended.session_id = asked.session_id AND ended.turn = asked.turn AND ended.event IN {_ASK_ENDS} "
+    "AND ended.data ->> 'ask_id' = asked.data ->> 'ask_id') ORDER BY seq"
+)
+
 # The asks whose end the log holds and whose ``answer`` command is taken and not done: written, not yet handed.
 _UNHANDED_ASKS_SQL: Final = (
     "SELECT asked.session_id, asked.seq, asked.turn, asked.at, asked.event, asked.data, asked.frame_id "
@@ -210,9 +218,17 @@ async def ask_ended(session_id: str, ask_id: str, *, conn: Any | None = None) ->
     return next(iter(await _events(_ASK_END_SQL, (session_id, ask_id), conn)), None)
 
 
-async def pending_asks(session_id: str, *, conn: Any | None = None) -> list[LoggedEvent]:
+async def pending_asks(session_id: str) -> list[LoggedEvent]:
     """The ``ask`` event of every ask the log holds no end of, oldest first."""
-    return await _events(_PENDING_ASKS_SQL, (session_id,), conn)
+    return await _events(_PENDING_ASKS_SQL, (session_id,), None)
+
+
+async def pending_turn_asks(session_id: str, turn: int, *, conn: Any) -> list[LoggedEvent]:
+    """The ``ask`` event of every ask raised under ``turn`` the log holds no end of, oldest first, read in ``conn``.
+
+    The turn's own asks, its works' and its calls' among them.
+    """
+    return await _events(_PENDING_TURN_ASKS_SQL, (session_id, turn), conn)
 
 
 async def unhanded_asks(session_id: str) -> list[LoggedEvent]:
@@ -241,6 +257,7 @@ __all__ = [
     "newest_frame_id",
     "open_turn_started",
     "pending_asks",
+    "pending_turn_asks",
     "read_events_after",
     "rewind_dropping",
     "unanswered_bridge_calls",

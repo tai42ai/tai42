@@ -25,6 +25,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.webchat import SESSION_COOKIE, mint_unregistered_token
 
@@ -33,8 +34,6 @@ from ._support import (
     await_true,
     cancel_and_join,
     count_correlation_keys,
-    find_pending,
-    is_pending,
     post_callback,
     tool_content_text,
 )
@@ -145,8 +144,8 @@ async def test_ask_over_web_replays_on_the_stream_and_the_answer_door_resolves_i
     # The blocked run woke on A with the whole web pipe — deliver, replay, answer door,
     # callback forward — in the middle.
     assert resolved == answer
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     # The settled question is recorded for the page too, and the reservation is gone.
     settled = await case.web.frames()
     assert any(event == "chat.answered" and data["answer"] == answer for event, data in settled)
@@ -169,7 +168,7 @@ async def test_answer_door_fails_closed_without_the_owning_session(
     try:
         record = await _wait_question(case, question)
         # Presence proof BEFORE the absence asserts: the question is pending on B.
-        await find_pending(stack, stack.port_b, question)
+        await find_pending(stack, stack.port_b, None, question)
         interaction_id = record["interaction_id"]
 
         # No cookie at all: the door cannot derive an address, so it refuses with the code
@@ -196,7 +195,7 @@ async def test_answer_door_fails_closed_without_the_owning_session(
         bad_shape = await case.web.answer(interaction_id, [answer])
         assert bad_shape.status_code == 422, bad_shape.text
 
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # The owning session then resolves it — the success is the ordering sentinel.
@@ -277,7 +276,7 @@ async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
         # stays answerable — the record is restored, so the visitor can correct and re-send.
         bad = await case.web.answer(record["interaction_id"], {"label": "x", "amount": "not-an-int"})
         assert bad.status_code == 400, bad.text
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # A conforming object answers by id through the plugin's own door and returns the
@@ -292,8 +291,8 @@ async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
     # The blocked run woke on A with the whole web pipe in the middle, and the typed dict —
     # not a bare string — is what came back.
     assert resolved == good_answer
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     settled = await case.web.frames()
     assert any(event == "chat.answered" and data["answer"] == good_answer for event, data in settled)
     assert count_correlation_keys(stack, case.correlation_prefix) == baseline_keys

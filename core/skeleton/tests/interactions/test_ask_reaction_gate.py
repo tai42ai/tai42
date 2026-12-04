@@ -37,7 +37,7 @@ def test_static_form_allowed_on_a_delivery_only_channel():
 def test_channel_none_reacting_form_is_allowed():
     # No channel: the in-app reaction door serves it, so there is no transport gate.
     channel_obj, schema = _validate_channel_args(
-        None, None, None, AnswerFormat.FORM, {"type": "object"}, "q", None, "react_tool", None
+        None, None, None, AnswerFormat.FORM, {"type": "object"}, "q", None, "react_tool"
     )
     assert channel_obj is None
     assert schema == {"type": "object"}

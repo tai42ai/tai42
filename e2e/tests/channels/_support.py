@@ -72,52 +72,6 @@ def tool_content_text(result: CallToolResult) -> str:
     return json.dumps([block.model_dump(mode="json") for block in (result.content or [])])
 
 
-async def _pending_items(stack: TaiStack, port: int, *, timeout: float = 3.0) -> list[dict]:
-    """One read of the paged pending-list door on ``port`` — every pending item."""
-    import httpx
-
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200})
-        resp.raise_for_status()
-        return list(resp.json()["data"]["items"])
-
-
-async def find_add(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> dict:
-    """Poll the paged pending-list door on ``port`` until an item whose payload carries
-    ``question`` appears; return the whole parsed item object."""
-    import httpx
-
-    async def probe() -> dict | None:
-        try:
-            items = await _pending_items(stack, port, timeout=2.0)
-        except httpx.HTTPError:
-            return None
-        for item in items:
-            if question in json.dumps(item):
-                return item
-        return None
-
-    found = await wait_for_async(probe, deadline=deadline, message=f"list item for {question!r} never appeared")
-    assert found is not None
-    return found
-
-
-async def find_pending(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> str:
-    """Poll the paged pending-list door on ``port`` until a pending interaction whose
-    payload carries ``question`` appears; return its id."""
-    data = await find_add(stack, port, question, deadline=deadline)
-    found = data.get("interaction_id") or data.get("id")
-    assert found is not None
-    return found
-
-
-async def is_pending(stack: TaiStack, port: int, question: str) -> bool:
-    """Whether a pending interaction carrying ``question`` is in the paged list on
-    ``port`` right now (one read, no wait)."""
-    return any(question in json.dumps(item) for item in await _pending_items(stack, port))
-
-
 def count_correlation_keys(stack: TaiStack, prefix: str) -> int:
     """Read-only count of the plugin's correlation keys in the stack's logical
     Redis DB — the census-style observation the correlation-absence asserts

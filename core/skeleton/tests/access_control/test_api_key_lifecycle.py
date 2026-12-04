@@ -126,6 +126,17 @@ async def test_mint_rejects_duplicate_user_before_provisioning(
     assert provider.provision_calls == []
 
 
+async def test_mint_rejects_a_user_id_in_the_platform_s_provenance_namespace_before_provisioning(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    # An answer records the acting key's user id: one under the platform's provenance namespace would read as the
+    # platform's expiry or cancel.
+    with pytest.raises(ValueError, match="user id 'system:cancel' lies in the platform's reserved 'system:' namespace"):
+        await api_key_lifecycle.add_user_api_key("system:cancel", "desc", ["*"], owner_user_id=OWNER)
+    assert provider.provision_calls == []
+    assert pg.policy("system:cancel") is None
+
+
 async def test_mint_step2_failure_raises_and_leaves_key_policy_less(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:

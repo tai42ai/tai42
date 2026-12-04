@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,11 +32,18 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
-from .session_frames import DeliveryFrames
 from .text_form import ask_text_form
 from .timing import DeadlineWindow
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryFrames:
+    """The frame a delivery sends first, and the frame a typed refusal of it falls to (``None``: none)."""
+
+    first: ChannelDelivery
+    fallback: ChannelDelivery | None
 
 
 def retry_delay(exc: BaseException, attempt: int, remaining: float, settings: InteractionsSettings) -> float | None:
@@ -114,8 +122,9 @@ def build_delivery_frame(
 
     Carries the ask's text form (:func:`~.text_form.ask_text_form`) + format + suggested options, a
     form's normalized schema/prefill/pages, the display media (absolute served refs), the per-send
-    ``wording`` catalogue, the digression policy, the callback URL, the stored deadline and whether
-    the answer is ``sensitive`` (its body not to be persisted).
+    ``wording`` catalogue, the digression policy, the answer sink — the callback URL, or an external
+    ask's own URL, the one its person visits — the stored deadline and whether the answer is
+    ``sensitive`` (its body not to be persisted).
     """
     fields = format_payload or {}
     is_form = fmt is AnswerFormat.FORM
@@ -158,7 +167,7 @@ def build_delivery_frame(
         # ``Correlation`` it parks, and the shared inbound-answer ladder reads them at the 400
         # decision (bridge the digression / send the caller's refusal sentence).
         on_mismatch=on_mismatch,
-        callback_url=callback_url,
+        callback_url=fields["url"] if fmt is AnswerFormat.EXTERNAL else callback_url,
         timeout_at=timeout_at,
         sensitive=sensitive,
     )

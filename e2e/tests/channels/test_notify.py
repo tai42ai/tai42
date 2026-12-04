@@ -15,6 +15,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
+from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -23,7 +24,6 @@ from ._support import (
     await_true,
     cancel_and_join,
     count_correlation_keys,
-    is_pending,
     post_inbound,
     tool_content_text,
 )
@@ -87,8 +87,8 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
     assert case.outbound_recipient(records[0]) == case.allowlisted_recipient
     case.assert_notify_plain(records[0], message)
     # Fire-and-forget: no interaction anywhere, and ZERO correlation keys added.
-    assert not await is_pending(stack, stack.port_a, message)
-    assert not await is_pending(stack, stack.port_b, message)
+    assert not await is_pending(stack, stack.port_a, None, message)
+    assert not await is_pending(stack, stack.port_b, None, message)
     assert count_correlation_keys(stack, case.correlation_prefix) == keys_before
 
 

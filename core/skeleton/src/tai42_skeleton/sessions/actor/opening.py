@@ -112,7 +112,7 @@ async def _answer_lost_calls(holder: Holder) -> None:
             call_id=call_id, name=str(event.data["name"]), arguments_digest=arguments_digest(event.data["arguments"])
         )
         async with held.fenced() as write:
-            await withdraw_call_asks(held, write, call_id, "worker lost")
+            await withdraw_call_asks(held, write, event.turn, call_id, "worker lost")
         await end_bridge_call(bridge_end_writer(holder, event.turn), made, lost_result(call_id))
 
 

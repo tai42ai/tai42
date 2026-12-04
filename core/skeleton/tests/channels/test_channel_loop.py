@@ -1117,7 +1117,10 @@ async def test_delivery_that_eats_the_budget_times_out_without_a_forever_wait(wi
     # A delivery that consumes effectively the whole budget leaves only a shrunken
     # answer wait: the ask times out, the question is pruned, and the reply wait is
     # never handed a non-positive timeout (which redis BLPOP would read as
-    # block-forever).
+    # block-forever). The delivery's time is the test's: it moves the loop clock the
+    # deadline is read on, so the attempt returns inside its bound on any host.
+    budget = 30.0
+    left_after_delivery = 0.5
     original = InteractionStore.wait_for_reply
     timeouts: list[float] = []
 
@@ -1126,26 +1129,31 @@ async def test_delivery_that_eats_the_budget_times_out_without_a_forever_wait(wi
         return await original(self, r, reply_to, timeout_seconds, grace_seconds)
 
     monkeypatch.setattr(InteractionStore, "wait_for_reply", capturing)
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    consumed = [0.0]
+    monkeypatch.setattr(loop, "time", lambda: real_time() + consumed[0])
 
     class BudgetEatingChannel(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-            # Return successfully but only after most of the budget is gone; no
-            # answer is posted, so the shrunken wait finds nothing.
-            await asyncio.sleep(0.2)
+            # Returns successfully with all but ``left_after_delivery`` of the budget
+            # gone; no answer is posted, so the shrunken wait finds nothing.
+            consumed[0] += budget - left_after_delivery
             return self.outcome(delivery, [])
 
     app._channel_registry.reset()
     tai42_app.channels.register("budgeteater", BudgetEatingChannel())
     try:
         with pytest.raises(InteractionTimeoutError, match="with no answer"):
-            await ask("q", channel="budgeteater", timeout=0.3)
+            await ask("q", channel="budgeteater", timeout=budget)
     finally:
         app._channel_registry.reset()
 
     assert await wired.store.count_open(wired.fake) == 0  # pruned
-    # BLPOP is never asked to block forever: the wait is either skipped (delivery ate
-    # the whole budget) or handed the shrunken remainder — never a non-positive value.
-    assert all(0 < t < 0.3 for t in timeouts)
+    # BLPOP is never asked to block forever: the wait is either skipped (the host spent
+    # the remainder before the wait) or handed the shrunken remainder — never a
+    # non-positive value, never more than the delivery left.
+    assert all(0 < t <= left_after_delivery for t in timeouts)
 
 
 async def test_timeout_when_record_already_gone_reports_gone(wired, monkeypatch):
