@@ -23,7 +23,7 @@ from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachErro
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
 from ._acts_world import ActsWorld, acting_as, acts_world, column, gadget, lapse_ends, link
-from ._held import Held
+from ._held import Held, lost_at
 
 pytestmark = pytest.mark.integration
 
@@ -283,3 +283,59 @@ async def test_a_receiver_removed_between_the_pass_and_the_tell_leaves_the_tell_
     assert makers == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
     told = "SELECT administrator FROM principal_ends WHERE principal = %s AND administrator_told_at IS NOT NULL"
     assert await column(told, world.maker) == world.admin
+
+
+async def _the_maker_s_disable_lost_before_its_pass(world: ActsWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The maker disabled by the administrator, the end's worker lost before its pass and its hold lapsed."""
+    held = Held(end_steps.lock_owned_records)
+    monkeypatch.setattr(end_steps, "lock_owned_records", held)
+
+    async def end_the_maker() -> None:
+        with acting_as(world.admin):
+            await roles.set_principal_disabled(world.maker, True)
+
+    await lost_at(held, end_the_maker())
+    await lapse_ends(world.maker)
+
+
+async def test_a_transfer_of_a_record_an_open_end_claims_takes_it_out_of_the_end_s_tells(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    await _the_maker_s_disable_lost_before_its_pass(world, monkeypatch)
+
+    await transfer_team_thing(world.admin, "gadgets", "g-private", None)
+    await complete_once()
+    with acting_as(world.second_admin):
+        await roles.set_principal_disabled(world.maker, False)
+    await complete_once()
+
+    assert world.told_to(world.admin) == ["Max's account was disabled."]
+    transferred, ended = world.told_to(world.maker)
+    assert transferred.startswith("Ada transferred your gadget g-private to Ada at ")
+    assert ended.startswith("Ada disabled your account at ")
+    assert ended.endswith(". Nothing of yours passed to Ada.")
+    assert await column("SELECT works_on::text FROM principal_ends WHERE principal = %s", world.maker) == (
+        '{"pass": [], "expire": [], "remove": [], "revoke": []}'
+    )
+
+
+async def test_an_end_s_pass_waiting_on_a_transfer_s_lock_acts_on_the_claim_the_transfer_left(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    await _the_maker_s_disable_lost_before_its_pass(world, monkeypatch)
+    held = Held(team_thing_transfer.insert_transfer_on)
+    monkeypatch.setattr(team_thing_transfer, "insert_transfer_on", held)
+
+    transferred, completed = await _interleave(
+        held, transfer_team_thing(world.admin, "gadgets", "g-private", None), complete_once
+    )
+
+    assert not isinstance(transferred, BaseException), transferred
+    assert not isinstance(completed, BaseException), completed
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert world.told_to(world.admin) == ["Max's account was disabled."]
+    assert await column("SELECT passed::text FROM principal_ends WHERE principal = %s", world.maker) == "[]"

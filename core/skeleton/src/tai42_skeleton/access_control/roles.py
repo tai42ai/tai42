@@ -594,15 +594,14 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     the guard and the end refused as :func:`~tai42_skeleton.ownership.principal_end.list_principal_end`
     refuses it, nothing written; its record is written with the change, and its steps run after the
     commit, a failing step raised with the account disabled. A disable of a disabled principal lists
-    nothing and writes no record. A re-enable ends every act on the
-    principal not done, in its transaction. The guard writes both the authoritative
+    nothing and writes no record. A re-enable ends every act on the principal not done, each with
+    what its steps are found to have done, in its transaction. The guard writes both the authoritative
     ``access_control_principals.disabled`` column and its ``policy_data['disabled']``
     projection in one transaction; enforcement is refreshed after it commits. Raises
     ``KeyError`` when the principal (or its policy row) is absent.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
-    from tai42_skeleton.ownership.end_rows import close_ends_on
-    from tai42_skeleton.ownership.end_steps import complete_end
+    from tai42_skeleton.ownership.end_steps import close_open_ends, complete_end
     from tai42_skeleton.ownership.principal_end import OpenedEnd, list_principal_end, record_principal_end
 
     opened: OpenedEnd | None = None
@@ -618,7 +617,7 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
                 opened = await record_principal_end(guard, listed)
         else:
             committed = await guard.set_disabled(user_id, False)
-            await close_ends_on(guard.connection, user_id)
+            await close_open_ends(guard.connection, user_id)
     await refresh_enforcement(user_id, committed)
     if opened is not None:
         await complete_end(opened.row, opened.holder)

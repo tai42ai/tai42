@@ -2,10 +2,12 @@
 
 The steps run in order — the sessions expired, the private connections revoked, a removal's personal
 records removed, the shared connections and team things passed — each over the record's ``works_on``
-and nothing else, each idempotent, each run whole under one share of the principal guard's lock,
-taken before its first outside effect and held through its one write on the record, fenced by the
-worker's hold and landing on a record not done alone. A step that finds the record done writes
-nothing and stops: the enable ended the act. The pass's write sets ``done_at``; then the record's
+and nothing else, each run whole under one share of the principal guard's lock, taken before its
+first outside effect and held through its one write on the record, fenced by the worker's hold and
+landing on a record not done alone. Each step tallies the part of its claim it finds done, then does
+the rest; the same finding ends an act not done under the guard's exclusive lock, where the enable
+or a later end of the principal meets it. A step that finds the record done writes nothing and
+stops. The pass's write sets ``done_at``; then the record's
 readers are told — its administrator, or the remaining administrators where the principal ended
 itself — where the reader stands enabled, and a ``disabled`` principal enabled again is told of
 its end, under one share of the guard's lock from the record's read through its told writes.
@@ -21,11 +23,12 @@ from typing import Any
 
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.connectors import CONNECTION_KIND
-from tai42_contract.ownership import OwnerRewrite
+from tai42_contract.ownership import OwnedRecord, OwnerRewrite
 
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.service.connection_service import load_record
 from tai42_skeleton.connectors.service.connection_service.revocation import (
     remove_revoked_connection,
     revoke_connection,
@@ -35,8 +38,10 @@ from tai42_skeleton.ownership.end_rows import (
     EndRow,
     KindNames,
     RevokedConnection,
+    close_end_on,
     mark_administrator_told_on,
     mark_owner_told_on,
+    open_ends_on,
     read_end_on,
     release_end_on,
     write_step_on,
@@ -44,9 +49,10 @@ from tai42_skeleton.ownership.end_rows import (
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.tells import tell_administrator, tell_ended_principal
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
-from tai42_skeleton.sessions.expire_now import expire_session_now
+from tai42_skeleton.sessions.expire_now import expire_session_now, session_expired_for
 
 Step = Callable[[EndRow, SharedPrincipalGuard], Awaitable[EndRow]]
+Found = Callable[[EndRow], Awaitable[EndRow]]
 
 
 def _tallied(groups: list[KindNames], kind: str, noun: str, names: list[str]) -> list[KindNames]:
@@ -57,8 +63,24 @@ def _tallied(groups: list[KindNames], kind: str, noun: str, names: list[str]) ->
     return [*others, KindNames(kind=kind, noun=noun, names=merged)] if merged else others
 
 
+def _untallied(group: KindNames, tallies: list[KindNames]) -> list[str]:
+    """The names of ``group`` not yet in ``tallies`` under its kind."""
+    done = next((tally.names for tally in tallies if tally.kind == group.kind), [])
+    return [name for name in group.names if name not in done]
+
+
+async def _expired_found(row: EndRow) -> EndRow:
+    """``row`` with each listed session that stands expired for ``account_ended`` tallied."""
+    expired = list(row.expired)
+    for session_id in row.works_on.expire:
+        if session_id not in expired and await session_expired_for(session_id, "account_ended"):
+            expired.append(session_id)
+    return dataclasses.replace(row, expired=expired)
+
+
 async def _expire_sessions(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
     """Expire each listed session not ended for ``account_ended``, through the sessions' own operation."""
+    row = await _expired_found(row)
     expired = list(row.expired)
     for session_id in row.works_on.expire:
         if session_id not in expired and await expire_session_now(session_id, "account_ended"):
@@ -66,8 +88,25 @@ async def _expire_sessions(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
     return dataclasses.replace(row, expired=expired)
 
 
+async def _revocations_found(row: EndRow) -> EndRow:
+    """``row`` with each listed connection that stands ``revoked`` tallied with the vendor's answer it keeps."""
+    revoked = list(row.revoked)
+    done = {item.name for item in revoked}
+    for connection_id in row.works_on.revoke:
+        if connection_id in done:
+            continue
+        try:
+            record = await load_record(connection_id, include_expired=True)
+        except ConnectionNotFoundError:
+            continue
+        if record.state == "revoked":
+            revoked.append(RevokedConnection(name=connection_id, vendor_revocation=record.vendor_revocation))
+    return dataclasses.replace(row, revoked=revoked)
+
+
 async def _revoke_connections(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
     """Revoke each listed private connection at the vendor first, keeping the vendor's answer on the record."""
+    row = await _revocations_found(row)
     revoked = list(row.revoked)
     done = {item.name for item in revoked}
     for connection_id in row.works_on.revoke:
@@ -82,37 +121,87 @@ async def _revoke_connections(row: EndRow, _share: SharedPrincipalGuard) -> EndR
     return dataclasses.replace(row, revoked=revoked)
 
 
-async def _remove_with_account(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
-    """A removal's private connections and personal records of a removable kind, removed with the account."""
+async def _connection_gone(connection_id: str) -> bool:
+    try:
+        await load_record(connection_id, include_expired=True)
+    except ConnectionNotFoundError:
+        return True
+    return False
+
+
+async def _removals_found(row: EndRow) -> EndRow:
+    """``row`` with each listed connection or personal record that is gone tallied as removed with the account."""
     removed = list(row.removed_with_account)
     for group in row.works_on.remove:
+        names = _untallied(group, removed)
         if group.kind == CONNECTION_KIND.key:
-            for connection_id in group.names:
+            gone = [name for name in names if await _connection_gone(name)]
+        else:
+            present = {name for name, _ in await instance.app.ownership.registration(group.kind).records_named(names)}
+            gone = [name for name in names if name not in present]
+        removed = _tallied(removed, group.kind, group.noun, gone)
+    return dataclasses.replace(row, removed_with_account=removed)
+
+
+async def _remove_with_account(row: EndRow, _share: SharedPrincipalGuard) -> EndRow:
+    """A removal's private connections and personal records of a removable kind, removed with the account."""
+    row = await _removals_found(row)
+    removed = list(row.removed_with_account)
+    for group in row.works_on.remove:
+        names = _untallied(group, removed)
+        if not names:
+            continue
+        if group.kind == CONNECTION_KIND.key:
+            for connection_id in names:
                 await remove_revoked_connection(connection_id)
-            removed = _tallied(removed, group.kind, group.noun, group.names)
+            removed = _tallied(removed, group.kind, group.noun, names)
             continue
         registration = instance.app.ownership.registration(group.kind)
         if registration.remove_with_owner is None:
             raise ValueError(f"owned kind {group.kind} is removed with no account")
-        names = list(await registration.remove_with_owner(row.principal))
-        removed = _tallied(removed, group.kind, group.noun, names)
+        removed = _tallied(removed, group.kind, group.noun, list(await registration.remove_with_owner(row.principal)))
     return dataclasses.replace(row, removed_with_account=removed)
+
+
+def _with_passed(row: EndRow, group: KindNames, moved: list[tuple[str, OwnedRecord]]) -> EndRow:
+    """``row`` with ``moved``, records of ``group``'s kind now the administrator's, tallied as passed."""
+    needs_key = list(row.needs_key)
+    for name, record in moved:
+        if record.runs_as is not None and name not in needs_key:
+            needs_key.append(name)
+    passed = _tallied(row.passed, group.kind, group.noun, [name for name, _ in moved])
+    return dataclasses.replace(row, passed=passed, needs_key=needs_key)
+
+
+def _pass_found(row: EndRow, record: OwnedRecord) -> bool:
+    """Whether the pass's part for ``record`` is done: it is the record's administrator's."""
+    return record.owner == row.administrator
+
+
+async def _passes_found(row: EndRow) -> EndRow:
+    """``row`` with each listed record that is the administrator's tallied as passed."""
+    if row.administrator == row.principal:
+        return row
+    for group in row.works_on.passes:
+        records = await instance.app.ownership.registration(group.kind).records_named(_untallied(group, row.passed))
+        row = _with_passed(row, group, [(name, record) for name, record in records if _pass_found(row, record)])
+    return row
 
 
 async def _pass_things(row: EndRow, share: SharedPrincipalGuard) -> EndRow:
     """Pass each listed shared connection and team thing to the record's administrator as it stands.
 
-    Each kind's listed records are locked before they are read, so a record an administrator's act
-    moved meanwhile is read as that act left it.
+    Each kind's listed records are locked, then the record is read again, so the pass acts on the
+    claim and the records as an administrator's act left them meanwhile.
     """
-    passed = list(row.passed)
-    needs_key = list(row.needs_key)
     if row.administrator == row.principal:
         return row
     for group in row.works_on.passes:
-        registration = instance.app.ownership.registration(group.kind)
-        moved: list[str] = []
         await lock_owned_records(share.connection, group.kind, group.names)
+    row = await read_end_on(share.connection, row.id)
+    for group in row.works_on.passes:
+        registration = instance.app.ownership.registration(group.kind)
+        moved: list[tuple[str, OwnedRecord]] = []
         for name, record in await registration.records_named(group.names):
             if record.owner == row.principal:
                 await registration.rewrite_owner(
@@ -123,13 +212,26 @@ async def _pass_things(row: EndRow, share: SharedPrincipalGuard) -> EndRow:
                         transferred_at=datetime.now(UTC),
                     )
                 )
-            elif record.owner != row.administrator:
+            elif not _pass_found(row, record):
                 continue
-            moved.append(name)
-            if record.runs_as is not None and name not in needs_key:
-                needs_key.append(name)
-        passed = _tallied(passed, group.kind, group.noun, moved)
-    return dataclasses.replace(row, passed=passed, needs_key=needs_key)
+            moved.append((name, record))
+        row = _with_passed(row, group, moved)
+    return row
+
+
+_FOUND: tuple[Found, ...] = (_expired_found, _revocations_found, _removals_found, _passes_found)
+
+
+async def close_open_ends(conn: Any, principal: str) -> None:
+    """End every act on ``principal`` not done, each with what its steps are found to have done, on ``conn``.
+
+    Call it under the guard's exclusive lock: no step of any record is in flight, so what is found
+    done of a record's claim is that record's work.
+    """
+    for row in await open_ends_on(conn, principal):
+        for found in _FOUND:
+            row = await found(row)
+        await close_end_on(conn, row)
 
 
 async def _run_step(end_id: str, holder: str, step: Step, *, done: bool) -> EndRow | None:
@@ -207,4 +309,4 @@ async def complete_end(row: EndRow, holder: str) -> None:
     await _tell(row.id, holder)
 
 
-__all__ = ["complete_end"]
+__all__ = ["close_open_ends", "complete_end"]

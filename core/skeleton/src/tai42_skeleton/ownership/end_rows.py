@@ -2,8 +2,9 @@
 
 The row's ``works_on`` is what the act works on; ``expired``, ``revoked``, ``removed_with_account``,
 ``passed`` and ``needs_key`` are what each step did, each written by the step that did it in one
-write fenced by the worker's hold. Every write is made on the connection of the principal guard's
-transaction it runs under, exclusive or shared; the completer's take opens its own.
+write fenced by the worker's hold, or by the close of an act not done. Every write is made on the
+connection of the principal guard's transaction it runs under, exclusive or shared; the
+completer's take opens its own.
 """
 
 from __future__ import annotations
@@ -134,9 +135,20 @@ _RECEIPTS_SQL: Final = (
     "SELECT works_on FROM principal_ends WHERE administrator = %(principal)s AND administrator_told_at IS NULL"
 )
 
-_CLOSE_ON_ENABLE_SQL: Final = (
-    "UPDATE principal_ends SET done_at = now(), holder = NULL WHERE principal = %(principal)s AND done_at IS NULL"
+_OPEN_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM principal_ends WHERE principal = %(principal)s AND done_at IS NULL "  # noqa: S608 -- constant fragment
+    "ORDER BY written_at FOR UPDATE"
 )
+
+_TALLIES: Final = (
+    "expired = %(expired)s, revoked = %(revoked)s, removed_with_account = %(removed_with_account)s, "
+    "passed = %(passed)s, needs_key = %(needs_key)s"
+)
+
+# Unfenced: it runs under the guard's exclusive lock, where no step of any record is in flight.
+_CLOSE_SQL: Final = f"UPDATE principal_ends SET {_TALLIES}, done_at = now(), holder = NULL WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+
+_WORKS_ON_SQL: Final = "UPDATE principal_ends SET works_on = %(works_on)s WHERE id = %(id)s"
 
 _READ_SQL: Final = f"SELECT {_COLUMNS} FROM principal_ends WHERE id = %(id)s"  # noqa: S608 -- constant fragment
 
@@ -146,8 +158,7 @@ _ENDED_PARTY_SQL: Final = (
 )
 
 _STEP_SQL: Final = (
-    "UPDATE principal_ends SET expired = %(expired)s, revoked = %(revoked)s, "  # noqa: S608 -- constant fragment
-    "removed_with_account = %(removed_with_account)s, passed = %(passed)s, needs_key = %(needs_key)s, "
+    f"UPDATE principal_ends SET {_TALLIES}, "  # noqa: S608 -- constant fragments
     f"done_at = CASE WHEN %(done)s THEN now() ELSE NULL END, lease_until = {LEASE_AHEAD} "
     "WHERE id = %(id)s AND holder = %(holder)s AND done_at IS NULL"
 )
@@ -271,10 +282,36 @@ async def pending_receipts_on(conn: Any, principal: str) -> int:
         return sum(works_on_of(values[0]).count() for values in await cursor.fetchall())
 
 
-async def close_ends_on(conn: Any, principal: str) -> None:
-    """End every act on ``principal`` not done, its hold released, on ``conn``'s transaction (the enable's)."""
+async def open_ends_on(conn: Any, principal: str) -> list[EndRow]:
+    """Every record of ``principal`` not done, oldest first, locked on ``conn``'s transaction."""
     async with conn.cursor() as cursor:
-        await cursor.execute(_CLOSE_ON_ENABLE_SQL, {"principal": principal})
+        await cursor.execute(_OPEN_SQL, {"principal": principal})
+        return [_row(values) for values in await cursor.fetchall()]
+
+
+async def close_end_on(conn: Any, row: EndRow) -> None:
+    """Write ``row``'s tallies on ``conn`` and end its act: ``done_at`` set, its hold released."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(_CLOSE_SQL, _tallies(row))
+
+
+async def release_pass_claim_on(conn: Any, principal: str, kind: str, name: str) -> None:
+    """Take ``kind``'s record ``name`` out of what every record of ``principal`` not done passes, on ``conn``."""
+    for row in await open_ends_on(conn, principal):
+        passes = [
+            KindNames(kind=group.kind, noun=group.noun, names=[other for other in group.names if other != name])
+            if group.kind == kind
+            else group
+            for group in row.works_on.passes
+        ]
+        kept = [group for group in passes if group.names]
+        if kept == row.works_on.passes:
+            continue
+        works_on = WorksOn(
+            expire=row.works_on.expire, revoke=row.works_on.revoke, remove=row.works_on.remove, passes=kept
+        )
+        async with conn.cursor() as cursor:
+            await cursor.execute(_WORKS_ON_SQL, {"id": row.id, "works_on": Json(works_on.as_json())})
 
 
 async def read_end_on(conn: Any, end_id: str) -> EndRow:
@@ -297,28 +334,25 @@ async def ended_party_on(conn: Any, principal: str) -> EndParty | None:
     return EndParty(principal=values[0], name=values[1], kind=cast("PrincipalKind", values[2]))
 
 
+def _tallies(row: EndRow) -> dict[str, Any]:
+    """``row``'s id and what each step did, as the writes bind them."""
+    return {
+        "id": row.id,
+        "expired": Json(row.expired),
+        "revoked": Json([{"name": item.name, "vendor_revocation": item.vendor_revocation} for item in row.revoked]),
+        "removed_with_account": Json([group.as_json() for group in row.removed_with_account]),
+        "passed": Json([group.as_json() for group in row.passed]),
+        "needs_key": Json(row.needs_key),
+    }
+
+
 async def write_step_on(conn: Any, row: EndRow, holder: str, *, done: bool) -> bool:
     """Write ``row``'s tallies on ``conn``, fenced by ``holder`` on a record not done; ``done`` sets ``done_at``.
 
     ``False`` where the hold is another's or the record is done: the step wrote nothing.
     """
     async with conn.cursor() as cursor:
-        await cursor.execute(
-            _STEP_SQL,
-            {
-                "id": row.id,
-                "holder": holder,
-                "expired": Json(row.expired),
-                "revoked": Json(
-                    [{"name": item.name, "vendor_revocation": item.vendor_revocation} for item in row.revoked]
-                ),
-                "removed_with_account": Json([group.as_json() for group in row.removed_with_account]),
-                "passed": Json([group.as_json() for group in row.passed]),
-                "needs_key": Json(row.needs_key),
-                "done": done,
-                "lease": lease_seconds(),
-            },
-        )
+        await cursor.execute(_STEP_SQL, {**_tallies(row), "holder": holder, "done": done, "lease": lease_seconds()})
         return bool(cursor.rowcount == 1)
 
 
@@ -362,14 +396,16 @@ __all__ = [
     "KindNames",
     "RevokedConnection",
     "WorksOn",
-    "close_ends_on",
+    "close_end_on",
     "ended_party_on",
     "insert_end_on",
     "mark_administrator_told_on",
     "mark_owner_told_on",
+    "open_ends_on",
     "pending_receipts_on",
     "read_end_on",
     "release_end_on",
+    "release_pass_claim_on",
     "repoint_receipts_on",
     "take_owed_ends",
     "works_on_of",

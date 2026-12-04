@@ -43,11 +43,12 @@ OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 
 class Link(OwnedRecord):
-    """A connection as the end reads it: its sharing and its ``state``."""
+    """A connection as the end reads it: its sharing, its ``state`` and the vendor's answer to its revocation."""
 
     ownership_kind: ClassVar[OwnedKind] = CONNECTION_KIND
 
     state: str = "ok"
+    vendor_revocation: str | None = None
 
 
 @dataclass
@@ -160,8 +161,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
         if connection_id in world.failing:
             raise RuntimeError(f"vendor down for {connection_id}")
         world.revoked.append(connection_id)
-        world.links.records[connection_id] = record.rewritten({"state": "revoked"})
-        return world.vendor_answers.get(connection_id, "revoked")
+        answer = world.vendor_answers.get(connection_id, "revoked")
+        world.links.records[connection_id] = record.rewritten({"state": "revoked", "vendor_revocation": answer})
+        return answer
 
     async def remove(connection_id: str) -> bool:
         world.removed.append(connection_id)
@@ -169,7 +171,10 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
 
     async def load_link(connection_id: str, *, include_expired: bool) -> OwnedRecord:
         assert include_expired
-        return world.links.records[connection_id]
+        record = world.links.records.get(connection_id)
+        if record is None:
+            raise ConnectionNotFoundError(connection_id)
+        return record
 
     async def serve(session_id: str) -> None:
         world.served.append(session_id)
@@ -187,6 +192,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(end_steps, "revoke_connection", revoke)
     monkeypatch.setattr(end_steps, "remove_revoked_connection", remove)
     monkeypatch.setattr(principal_end, "load_record", load_link)
+    monkeypatch.setattr(end_steps, "load_record", load_link)
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
     monkeypatch.setattr(roles, "refresh_enforcement", refreshed)

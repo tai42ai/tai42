@@ -34,6 +34,7 @@ from tai42_skeleton.ownership.end_rows import (
     pending_receipts_on,
     repoint_receipts_on,
 )
+from tai42_skeleton.ownership.end_steps import close_open_ends
 from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.sessions.ended import has_ended
 
@@ -131,16 +132,17 @@ async def list_principal_end(guard: PrincipalGuard, principal: str, kind: EndKin
 
 
 async def record_principal_end(guard: PrincipalGuard, listed: ListedEnd) -> OpenedEnd | None:
-    """Re-point what passes to the ended principal and write the end's record, after the account's change.
+    """Re-point what passes to the ended principal, end its earlier acts not done, and write the end's record.
 
-    ``None`` where the end works on nothing: the account ends and no record is written.
+    Call it after the account's change. An earlier act not done ends with what its steps are found
+    to have done; what they had not done is this end's listing's. ``None`` where the end works on
+    nothing: the account ends and no record is written.
     """
     performer = listed.performer
-    if performer is None:
-        return None
-    if performer.principal != listed.principal.principal:
+    if performer is not None and performer.principal != listed.principal.principal:
         await repoint_receipts_on(guard.connection, listed.principal.principal, performer)
-    if not listed.works_on.count():
+    await close_open_ends(guard.connection, listed.principal.principal)
+    if performer is None or not listed.works_on.count():
         return None
     holder = new_holder_token()
     row = await insert_end_on(

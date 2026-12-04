@@ -666,8 +666,10 @@ class _PgCursor:
                 for p in pg.policies
                 if p["user_id"] in enabled
             )
-        elif norm.startswith("SELECT works_on FROM principal_ends"):
-            # No principal has ended with something to work on in the fake: nothing passes to anyone.
+        elif norm.startswith("SELECT works_on FROM principal_ends") or (
+            norm.startswith("SELECT id, principal,") and "FROM principal_ends WHERE principal = " in norm
+        ):
+            # No principal has ended with something to work on in the fake: nothing passes to anyone, no act is open.
             self._all = []
         elif norm.startswith("UPDATE principal_ends"):
             self.rowcount = 0

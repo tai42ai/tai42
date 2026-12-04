@@ -1,22 +1,25 @@
-"""A point inside an ownership act held open: the first call of a wrapped step waits until it is let go."""
+"""A point inside an ownership act held open: the first matching call of a wrapped step waits until it is let go."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 
 class Held:
-    """The first call of a wrapped function held until :meth:`release`; every later call goes straight through."""
+    """The first call of a wrapped function that ``when`` accepts held until :meth:`release`; every other call goes
+    straight through. ``when`` accepts every call where none is given."""
 
-    def __init__(self, wrapped: Callable[..., Awaitable[Any]]) -> None:
+    def __init__(self, wrapped: Callable[..., Awaitable[Any]], *, when: Callable[..., bool] | None = None) -> None:
         self._wrapped = wrapped
+        self._when = when
         self.reached = asyncio.Event()
         self._go = asyncio.Event()
 
     async def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        if not self.reached.is_set():
+        if not self.reached.is_set() and (self._when is None or self._when(*args, **kwargs)):
             self.reached.set()
             await self._go.wait()
         return await self._wrapped(*args, **kwargs)
@@ -25,4 +28,14 @@ class Held:
         self._go.set()
 
 
-__all__ = ["Held"]
+async def lost_at(held: Held, act: Awaitable[Any]) -> None:
+    """Run ``act`` up to ``held`` and cancel it there, as its worker is lost: what it wrote before stays."""
+    task = asyncio.ensure_future(act)
+    await asyncio.wait_for(held.reached.wait(), 10)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+
+
+__all__ = ["Held", "lost_at"]

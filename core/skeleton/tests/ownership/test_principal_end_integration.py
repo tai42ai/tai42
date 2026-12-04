@@ -6,7 +6,6 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import pytest
@@ -17,7 +16,7 @@ from tai42_skeleton.ownership import end_steps
 from tai42_skeleton.ownership.completer import complete_once
 
 from ._acts_world import ActsWorld, Keepsake, acting_as, acts_world, add_session, column, gadget, lapse_ends, link
-from ._held import Held
+from ._held import Held, lost_at
 
 pytestmark = pytest.mark.integration
 
@@ -216,11 +215,7 @@ async def test_an_end_lost_after_its_revocations_is_completed_without_asking_the
         with acting_as(world.admin):
             await roles.set_principal_disabled(world.maker, True)
 
-    act = asyncio.ensure_future(end_the_maker())
-    await asyncio.wait_for(held.reached.wait(), 10)
-    act.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await act
+    await lost_at(held, end_the_maker())
 
     recorded = "SELECT revoked::text || '/' || (done_at IS NULL)::text FROM principal_ends WHERE principal = %s"
     assert await column(recorded, world.maker) == '[{"name": "c-refused", "vendor_revocation": "failed"}]/true'
@@ -367,3 +362,81 @@ async def test_a_removal_while_a_disable_is_not_done_and_the_disable_each_name_t
     assert sorted(told) == sorted([removal, "Max's account was disabled."])
     assert world.told_to(removed_by).count(removal) == 1
     assert world.told_to(disabler).count("Max's account was disabled.") == 1
+
+
+def _lost_at_the_pass_s_write(monkeypatch: pytest.MonkeyPatch) -> Held:
+    """The end's worker held at its pass's fenced write, the pass's rewrites landed."""
+    held = Held(end_steps.write_step_on, when=lambda *_args, done, **_kwargs: done)
+    monkeypatch.setattr(end_steps, "write_step_on", held)
+    return held
+
+
+def _lost_at_the_revocations_write(monkeypatch: pytest.MonkeyPatch) -> Held:
+    """The end's worker held at its revocations' fenced write, the vendor's revocation landed."""
+    held = Held(end_steps.write_step_on, when=lambda _conn, row, *_args, **_kwargs: bool(row.revoked))
+    monkeypatch.setattr(end_steps, "write_step_on", held)
+    return held
+
+
+async def _disable_the_maker(world: ActsWorld) -> None:
+    with acting_as(world.admin):
+        await roles.set_principal_disabled(world.maker, True)
+
+
+async def test_a_removal_after_a_disable_s_worker_lost_after_its_pass_leaves_the_pass_named_by_the_disable(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.keepsakes["k-1"] = Keepsake(owner=world.maker)
+    await lost_at(_lost_at_the_pass_s_write(monkeypatch), _disable_the_maker(world))
+    assert world.gadgets.records["g-private"].owner == world.admin
+    await lapse_ends(world.maker)
+
+    with acting_as(world.admin):
+        await roles.delete_principal(world.maker)
+    await complete_once()
+
+    assert sorted(world.told_to(world.admin)) == [
+        "Max's account was disabled. Passed to you: 1 gadgets (g-private).",
+        "Max's account was removed. Removed with the account: 1 keepsakes (k-1).",
+    ]
+
+
+async def test_a_removal_after_a_disable_s_worker_lost_after_its_revocation_leaves_the_revocation_named_by_the_disable(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.links.records["c-down"] = link(world.maker)
+    world.vendor_answers["c-down"] = "failed"
+    await lost_at(_lost_at_the_revocations_write(monkeypatch), _disable_the_maker(world))
+    assert world.links.records["c-down"].state == "revoked"
+    await lapse_ends(world.maker)
+
+    with acting_as(world.admin):
+        await roles.delete_principal(world.maker)
+    await complete_once()
+
+    assert sorted(world.told_to(world.admin)) == [
+        "Max's account was disabled. Revoked: 1 connections (c-down). Not revoked at the vendor, revoke there: c-down.",
+        "Max's account was removed. Removed with the account: 1 connections (c-down).",
+    ]
+    assert world.revoked == ["c-down"]
+
+
+async def test_an_enable_after_a_disable_s_worker_lost_after_its_pass_names_the_pass_in_both_tells(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    await lost_at(_lost_at_the_pass_s_write(monkeypatch), _disable_the_maker(world))
+    await lapse_ends(world.maker)
+
+    with acting_as(world.admin):
+        await roles.set_principal_disabled(world.maker, False)
+    await complete_once()
+
+    assert world.told_to(world.admin) == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
+    (told,) = world.told_to(world.maker)
+    assert told.startswith("Ada disabled your account at ")
+    assert told.endswith(". Passed to Ada: 1 gadgets (g-private).")
