@@ -69,6 +69,33 @@ async def test_every_kind_round_trips(writer: OtelWriter, reader: InMemoryOtelRe
     assert obs.end is not None
 
 
+async def test_a_promoted_value_that_is_no_string_round_trips(writer: OtelWriter, reader: InMemoryOtelReader):
+    span = writer.open_span(
+        name="r",
+        kind=SpanKind.CHAIN,
+        trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+        metadata={TIMING_METADATA_KEY: {"ms": 3}},
+    )
+    span.end()
+    writer.flush()
+    obs = await reader.get_observation(_TRACE, span.id)
+    assert obs.metadata == {"tai42.timing": {"ms": 3}}
+
+
+@pytest.mark.parametrize("value", ["42", "true", "null", '{"a": 1}', "plain"])
+async def test_a_promoted_string_round_trips_as_that_string(writer: OtelWriter, reader: InMemoryOtelReader, value: str):
+    span = writer.open_span(
+        name="r",
+        kind=SpanKind.CHAIN,
+        trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+        metadata={TIMING_METADATA_KEY: value},
+    )
+    span.end()
+    writer.flush()
+    obs = await reader.get_observation(_TRACE, span.id)
+    assert obs.metadata == {"tai42.timing": value}
+
+
 async def test_error_status_round_trips(writer: OtelWriter, reader: InMemoryOtelReader):
     writer.record_span(
         name="e",

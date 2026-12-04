@@ -13,12 +13,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from tai42_contract.monitoring import (
-    PROMOTED_METADATA_KEYS,
     MetricsCapability,
     MetricsQuery,
     MetricsResult,
@@ -33,29 +31,17 @@ from tai42_contract.monitoring import (
     TraceNotFoundError,
 )
 
+from tai42_kit.monitoring.decode import decode_payload, decode_producer_metadata
 from tai42_kit.monitoring.otel import attributes as attr
+from tai42_kit.monitoring.trace_assembly import assemble_trace
 
 __all__ = ["InMemoryOtelReader", "span_to_observation"]
 
 _NOT_SUPPORTED = "in-memory test reader"
 
 
-def _decode(value: Any) -> Any:
-    return orjson.loads(value) if isinstance(value, str) else value
-
-
 def _ts(ns: int | None) -> datetime | None:
     return None if ns is None else datetime.fromtimestamp(ns / 1e9, tz=UTC)
-
-
-def _metadata(attributes: Mapping[str, Any]) -> dict[str, Any] | None:
-    metadata: dict[str, Any] = {}
-    if attr.METADATA in attributes:
-        metadata.update(_decode(attributes[attr.METADATA]))
-    for key in PROMOTED_METADATA_KEYS:
-        if key in attributes:
-            metadata[key] = attributes[key]
-    return metadata or None
 
 
 def _int_attribute(attributes: Mapping[str, Any], key: str) -> int | None:
@@ -72,17 +58,18 @@ def span_to_observation(span: ReadableSpan) -> MonitoringObservation:
     if status_message is None and span.status.status_code is StatusCode.ERROR:
         status_message = span.status.description
     input_key, output_key = attr.input_attribute(kind), attr.output_attribute(kind)
+    span_id = format(context.span_id, "016x") if context else ""
     return MonitoringObservation(
-        id=format(context.span_id, "016x") if context else "",
+        id=span_id,
         trace_id=format(context.trace_id, "032x") if context else None,
         parent_id=format(span.parent.span_id, "016x") if span.parent is not None else None,
         kind=kind,
         name=span.name,
         level=attributes.get(attr.LEVEL),
         status_message=status_message,
-        input=_decode(attributes[input_key]) if input_key in attributes else None,
-        output=_decode(attributes[output_key]) if output_key in attributes else None,
-        metadata=_metadata(attributes),
+        input=decode_payload(attributes[input_key]) if input_key in attributes else None,
+        output=decode_payload(attributes[output_key]) if output_key in attributes else None,
+        metadata=decode_producer_metadata(attributes, span_id),
         input_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_INPUT_TOKENS),
         output_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_OUTPUT_TOKENS),
         total_tokens=_int_attribute(attributes, attr.USAGE_TOTAL_TOKENS),
@@ -110,17 +97,14 @@ class InMemoryOtelReader:
         return sorted(spans, key=lambda s: s.start_time or 0)
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id``, in start order; ``TraceNotFoundError`` when absent."""
+        """Every observation of ``trace_id``; ``TraceNotFoundError`` when absent.
+
+        Its root is the earliest observation whose parent is not in the trace.
+        """
         observations = [span_to_observation(s) for s in self._trace_spans(trace_id)]
-        root = next((o for o in observations if o.parent_id is None), observations[0])
-        return MonitoringTrace(
-            id=trace_id,
-            timestamp=root.start,
-            input=root.input,
-            output=root.output,
-            metadata=root.metadata,
-            observations=observations,
-        )
+        ids = {o.id for o in observations}
+        root = next((o for o in observations if o.parent_id not in ids), None)
+        return assemble_trace(trace_id, observations, root.id if root is not None else None)
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
         """One observation; ``TraceNotFoundError`` / ``ObservationNotFoundError`` when absent."""

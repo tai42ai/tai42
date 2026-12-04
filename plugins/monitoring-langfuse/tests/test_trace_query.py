@@ -32,7 +32,7 @@ def _tool_run(fake: FakeLangfuse) -> None:
         trace_name="run",
         input='{"q": 1}',
         output="hello",
-        metadata={"team": "blue"},
+        metadata={"attributes.tai42.metadata": '{"team": "blue"}', "resourceAttributes.service.name": "svc"},
     )
     fake.add(
         id="tool",
@@ -46,7 +46,7 @@ def _tool_run(fake: FakeLangfuse) -> None:
         output="done",
         metadata={
             "attributes.tai42.metadata": _LONG_METADATA,
-            "attributes.tai42.step_role": "tool-call",
+            "attributes.tai42.step_role": '"tool-call"',
             "attributes.tai42.timing": _LONG_TIMING,
         },
     )
@@ -73,6 +73,7 @@ async def test_get_trace_maps_every_observation(fake, reader):
     assert trace.input == {"q": 1}
     assert trace.output == "hello"
     assert trace.metadata == {"team": "blue"}
+    assert trace.metadata == trace.observations[0].metadata
     assert trace.total_cost == 0.25
     assert [o.id for o in trace.observations] == ["t1-root", "tool", "llm"]
     root, tool, llm = trace.observations

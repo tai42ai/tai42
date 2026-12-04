@@ -1,5 +1,5 @@
-"""The read seam every read shares: its requests, retries and errors, and the row helpers: input and output,
-tokens, kinds and producer metadata."""
+"""The read seam every read shares: its requests, retries and errors, and the row helpers: tokens, kinds and
+producer metadata."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from tai42_contract.monitoring import MonitoringError, ObservationNotFoundError,
 from tai42_monitoring_langfuse.measures import _measure_value
 from tai42_monitoring_langfuse.observation_query import (
     EXPAND_METADATA,
-    decode_io,
     observation_kind,
     producer_metadata,
     token_counts,
@@ -156,14 +155,6 @@ async def test_expand_metadata_is_sent_only_when_asked(fake: FakeLangfuse, reade
 
 
 @pytest.mark.parametrize(
-    ("raw", "decoded"),
-    [('{"a":1}', {"a": 1}), ("hello", "hello"), ("[1, 2]", [1, 2]), (None, None), ({"a": 1}, {"a": 1})],
-)
-def test_io_decodes_json_text_and_keeps_plain_text(raw, decoded):
-    assert decode_io(raw) == decoded
-
-
-@pytest.mark.parametrize(
     ("langfuse_type", "kind"),
     [
         ("GENERATION", SpanKind.LLM),
@@ -204,8 +195,8 @@ def test_producer_metadata_reads_the_flat_attribute_keys():
     assert producer_metadata(metadata, "o") == {"k": "v", "tai42.step_role": "tool-call", "tai42.timing": {"ms": 3}}
 
 
-def test_producer_metadata_decodes_an_encoded_object():
-    assert producer_metadata({"attributes.tai42.metadata": '{"k": 1}'}, "o") == {"k": 1}
+def test_a_promoted_string_the_server_decoded_stays_that_string():
+    assert producer_metadata({"attributes.tai42.timing": "42"}, "o") == {"tai42.timing": "42"}
 
 
 @pytest.mark.parametrize("metadata", [None, {}, {"team": "blue"}])

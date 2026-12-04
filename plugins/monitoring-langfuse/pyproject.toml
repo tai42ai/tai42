@@ -32,7 +32,7 @@ dependencies = [
     "tai42-kit[monitoring]>=23.0,<24",
     # The HTTP client the reader queries Langfuse's public REST API through.
     "httpx>=0.28",
-    # Decodes the REST answers and the recorded ``tai42.metadata`` attribute.
+    # Decodes the REST answers.
     "orjson>=3.11",
     # SecretStr for the Langfuse secret key and the settings base/config.
     "pydantic>=2.12",

@@ -1,7 +1,7 @@
 """The run read surface: ``get_trace`` and ``get_observation``.
 
 A run is a trace: the observations sharing a trace id. Its root (the one observation marked
-``isRootObservation``) carries the run's start, tags, input and output; its cost is the sum of every
+``isRootObservation``) carries the run's start, tags, input, output and metadata; its cost is the sum of every
 observation's.
 """
 
@@ -13,6 +13,8 @@ from tai42_contract.monitoring import (
     ObservationNotFoundError,
     TraceNotFoundError,
 )
+from tai42_kit.monitoring.decode import decode_payload
+from tai42_kit.monitoring.trace_assembly import assemble_trace
 
 from tai42_monitoring_langfuse.filters import string_clause
 from tai42_monitoring_langfuse.measures import _nonneg_number
@@ -20,7 +22,6 @@ from tai42_monitoring_langfuse.observation_query import (
     FULL_FIELDS,
     ObservationQuery,
     ObservationRow,
-    decode_io,
     observation_kind,
     producer_metadata,
     token_counts,
@@ -40,16 +41,12 @@ class TraceQuery(ObservationQuery):
             raise TraceNotFoundError(f"trace {trace_id} not found")
         root = next((row for row in rows if row.is_root_observation), None)
         costs = [row.total_cost for row in rows if _nonneg_number(row.total_cost)]
-        observations = sorted((self._map_observation(row) for row in rows), key=lambda o: (o.start, o.id))
-        return MonitoringTrace(
-            id=trace_id,
-            timestamp=root.start_time if root is not None else observations[0].start,
-            tags=list(root.tags or []) if root is not None else [],
-            input=decode_io(root.input) if root is not None else None,
-            output=decode_io(root.output) if root is not None else None,
-            metadata=root.metadata if root is not None else None,
+        return assemble_trace(
+            trace_id,
+            [self._map_observation(row) for row in rows],
+            root.id if root is not None else None,
+            tags=(root.tags or []) if root is not None else [],
             total_cost=sum(costs) if costs else None,
-            observations=observations,
         )
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
@@ -84,8 +81,8 @@ class TraceQuery(ObservationQuery):
             name=row.name,
             level=row.level,
             status_message=row.status_message,
-            input=decode_io(row.input),
-            output=decode_io(row.output),
+            input=decode_payload(row.input),
+            output=decode_payload(row.output),
             metadata=producer_metadata(row.metadata, row.id),
             model=row.model,
             **token_counts(row.usage_details),

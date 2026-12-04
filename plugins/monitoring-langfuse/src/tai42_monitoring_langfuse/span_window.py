@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from tai42_contract.monitoring import (
     NON_STEP_ROLES,
@@ -12,12 +13,13 @@ from tai42_contract.monitoring import (
     SpanKind,
     SpanWindowItem,
 )
+from tai42_kit.monitoring.decode import decode_payload
+from tai42_kit.monitoring.metadata_filter import metadata_matches
 
 from tai42_monitoring_langfuse.filters import environment_clause, span_clauses, string_clause, window_clauses
 from tai42_monitoring_langfuse.observation_query import (
     ObservationQuery,
     ObservationRow,
-    decode_io,
     observation_kind,
     producer_metadata,
 )
@@ -55,25 +57,26 @@ class SpanWindowQuery(ObservationQuery):
             clauses.append(string_clause("traceId", run))
         clauses += span_clauses(filter_)
         rows = await self._walk_all(client, fields=_WINDOW_FIELDS, clauses=clauses, expand_metadata=True)
-        items = [self._to_window_item(row) for row in rows if self._is_step(row)]
-        return _sort_window_items(items, order_by)
+        wanted = filter_.metadata if filter_ is not None else {}
+        items = [self._to_window_item(row, producer_metadata(row.metadata, row.id)) for row in rows]
+        steps = [item for item in items if self._is_step(item) and metadata_matches(item.metadata, wanted)]
+        return _sort_window_items(steps, order_by)
 
     @staticmethod
-    def _is_step(row: ObservationRow) -> bool:
+    def _is_step(item: SpanWindowItem) -> bool:
         """Whether a step-typed observation is a step: its producer metadata carries no non-step role."""
-        metadata = producer_metadata(row.metadata, row.id) or {}
-        return metadata.get(STEP_ROLE_METADATA_KEY) not in NON_STEP_ROLES
+        return (item.metadata or {}).get(STEP_ROLE_METADATA_KEY) not in NON_STEP_ROLES
 
     @staticmethod
-    def _to_window_item(row: ObservationRow) -> SpanWindowItem:
+    def _to_window_item(row: ObservationRow, metadata: dict[str, Any] | None) -> SpanWindowItem:
         return SpanWindowItem(
             id=row.id,
             parent_id=row.parent_observation_id,
             name=row.name,
             tags=list(row.tags or []),
-            input=decode_io(row.input),
-            output=decode_io(row.output),
-            metadata=row.metadata,
+            input=decode_payload(row.input),
+            output=decode_payload(row.output),
+            metadata=metadata,
             start=row.start_time,
             end=row.end_time,
         )

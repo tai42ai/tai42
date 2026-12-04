@@ -230,12 +230,12 @@ class OtelWriter:
             return orjson.dumps({UNENCODABLE_KEY: type_name}).decode()
 
     def metadata_attributes(self, metadata: Mapping[str, Any], record_name: str) -> dict[str, str]:
-        """Promoted keys as their own string attributes, every other key inside one ``tai42.metadata`` JSON object."""
+        """Promoted keys as their own JSON attributes, every other key inside one ``tai42.metadata`` JSON object."""
         out: dict[str, str] = {}
         rest: dict[str, Any] = {}
         for key, value in metadata.items():
             if key in PROMOTED_METADATA_KEYS:
-                out[key] = str(value) if isinstance(value, str) else self.encode_field(value, record_name)
+                out[key] = self.encode_field(value, record_name)
             else:
                 rest[key] = value
         if rest:

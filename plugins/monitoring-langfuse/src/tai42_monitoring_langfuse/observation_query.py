@@ -23,12 +23,12 @@ import orjson
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from tai42_contract.monitoring import (
-    PROMOTED_METADATA_KEYS,
     STEP_ROLE_METADATA_KEY,
     TIMING_METADATA_KEY,
     MonitoringError,
     SpanKind,
 )
+from tai42_kit.monitoring.decode import producer_metadata_from_decoded
 from tai42_kit.monitoring.otel.attributes import METADATA as PRODUCER_METADATA_ATTRIBUTE
 
 from tai42_monitoring_langfuse.filters import Clause
@@ -239,16 +239,6 @@ def observation_kind(obs_type: str) -> SpanKind:
     return _TYPE_TO_KIND.get(obs_type.upper(), SpanKind.CHAIN)
 
 
-def decode_io(value: Any) -> Any:
-    """An input or output value as the producer wrote it: a JSON string parsed, any other string kept as text."""
-    if not isinstance(value, str):
-        return value
-    try:
-        return orjson.loads(value)
-    except orjson.JSONDecodeError:
-        return value
-
-
 def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int | None]:
     """The token counts from Langfuse's usage keys ``input`` / ``output`` / ``total``; ``None`` when absent."""
     usage = usage or {}
@@ -261,28 +251,13 @@ def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int | None]:
 
 
 def producer_metadata(metadata: Mapping[str, Any] | None, observation_id: str) -> dict[str, Any] | None:
-    """The record's producer metadata: the decoded ``tai42.metadata`` object plus the promoted keys.
+    """The record's producer metadata from its span attributes under their flat ``attributes.<key>`` keys.
 
-    Read from the flat ``attributes.<key>`` metadata keys; ``None`` when the record carries none. A value that does
-    not decode to an object raises ``MonitoringError``.
+    The server answers each metadata value JSON-decoded once, and a value it could not decode as its text.
     """
-    if not metadata:
-        return None
-    producer: dict[str, Any] = {}
-    encoded = metadata.get(_ATTRIBUTE_KEY_PREFIX + PRODUCER_METADATA_ATTRIBUTE)
-    if isinstance(encoded, str):
-        try:
-            encoded = orjson.loads(encoded)
-        except orjson.JSONDecodeError as exc:
-            raise MonitoringError(
-                f"undecodable {PRODUCER_METADATA_ATTRIBUTE} attribute on observation {observation_id}"
-            ) from exc
-    if encoded is not None:
-        if not isinstance(encoded, Mapping):
-            raise MonitoringError(f"malformed {PRODUCER_METADATA_ATTRIBUTE} attribute on observation {observation_id}")
-        producer.update(encoded)
-    for key in PROMOTED_METADATA_KEYS:
-        flat = _ATTRIBUTE_KEY_PREFIX + key
-        if flat in metadata:
-            producer[key] = metadata[flat]
-    return producer or None
+    attributes = {
+        key.removeprefix(_ATTRIBUTE_KEY_PREFIX): value
+        for key, value in (metadata or {}).items()
+        if key.startswith(_ATTRIBUTE_KEY_PREFIX)
+    }
+    return producer_metadata_from_decoded(attributes, observation_id)

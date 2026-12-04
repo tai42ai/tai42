@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.monitoring import (
+    TIMING_METADATA_KEY,
     MonitoringError,
     MonitoringFilter,
     MonitoringLevel,
@@ -13,6 +14,7 @@ from tai42_contract.monitoring import (
     OrderBy,
     SpanKind,
 )
+from tai42_kit.monitoring.encode import encode_payload
 
 from tai42_monitoring_langfuse.observation_query import EXPAND_METADATA
 
@@ -33,7 +35,11 @@ def _steps(fake):
         tags=["a"],
         input='{"x": 1}',
         output="ok",
-        metadata={"attributes.tai42.metadata": '{"k": "' + "v" * 300 + '"}'},
+        metadata={
+            "attributes.tai42.metadata": '{"k": "' + "v" * 300 + '"}',
+            "attributes.tai42.step_role": '"tool-call"',
+            "resourceAttributes.service.name": "svc",
+        },
     )
     fake.add(
         id="chain",
@@ -50,7 +56,7 @@ def _steps(fake):
         parent_id="root",
         type="SPAN",
         start=T0 + timedelta(seconds=4),
-        metadata={"attributes.tai42.step_role": "grouping"},
+        metadata={"attributes.tai42.step_role": '"grouping"'},
     )
     fake.add(
         id="sub",
@@ -58,7 +64,7 @@ def _steps(fake):
         parent_id="tool",
         type="TOOL",
         start=T0 + timedelta(seconds=5),
-        metadata={"attributes.tai42.step_role": "sub_step"},
+        metadata={"attributes.tai42.step_role": '"sub_step"'},
     )
     fake.add(id="gen", trace_id="t1", parent_id="chain", type="GENERATION", start=T0 + timedelta(seconds=6))
     fake.add(id="evt", trace_id="t1", parent_id="chain", type="EVENT", start=T0 + timedelta(seconds=6))
@@ -77,7 +83,7 @@ async def test_one_item_per_step_newest_first(fake, reader):
     assert tool.tags_available is True
     assert tool.input == {"x": 1}
     assert tool.output == "ok"
-    assert tool.metadata == {"attributes.tai42.metadata": {"k": "v" * 300}}
+    assert tool.metadata == {"k": "v" * 300, "tai42.step_role": "tool-call"}
     assert tool.end == T0 + timedelta(seconds=2)
 
 
@@ -90,7 +96,7 @@ async def test_an_internal_record_is_not_an_item(fake, reader):
         type="CHAIN",
         name="checkpoint:get_tuple",
         start=T0 + timedelta(seconds=5),
-        metadata={"attributes.tai42.step_role": "internal"},
+        metadata={"attributes.tai42.step_role": '"internal"'},
     )
     items = await reader.list_spans_in_window(T0, T1)
     assert [i.id for i in items] == ["other-run", "chain", "tool", "root"]
@@ -152,8 +158,31 @@ async def test_filter_clauses_ride_the_filter_json(fake, reader):
         {"column": "totalCost", "operator": ">=", "value": 0.1, "type": "number"},
         {"column": "totalTokens", "operator": "<=", "value": 9, "type": "number"},
         {"column": "latency", "operator": ">=", "value": 1.0, "type": "number"},
-        {"column": "metadata", "type": "stringObject", "key": "team", "operator": "=", "value": "blue"},
     ]
+
+
+async def test_a_metadata_filter_matches_the_producer_metadata(fake, reader):
+    _steps(fake)
+    fake.add(
+        id="other-k",
+        trace_id="t1",
+        type="TOOL",
+        start=T0 + timedelta(seconds=9),
+        metadata={"attributes.tai42.metadata": '{"k": "w", "n": 3}', "k": "v" * 300},
+    )
+    fake.add(
+        id="numbered",
+        trace_id="t1",
+        type="TOOL",
+        start=T0 + timedelta(seconds=10),
+        metadata={"attributes.tai42.metadata": '{"k": "w", "n": 3}'},
+    )
+    by_key = await reader.list_spans_in_window(T0, T1, filter_=MonitoringFilter(metadata={"k": "v" * 300}))
+    assert [i.id for i in by_key] == ["tool"]
+    by_role = MonitoringFilter(metadata={"tai42.step_role": "tool-call"})
+    assert [i.id for i in await reader.list_spans_in_window(T0, T1, filter_=by_role)] == ["tool"]
+    by_number = MonitoringFilter(metadata={"k": "w", "n": "3"})
+    assert [i.id for i in await reader.list_spans_in_window(T0, T1, filter_=by_number)] == ["numbered", "other-k"]
 
 
 async def test_a_name_filter_selects_by_the_observation_name(fake, reader):
@@ -195,3 +224,20 @@ async def test_an_unknown_span_sort_is_not_served(fake, reader):
     _steps(fake)
     with pytest.raises(MonitoringReadNotServedError, match="cannot sort on 'cost'"):
         await reader.list_spans_in_window(T0, T1, order_by=OrderBy(field="cost"))
+
+
+async def test_an_item_carries_the_producer_metadata_the_writer_recorded(fake, reader):
+    recorded = {"note": "m" * 588}
+    timing = {"started": "2026-01-01T10:00:00Z", "spans": ["t" * 40 for _ in range(6)]}
+    fake.add(
+        id="echo",
+        trace_id="t1",
+        type="TOOL",
+        start=T0,
+        metadata={
+            "attributes.tai42.metadata": encode_payload(recorded),
+            "attributes.tai42.timing": encode_payload(timing),
+        },
+    )
+    [item] = await reader.list_spans_in_window(T0, T1)
+    assert item.metadata == {**recorded, TIMING_METADATA_KEY: timing}

@@ -160,8 +160,8 @@ def test_promoted_metadata_keys_are_own_attributes(writer: OtelWriter, exporter:
     )
     span.end()
     a = attrs(only(writer, exporter))
-    assert a[STEP_ROLE_METADATA_KEY] == "grouping"
-    assert a[TIMING_METADATA_KEY] == "absent"
+    assert a[STEP_ROLE_METADATA_KEY] == '"grouping"'
+    assert a[TIMING_METADATA_KEY] == '"absent"'
     assert orjson.loads(a[attr.METADATA]) == {"k": 1}
 
 

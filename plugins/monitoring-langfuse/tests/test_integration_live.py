@@ -190,8 +190,7 @@ async def test_the_step_window_lists_the_steps_with_their_metadata(written):
     [tool] = items
     assert tool.name == "echo"
     assert tool.tags == [_TAG]
-    assert tool.metadata is not None
-    assert tool.metadata["attributes.tai42.metadata"] == _LONG_METADATA
+    assert tool.metadata == {**_LONG_METADATA, TIMING_METADATA_KEY: _LONG_TIMING}
 
 
 async def test_metrics_count_runs_and_sum_usage(written):

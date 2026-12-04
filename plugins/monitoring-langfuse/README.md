@@ -145,8 +145,8 @@ govern. Two operator responsibilities:
   other failure — another status, the retries spent, a transport error or
   timeout, an answer that does not decode — raises `MonitoringError` naming the
   request, chained from its cause. A run is one trace with one root
-  observation: the run's start is its root's start. `get_trace` returns the trace or raises
-  `TraceNotFoundError`, and a failed read (e.g. a timeout) raises
+  observation: the run's start, input, output and metadata are its root's.
+  `get_trace` returns the trace or raises `TraceNotFoundError`, and a failed read (e.g. a timeout) raises
   `MonitoringError` — it is never mapped to "not found". `get_observation` reads one
   observation (`TraceNotFoundError` when the trace is absent,
   `ObservationNotFoundError` when the trace holds no such observation); an
@@ -159,6 +159,9 @@ govern. Two operator responsibilities:
 - **Step window**: `list_spans_in_window` selects one item per step by the
   producers' `tai42.step_role` marker (a `grouping`, `sub_step` or `internal`
   record is never an item) and by type (generations, embeddings and events never are).
+  An item's `metadata` is its producer metadata, and a filter's `metadata`
+  entries match it on the decoded records, since Langfuse matches a metadata
+  clause on one stored attribute and the producer keys share one.
 - **Metrics**: the run count and run latency are read over the runs' roots,
   cost and tokens over every observation, merged on the time bucket; the model
   dimension reads every observation.
