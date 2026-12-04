@@ -162,8 +162,8 @@ def check_format_payload(answer_format: AnswerFormat, payload: dict[str, Any] | 
     elif answer_format is AnswerFormat.FREE:
         _check_free_payload(payload)
     # Admit each ``wording`` member only on a send the format draws its control or sentence on —
-    # the one admission table, shared with the delivery frame. FREE is a caller-only inter-run shape
-    # with no human surface, so it carries no wording (refused above as an extra key).
+    # the one admission table, shared with the delivery frame. FREE draws no platform text, so it
+    # carries no wording (refused above as an extra key).
     if wording is not None and answer_format is not AnswerFormat.FREE:
         check_wording_for_ask(
             wording,
@@ -173,14 +173,23 @@ def check_format_payload(answer_format: AnswerFormat, payload: dict[str, Any] | 
         )
 
 
-def check_addressing(*, to: str, mode: str, question: str, payload: dict[str, Any] | None, answer_format: str) -> None:
+def check_addressing(
+    *,
+    to: str,
+    mode: str,
+    question: str,
+    payload: dict[str, Any] | None,
+    answer_format: str,
+    session: str | None,
+) -> None:
     """Reject every bad ``to`` addressing combination — the one rule the model validator and the ask door share.
 
     A ``caller`` ask parks the asking run and is resolved by another run out of band, so it cannot
-    block synchronously and needs either a question or a payload. A ``user`` ask has no resolving
-    run, so ``payload`` and the unconstrained ``free`` format (a caller-only inter-run shape) are
-    both refused. Each violated rule raises ``ValueError`` loudly, so neither a durable record nor an
-    ask call can ever hold an invalid addressing combination.
+    block synchronously and needs either a question or a payload. A ``user`` ask of a run that is
+    no session has no resolving run, so ``payload`` and the unconstrained ``free`` format are both
+    refused; a session's ask (``session`` set) is resolved by the session's owner on the answer
+    door, so it admits both. Each violated rule raises ``ValueError`` loudly, so neither a durable
+    record nor an ask call can ever hold an invalid addressing combination.
     """
     if to == "caller":
         if mode != "async":
@@ -191,15 +200,19 @@ def check_addressing(*, to: str, mode: str, question: str, payload: dict[str, An
             # A caller ask with no question text carries its intent in ``payload``; both empty leaves
             # the resolving run nothing to act on.
             raise ValueError("to='caller' requires a question or a payload")
+    elif session is not None:
+        if not question and payload is None:
+            # A structured ask's payload is its question; both empty leaves the owner nothing to read.
+            raise ValueError("a session's ask requires a question or a payload")
     else:
         if payload is not None:
-            # ``payload`` is the caller-ask channel to another run; a user ask has no resolving run
-            # to hand it to.
-            raise ValueError("payload is only valid with to='caller'")
+            # ``payload`` is the caller-ask channel to another run; a user ask of a run that is no
+            # session has no resolving run to hand it to.
+            raise ValueError("payload is only valid with to='caller' or on a session's ask")
         if answer_format == "free":
-            # FREE is the unconstrained inter-run answer shape; a human answer door renders a typed
-            # surface (text/confirm/select/form/external), never free JSON.
-            raise ValueError("answer_format 'free' is only valid with to='caller'")
+            # FREE is the unconstrained structured answer; outside a session a human answer door
+            # renders a typed surface (text/confirm/select/form/external), never free JSON.
+            raise ValueError("answer_format 'free' is only valid with to='caller' or on a session's ask")
 
 
 class InteractionRequest(BaseModel):
@@ -217,9 +230,9 @@ class InteractionRequest(BaseModel):
     # async (a sync one is refused) and its every question field is shape-checked but no
     # delivery/notification is performed.
     to: Literal["user", "caller"] = "user"
-    # A structured payload a ``caller`` ask hands to the resolving run in place of (or
-    # beside) the question text. Forbidden on a ``user`` ask; when given, ``question``
-    # may be empty. None for a plain question.
+    # A structured payload a ``caller`` ask hands to the resolving run, or a session's ask hands
+    # its owner, in place of (or beside) the question text. Forbidden on a ``user`` ask of a run
+    # that is no session; when given, ``question`` may be empty. None for a plain question.
     payload: dict[str, Any] | None = None
     # What the expiry reaper does when a parked ask's deadline lapses unanswered.
     # ``kill`` (the default) tears the whole run chain down; ``resume`` resumes the
@@ -268,6 +281,13 @@ class InteractionRequest(BaseModel):
     # The kind of the principal ``audience`` names, resolved by the write clamp from that
     # principal's row at the write; None exactly where ``audience`` is.
     audience_kind: PrincipalKind | None = None
+    # The minted key the raising run was bound as, stamped from its bound identity and never taken
+    # from a caller; None for a run bound as an account. A restricted key reads the asks whose
+    # ``key`` it is.
+    key: str | None = None
+    # The session whose ask this is, stamped from the raising run; None for an ask of a run that
+    # is no session.
+    session: str | None = None
     # Display-only media shown WITH the question: images and links the human sees when
     # reading it. It never becomes part of the answer. It renders in the inbox AND, on a
     # channel-delivered ask, is forwarded on ``ChannelDelivery.media`` to the channel plugin
@@ -427,6 +447,7 @@ class InteractionRequest(BaseModel):
             question=self.question,
             payload=self.payload,
             answer_format=self.answer_format,
+            session=self.session,
         )
         return self
 

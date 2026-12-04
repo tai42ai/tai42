@@ -41,31 +41,32 @@ async def test_cancel_recancel_is_404(wired):
     assert (await router.cancel(make_request("POST", path_params={"interaction_id": "p1"}))).status_code == 404
 
 
-async def test_cancel_audience_holder_200(wired):
-    await _seed_addressed(wired, "ad", "gad", "keyA")
+async def test_cancel_by_the_key_of_the_ask_200(wired):
+    await _seed_addressed(wired, "ad", "gad", "alice", key="keyA")
     with _identity(user_id="keyA", owner="alice"):
         resp = await router.cancel(make_request("POST", path_params={"interaction_id": "ad"}))
     assert resp.status_code == 200
 
 
-async def test_cancel_other_restricted_403(wired):
-    await _seed_addressed(wired, "ad", "gad", "keyA")
-    with _identity(user_id="keyB", owner="bob"):
+async def test_cancel_by_a_sibling_key_403(wired):
+    await _seed_addressed(wired, "ad", "gad", "alice", key="keyA")
+    with _identity(user_id="keyB", owner="alice"):
         resp = await router.cancel(make_request("POST", path_params={"interaction_id": "ad"}))
     assert resp.status_code == 403
     assert _json(resp)["error"] == "interaction is addressed to another identity"
 
 
-async def test_cancel_unrestricted_addressed_200(wired):
+async def test_cancel_of_an_addressed_ask_by_an_administrator_403(wired):
     await _seed_addressed(wired, "ad", "gad", "alice")
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         resp = await router.cancel(make_request("POST", path_params={"interaction_id": "ad"}))
-    assert resp.status_code == 200
+    assert resp.status_code == 403
+    assert _json(resp)["error"] == "interaction is addressed to another identity"
 
 
-async def test_cancel_restricted_unaddressed_403(wired):
+async def test_cancel_of_an_unaddressed_ask_by_a_member_s_key_403(wired):
     await _seed_addressed(wired, "un", "gun", None)
     with _identity(user_id="keyA", owner="alice"):
         resp = await router.cancel(make_request("POST", path_params={"interaction_id": "un"}))
     assert resp.status_code == 403
-    assert _json(resp)["error"] == "restricted identities may cancel only interactions addressed to them"
+    assert _json(resp)["error"] == "interaction is addressed to the administrators"

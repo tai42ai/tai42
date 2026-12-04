@@ -38,6 +38,7 @@ from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
 
+from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import RecordingHooks, configure_interactions_store, make_wired
 
 
@@ -835,7 +836,8 @@ async def test_cancel_door_routes_to_kill_park(wired, monkeypatch):
 
     monkeypatch.setattr(ops, "kill_park", _spy)
     await _add_park(wired, iid="cd", delivery=None, run_delivery_id="rd-cd")
-    await ops.cancel_interaction("cd")
+    with bound_caller_identity("answerer-x", is_admin=True):
+        await ops.cancel_interaction("cd")
     assert calls == ["cd"]
 
 
@@ -848,7 +850,8 @@ async def test_the_cancel_door_delivers_an_addressed_runs_terminal_as_the_parks_
     _register(_recording_handler([]))
     await _add_park(wired, iid="cc", delivery=_ADDRESS, run_delivery_id="rd-cc", park_context=_CAPTURED)
 
-    await ops.cancel_interaction("cc")
+    with bound_caller_identity("answerer-x", is_admin=True):
+        await ops.cancel_interaction("cc")
 
     assert _deliveries(tools) == [_KILLED]
     assert wired.bound_identities == [("svc-key", "fp-1")]
@@ -1228,7 +1231,8 @@ async def test_cancel_door_passes_the_withdrawn_terminal(wired, monkeypatch):
 
     monkeypatch.setattr(ops, "kill_park", _spy)
     await _add_park(wired, iid="cdw", delivery=None, run_delivery_id="rd-cdw")
-    await ops.cancel_interaction("cdw")
+    with bound_caller_identity("answerer-x", is_admin=True):
+        await ops.cancel_interaction("cdw")
     assert terminals == [PARK_COMPLETION_WITHDRAWN]
 
 
@@ -1626,8 +1630,9 @@ async def test_the_cancel_door_answers_200_then_404_when_a_member_is_not_ready(w
     await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-cd2")
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-cd2")
 
-    assert await ops.cancel_interaction("p1") == {"interaction_id": "p1", "status": "cancelled"}
-    with pytest.raises(NotFoundError):
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.cancel_interaction("p1") == {"interaction_id": "p1", "status": "cancelled"}
+    with pytest.raises(NotFoundError), bound_caller_identity("answerer-x", is_admin=True):
         await ops.cancel_interaction("p1")
     assert await _kill_due_present(wired, "A")
 

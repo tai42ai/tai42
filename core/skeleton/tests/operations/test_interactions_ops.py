@@ -9,6 +9,7 @@ shared in-memory fake wired at the operation module's ``client_ctx`` seam.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -29,6 +30,8 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 
+from .._fakes.caller_identity import deployment_caller
+
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
@@ -36,6 +39,13 @@ def _interactions_store_configured(monkeypatch):
     # feature, so configure its store — the fake connection still stands in; only the
     # presence gate reads this env var.
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+
+
+@pytest.fixture(autouse=True)
+def _deployment_caller() -> Iterator[None]:
+    # A door always runs with its caller bound; with access control off that is the deployment.
+    with deployment_caller():
+        yield
 
 
 @pytest.fixture

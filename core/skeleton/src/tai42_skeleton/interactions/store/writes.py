@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import SubjectCandidates
 
 from . import events, records, scripts, serde, ttl
+from .address import AskAddress
 from .writes_base import AskTo, _StoreWritesBase
 
 # The three end states ``prune_pending`` distinguishes: ``"pruned"`` deleted a
@@ -177,11 +178,9 @@ class _StoreWrites(_StoreWritesBase):
         # single ``hget`` inside its WATCH loop without deserializing the request.
         if request.sensitive:
             state_mapping["sensitive"] = "1"
-        if request.audience is not None:
-            # Denormalized like ``sensitive`` so the answered/removed events can carry
-            # the question's audience from a single ``hget`` inside the claim's WATCH
-            # loop. Absent means an unaddressed question (audience None).
-            state_mapping["audience"] = request.audience
+        # The ask's address, denormalized like ``sensitive`` so the answered/removed events carry
+        # it from one read inside the claim's WATCH loop. An absent field is a None one.
+        state_mapping.update(AskAddress.of_request(request).as_fields())
         if request.mode == "async":
             # An async request always carries a continuation tool + identity
             # (model-validated); the fingerprint is the captured fire key (``""`` for
@@ -501,9 +500,8 @@ class _StoreWrites(_StoreWritesBase):
                         raise RuntimeError(
                             f"pending count missing for group {group_id!r} with a live state {interaction_id!r}"
                         )
-                    # The question's audience rides the removed event so the tail-only
-                    # SSE filters the frame directly (absent = an unaddressed question).
-                    audience = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "audience")))
+                    # The ask's address rides the removed event so the tail-only SSE gates the frame.
+                    address = await self._read_address(pipe, state_key)
                     # The question's own media ids drop from the group's media index as
                     # it leaves pending; the media keys expire on their group TTL.
                     media_ids_field = serde.as_str(
@@ -555,7 +553,7 @@ class _StoreWrites(_StoreWritesBase):
                         cast(
                             "dict[Any, Any]",
                             events._event_fields(
-                                events.REMOVED_EVENT, interaction_id, group_id, audience, reason=reason
+                                events.REMOVED_EVENT, interaction_id, group_id, address, reason=reason
                             ),
                         ),
                         maxlen=events._EVENTS_MAXLEN,

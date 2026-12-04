@@ -9,11 +9,12 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.interactions import AskAnswer, InteractionResponse, MediaItem
+from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse, MediaItem
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.operations.response_models.interactions import InteractionWindow
 from tai42_skeleton.routers import interactions as router
 
 from ..._helpers import await_add_event
@@ -24,6 +25,7 @@ from ._harness import (
     _identity,
     _json,
     _media_request,
+    _plain_request,
     _plain_request_dated,
     _seed,
     _seed_addressed,
@@ -35,7 +37,7 @@ from ._harness import (
 
 async def test_list_add_carries_external_url(wired):
     await _seed(wired)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert page["items"], page
     assert page["items"][0]["format_payload"]["url"] == "https://ext.example/resource"
@@ -45,7 +47,7 @@ async def test_list_prunes_phantom_group(wired):
     # A group in the pending index whose stream expired must be pruned, not counted —
     # the list door prunes it — the reconciliation the pending read performs.
     wired.fake._zadd(wired.store.pending_key, {"gone": 1.0})
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert "gone" not in wired.fake._zsets.get(wired.store.pending_key, {})
     assert page["total"] == 0
@@ -65,7 +67,7 @@ async def test_list_reconciles_abandoned_past_deadline(wired):
     done_resp = InteractionResponse(interaction_id="done", answer="x", answered_by="tester", answered_at=now)
     await wired.store.record_answer(wired.fake, done_resp, "g", reply_ttl=60)
 
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     add_ids = [item["interaction_id"] for item in page["items"]]
     assert add_ids == ["live"]  # dead abandoned, done answered — only live surfaces
@@ -89,7 +91,7 @@ async def test_list_add_carries_sensitive_flag(wired):
     # The sensitive flag must reach the client on the list add frame so the UI
     # can label the answered state — not just live in a render fixture.
     await wired.store.add(wired.fake, _sensitive_request(wired.store), idle_ttl=86400)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert page["items"], page
     assert page["items"][0]["sensitive"] is True
@@ -98,7 +100,7 @@ async def test_list_add_carries_sensitive_flag(wired):
 async def test_list_non_sensitive_add_carries_sensitive_false(wired):
     # Regression: an ordinary question serializes sensitive: false, never omitted.
     await _seed(wired)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert page["items"], page
     assert page["items"][0]["sensitive"] is False
@@ -107,7 +109,7 @@ async def test_list_non_sensitive_add_carries_sensitive_false(wired):
 async def test_list_add_carries_media(wired):
     # The media list rides the list add frame as plain JSON dicts (exclude_none).
     await wired.store.add(wired.fake, _media_request(wired.store, media=_MEDIA_ITEMS), idle_ttl=86400)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert page["items"], page
     assert page["items"][0]["media"] == _EXPECTED_MEDIA_FRAME
@@ -118,7 +120,7 @@ async def test_list_pages_bounds_cap_and_next_page(wired):
 
     for i in range(3):
         await _seed_addressed(wired, f"p{i}", f"g{i}", None)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page1 = await ops.list_interactions(page=1, page_size=2)
         assert len(page1["items"]) == 2
         assert page1["total"] == 3
@@ -141,7 +143,7 @@ async def test_list_off_store_answers_empty_page(wired, monkeypatch):
     from tai42_skeleton.operations import BadRequestError
 
     monkeypatch.setattr(ops, "interactions_store_configured", lambda: False)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions(page=1, page_size=5000)
         assert page == {"items": [], "total": 0, "page": 1, "page_size": 200, "next_page": None, "truncated": False}
         # A malformed window is a 400 even with the store OFF — no configured-vs-off oracle.
@@ -152,7 +154,7 @@ async def test_list_off_store_answers_empty_page(wired, monkeypatch):
 async def test_list_add_without_media_omits_key(wired):
     # A question without media carries NO ``media`` key (absent, not null).
     await _seed(wired)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert page["items"], page
     assert "media" not in page["items"][0]
@@ -204,55 +206,67 @@ async def test_ask_media_persists_and_frame_carries_it(wired):
 
 
 async def test_list_media_frame_filtered_by_audience(wired):
-    # Media rides the list item identically under the audience filter: a restricted caller
-    # sees its OWN addressed media question (media intact) and NOT another identity's.
-    mine = _media_request(wired.store, iid="mine", gid="gm", media=_MEDIA_ITEMS, audience="keyA")
+    # Media rides the list item identically under the gate: a restricted key sees its OWN
+    # ask's media question (media intact) and NOT another identity's.
+    mine = _media_request(wired.store, iid="mine", gid="gm", media=_MEDIA_ITEMS, audience="alice", key="keyA")
     other = _media_request(wired.store, iid="other", gid="go", media=_MEDIA_ITEMS, audience="bob")
     await wired.store.add(wired.fake, mine, idle_ttl=86400)
     await wired.store.add(wired.fake, other, idle_ttl=86400)
     with _identity(user_id="keyA", owner="alice"):
         page = await ops.list_interactions()
     assert [item["interaction_id"] for item in page["items"]] == ["mine"]
-    assert page["total"] == 1  # the audience filter runs BEFORE paging — an honest total
+    assert page["total"] == 1  # the gate runs BEFORE paging — an honest total
     assert page["items"][0]["media"] == _EXPECTED_MEDIA_FRAME
 
 
 async def test_list_media_frame_broadcast(wired):
-    # An unrestricted operator sees a broadcast (unaddressed) media question, media intact.
+    # An administrator sees an unaddressed media question, media intact.
     broadcast = _media_request(wired.store, iid="cast", gid="gc", media=_MEDIA_ITEMS, audience=None)
     await wired.store.add(wired.fake, broadcast, idle_ttl=86400)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
     assert [item["interaction_id"] for item in page["items"]] == ["cast"]
     assert page["items"][0]["media"] == _EXPECTED_MEDIA_FRAME
 
 
-async def test_list_restricted_shows_only_addressed(wired):
-    await _seed_addressed(wired, "a1", "ga", "keyA")
-    await _seed_addressed(wired, "b1", "gb", "bob")
-    await _seed_addressed(wired, "own1", "gown", "alice")  # addressed to keyA's OWNER
-    await _seed_addressed(wired, "o1", "go", None)  # broadcast/operator
+async def test_list_a_restricted_key_shows_only_the_asks_whose_key_it_is(wired):
+    await _seed_addressed(wired, "a1", "ga", "alice", key="keyA")
+    await _seed_addressed(wired, "b1", "gb", "alice", key="keyB")
+    await _seed_addressed(wired, "own1", "gown", "alice")  # addressed to keyA's OWNER, raised by the account
+    await _seed_addressed(wired, "o1", "go", None)
     with _identity(user_id="keyA", owner="alice"):
         page = await ops.list_interactions()
-    # Only keyA's OWN-addressed question — not bob's, not the unaddressed broadcast, and
-    # NOT the one addressed to its owner "alice" (key-keyed, not owner-keyed).
+    # Only keyA's own ask — not a sibling key's, not the unaddressed one, and NOT the one its
+    # owner's account raised (key-keyed, not owner-keyed).
     assert [item["interaction_id"] for item in page["items"]] == ["a1"]
-    assert page["total"] == 1  # the audience filter runs BEFORE paging
+    assert page["total"] == 1  # the gate runs BEFORE paging
 
 
-async def test_list_unrestricted_shows_all(wired):
+async def test_list_an_account_shows_every_ask_addressed_to_it_and_nothing_else(wired):
+    await _seed_addressed(wired, "a1", "ga", "alice", key="keyA")
+    await _seed_addressed(wired, "own1", "gown", "alice")
+    await _seed_addressed(wired, "b1", "gb", "bob")
+    await _seed_addressed(wired, "o1", "go", None)
+    with _identity(user_id="alice"):
+        page = await ops.list_interactions()
+    assert sorted(item["interaction_id"] for item in page["items"]) == ["a1", "own1"]
+
+
+async def test_list_an_administrator_shows_the_unaddressed_and_the_service_principal_s_asks_alone(wired):
     await _seed_addressed(wired, "a1", "ga", "alice")
     await _seed_addressed(wired, "o1", "go", None)
-    # An unrestricted (authenticated, no owner) caller reads the full inbox.
-    with _identity(user_id="op1", owner=None):
+    service = _plain_request(wired.store, AnswerFormat.TEXT, iid="s1", gid="gs", audience="svc", key="svc-key")
+    await wired.store.add(wired.fake, service.model_copy(update={"audience_kind": "service"}), idle_ttl=86400)
+    with _identity(user_id="op1", is_admin=True):
         page = await ops.list_interactions()
-    assert sorted(item["interaction_id"] for item in page["items"]) == ["a1", "o1"]
+    assert sorted(item["interaction_id"] for item in page["items"]) == ["o1", "s1"]
+    assert next(item for item in page["items"] if item["interaction_id"] == "s1")["audience"] == "svc"
 
 
-async def test_pending_operator_gets_items_and_count(wired):
+async def test_pending_administrator_gets_the_unaddressed_items_and_count(wired):
     park = _async_park(wired.store, iid="p1", channel="telegram", recipient="@ops")
     await wired.store.add(wired.fake, park, idle_ttl=86400)
-    with _identity(user_id="op1", owner=None):
+    with _identity(user_id="op1", is_admin=True):
         result = await ops.list_pending_interactions()
     assert result["count"] == 1
     assert result["items"][0]["interaction_id"] == "p1"
@@ -261,10 +275,12 @@ async def test_pending_operator_gets_items_and_count(wired):
 
 
 async def test_pending_restricted_caller_sees_only_its_addressed_slice(wired):
-    # A restricted caller gets the inbox's audience filter, never a 403 — this
-    # operation is PROJECTED, and a projected route must agree with the gate for
-    # every identity it is projected to (the owned-keys e2e pins that invariant).
-    await wired.store.add(wired.fake, _async_park(wired.store, iid="mine", audience="u1"), idle_ttl=86400)
+    # A restricted caller gets the inbox's gate, never a 403 — this operation is
+    # PROJECTED, and a projected route must agree with the gate for every identity it is
+    # projected to (the owned-keys e2e pins that invariant).
+    await wired.store.add(
+        wired.fake, _async_park(wired.store, iid="mine", audience="owner-1", key="u1"), idle_ttl=86400
+    )
     await wired.store.add(
         wired.fake, _async_park(wired.store, iid="other", gid="og", audience="owner-2"), idle_ttl=86400
     )
@@ -285,9 +301,11 @@ async def test_pending_route_returns_data_envelope(wired):
 
 
 async def test_pending_route_restricted_gets_filtered_200(wired):
-    # Through the route a restricted caller is served (200) with only its own
-    # addressed slice — the projected-route/gate agreement, not a denial.
-    await wired.store.add(wired.fake, _async_park(wired.store, iid="mine", audience="u1"), idle_ttl=86400)
+    # Through the route a restricted caller is served (200) with only its own slice — the
+    # projected-route/gate agreement, not a denial.
+    await wired.store.add(
+        wired.fake, _async_park(wired.store, iid="mine", audience="owner-1", key="u1"), idle_ttl=86400
+    )
     await wired.store.add(
         wired.fake, _async_park(wired.store, iid="other", gid="og", audience="owner-2"), idle_ttl=86400
     )
@@ -303,9 +321,9 @@ async def test_pending_route_clamps_limit(wired, monkeypatch):
     captured: dict[str, int] = {}
     real = InteractionStore.list_pending
 
-    async def spy(self, r, *, now, limit):
+    async def spy(self, r, *, now, readable, limit):
         captured["limit"] = limit
-        return await real(self, r, now=now, limit=limit)
+        return await real(self, r, now=now, readable=readable, limit=limit)
 
     monkeypatch.setattr(InteractionStore, "list_pending", spy)
     # Above the cap clamps down; below 1 clamps up — never refused.
@@ -325,7 +343,7 @@ async def test_pending_route_non_integer_limit_400(wired):
 async def test_pending_route_default_limit_500(wired, monkeypatch):
     captured: dict[str, int] = {}
 
-    async def spy(self, r, *, now, limit):
+    async def spy(self, r, *, now, readable, limit):
         captured["limit"] = limit
         return []
 
@@ -333,3 +351,24 @@ async def test_pending_route_default_limit_500(wired, monkeypatch):
     resp = await router.list_pending_interactions(make_request("GET"))
     assert resp.status_code == 200
     assert captured["limit"] == 500
+
+
+async def test_list_a_structured_ask_s_frame_carries_its_payload_whole_beside_the_question(wired):
+    structured = _plain_request(wired.store, AnswerFormat.TEXT, iid="st", gid="gst", audience="alice").model_copy(
+        update={
+            "session": "s1",
+            "question": "",
+            "answer_format": AnswerFormat.FREE,
+            "payload": {"tool": "execute", "args": {"n": [1, 2]}},
+        }
+    )
+    await wired.store.add(wired.fake, InteractionRequest.model_validate(structured.model_dump()), idle_ttl=86400)
+    await _seed_addressed(wired, "plain", "gp", "alice")
+    with _identity(user_id="alice"):
+        page = await ops.list_interactions()
+    frames = {item["interaction_id"]: item for item in page["items"]}
+    assert frames["st"]["payload"] == {"tool": "execute", "args": {"n": [1, 2]}}
+    assert (frames["st"]["question"], frames["st"]["answer_format"]) == ("", "free")
+    assert "payload" not in frames["plain"]
+    served = {frame.interaction_id: frame for frame in InteractionWindow.model_validate(page).items}
+    assert served["st"].payload == {"tool": "execute", "args": {"n": [1, 2]}}

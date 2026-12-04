@@ -37,12 +37,14 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as ask_delivery
 from tai42_skeleton.interactions.ask import wait as wait_module
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as interaction_ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._helpers import set_public_base_url
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming
 
@@ -185,7 +187,7 @@ async def _ask(
     )
     await ask_delivery.deliver_with_retry(
         channel,
-        frame,
+        DeliveryFrames(first=frame, fallback=None),
         interactions.store,
         window,
         channel="twilio",
@@ -420,7 +422,9 @@ async def test_an_operator_answer_writes_nothing_to_the_ask_record(lua_env, inte
         idle_ttl=86400,
     )
 
-    assert await interaction_ops.answer_interaction(_INTERACTION, "yes") == {
+    with bound_caller_identity("operator", is_admin=True):
+        answered = await interaction_ops.answer_interaction(_INTERACTION, "yes")
+    assert answered == {
         "interaction_id": _INTERACTION,
         "status": "answered",
     }
@@ -435,7 +439,8 @@ async def test_an_operator_answer_leaves_a_provisional_ask_record_provisional(lu
     await _ask(lua_env, interactions, _AskChannel("ok"))
     sent = await _the_record(lua_env)
 
-    await interaction_ops.answer_interaction(_INTERACTION, "yes")
+    with bound_caller_identity("operator", is_admin=True):
+        await interaction_ops.answer_interaction(_INTERACTION, "yes")
 
     after = await _the_record(lua_env)
     assert after == sent

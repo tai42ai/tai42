@@ -29,6 +29,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import delivery as delivery_module
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
@@ -208,7 +209,7 @@ async def _deliver(
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
     await delivery_module.deliver_with_retry(
         channel_obj,
-        _frame(window),
+        DeliveryFrames(first=_frame(window), fallback=None),
         cast(Any, object()),
         window,
         channel="synthetic",

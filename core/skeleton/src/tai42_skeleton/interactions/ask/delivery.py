@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from tai42_contract.channels import Channel, ChannelDelivery, ChannelDeliveryError, SendOutcome
+from tai42_contract.channels import Channel, ChannelDelivery, ChannelDeliveryError, ChannelInputError, SendOutcome
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions import (
     AnswerFormat,
@@ -31,6 +31,8 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
+from .session_frames import DeliveryFrames
+from .text_form import ask_text_form
 from .timing import DeadlineWindow
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,7 @@ def build_delivery_frame(
     interaction_id: str,
     recipient: str | None,
     question: str,
+    payload: dict[str, Any] | None,
     fmt: AnswerFormat,
     options: list[str] | None,
     format_payload: dict[str, Any] | None,
@@ -109,44 +112,44 @@ def build_delivery_frame(
 ) -> ChannelDelivery:
     """Build the frozen ``ChannelDelivery`` frame reused across delivery attempts.
 
-    Carries the question + format + suggested options, a form's normalized schema/prefill/pages, the
-    display media (absolute served refs), the per-send ``wording`` catalogue, the digression policy,
-    the callback URL, the stored deadline and whether the answer is ``sensitive`` (its body not to be
-    persisted).
+    Carries the ask's text form (:func:`~.text_form.ask_text_form`) + format + suggested options, a
+    form's normalized schema/prefill/pages, the display media (absolute served refs), the per-send
+    ``wording`` catalogue, the digression policy, the callback URL, the stored deadline and whether
+    the answer is ``sensitive`` (its body not to be persisted).
     """
-    payload = format_payload or {}
+    fields = format_payload or {}
     is_form = fmt is AnswerFormat.FORM
     return ChannelDelivery(
         interaction_id=interaction_id,
         recipient=recipient,
-        question=question,
+        question=ask_text_form(question, payload),
         answer_format=fmt.value,
         options=options,
         # For a form the normalized schema rides the delivery; the payload builder
         # already required and normalized it above (before any persist).
-        schema=payload.get("schema") if is_form else None,
+        schema=fields.get("schema") if is_form else None,
         # A form's per-send prefill/options and stepped pages ride the delivery too,
         # re-parsed from the payload the request already validated — the channel plugin
         # renders them into its own form surface. None for every other format.
-        data=(FormData.model_validate(payload["data"]) if is_form and payload.get("data") is not None else None),
+        data=(FormData.model_validate(fields["data"]) if is_form and fields.get("data") is not None else None),
         pages=(
-            [FormPage.model_validate(page) for page in payload["pages"]]
-            if is_form and payload.get("pages") is not None
+            [FormPage.model_validate(page) for page in fields["pages"]]
+            if is_form and fields.get("pages") is not None
             else None
         ),
         # A reacting form's triggers ride the delivery too, re-parsed from the payload the
         # request already validated, so the channel renders the reactive controls and routes
         # each trigger back through the reaction door. None for a static form / non-form.
         reactions=(
-            FormReactions.model_validate(payload["reactions"])
-            if is_form and payload.get("reactions") is not None
+            FormReactions.model_validate(fields["reactions"])
+            if is_form and fields.get("reactions") is not None
             else None
         ),
         # The per-send ``wording`` catalogue rides the delivery too, re-parsed from the payload the
         # request already validated, so the channel draws the caller's words. Its admission is
         # re-checked on the frame against this format — the delivery frame is bounded exactly as the
         # ask. None otherwise.
-        wording=(Wording.model_validate(payload["wording"]) if payload.get("wording") is not None else None),
+        wording=(Wording.model_validate(fields["wording"]) if fields.get("wording") is not None else None),
         # The question's display media rides the delivery too — the SAME stored items,
         # here with any data: image substituted to an ABSOLUTE served reference, so a
         # vendor can fetch it off-origin. None when the ask carried no media.
@@ -161,6 +164,10 @@ def build_delivery_frame(
     )
 
 
+class DeliveryExpiredError(ChannelDeliveryError):
+    """The ask's deadline passed before an attempt: nothing was sent, and nothing more is."""
+
+
 def _refuse_expired(delivery_frame: ChannelDelivery, interaction_id: str) -> None:
     """Raise a terminal delivery error when the delivery's ``timeout_at`` has passed; nothing is sent.
 
@@ -168,16 +175,23 @@ def _refuse_expired(delivery_frame: ChannelDelivery, interaction_id: str) -> Non
     ``Channel.deliver``, so no channel carries its own.
     """
     if delivery_frame.timeout_at <= datetime.now(UTC):
-        raise ChannelDeliveryError(
+        raise DeliveryExpiredError(
             f"interaction {interaction_id} already timed out "
             f"(timeout_at={delivery_frame.timeout_at.isoformat()}); nothing was sent",
             retryable=False,
         )
 
 
+def _refused_by_the_channel(exc: BaseException) -> bool:
+    """Whether ``exc`` is the channel's typed refusal of a frame at its send: a limit of the channel, never a fault."""
+    if isinstance(exc, ChannelInputError):
+        return True
+    return isinstance(exc, ChannelDeliveryError) and not exc.retryable and not isinstance(exc, DeliveryExpiredError)
+
+
 async def deliver_with_retry(
     channel_obj: Channel,
-    delivery_frame: ChannelDelivery,
+    frames: DeliveryFrames,
     store: InteractionStore,
     window: DeadlineWindow,
     *,
@@ -207,6 +221,12 @@ async def deliver_with_retry(
     outside any conversation goes out unrecorded. The pre-send address is the channel's
     ``resolve_address``; a target it refuses is a terminal failure before any attempt.
 
+    ``frames.first`` is sent; a typed refusal of it at its send (the channel's
+    ``ChannelInputError``, or a ``ChannelDeliveryError`` that is not ``retryable``) falls to
+    ``frames.fallback`` where there is one, sent by the same retry loop with its attempts counted
+    afresh, inside the same send record and the same deadline. Any other end of a frame's send,
+    and any failure of the fallback, is terminal.
+
     The retry policy is read from the interactions settings at each decision, never kept across
     an await.
     """
@@ -229,23 +249,41 @@ async def deliver_with_retry(
             raise
         return
     attempts = SendAttempts()
-    ask = AskSend(interaction_id=interaction_id, answer_format=delivery_frame.answer_format, sensitive=sensitive)
-    part = AnswerPart(message=question, media=delivery_frame.media)
+    ask = AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive)
+    part = AnswerPart(message=question, media=frames.first.media)
+
+    async def send_frame(frame: ChannelDelivery) -> SendOutcome:
+        return await _attempt_loop(
+            channel_obj, frame, window, attempts, channel=channel, recipient=recipient, interaction_id=interaction_id
+        )
 
     async def send() -> SendOutcome | None:
-        return await _attempt_loop(
-            channel_obj,
-            delivery_frame,
-            store,
-            window,
-            attempts,
-            channel=channel,
-            recipient=recipient,
-            interaction_id=interaction_id,
-            group=group,
-            question=question,
-            sensitive=sensitive,
-        )
+        try:
+            try:
+                return await send_frame(frames.first)
+            except Exception as exc:
+                if frames.fallback is None or not _refused_by_the_channel(exc):
+                    raise
+                logger.warning(
+                    "channel %r refused the form of interaction %s (%s); sending the link to its question card",
+                    channel,
+                    interaction_id,
+                    exc,
+                )
+            return await send_frame(frames.fallback)
+        except BaseException as exc:
+            if await _prune_and_report_failure(
+                store,
+                exc,
+                interaction_id=interaction_id,
+                group=group,
+                question=question,
+                sensitive=sensitive,
+                channel=channel,
+                recipient=recipient,
+            ):
+                raise
+            return None
 
     await recorded_send(
         channel=channel,
@@ -263,21 +301,16 @@ async def deliver_with_retry(
 async def _attempt_loop(
     channel_obj: Channel,
     delivery_frame: ChannelDelivery,
-    store: InteractionStore,
     window: DeadlineWindow,
     attempts: SendAttempts,
     *,
     channel: str,
     recipient: str | None,
     interaction_id: str,
-    group: str,
-    question: str,
-    sensitive: bool,
-) -> SendOutcome | None:
-    """The retry loop of :func:`deliver_with_retry`, reporting each attempt to ``attempts``.
+) -> SendOutcome:
+    """The retry loop of :func:`deliver_with_retry` over one frame, reporting each attempt to ``attempts``.
 
-    Returns the outcome of the attempt that succeeded, or ``None`` when the question was
-    answered or gone before one did.
+    Returns the outcome of the attempt that succeeded; raises the failure no retry is left for.
     """
     loop = asyncio.get_running_loop()
     attempt = 0
@@ -339,18 +372,7 @@ async def _attempt_loop(
                     exc_info=exc,
                 )
                 continue
-            if await _prune_and_report_failure(
-                store,
-                exc,
-                interaction_id=interaction_id,
-                group=group,
-                question=question,
-                sensitive=sensitive,
-                channel=channel,
-                recipient=recipient,
-            ):
-                raise
-            return None
+            raise
         return outcome
 
 

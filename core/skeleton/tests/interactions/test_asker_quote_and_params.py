@@ -34,6 +34,7 @@ from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, fir
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.operations import interactions as ops
 
+from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import async_req, configure_interactions_store, drain, make_captured, make_wired
 
 _QUOTE = ReplyTo(message_id="M-1", status=ReplyToStatus.FOUND, text="the earlier message")
@@ -199,7 +200,8 @@ async def test_a_claimed_channel_answer_fires_the_continuation_with_its_quote_id
 async def test_an_operator_answer_fires_the_continuation_with_no_quote_and_no_params(wired, monkeypatch):
     captured = make_captured(monkeypatch)
     await wired.store.add(wired.fake, async_req(wired.store, iid="d2"), idle_ttl=86400, continuation_fingerprint="fp")
-    assert await ops.answer_interaction("d2", "go") == {"interaction_id": "d2", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("d2", "go") == {"interaction_id": "d2", "status": "answered"}
     await drain()
     assert [(c["answer"], c["reply_to_medium_message_id"], c["params"]) for c in captured] == [("go", None, None)]
 

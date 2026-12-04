@@ -49,6 +49,7 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask import delivery, park, persist, timing, validate, wait
 from tai42_skeleton.interactions.ask import payload as payload_shaping
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -472,6 +473,7 @@ async def ask(
                 interaction_id=interaction_id,
                 recipient=recipient,
                 question=question,
+                payload=payload,
                 fmt=fmt,
                 options=options,
                 format_payload=format_payload,
@@ -483,7 +485,7 @@ async def ask(
             )
             await delivery.deliver_with_retry(
                 validation.channel_obj,
-                delivery_frame,
+                DeliveryFrames(first=delivery_frame, fallback=None),
                 store,
                 window,
                 channel=channel,

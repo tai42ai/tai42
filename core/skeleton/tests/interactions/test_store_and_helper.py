@@ -70,12 +70,14 @@ async def test_audience_round_trips_through_store(fake_redis):
     assert pending == {"i1": "alice", "i2": None}
 
 
-async def test_answered_removed_events_carry_audience(fake_redis):
-    # The answered/removed events carry the question's audience so the tail-only SSE
-    # filters those frames directly (no record left to read). An addressed question's
-    # event names its audience; an unaddressed one omits the field (None).
+async def test_answered_removed_events_carry_the_ask_s_address(fake_redis):
+    # The answered/removed events carry the ask's address — its audience, that principal's
+    # kind and the key its run was bound as — so the tail-only SSE gates those frames
+    # directly (no record left to read). An unaddressed key-less ask omits every field.
     store = InteractionStore("t:")
-    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice", "audience_kind": "human"})
+    addressed = _request("i1", "g1", store).model_copy(
+        update={"audience": "svc", "audience_kind": "service", "key": "svc-key"}
+    )
     unaddressed = _request("i2", "g2", store)
     await store.add(fake_redis, addressed, idle_ttl=100)
     await store.add(fake_redis, unaddressed, idle_ttl=100)
@@ -93,9 +95,13 @@ async def test_answered_removed_events_carry_audience(fake_redis):
         f["interaction_id"]: f for _id, f in events if f["type"] in ("interaction.answered", "interaction.removed")
     }
     assert terminal["i1"]["type"] == "interaction.answered"
-    assert terminal["i1"]["audience"] == "alice"
+    assert (terminal["i1"]["audience"], terminal["i1"]["audience_kind"], terminal["i1"]["key"]) == (
+        "svc",
+        "service",
+        "svc-key",
+    )
     assert terminal["i2"]["type"] == "interaction.removed"
-    assert "audience" not in terminal["i2"]  # unaddressed -> no audience field
+    assert not {"audience", "audience_kind", "key"} & set(terminal["i2"])
 
 
 async def test_prune_pending_reason_tags_the_removed_event(fake_redis):

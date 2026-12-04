@@ -345,16 +345,16 @@ def principals(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _persisted_addressee(
     fake_redis, store: InteractionStore, *, audience: str | None
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     """Drive the blocking shim to completion with ``audience``: answer the question the moment
-    it is persisted and return the stored request's ``(audience, audience_kind)``."""
-    captured: dict[str, tuple[str | None, str | None]] = {}
+    it is persisted and return the stored request's ``(audience, audience_kind, key)``."""
+    captured: dict[str, tuple[str | None, str | None, str | None]] = {}
 
     async def answer_when_asked() -> None:
         interaction_id, group_id = await await_add_event(fake_redis, store)
         state = await store.get_state(fake_redis, interaction_id)
         assert state is not None
-        captured["addressee"] = (state.request.audience, state.request.audience_kind)
+        captured["addressee"] = (state.request.audience, state.request.audience_kind, state.request.key)
         await store.record_answer(
             fake_redis,
             InteractionResponse(
@@ -413,13 +413,26 @@ async def test_an_ask_naming_no_principal_is_refused_before_any_state(monkeypatc
 @pytest.mark.parametrize(
     ("writer", "audience", "addressee"),
     [
-        pytest.param({"user_id": "k-bob", "owner": "bob"}, None, ("bob", "human"), id="member-key-unaddressed"),
-        pytest.param({"user_id": "k-bob", "owner": "bob"}, "bob", ("bob", "human"), id="member-key-own-principal"),
-        pytest.param({"user_id": "root", "is_admin": True}, "robot", ("robot", "service"), id="administrator-service"),
-        pytest.param({"user_id": "root", "is_admin": True}, None, (None, None), id="administrator-unaddressed"),
+        pytest.param(
+            {"user_id": "k-bob", "owner": "bob"}, None, ("bob", "human", "k-bob"), id="member-key-unaddressed"
+        ),
+        pytest.param(
+            {"user_id": "k-bob", "owner": "bob"}, "bob", ("bob", "human", "k-bob"), id="member-key-own-principal"
+        ),
+        pytest.param({"user_id": "bob"}, None, ("bob", "human", None), id="member-account-unaddressed"),
+        pytest.param(
+            {"user_id": "root", "is_admin": True}, "robot", ("robot", "service", None), id="administrator-service"
+        ),
+        pytest.param(
+            {"user_id": "k-root", "owner": "root", "is_admin": True},
+            "robot",
+            ("robot", "service", "k-root"),
+            id="administrator-key-service",
+        ),
+        pytest.param({"user_id": "root", "is_admin": True}, None, (None, None, None), id="administrator-unaddressed"),
     ],
 )
-async def test_the_ask_s_record_carries_the_addressee_and_its_kind(
+async def test_the_ask_s_record_carries_the_addressee_its_kind_and_the_raising_key(
     monkeypatch, fake_redis, fake_client_ctx, writer: dict, audience: str | None, addressee: tuple
 ) -> None:
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)

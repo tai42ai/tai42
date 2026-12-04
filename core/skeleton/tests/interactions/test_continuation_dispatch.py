@@ -31,7 +31,7 @@ from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 
-from .._fakes.caller_identity import gate_on_with_built_keys
+from .._fakes.caller_identity import bound_caller_identity, gate_on_with_built_keys
 from .._fakes.ownership_check import set_ownership_gate
 from ._continuation_support import (
     EvalBarrierRedis,
@@ -65,7 +65,8 @@ async def test_answer_door_fires_continuation_under_stored_identity(wired, captu
     # Answerer is a DIFFERENT identity than the stored continuation identity.
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("a1", "yes") == {"interaction_id": "a1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("a1", "yes") == {"interaction_id": "a1", "status": "answered"}
     finally:
         reset_request_user_id(token)
     await drain()
@@ -90,7 +91,8 @@ async def test_sync_answer_fires_no_continuation(wired, captured):
         timeout_at=now + timedelta(seconds=60),
     )
     await wired.store.add(wired.fake, sync_req, idle_ttl=86400)
-    assert await ops.answer_interaction("s1", "hello") == {"interaction_id": "s1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("s1", "hello") == {"interaction_id": "s1", "status": "answered"}
     await drain()
     assert captured == []
 
@@ -125,7 +127,8 @@ async def test_answer_racing_expiry_yields_exactly_one_continuation(wired, captu
         wired.fake, async_req(wired.store, iid="r1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
     )
     # A human answer lands first and claims the park.
-    assert await ops.answer_interaction("r1", "human") == {"interaction_id": "r1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("r1", "human") == {"interaction_id": "r1", "status": "answered"}
     await drain()
     assert len(captured) == 1
     assert captured[0]["answer"] == "human"
@@ -338,7 +341,8 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     )
     token = set_request_user_id("answerer-x")  # a DIFFERENT identity resolves the park
     try:
-        assert await ops.answer_interaction("rc1", "go") == {"interaction_id": "rc1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("rc1", "go") == {"interaction_id": "rc1", "status": "answered"}
     finally:
         reset_request_user_id(token)
     await drain()
@@ -376,7 +380,8 @@ async def test_detached_continuation_drive_runs_in_a_fresh_root_context(wired, m
     probe_token = probe.set("answerer-value")
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("fc1", "go") == {"interaction_id": "fc1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("fc1", "go") == {"interaction_id": "fc1", "status": "answered"}
     finally:
         reset_request_user_id(token)
         probe.reset(probe_token)
@@ -413,7 +418,8 @@ async def test_run_continuation_deposits_resume_origin_for_lifecycle_correlation
     )
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("ro1", "go") == {"interaction_id": "ro1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("ro1", "go") == {"interaction_id": "ro1", "status": "answered"}
     finally:
         reset_request_user_id(token)
     await drain()
@@ -571,7 +577,8 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="fb1"), idle_ttl=86400, continuation_fingerprint="fp-1"
     )
-    assert await ops.answer_interaction("fb1", "yes") == {"interaction_id": "fb1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("fb1", "yes") == {"interaction_id": "fb1", "status": "answered"}
     await drain()
 
     # While the fire is in flight the record stands and is consumer-agnostic.

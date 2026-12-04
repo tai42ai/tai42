@@ -17,7 +17,7 @@ from tai42_contract.access_control.context import reset_request_user_id, set_req
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
-from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 
 from .ownership_check import set_ownership_gate
 
@@ -55,6 +55,13 @@ def bound_caller_identity(
         bound_request_caller_id(user_id),
         execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity,
     ):
+        yield identity
+
+
+@contextmanager
+def deployment_caller() -> Iterator[CallerIdentity]:
+    """Bind the deployment's own identity, the caller of every door with access control off."""
+    with execution_identity_scope(DEPLOYMENT_IDENTITY) as identity:
         yield identity
 
 

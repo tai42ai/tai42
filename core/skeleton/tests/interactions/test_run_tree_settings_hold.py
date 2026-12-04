@@ -42,6 +42,7 @@ from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as delivery_module
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -315,13 +316,16 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
         await delivery_module.deliver_with_retry(
             cast(Channel, _ParkedChannel()),
             # Due at the window's deadline, so the dispatcher's expiry guard lets it reach the send.
-            ChannelDelivery(
-                interaction_id="i-1",
-                question="proceed?",
-                answer_format="text",
-                sensitive=False,
-                callback_url="https://h.example/api/interactions/callback/tk",
-                timeout_at=window.timeout_at,
+            DeliveryFrames(
+                first=ChannelDelivery(
+                    interaction_id="i-1",
+                    question="proceed?",
+                    answer_format="text",
+                    sensitive=False,
+                    callback_url="https://h.example/api/interactions/callback/tk",
+                    timeout_at=window.timeout_at,
+                ),
+                fallback=None,
             ),
             InteractionStore("interactions:"),
             window,

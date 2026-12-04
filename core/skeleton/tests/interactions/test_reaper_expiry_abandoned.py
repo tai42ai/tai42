@@ -18,6 +18,7 @@ import pytest
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.operations import interactions as ops
 
+from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import (
     RecordingHooks,
     async_req,
@@ -173,7 +174,8 @@ async def test_an_expiry_claim_that_loses_to_an_answer_stays_quiet(wired, captur
     async def _get_state(r, iid):
         state = await real_get_state(r, iid)
         # A human answer claims the park after the reaper read it pending.
-        assert await ops.answer_interaction(iid, "human") == {"interaction_id": iid, "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction(iid, "human") == {"interaction_id": iid, "status": "answered"}
         return state
 
     monkeypatch.setattr(wired.store, "get_state", _get_state)

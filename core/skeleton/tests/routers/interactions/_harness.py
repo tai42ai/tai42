@@ -151,7 +151,7 @@ def _caller_ask_request(store, *, iid="c1", gid="cg", fmt=AnswerFormat.TEXT, pay
     )
 
 
-def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None) -> InteractionRequest:
+def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None, key=None) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
         interaction_id=iid,
@@ -164,16 +164,18 @@ def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None) 
         timeout_at=now + timedelta(seconds=60),
         audience=audience,
         audience_kind=None if audience is None else "human",
+        key=key,
     )
 
 
 @contextmanager
-def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterator[None]:
+def _identity(*, user_id: str | None = None, owner: str | None = None, is_admin: bool = False) -> Iterator[None]:
     """Bind a caller identity for a door/stream call: ``owner`` set makes it a
-    RESTRICTED owned key (isolated to its OWN id ``user_id`` — NOT its owner; each key
-    is its own island), ``owner=None`` an unrestricted caller. Tests pass an ``owner``
-    DIFFERENT from ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    with bound_caller_identity(user_id, owner=owner):
+    RESTRICTED owned key (isolated to the asks whose ``key`` is its OWN id ``user_id`` — NOT
+    its owner's; each key is its own island), ``owner=None`` an account acting as ``user_id``,
+    an administrator with ``is_admin``. Tests pass an ``owner`` DIFFERENT from ``user_id`` so the
+    key-own-vs-owner distinction is exercised."""
+    with bound_caller_identity(user_id, owner=owner, is_admin=is_admin):
         yield
 
 
@@ -336,7 +338,7 @@ def _store_empty(fake_redis) -> bool:
 
 
 def _media_request(
-    store, iid="m1", gid="mg", media: list[MediaItem] | None = None, audience=None, budget=60
+    store, iid="m1", gid="mg", media: list[MediaItem] | None = None, audience=None, budget=60, key=None
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
@@ -350,6 +352,7 @@ def _media_request(
         media=media,
         audience=audience,
         audience_kind=None if audience is None else "human",
+        key=key,
     )
 
 
@@ -380,9 +383,11 @@ async def _store_media(wired, media_id: str, ttl: int = 120) -> None:
     wired.fake._expire(key, ttl)
 
 
-async def _seed_addressed(wired, iid, gid, audience) -> None:
+async def _seed_addressed(wired, iid, gid, audience, key=None) -> None:
     await wired.store.add(
-        wired.fake, _plain_request(wired.store, AnswerFormat.TEXT, iid=iid, gid=gid, audience=audience), idle_ttl=86400
+        wired.fake,
+        _plain_request(wired.store, AnswerFormat.TEXT, iid=iid, gid=gid, audience=audience, key=key),
+        idle_ttl=86400,
     )
 
 
@@ -455,7 +460,9 @@ def _off(wired) -> None:
     wired.monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
 
 
-def _async_park(store, *, iid="p1", gid="pg", channel=None, recipient=None, audience=None) -> InteractionRequest:
+def _async_park(
+    store, *, iid="p1", gid="pg", channel=None, recipient=None, audience=None, key=None
+) -> InteractionRequest:
     now = datetime.now(UTC)
     future = now + timedelta(hours=1)
     return InteractionRequest(
@@ -474,4 +481,5 @@ def _async_park(store, *, iid="p1", gid="pg", channel=None, recipient=None, audi
         recipient=recipient,
         audience=audience,
         audience_kind=None if audience is None else "human",
+        key=key,
     )

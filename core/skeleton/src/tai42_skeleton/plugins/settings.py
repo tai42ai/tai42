@@ -52,8 +52,9 @@ def is_same_origin_path(value: str) -> bool:
 class HostedUiSettings(TaiBaseSettings):
     """``HOSTED_UI_*``: the page addresses of the hosted UI this deployment serves.
 
-    Claim links, invite links, the OAuth redirect URI and the connectors landing page are
-    composed from these, so a hosted UI that serves its pages elsewhere declares it here.
+    Claim links, invite links, the OAuth redirect URI, the connectors landing page and a session's
+    page (``<sessions_path>/<session id>``, where a session's ask is answered) are composed from these,
+    so a hosted UI that serves its pages elsewhere declares it here.
     ``oauth_callback_path`` is registered with external OAuth providers: changing it registers
     a new dynamic client per origin, and every hand-registered app must allow the new address.
     """
@@ -66,8 +67,9 @@ class HostedUiSettings(TaiBaseSettings):
     invite_query_key: str = "invite"
     oauth_callback_path: str = "/oauth-bridge.html"
     connectors_path: str = "/connectors"
+    sessions_path: str = "/sessions"
 
-    @field_validator("login_path", "oauth_callback_path", "connectors_path")
+    @field_validator("login_path", "oauth_callback_path", "connectors_path", "sessions_path")
     @classmethod
     def _same_origin_path(cls, value: str, info: ValidationInfo) -> str:
         name = f"HOSTED_UI_{str(info.field_name).upper()}"
@@ -85,6 +87,14 @@ class HostedUiSettings(TaiBaseSettings):
             raise ValueError(
                 f"HOSTED_UI_LOGIN_PATH must carry no '?' (an invite link appends its own query): {value!r}"
             )
+        return value
+
+    @field_validator("sessions_path")
+    @classmethod
+    def _sessions_path_carries_no_query(cls, value: str) -> str:
+        # A session's page appends ``/<session id>`` to the sessions path.
+        if "?" in value:
+            raise ValueError(f"HOSTED_UI_SESSIONS_PATH must carry no '?' (a session's page appends its id): {value!r}")
         return value
 
     @field_validator("claim_fragment_key", "invite_query_key")

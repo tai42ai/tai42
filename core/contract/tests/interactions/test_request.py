@@ -383,6 +383,23 @@ def test_user_ask_forbids_free_format():
         _interaction(answer_format=AnswerFormat.FREE)
 
 
+def test_session_ask_admits_a_payload_and_the_free_format():
+    req = _interaction(session="s1", question="", payload={"intent": "review"}, answer_format=AnswerFormat.FREE)
+    assert (req.session, req.payload, req.answer_format) == ("s1", {"intent": "review"}, AnswerFormat.FREE)
+
+
+def test_session_ask_requires_question_or_payload():
+    with pytest.raises(ValueError, match=r"a session's ask requires a question or a payload"):
+        _interaction(session="s1", question="")
+
+
+def test_interaction_key_and_session_round_trip_and_default_to_none():
+    assert (_interaction().key, _interaction().session) == (None, None)
+    req = _interaction(key="key-1", session="s1")
+    restored = InteractionRequest.model_validate_json(req.model_dump_json())
+    assert (restored.key, restored.session) == ("key-1", "s1")
+
+
 def test_caller_ask_allows_free_format_and_optional_schema():
     assert _caller(answer_format=AnswerFormat.FREE).answer_format is AnswerFormat.FREE
     req = _caller(answer_format=AnswerFormat.FREE, format_payload={"schema": {"type": "object"}})

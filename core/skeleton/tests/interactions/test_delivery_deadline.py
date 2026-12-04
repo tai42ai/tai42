@@ -18,6 +18,7 @@ from tests._helpers import AddressingChannel
 
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import deliver_with_retry
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -80,7 +81,7 @@ def pruned(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def _deliver(channel: _RecordingChannel, frame: ChannelDelivery) -> None:
     await deliver_with_retry(
         channel,
-        frame,
+        DeliveryFrames(first=frame, fallback=None),
         InteractionStore("tai:interactions"),
         _window(),
         channel="probe",

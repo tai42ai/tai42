@@ -471,7 +471,7 @@
   "tests/owned_keys/test_isolation_interactions.py::test_interaction_stream_filter_and_answer_matrix": 6.0122506730258465,
   "tests/owned_keys/test_isolation_interactions.py::test_key_own_not_owner_interactions_two_siblings_under_one_owner": 0.9523452706634998,
   "tests/owned_keys/test_isolation_interactions.py::test_stream_add_frame_omits_ticket_though_one_exists": 0.601628053933382,
-  "tests/owned_keys/test_isolation_interactions.py::test_unrestricted_operator_can_answer_addressed_interaction": 0.8950734995305538,
+  "tests/owned_keys/test_isolation_interactions.py::test_an_administrator_answers_the_ask_of_a_service_principal_s_key": 0.8950734995305538,
   "tests/owned_keys/test_isolation_notifications.py::test_key_own_not_owner_notifications_two_siblings_under_one_owner": 1.8061157241463661,
   "tests/owned_keys/test_isolation_notifications.py::test_notification_audience_isolation_and_completeness": 6.820414960384369,
   "tests/owned_keys/test_isolation_tool_runs.py::test_key_own_not_owner_tool_runs_two_siblings_under_one_owner": 1.691163308918476,

@@ -44,6 +44,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
@@ -142,7 +143,8 @@ async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypat
         monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
         token = set_request_user_id("answerer-x")
         try:
-            await ops.answer_interaction(parked.interaction_id, "go")
+            with bound_caller_identity("answerer-x", is_admin=True):
+                await ops.answer_interaction(parked.interaction_id, "go")
         finally:
             reset_request_user_id(token)
         await _drain()

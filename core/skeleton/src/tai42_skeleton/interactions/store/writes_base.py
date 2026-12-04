@@ -7,9 +7,11 @@ leave enqueuers that the add, answer, prune and kill mutations all write through
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from collections.abc import Awaitable
+from typing import Any, Literal, cast
 
-from . import records
+from . import records, serde
+from .address import ADDRESS_FIELDS, AskAddress
 from .keys import _StoreKeys
 
 # Which door a park's answer/outcome is addressed to. ``"user"`` asks reserve from
@@ -26,6 +28,14 @@ class _StoreWritesBase(_StoreKeys):
     def _open_key_for(self, to: AskTo) -> str:
         """The open-slot ZSET a ``to``-addressed entry reserves from — the two caps are independent."""
         return self.open_caller_key if to == "caller" else self.open_key
+
+    @staticmethod
+    async def _read_address(pipe: Any, state_key: str) -> AskAddress:
+        """Read the ask's denormalized address off its state hash, in one HMGET (pre-MULTI phase)."""
+        values = await cast("Awaitable[list[str | bytes | None]]", pipe.hmget(state_key, ADDRESS_FIELDS))
+        return AskAddress.of_fields(
+            {name: serde.as_str(value) for name, value in zip(ADDRESS_FIELDS, values, strict=True)}
+        )
 
     @staticmethod
     def _addressed_to(value: str | None) -> AskTo:

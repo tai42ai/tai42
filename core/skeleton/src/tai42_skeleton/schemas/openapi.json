@@ -8914,7 +8914,7 @@
         "type": "object"
       },
       "InteractionFrame": {
-        "description": "One pending question's client add-frame (the paged list door and the live tail share it).\n\n``format_payload`` is the verifier-stripped, otherwise-open payload (``null``\nwhen the question carries none). ``server_verified`` rides ONLY when a\nverifier was stripped; ``channel``/``recipient``/``origin``/``audience``/\n``media`` ride only when the question set them (absent otherwise).",
+        "description": "One pending question's client add-frame (the paged list door and the live tail share it).\n\n``format_payload`` is the verifier-stripped, otherwise-open payload (``null``\nwhen the question carries none). ``server_verified`` rides ONLY when a\nverifier was stripped; ``channel``/``recipient``/``origin``/``audience``/\n``media``/``payload`` ride only when the question set them (absent otherwise).\n``payload`` is a structured ask's question, rendered whole.",
         "properties": {
           "answer_format": {
             "$ref": "#/components/schemas/AnswerFormat"
@@ -8984,6 +8984,21 @@
             ],
             "default": null,
             "title": "Origin"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Payload"
           },
           "question": {
             "title": "Question",
@@ -36504,7 +36519,7 @@
     },
     "/api/interactions": {
       "get": {
-        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (each group's most-recent question ``created_at``,\nthen stream order within a group). A RESTRICTED caller sees ONLY questions addressed\nto its identity — the audience filter runs BEFORE paging so ``total`` is honest; an\nUNRESTRICTED caller sees every pending question. A ``page`` or ``page_size`` below 1,\nor a ``page`` above the served maximum, is a 400; a ``page_size`` above the cap is\ncapped, never refused. The pending read reconciles phantom/abandoned questions as it\ngoes (phantom-group prune, abandoned past-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, and ``truncated`` is always\n``false`` (the pending index is the whole set, sliced in memory).",
+        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (each group's most-recent question ``created_at``,\nthen stream order within a group). A caller sees only the questions it reads\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so\n``total`` is honest. A ``page`` or ``page_size`` below 1,\nor a ``page`` above the served maximum, is a 400; a ``page_size`` above the cap is\ncapped, never refused. The pending read reconciles phantom/abandoned questions as it\ngoes (phantom-group prune, abandoned past-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, and ``truncated`` is always\n``false`` (the pending index is the whole set, sliced in memory).",
         "operationId": "get_api_interactions",
         "parameters": [
           {
@@ -36990,7 +37005,7 @@
     },
     "/api/interactions/pending": {
       "get": {
-        "description": "A read-only admin audit of the parked async asks awaiting an answer.\n\nThe native surface a scheduled watchdog tool reads to spot parks nearing (or past) their\nexpiry.\n\nAn UNRESTRICTED operator sees the whole cross-audience set — exactly the reach the\noperator inbox (``list_interactions``) already grants. A RESTRICTED caller sees ONLY\nthe parks addressed to its identity, the same audience filter the inbox applies —\nnever a 403: this operation is projected, and a projected route must agree with the\ngate for every identity it is projected to (the owned-keys e2e pins that invariant).\nReads the ``pending:expiry`` index WITHOUT mutating it (no claim, no TTL change):\npurely an audit. ``limit`` is clamped to ``1..``:data:`MAX_PENDING_INTERACTIONS_LIMIT`\n(default :data:`DEFAULT_PENDING_INTERACTIONS_LIMIT`); it bounds the underlying index\nscan, so a restricted caller's filtered slice may hold fewer items. Returns\n``{\"items\", \"count\"}`` — each item carries ``interaction_id``, ``group_id``,\n``question`` (truncated), ``channel``, ``recipient``, ``audience``, ``thread_id``\n(when the park carries one), ``expiry_at``, ``created_at``, ``mode``.",
+        "description": "A read-only admin audit of the parked async asks awaiting an answer.\n\nThe native surface a scheduled watchdog tool reads to spot parks nearing (or past) their\nexpiry.\n\nA caller sees only the parks it reads, the inbox's own rule\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — never a 403: this operation is\nprojected, and a projected route must agree with the gate for every identity it is projected\nto (the owned-keys e2e pins that invariant).\nReads the ``pending:expiry`` index WITHOUT mutating it (no claim, no TTL change):\npurely an audit. ``limit`` is clamped to ``1..``:data:`MAX_PENDING_INTERACTIONS_LIMIT`\n(default :data:`DEFAULT_PENDING_INTERACTIONS_LIMIT`); it bounds the underlying index\nscan, so a caller's filtered slice may hold fewer items. Returns\n``{\"items\", \"count\"}`` — each item carries ``interaction_id``, ``group_id``,\n``question`` (truncated), ``channel``, ``recipient``, ``audience``, ``thread_id``\n(when the park carries one), ``expiry_at``, ``created_at``, ``mode``.",
         "operationId": "get_api_interactions_pending",
         "parameters": [
           {
@@ -37126,7 +37141,7 @@
     },
     "/api/interactions/{interaction_id}/answer": {
       "post": {
-        "description": "Answer a pending interaction through the authenticated human door.\n\nAudience gate (after the existence/format/status guards): a question's\n``audience`` identity OR any unrestricted caller (the operator can always unblock\na stuck question) may answer; every OTHER restricted caller is a loud ``403``.\nAn unaddressed question is answerable by any unrestricted caller and by no\nrestricted caller. This gate is sound ONLY because a restricted caller can never\nobtain a question's callback ticket — the ticket is delivered exclusively over the\nconfigured channel (never on any read/stream frame), so the unauthenticated\ncallback route stays the sole ticket-bearing surface and no filtered stream leaks\nit.",
+        "description": "Answer a pending interaction through the authenticated human door.\n\nThe ask's gate (after the existence/format/status guards): only a caller who reads the ask\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) answers it; every other caller is a\nloud ``403``. This gate is sound ONLY because a caller can never obtain a question's callback\nticket — the ticket is delivered exclusively over the configured channel (never on any\nread/stream frame), so the unauthenticated callback route stays the sole ticket-bearing\nsurface and no filtered stream leaks it.",
         "operationId": "post_api_interactions_interaction_id_answer",
         "parameters": [
           {
@@ -37252,7 +37267,7 @@
     },
     "/api/interactions/{interaction_id}/cancel": {
       "post": {
-        "description": "Cancel a pending interaction — WITHDRAW one specific ask without answering or deleting its thread.\n\nThe mirror of ``answer_interaction`` for the terminal-without-an-answer case: it\ntakes the pending question's whole run down through the status-gated kill seam\n(``kill_park``) — every open ask of the run, nested runs and the callers waiting on it —\nso NO continuation fires — nothing of the run is resumed — and the removed event\nrides tagged ``reason=\"cancelled\"`` so a live operator surface tells a deliberate\nwithdrawal apart from a timeout/expiry removal. A door that started the run is delivered\nthe ``withdrawn`` terminal: nothing is said to the person.\n\nStatus-gated exactly like the answer door: only a PENDING (or parked) question cancels.\nA question already ``answered`` (its state retained) is a loud ``409`` conflict; a\nquestion whose state is GONE — expired, already cancelled, or never existed (all\nleave no distinguishable tombstone, the same limit the answer door has) — is a ``404``.\nIdempotent at the store seam: the teardown re-run on a withdrawn question is a\nclean no-op, so a re-cancel simply reports the question gone (``404``) rather than\ndouble-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer\ndoor it accepts a CALLER ask (``to=\"caller\"``) as well as a user ask, and unlike the\nanswer door it is answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator\nmay withdraw, so it is cancellable too.\n\nThe teardown withdraws the channel delivery through the delivering channel's ``withdraw``\nmember, so the channel's hold on the person's address is released and that address is free\nfor the next ask when this door returns; the rest of the run's takedown is durable and\nfinishes behind the door. The question already sent stays on the medium: a\nparticipant who still answers it reaches the callback door, finds the state gone and gets a\n``404``, which the inbound ladder maps to a fresh bridged turn.\n\nAudience gate identical to ``answer_interaction`` (after the existence/status guards):\na question's ``audience`` identity OR any unrestricted caller (the operator can always\nwithdraw a stuck question) may cancel; every other restricted caller is a loud ``403``.",
+        "description": "Cancel a pending interaction — WITHDRAW one specific ask without answering or deleting its thread.\n\nThe mirror of ``answer_interaction`` for the terminal-without-an-answer case: it\ntakes the pending question's whole run down through the status-gated kill seam\n(``kill_park``) — every open ask of the run, nested runs and the callers waiting on it —\nso NO continuation fires — nothing of the run is resumed — and the removed event\nrides tagged ``reason=\"cancelled\"`` so a live operator surface tells a deliberate\nwithdrawal apart from a timeout/expiry removal. A door that started the run is delivered\nthe ``withdrawn`` terminal: nothing is said to the person.\n\nStatus-gated exactly like the answer door: only a PENDING (or parked) question cancels.\nA question already ``answered`` (its state retained) is a loud ``409`` conflict; a\nquestion whose state is GONE — expired, already cancelled, or never existed (all\nleave no distinguishable tombstone, the same limit the answer door has) — is a ``404``.\nIdempotent at the store seam: the teardown re-run on a withdrawn question is a\nclean no-op, so a re-cancel simply reports the question gone (``404``) rather than\ndouble-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer\ndoor it accepts a CALLER ask (``to=\"caller\"``) as well as a user ask, and unlike the\nanswer door it is answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator\nmay withdraw, so it is cancellable too.\n\nThe teardown withdraws the channel delivery through the delivering channel's ``withdraw``\nmember, so the channel's hold on the person's address is released and that address is free\nfor the next ask when this door returns; the rest of the run's takedown is durable and\nfinishes behind the door. The question already sent stays on the medium: a\nparticipant who still answers it reaches the callback door, finds the state gone and gets a\n``404``, which the inbound ladder maps to a fresh bridged turn.\n\nThe gate is ``answer_interaction``'s (after the existence/status guards): only a caller who\nreads the ask cancels it; every other caller is a loud ``403``.",
         "operationId": "post_api_interactions_interaction_id_cancel",
         "parameters": [
           {
@@ -37338,7 +37353,7 @@
     },
     "/api/interactions/{interaction_id}/react": {
       "post": {
-        "description": "React to an OPEN reacting form through the AUTHENTICATED in-app door — the ``channel=None`` surface.\n\nThe SIBLING of the authenticated answer door, under the SAME authenticated correlation:\nthe same existence/format/status guards and the SAME audience gate (a restricted caller\nmay react only to a form addressed to its identity). It then runs the ONE ``react``\nchokepoint, which asserts the form is open, type-validates the partial values, runs the\nasker's handler under its stored identity with a deadline, validates the returned update,\nand returns it. STATELESS: no answer is recorded, the interaction is never resolved, the\nstored request is never rewritten. A closed form is a ``409``, a malformed request a\n``400``, and a handler that raises or times out a loud ``502`` (never a stale value).",
+        "description": "React to an OPEN reacting form through the AUTHENTICATED in-app door — the ``channel=None`` surface.\n\nThe SIBLING of the authenticated answer door, under the SAME authenticated correlation:\nthe same existence/format/status guards and the SAME gate (only a caller who reads the ask\nreacts to it). It then runs the ONE ``react``\nchokepoint, which asserts the form is open, type-validates the partial values, runs the\nasker's handler under its stored identity with a deadline, validates the returned update,\nand returns it. STATELESS: no answer is recorded, the interaction is never resolved, the\nstored request is never rewritten. A closed form is a ``409``, a malformed request a\n``400``, and a handler that raises or times out a loud ``502`` (never a stale value).",
         "operationId": "post_api_interactions_interaction_id_react",
         "parameters": [
           {

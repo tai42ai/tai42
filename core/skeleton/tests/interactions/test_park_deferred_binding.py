@@ -59,6 +59,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.ownership_check import set_ownership_gate
 
@@ -263,7 +264,8 @@ async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypa
             monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
             token = set_request_user_id("answerer-x")
             try:
-                assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
+                with bound_caller_identity("answerer-x", is_admin=True):
+                    assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
             finally:
                 reset_request_user_id(token)
             await _drain()
@@ -338,7 +340,8 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
             monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 11}))
             token = set_request_user_id("answerer-x")
             try:
-                assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
+                with bound_caller_identity("answerer-x", is_admin=True):
+                    assert await ops.answer_interaction(iid, "go") == {"interaction_id": iid, "status": "answered"}
             finally:
                 reset_request_user_id(token)
             await _drain()
@@ -383,7 +386,8 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
         return SuspendedInteraction(interaction_id="d1")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _block)
-    assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
     await _drain()
 
     due = await wired.store.claim_continuation_retry(

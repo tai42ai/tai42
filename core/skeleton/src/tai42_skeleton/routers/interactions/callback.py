@@ -12,6 +12,7 @@ read frame ever carries it.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from datetime import UTC, datetime
@@ -56,7 +57,7 @@ from tai42_skeleton.interactions.reaction import (
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
-from tai42_skeleton.operations.adapter import parse_json_object
+from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import (
     _claim_or_serialization_error,
@@ -358,6 +359,21 @@ def _parse_typed_answer(raw: bytes, fmt: AnswerFormat) -> Response | _TypedAnswe
     return _TypedAnswer(parsed["answer"], answer_params, medium_message_id, reply_to_medium_message_id)
 
 
+#: The refusal of a ``free`` ask's reply that reads as no JSON value; the ask stands for the next reply.
+FREE_REPLY_NOT_JSON = "Enter a JSON value."
+
+
+def _read_free_reply(answer: Any) -> Any:
+    """A ``free`` ask's reply — the text the channel posts — read as the JSON value it is, or the ``400``."""
+    refused = callback_json({"error": FREE_REPLY_NOT_JSON, "retry_in_place": True}, 400)
+    if not isinstance(answer, str):
+        return refused
+    try:
+        return json.loads(answer)
+    except JSON_PARSE_ERRORS:
+        return refused
+
+
 async def _claim_channel_typed(
     request: Request,
     r: Any,
@@ -371,14 +387,18 @@ async def _claim_channel_typed(
     """The non-EXTERNAL branch: a ticketed channel-delivered question.
 
     The plugin forwards the human's reply as ``{"answer": <value>}``, with the optional
-    ``params``, ``medium_message_id`` and ``reply_to_medium_message_id`` beside it. The value is
-    validated against the STORED format (the authed door's exact rules) and the TYPED
-    value recorded.
+    ``params``, ``medium_message_id`` and ``reply_to_medium_message_id`` beside it. A ``free``
+    ask's reply text is read as the JSON value it is. The value is validated against the STORED
+    format (the authed door's exact rules) and the TYPED value recorded.
     """
     parsed = _parse_typed_answer(raw, state.request.answer_format)
     if isinstance(parsed, Response):
         return parsed
     value = parsed.answer
+    if state.request.answer_format is AnswerFormat.FREE:
+        value = _read_free_reply(value)
+        if isinstance(value, Response):
+            return value
     try:
         # The returned value is the answer the consumer receives — identical but for a
         # FORM, whose conditionally-hidden fields are dropped at the one facet, so the

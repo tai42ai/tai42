@@ -16,13 +16,14 @@ from redis.exceptions import WatchError
 from tai42_contract.interactions import InteractionResponse
 
 from . import events, records, serde
+from .address import ADDRESS_FIELDS, AskAddress
 from .writes_base import AskTo, _StoreWritesBase
 
 # The state-hash fields an answer claim reads, in one HMGET.
 _ANSWER_CLAIM_FIELDS = (
     "status",
     "sensitive",
-    "audience",
+    *ADDRESS_FIELDS,
     "media_ids",
     "thread_id",
     "to",
@@ -52,7 +53,7 @@ class _AnswerClaim:
     """
 
     sensitive: bool
-    audience: str | None
+    address: AskAddress
     media_ids: list[str]
     park_thread_id: str | None
     to: AskTo
@@ -178,7 +179,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         """Read + validate the denormalized fields the claim needs.
 
         Reads the group's count, then the status gate plus the denormalized ``sensitive``/
-        ``audience``/``media_ids``/``thread_id``/``continuation_*`` fields in one HMGET, and
+        address/``media_ids``/``thread_id``/``continuation_*`` fields in one HMGET, and
         derives the post-decrement ``remaining`` count,
         returning a frozen ``_AnswerClaim`` or ``None`` when the status is missing/``answered``.
         MULTI queues, it cannot read — so this is the immediate (pre-MULTI) phase.
@@ -202,9 +203,8 @@ class _StoreAnswerWrites(_StoreWritesBase):
             # index, not a zero — raise, never guess.
             raise RuntimeError(f"pending count missing for group {group_id!r} with a live state {interaction_id!r}")
         sensitive = state["sensitive"] == "1"
-        # The question's audience rides the answered event so the tail-only SSE
-        # filters the frame directly (absent = an unaddressed question).
-        audience = state["audience"]
+        # The ask's address rides the answered event so the tail-only SSE gates the frame.
+        address = AskAddress.of_fields(state)
         # The question's own media ids, from the denormalized ``media_ids`` field, so
         # the group's media index drops them as the question leaves pending.
         media_ids_field = state["media_ids"]
@@ -257,7 +257,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
                 raise RuntimeError(f"async park {interaction_id!r} missing denormalized continuation identity")
         return _AnswerClaim(
             sensitive=sensitive,
-            audience=audience,
+            address=address,
             media_ids=media_ids,
             park_thread_id=park_thread_id,
             to=to,
@@ -337,7 +337,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         pipe.xadd(
             self.events_key,
             cast(
-                "dict[Any, Any]", events._event_fields(events.ANSWERED_EVENT, interaction_id, group_id, claim.audience)
+                "dict[Any, Any]", events._event_fields(events.ANSWERED_EVENT, interaction_id, group_id, claim.address)
             ),
             maxlen=events._EVENTS_MAXLEN,
             approximate=True,

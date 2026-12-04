@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.routers import interactions as router
 
+from ..._fakes.caller_identity import deployment_caller
 from ..._helpers import set_public_base_url
 
 
@@ -22,6 +24,13 @@ def _interactions_store_configured(monkeypatch):
     # feature, so configure its store — the fake connection still stands in; only the
     # presence gate reads this env var.
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+
+
+@pytest.fixture(autouse=True)
+def _deployment_caller() -> Iterator[None]:
+    # A door always runs with its caller bound; with access control off that is the deployment.
+    with deployment_caller():
+        yield
 
 
 @pytest.fixture

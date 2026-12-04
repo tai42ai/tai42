@@ -134,6 +134,7 @@ def test_delivery_frame_carries_reactions():
         recipient=None,
         sensitive=False,
         question="?",
+        payload=None,
         fmt=AnswerFormat.FORM,
         options=None,
         format_payload=payload,
@@ -143,6 +144,39 @@ def test_delivery_frame_carries_reactions():
         timeout_at=datetime.now(UTC) + timedelta(seconds=60),
     )
     assert frame.reactions == FormReactions(field_changed=["c"])
+
+
+@pytest.mark.parametrize(
+    ("question", "payload", "text"),
+    [
+        ("Approve?", None, "Approve?"),
+        ("Approve?", {"tool": "execute", "args": {"n": 1}}, 'Approve?\n\n{"tool": "execute", "args": {"n": 1}}'),
+        ("", {"tool": "execute"}, '{"tool": "execute"}'),
+    ],
+    ids=["a-plain-ask", "a-structured-ask-with-a-question", "a-payload-only-ask"],
+)
+def test_delivery_frame_question_is_the_ask_s_text_form(question, payload, text):
+    from datetime import UTC, datetime, timedelta
+
+    from tai42_contract.interactions import AnswerMismatchPolicy
+
+    from tai42_skeleton.interactions.ask.delivery import build_delivery_frame
+
+    frame = build_delivery_frame(
+        interaction_id="i1",
+        recipient=None,
+        sensitive=False,
+        question=question,
+        payload=payload,
+        fmt=AnswerFormat.FREE,
+        options=None,
+        format_payload=None,
+        stored_media=None,
+        on_mismatch=AnswerMismatchPolicy.RETRY,
+        callback_url="https://cb.example/x",
+        timeout_at=datetime.now(UTC) + timedelta(seconds=60),
+    )
+    assert (frame.question, frame.answer_format) == (text, "free")
 
 
 @pytest.mark.parametrize(

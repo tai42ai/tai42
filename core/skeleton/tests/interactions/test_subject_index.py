@@ -25,6 +25,10 @@ from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.store import ContinuationDue, KillDue
 
 
+def _every_park(_request: InteractionRequest) -> bool:
+    return True
+
+
 def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
     return SubjectCandidates(target_kind="agent", target_name=target_name, by_kind=dict(by_kind))
 
@@ -430,7 +434,7 @@ async def test_pending_and_list_pending_hide_caller_asks(fake_redis):
     )
     pending_ids = [req.interaction_id for req in await store.pending(fake_redis)]
     assert pending_ids == ["u1"]
-    listed = await store.list_pending(fake_redis, now=datetime.now(UTC))
+    listed = await store.list_pending(fake_redis, now=datetime.now(UTC), readable=_every_park)
     assert [item["interaction_id"] for item in listed] == ["u1"]
 
 

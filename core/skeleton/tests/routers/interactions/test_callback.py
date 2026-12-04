@@ -8,7 +8,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionResponse
+from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
@@ -1136,3 +1136,57 @@ async def test_a_stored_wording_that_fails_the_model_answers_the_fault_text(wire
     assert resp.media_type == "text/plain"
     assert bytes(resp.body) == "Algo salió mal.".encode()
     assert any("t1" in record.getMessage() for record in caplog.records if record.levelname == "ERROR")
+
+
+async def _seed_free_session_ask(wired, *, schema=None) -> None:
+    request = _typed_request(wired.store, AnswerFormat.TEXT).model_copy(
+        update={
+            "answer_format": AnswerFormat.FREE,
+            "format_payload": {"schema": schema} if schema is not None else None,
+            "session": "s1",
+            "payload": {"tool": "execute"},
+        }
+    )
+    await wired.store.add(
+        wired.fake, InteractionRequest.model_validate(request.model_dump()), idle_ttl=86400, ticket="TKT", ticket_ttl=60
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "value"), [("42", 42), ('{"approve": true}', {"approve": True}), ('"yes"', "yes")], ids=str
+)
+async def test_post_a_free_ask_s_reply_text_is_recorded_as_the_json_value_it_reads_as(wired, text, value):
+    await _seed_free_session_ask(wired)
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": text}).encode())
+    )
+    assert resp.status_code == 200
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == value
+
+
+@pytest.mark.parametrize("answer", ["approve it", 42], ids=["text-that-is-no-json", "a-value-that-is-no-text"])
+async def test_post_a_free_ask_s_reply_that_reads_as_no_json_value_is_refused_and_the_ask_stands(wired, answer):
+    await _seed_free_session_ask(wired)
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": answer}).encode())
+    )
+    assert resp.status_code == 400
+    assert _json(resp) == {"error": "Enter a JSON value.", "retry_in_place": True}
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.status == "pending"
+
+
+async def test_post_a_free_ask_s_reply_missing_its_schema_is_refused_with_the_check_s_text(wired):
+    await _seed_free_session_ask(wired, schema={"type": "object", "required": ["approve"]})
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": "{}"}).encode())
+    )
+    assert resp.status_code == 400
+    assert _json(resp)["retry_in_place"] is True
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.status == "pending"

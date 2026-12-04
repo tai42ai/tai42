@@ -63,12 +63,15 @@ async def validate_ask_arguments(
     payload: dict[str, Any] | None,
     reaction_tool: str | None = None,
     reactions: Any = None,
+    session: str | None = None,
 ) -> AskValidation:
     """Reject every bad argument/combo before any state; resolve the derived values.
 
     Resolves ``fmt``, ``channel_obj``, the write-clamped addressee and the normalized ``schema``.
+    ``session`` names the session whose ask this is: its channel is never checked for what it can
+    render, since the delivery chooses the frame the channel takes.
     """
-    check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format)
+    check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format, session=session)
     fmt = _validate_timing_and_format(
         mode,
         timeout,
@@ -87,7 +90,7 @@ async def validate_ask_arguments(
     if audience is not None and (not isinstance(audience, str) or not audience.strip()):
         raise ValueError("audience must be a non-empty identity")
     channel_obj, schema = _validate_channel_args(
-        channel, link, verifier, fmt, schema, question, recipient, reaction_tool
+        channel, link, verifier, fmt, schema, question, recipient, reaction_tool, session
     )
     binding = _validate_external_args(is_external, link, channel, schema, verifier)
     if fmt is AnswerFormat.FREE and schema is not None:
@@ -143,12 +146,14 @@ def _validate_channel_args(
     question: str,
     recipient: str | None,
     reaction_tool: str | None,
+    session: str | None,
 ) -> tuple[Channel | None, type[BaseModel] | dict[str, Any] | None]:
     """Resolve and validate a set ``channel`` (loud, up front).
 
     The channel owns delivery so ``link``/``verifier`` are forbidden, a form is deliverable only
     over a form-capable channel with a renderable schema, a reacting form only over a channel
-    that advertises ``supports_form_reaction``, and a ``recipient`` needs a channel. Returns the
+    that advertises ``supports_form_reaction`` — except a session's ask, whose form is held to what
+    an answer can meet as the inbox's is — and a ``recipient`` needs a channel. Returns the
     resolved channel object (or ``None``) and the possibly-normalized schema.
     """
     if channel is None:
@@ -159,13 +164,7 @@ def _validate_channel_args(
         # A reacting form with no channel is served by the in-app reaction door (the
         # authenticated sibling of the answer door), so it is allowed here — no transport
         # gate, the inbox IS the transport.
-        if fmt is AnswerFormat.FORM and schema is not None:
-            # A form answered in the inbox is held to no channel subset, but its schema must
-            # still be one an answer can be accepted against (a channel form is held to that
-            # inside the subset walk).
-            schema = normalize_schema(schema)
-            validate_form_answer_schema(schema)
-        return None, schema
+        return None, _answerable_form_schema(fmt, schema)
     channel_obj = validate_channel(channel)
     if link is not None:
         # The channel owns the delivery surface for every format.
@@ -175,12 +174,30 @@ def _validate_channel_args(
         # would 401 every reply — the question could never be answered.
         raise ValueError("verifier is forbidden when a channel is set (the channel forward is unsigned)")
     if fmt is AnswerFormat.FORM:
-        schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool)
+        schema = (
+            _answerable_form_schema(fmt, schema)
+            if session is not None
+            else _validate_channel_form(channel, channel_obj, schema, question, reaction_tool)
+        )
     if recipient is not None and (not isinstance(recipient, str) or not recipient.strip()):
         # Rejected up-front as a clean ValueError — never a post-persist pydantic
         # error from the delivery frame's own recipient validator.
         raise ValueError("recipient must be a non-empty address")
     return channel_obj, schema
+
+
+def _answerable_form_schema(
+    fmt: AnswerFormat, schema: type[BaseModel] | dict[str, Any] | None
+) -> type[BaseModel] | dict[str, Any] | None:
+    """A form answered in the inbox: held to no channel subset, its schema one an answer can meet.
+
+    A channel form is held to that inside the subset walk. Returns the normalized schema.
+    """
+    if fmt is not AnswerFormat.FORM or schema is None:
+        return schema
+    normalized = normalize_schema(schema)
+    validate_form_answer_schema(normalized)
+    return normalized
 
 
 def _validate_channel_form(

@@ -37,7 +37,7 @@ from tai42_contract.interactions import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.access_control.user import request_identity
+from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
@@ -47,8 +47,10 @@ from tai42_skeleton.interactions.reaction import (
     enforce_submitted_check,
     react,
 )
+from tai42_skeleton.interactions.readers import current_reader, refusal
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
+from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -64,12 +66,6 @@ from tai42_skeleton.operations.response_models.interactions import (
     InteractionWindow,
     PendingInteractionListing,
 )
-
-# The synthetic label recorded when access control is disabled and no caller
-# identity exists. A namespaced ``system:`` sentinel (mirroring the
-# ``external-callback`` label the callback door records) cannot collide with a
-# looked-up user id.
-_NO_AUTH_ANSWERED_BY = "system:no-auth"
 
 
 class InteractionAnswer(BaseModel):
@@ -187,18 +183,17 @@ def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str
     return f"{label}: {message}"
 
 
-def _authorize_answerer(state: InteractionState, restricted: str | None) -> None:
-    """The audience gate.
+def _authorize_actor(state: InteractionState) -> str:
+    """The ask's gate on a door that acts on it: the acting caller's id, or a loud ``403`` naming whom it is for.
 
-    A restricted caller may answer ONLY a question addressed to its identity (an unaddressed
-    question, or one addressed elsewhere, is a loud 403); an unrestricted caller may answer
-    anything.
+    Only a caller who reads the ask (:class:`~tai42_skeleton.interactions.readers.AskReader`) acts
+    on it; the id returned is the one an answer records as its ``answered_by``.
     """
-    if restricted is not None:
-        if state.request.audience is None:
-            raise ForbiddenError("restricted identities may answer only interactions addressed to them")
-        if state.request.audience != restricted:
-            raise ForbiddenError("interaction is addressed to another identity")
+    identity = bound_identity()
+    address = AskAddress.of_request(state.request)
+    if identity is None or identity.user_id is None or not current_reader().reads(address):
+        raise ForbiddenError(refusal(address))
+    return identity.user_id
 
 
 @operation(
@@ -213,26 +208,22 @@ def _authorize_answerer(state: InteractionState, restricted: str | None) -> None
 async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     """Answer a pending interaction through the authenticated human door.
 
-    Audience gate (after the existence/format/status guards): a question's
-    ``audience`` identity OR any unrestricted caller (the operator can always unblock
-    a stuck question) may answer; every OTHER restricted caller is a loud ``403``.
-    An unaddressed question is answerable by any unrestricted caller and by no
-    restricted caller. This gate is sound ONLY because a restricted caller can never
-    obtain a question's callback ticket — the ticket is delivered exclusively over the
-    configured channel (never on any read/stream frame), so the unauthenticated
-    callback route stays the sole ticket-bearing surface and no filtered stream leaks
-    it.
+    The ask's gate (after the existence/format/status guards): only a caller who reads the ask
+    (:class:`~tai42_skeleton.interactions.readers.AskReader`) answers it; every other caller is a
+    loud ``403``. This gate is sound ONLY because a caller can never obtain a question's callback
+    ticket — the ticket is delivered exclusively over the configured channel (never on any
+    read/stream frame), so the unauthenticated callback route stays the sole ticket-bearing
+    surface and no filtered stream leaks it.
     """
     # OFF gate: with no store configured no interaction can exist — a 404
     # byte-identical to the genuine miss below, so the door is no oracle.
     if not interactions_store_configured():
         raise NotFoundError("Interaction not found")
     store = InteractionStore(interactions_settings().key_prefix)
-    user_id, restricted = request_identity()
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await _load_answerable_state(store, r, interaction_id)
-        _authorize_answerer(state, restricted)
+        answered_by = _authorize_actor(state)
         try:
             # ``check_answer`` returns the answer the consumer receives — identical to the
             # input but for a FORM, whose conditionally-hidden fields are dropped here once
@@ -261,10 +252,7 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
         response = InteractionResponse(
             interaction_id=interaction_id,
             answer=answer,
-            # The authenticated caller; with access control off
-            # (ACCESS_CONTROL_ENABLE=false) no identity exists, so the reserved
-            # no-auth sentinel is recorded.
-            answered_by=user_id or _NO_AUTH_ANSWERED_BY,
+            answered_by=answered_by,
             answered_at=datetime.now(UTC),
         )
         # An async park enqueues its durable continuation-due record atomically with
@@ -306,8 +294,8 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
     """React to an OPEN reacting form through the AUTHENTICATED in-app door — the ``channel=None`` surface.
 
     The SIBLING of the authenticated answer door, under the SAME authenticated correlation:
-    the same existence/format/status guards and the SAME audience gate (a restricted caller
-    may react only to a form addressed to its identity). It then runs the ONE ``react``
+    the same existence/format/status guards and the SAME gate (only a caller who reads the ask
+    reacts to it). It then runs the ONE ``react``
     chokepoint, which asserts the form is open, type-validates the partial values, runs the
     asker's handler under its stored identity with a deadline, validates the returned update,
     and returns it. STATELESS: no answer is recorded, the interaction is never resolved, the
@@ -319,13 +307,12 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
     if not interactions_store_configured():
         raise NotFoundError("Interaction not found")
     store = InteractionStore(interactions_settings().key_prefix)
-    _user_id, restricted = request_identity()
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        # The answer door's exact correlation — existence/format/status + the audience gate —
+        # The answer door's exact correlation — existence/format/status + the gate —
         # applied before the reaction runs, inheriting it, adding nothing.
         state = await _load_answerable_state(store, r, interaction_id)
-        _authorize_answerer(state, restricted)
+        _authorize_actor(state)
     try:
         update = await react(interaction_id, event, values)
     except FormReactionClosedError as exc:
@@ -374,16 +361,14 @@ async def cancel_interaction(interaction_id: str) -> dict:
     participant who still answers it reaches the callback door, finds the state gone and gets a
     ``404``, which the inbound ladder maps to a fresh bridged turn.
 
-    Audience gate identical to ``answer_interaction`` (after the existence/status guards):
-    a question's ``audience`` identity OR any unrestricted caller (the operator can always
-    withdraw a stuck question) may cancel; every other restricted caller is a loud ``403``.
+    The gate is ``answer_interaction``'s (after the existence/status guards): only a caller who
+    reads the ask cancels it; every other caller is a loud ``403``.
     """
     # OFF gate: with no store configured no interaction can exist — a 404 byte-identical
     # to the genuine miss below, so the door is no oracle (mirrors the answer door).
     if not interactions_store_configured():
         raise NotFoundError("Interaction not found")
     store = InteractionStore(interactions_settings().key_prefix)
-    _user_id, restricted = request_identity()
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
@@ -391,13 +376,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
             raise NotFoundError("Interaction not found")
         if state.status == "answered":
             raise ConflictError("Interaction already answered")
-        # A restricted caller may cancel ONLY a question addressed to its identity;
-        # an unrestricted caller may cancel anything (the answer door's exact gate).
-        if restricted is not None:
-            if state.request.audience is None:
-                raise ForbiddenError("restricted identities may cancel only interactions addressed to them")
-            if state.request.audience != restricted:
-                raise ForbiddenError("interaction is addressed to another identity")
+        _authorize_actor(state)
         # Status-gated teardown routed through the kill seam on the single-park precondition
         # (``KILL_ACT_ON_PENDING``): it fires NO continuation, tags the removed event ``cancelled``
         # and delivers the run's ``withdrawn`` terminal. An answer that committed between the read
@@ -470,6 +449,9 @@ def _add_data(request: InteractionRequest) -> dict:
     # caption-less item lean, and the client treats a missing caption as absent.
     if request.media is not None:
         data["media"] = [item.model_dump(mode="json", exclude_none=True) for item in request.media]
+    # A structured ask's payload is its question, carried whole beside ``question``.
+    if request.payload is not None:
+        data["payload"] = request.payload
     return data
 
 
@@ -512,9 +494,9 @@ async def list_interactions(page: int = 1, page_size: int = 50) -> dict:
     (``GET /api/interactions/stream``).
 
     Order is the store's pending order (each group's most-recent question ``created_at``,
-    then stream order within a group). A RESTRICTED caller sees ONLY questions addressed
-    to its identity — the audience filter runs BEFORE paging so ``total`` is honest; an
-    UNRESTRICTED caller sees every pending question. A ``page`` or ``page_size`` below 1,
+    then stream order within a group). A caller sees only the questions it reads
+    (:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so
+    ``total`` is honest. A ``page`` or ``page_size`` below 1,
     or a ``page`` above the served maximum, is a 400; a ``page_size`` above the cap is
     capped, never refused. The pending read reconciles phantom/abandoned questions as it
     goes (phantom-group prune, abandoned past-deadline prune, answered/missing skip). Returns
@@ -530,13 +512,11 @@ async def list_interactions(page: int = 1, page_size: int = 50) -> dict:
     if not interactions_store_configured():
         return {"items": [], "total": 0, "page": page, "page_size": limit, "next_page": None, "truncated": False}
     store = InteractionStore(interactions_settings().key_prefix)
-    _user_id, restricted = request_identity()
+    reader = current_reader()
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         pending = await store.pending(r)
-    if restricted is not None:
-        # A restricted caller sees only its own addressed questions; filter BEFORE
-        # paging so the total counts what the caller may actually see.
-        pending = [req for req in pending if req.audience == restricted]
+    # Filtered BEFORE paging so the total counts what the caller may actually see.
+    pending = [req for req in pending if reader.reads(AskAddress.of_request(req))]
     total = len(pending)
     window = pending[offset : offset + limit]
     return {
@@ -587,29 +567,26 @@ async def list_pending_interactions(limit: int = DEFAULT_PENDING_INTERACTIONS_LI
     The native surface a scheduled watchdog tool reads to spot parks nearing (or past) their
     expiry.
 
-    An UNRESTRICTED operator sees the whole cross-audience set — exactly the reach the
-    operator inbox (``list_interactions``) already grants. A RESTRICTED caller sees ONLY
-    the parks addressed to its identity, the same audience filter the inbox applies —
-    never a 403: this operation is projected, and a projected route must agree with the
-    gate for every identity it is projected to (the owned-keys e2e pins that invariant).
+    A caller sees only the parks it reads, the inbox's own rule
+    (:class:`~tai42_skeleton.interactions.readers.AskReader`) — never a 403: this operation is
+    projected, and a projected route must agree with the gate for every identity it is projected
+    to (the owned-keys e2e pins that invariant).
     Reads the ``pending:expiry`` index WITHOUT mutating it (no claim, no TTL change):
     purely an audit. ``limit`` is clamped to ``1..``:data:`MAX_PENDING_INTERACTIONS_LIMIT`
     (default :data:`DEFAULT_PENDING_INTERACTIONS_LIMIT`); it bounds the underlying index
-    scan, so a restricted caller's filtered slice may hold fewer items. Returns
+    scan, so a caller's filtered slice may hold fewer items. Returns
     ``{"items", "count"}`` — each item carries ``interaction_id``, ``group_id``,
     ``question`` (truncated), ``channel``, ``recipient``, ``audience``, ``thread_id``
     (when the park carries one), ``expiry_at``, ``created_at``, ``mode``.
     """
-    _user_id, restricted = request_identity()
+    reader = current_reader()
     limit = min(max(limit, 1), MAX_PENDING_INTERACTIONS_LIMIT)
     # OFF gate: with no store configured no park can exist — the honest empty audit.
     if not interactions_store_configured():
         return {"items": [], "count": 0}
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        items = await store.list_pending(r, now=datetime.now(UTC), limit=limit)
-    if restricted is not None:
-        # A restricted caller sees only its own addressed parks — the inbox's audience
-        # filter, applied AFTER the bounded scan so the operator path stays one read.
-        items = [item for item in items if item.get("audience") == restricted]
+        items = await store.list_pending(
+            r, now=datetime.now(UTC), limit=limit, readable=lambda request: reader.reads(AskAddress.of_request(request))
+        )
     return {"items": items, "count": len(items)}

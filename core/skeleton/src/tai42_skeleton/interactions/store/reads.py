@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -70,7 +70,12 @@ class _StoreReads(_StoreKeys):
         return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.ticket_key(ticket))))
 
     async def list_pending(
-        self, r: Redis, *, now: datetime, limit: int = _PENDING_LIST_DEFAULT_LIMIT
+        self,
+        r: Redis,
+        *,
+        now: datetime,
+        readable: Callable[[InteractionRequest], bool],
+        limit: int = _PENDING_LIST_DEFAULT_LIMIT,
     ) -> list[dict[str, Any]]:
         """A read-only admin audit of the currently-parked async asks.
 
@@ -86,7 +91,8 @@ class _StoreReads(_StoreKeys):
         with :meth:`due_expiries` (the audit lists ALL parks, due or not, so it does
         not filter on it). For each id the state hash is fetched; an id whose state has
         vanished (answered/expired/pruned between the index read and the hash read) is
-        skipped, so a listed item always has live state.
+        skipped, so a listed item always has live state, and a park ``readable`` refuses is skipped
+        after the bounded scan.
 
         Per item: ``interaction_id``, ``group_id``, ``question`` (truncated to
         :data:`_PENDING_QUESTION_PREVIEW_CHARS`), ``channel``, ``recipient``,
@@ -113,6 +119,8 @@ class _StoreReads(_StoreKeys):
                 # to the parent run, answered only by resuming it.
                 continue
             request = state.request
+            if not readable(request):
+                continue
             # ``thread_id`` is a denormalized hash field stamped only on an async park bound
             # to a conversation thread, so it is read from the raw hash (absent → ``None``)
             # rather than the parsed request (which never carries it). Normalize the key

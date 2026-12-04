@@ -363,6 +363,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "origin",
             "audience",
             "media",
+            "payload",
         ),
     ),
     ("GET", "/api/interactions/pending"): RouteShape(

@@ -12,6 +12,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, MediaI
 from tai42_contract.tools import current_call_chain
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.origin import get_interaction_origin
@@ -77,6 +78,8 @@ def build_request(
         recipient=recipient,
         audience=addressee.principal if addressee is not None else None,
         audience_kind=addressee.kind if addressee is not None else None,
+        # The key the raising run is bound as, off its bound identity; None for an account-bound run.
+        key=acting_key(),
         # Origin of the raising run (a background tool-run id), read from the
         # contextvar the run binds; None outside a bound tool run.
         origin=get_interaction_origin(),

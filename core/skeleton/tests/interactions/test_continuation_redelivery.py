@@ -22,6 +22,7 @@ from tai42_skeleton.interactions.store import CONTINUATION_DROPPED
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.states.context import current_state_context
 
+from .._fakes.caller_identity import bound_caller_identity
 from ._continuation_support import (
     async_req,
     configure_interactions_store,
@@ -89,7 +90,8 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     request = async_req(wired.store, iid="d1", state_context=_CAPTURED)
     await wired.store.add(wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1")
     caplog.set_level(logging.ERROR)
-    assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("d1", "go") == {"interaction_id": "d1", "status": "answered"}
     await drain()
     # The first fire crashed: nothing applied, the record was NOT cleared.
     assert applied == []

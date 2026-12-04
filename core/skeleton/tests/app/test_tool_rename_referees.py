@@ -33,6 +33,10 @@ from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
 # -- registry ----------------------------------------------------------------
 
 
+def _every_park(_request: InteractionRequest) -> bool:
+    return True
+
+
 async def _empty(_names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
     return {}
 
@@ -361,7 +365,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     )
 
     # The capped audit misses the target (it is one rank past the ceiling).
-    listed = {item["interaction_id"] for item in await store.list_pending(fake_redis, now=now)}
+    listed = {item["interaction_id"] for item in await store.list_pending(fake_redis, now=now, readable=_every_park)}
     assert "target" not in listed
     assert len(listed) == _PENDING_LIST_DEFAULT_LIMIT
 

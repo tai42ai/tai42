@@ -17,6 +17,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
 from tai42_contract.states import StateContext
 
 from . import events, records, serde
+from .address import AskAddress
 from .writes_base import AskTo, _StoreWritesBase
 
 # ``enqueue_kill``'s outcome. The three ``PruneResult`` states plus ``"skipped"``: the target was
@@ -43,7 +44,7 @@ class _KillPrune:
     """
 
     to: AskTo
-    audience: str | None
+    address: AskAddress
     media_ids: list[str]
     park_thread_id: str | None
     subjects: str | None
@@ -203,7 +204,7 @@ class _StoreKillWrites(_StoreWritesBase):
 
         ``count`` is the group's pending count, read before the park's status.
         """
-        audience = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "audience")))
+        address = await self._read_address(pipe, state_key)
         media_ids_field = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "media_ids")))
         media_ids = media_ids_field.split(",") if media_ids_field else []
         park_thread_id = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "thread_id")))
@@ -218,7 +219,7 @@ class _StoreKillWrites(_StoreWritesBase):
             remaining = int(count) - 1
         return _KillPrune(
             to=to,
-            audience=audience,
+            address=address,
             media_ids=media_ids,
             park_thread_id=park_thread_id,
             subjects=subjects,
@@ -248,7 +249,7 @@ class _StoreKillWrites(_StoreWritesBase):
             cast(
                 "dict[Any, Any]",
                 events._event_fields(
-                    events.REMOVED_EVENT, interaction_id, group_id or "", prune.audience, reason=reason
+                    events.REMOVED_EVENT, interaction_id, group_id or "", prune.address, reason=reason
                 ),
             ),
             maxlen=events._EVENTS_MAXLEN,

@@ -193,7 +193,7 @@ def interactions_wired(monkeypatch, fake_redis, fake_client_ctx):
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake_redis)
 
 
-async def _seed_question(interactions_wired, interaction_id: str, audience: str) -> None:
+async def _seed_question(interactions_wired, interaction_id: str, audience: str, key: str | None = None) -> None:
     now = datetime.now(UTC)
     await interactions_wired.store.add(
         interactions_wired.fake,
@@ -207,16 +207,17 @@ async def _seed_question(interactions_wired, interaction_id: str, audience: str)
             timeout_at=now + timedelta(seconds=60),
             audience=audience,
             audience_kind="human",
+            key=key,
         ),
         idle_ttl=86400,
     )
 
 
 async def test_owned_fire_answers_only_its_own_question(interactions_wired) -> None:
-    # A restricted fire may answer only a question addressed to the KEY; the triggering
-    # caller's pending question is a loud 403, not an answerable one.
-    await _seed_question(interactions_wired, "q-key", KEY)
-    await _seed_question(interactions_wired, "q-ringer", RINGER)
+    # A restricted fire answers only an ask whose ``key`` is the KEY; the triggering caller's
+    # pending ask is a loud 403, not an answerable one.
+    await _seed_question(interactions_wired, "q-key", OWNER, key=KEY)
+    await _seed_question(interactions_wired, "q-ringer", "bob", key=RINGER)
 
     with _fire(owned=True):
         assert await interactions_ops.answer_interaction("q-key", "hi") == {
@@ -227,16 +228,19 @@ async def test_owned_fire_answers_only_its_own_question(interactions_wired) -> N
             await interactions_ops.answer_interaction("q-ringer", "hi")
 
 
-async def test_ownerless_fire_may_answer_any_question(interactions_wired) -> None:
-    # An ownerless key is unrestricted — the operator class that can unblock any stuck
-    # question — so the gate lets it through.
+async def test_ownerless_fire_answers_only_the_asks_addressed_to_its_principal(interactions_wired) -> None:
+    # An ownerless key acts as itself, unrestricted: it answers an ask addressed to its own
+    # principal and is refused one addressed to another.
+    await _seed_question(interactions_wired, "q-own", KEY)
     await _seed_question(interactions_wired, "q-ringer", RINGER)
 
     with _fire(owned=False):
-        assert await interactions_ops.answer_interaction("q-ringer", "hi") == {
-            "interaction_id": "q-ringer",
+        assert await interactions_ops.answer_interaction("q-own", "hi") == {
+            "interaction_id": "q-own",
             "status": "answered",
         }
+        with pytest.raises(ForbiddenError, match="addressed to another identity"):
+            await interactions_ops.answer_interaction("q-ringer", "hi")
 
 
 # -- read clamp + write clamp: notifications ----------------------------------
