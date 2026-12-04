@@ -24,6 +24,7 @@ from .conftest import (
     TEST_SIGNING_SECRET,
     body_json,
     make_request,
+    seed_correlation,
     signed_headers,
 )
 
@@ -54,19 +55,6 @@ def _message(**overrides: Any) -> dict[str, Any]:
     }
     event.update(overrides)
     return event
-
-
-def _seed_correlation(fake_redis) -> None:
-    fake_redis.store[_CORR_KEY] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
-    fake_redis.ttls[_CORR_KEY] = 300
 
 
 async def test_uncorrelated_routed_message_reaches_accept_with_bridge_args(fake_redis, stub_conversations):
@@ -140,7 +128,7 @@ async def test_bridge_infrastructure_failure_propagates_and_releases_claim(fake_
 async def test_pending_question_reply_resolves_ask_and_never_bridges(fake_redis, channels, stub_conversations):
     # Correlation precedence: a thread reply matching a pending question resolves via
     # the ladder; the caller's bridge is never reached.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _message(thread_ts=_THREAD_TS, text="yes, do it")
@@ -230,7 +218,7 @@ async def test_bot_user_id_unset_does_not_block_ask_path(fake_redis, channels, s
     # context the ladder uses on a terminal 404, not the forward).
     monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
     reset_all_settings()
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _message(thread_ts=_THREAD_TS, text="yes")

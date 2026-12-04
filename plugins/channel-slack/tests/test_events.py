@@ -35,6 +35,7 @@ from .conftest import (
     fake_open_media_stream,
     make_ingested,
     make_request,
+    seed_correlation,
     signed_headers,
 )
 
@@ -70,20 +71,6 @@ def _reply_event(**overrides: Any) -> dict[str, Any]:
     }
     event.update(overrides)
     return event
-
-
-def _seed_correlation(fake_redis) -> None:
-    # The corr record is a JSON {callback_url, interaction_id, timeout_at, on_mismatch, wording}.
-    fake_redis.store[_CORR_KEY] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
-    fake_redis.ttls[_CORR_KEY] = 300
 
 
 async def test_url_verification_echoes_challenge():
@@ -138,7 +125,7 @@ async def test_non_event_callback_envelope_is_ignored():
 
 
 async def test_happy_path_forwards_answer_and_drops_correlation(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -157,7 +144,7 @@ async def test_reply_from_allowlisted_conversation_forwards(fake_redis, channels
     # A question can be delivered to any allowlisted recipient, so a
     # correlated reply from that conversation — not only the default one — is
     # a real answer that reaches the ladder.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _reply_event(channel=TEST_ALLOWED_RECIPIENT)
@@ -184,7 +171,7 @@ async def test_bridge_only_deployment_needs_no_ask_recipients(fake_redis, stub_c
 
 
 async def test_duplicate_event_id_acks_without_second_forward(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     first = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -199,7 +186,7 @@ async def test_ladder_bridged_outcome_acks_and_drops_correlation(fake_redis, cha
     # The ladder's BRIDGED outcome (the ask is gone — it released the correlation and
     # already bridged the reply internally, under the event id dedupe key) acks 200. The
     # channel supplies the faithful bridge text and the event id.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -218,7 +205,7 @@ async def test_ladder_bridged_outcome_acks_and_drops_correlation(fake_redis, cha
 async def test_bridged_then_redelivery_acks_duplicate_no_second_ladder_call(fake_redis, channels):
     # After a BRIDGED outcome, Slack redelivers the same event_id: the dedupe claim
     # short-circuits — the retry acks as a duplicate and never re-runs the ladder.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
     first = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -232,7 +219,7 @@ async def test_bridged_then_redelivery_acks_duplicate_no_second_ladder_call(fake
 async def test_ladder_forward_error_does_not_bridge_and_keeps_correlation(fake_redis, channels, stub_conversations):
     # A raised AnswerForwardError (5xx/transport) must NOT be converted into a bridge:
     # the ladder kept the correlation and the channel re-raises for Slack's retry.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
 
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
@@ -243,7 +230,7 @@ async def test_ladder_forward_error_does_not_bridge_and_keeps_correlation(fake_r
 
 
 async def test_door_retry_kept_keeps_correlation_and_acks_rejected(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -257,7 +244,7 @@ async def test_door_bridged_kept_keeps_correlation_and_acks_bridged(fake_redis, 
     # correlation is KEPT and the reply was bridged as a digression turn) acks 200 with
     # the same "bridged" wire a released BRIDGE returns. Without the ack-map entry this
     # reachable outcome raised KeyError -> 500 -> Slack redelivery loop.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED_KEPT
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -268,7 +255,7 @@ async def test_door_bridged_kept_keeps_correlation_and_acks_bridged(fake_redis, 
 
 
 async def test_ladder_forward_error_releases_claim_then_retry_recovers(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
 
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
@@ -285,7 +272,7 @@ async def test_ladder_forward_error_releases_claim_then_retry_recovers(fake_redi
 
 
 async def test_transport_error_wrapped_by_ladder_releases_claim(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("forwarding the answer to the door failed: connect error")
 
     with pytest.raises(AnswerForwardError, match="forwarding the answer"):
@@ -299,7 +286,7 @@ async def test_transport_error_wrapped_by_ladder_releases_claim(fake_redis, chan
 async def test_a_blank_thread_reply_to_a_pending_ask_gets_one_unreadable_notice_and_leaves_the_ask(
     text, fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     event = _reply_event(text=text)
     if text is None:
@@ -379,7 +366,7 @@ async def test_event_callback_without_event_object_raises(fake_redis):
 async def test_non_message_traffic_is_acked_ignored_never_bridged(fake_redis, http_script, stub_conversations, event):
     # An edit or a join carries a subtype whose payload is not a participant utterance;
     # a non-message event is not text at all. Neither forwards nor bridges.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
 
     response = await slack_inbound(_signed(_event_body(event=event)))
 
@@ -415,7 +402,7 @@ async def test_me_message_bridges_like_a_plain_message(fake_redis, stub_conversa
 async def test_thread_broadcast_in_allowlisted_channel_resolves_answer(fake_redis, channels):
     # A thread reply also sent to the channel (subtype thread_broadcast) carries thread_ts:
     # inside an allowlisted recipient with a pending question it resolves the answer.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _reply_event(subtype="thread_broadcast", channel=TEST_ALLOWED_RECIPIENT)

@@ -263,7 +263,7 @@ async def test_text_reservation_defaults_on_mismatch_retry_and_no_wording(fake_r
 
     stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
     assert stored["on_mismatch"] == "retry"
-    assert stored["wording"] is None
+    assert "wording" not in stored
 
 
 async def test_plain_text_ask_sends_body_only(fake_redis: FakeRedis, fake_httpx: FakeHttpx):

@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
+from tai42_contract.channels import AnswerForwardError, Correlation, InboundAnswerOutcome
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.correlation import PendingQuestion
@@ -28,6 +28,10 @@ from .conftest import (
 )
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
+
+
+def _correlation() -> Correlation:
+    return Correlation(callback_url=_CALLBACK, interaction_id="int-1", ttl_deadline=datetime.now(UTC))
 
 
 # --- Forward status policy (correlated reply) ---------------------------------
@@ -106,7 +110,7 @@ def test_render_empty_form_answer_bridges_a_non_empty_string():
     # A completed-but-empty Flow form renders no field lines; the fallback is a faithful
     # compact dump so the bridge is handed a non-blank string (the accept door rejects
     # blank text) and the reply is never dropped.
-    pending = PendingQuestion(callback_url=_CALLBACK, timeout_at=datetime.now(UTC), schema={"properties": {}})
+    pending = PendingQuestion(correlation=_correlation(), schema={"properties": {}})
     rendered = _render_answer_for_bridge({}, pending)
     assert rendered != ""
     assert rendered == "{}"
@@ -116,8 +120,7 @@ def test_render_form_answer_with_a_nested_value_uses_json_not_repr():
     # A non-scalar field value renders as compact JSON, not a Python ``repr``; a scalar
     # field is unchanged.
     pending = PendingQuestion(
-        callback_url=_CALLBACK,
-        timeout_at=datetime.now(UTC),
+        correlation=_correlation(),
         schema={"properties": {"tags": {"title": "Tags"}, "note": {"title": "Note"}}},
     )
     rendered = _render_answer_for_bridge({"tags": ["a", "b"], "note": "ship it"}, pending)
@@ -132,8 +135,7 @@ def test_render_form_answer_with_a_boolean_renders_json_not_python_repr():
     # though ``bool`` is a subclass of ``int``. The source value stays a real bool: the
     # structured form carried alongside the text is untouched by rendering.
     pending = PendingQuestion(
-        callback_url=_CALLBACK,
-        timeout_at=datetime.now(UTC),
+        correlation=_correlation(),
         schema={"properties": {"subscribed": {"title": "Subscribed"}, "declined": {"title": "Declined"}}},
     )
     answer = {"subscribed": True, "declined": False}

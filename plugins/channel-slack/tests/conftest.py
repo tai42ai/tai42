@@ -27,7 +27,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, InboundAnswerOutcome, InboundAnswerResult
+from tai42_contract.channels import ChannelDelivery, Correlation, InboundAnswerOutcome, InboundAnswerResult
 from tai42_contract.interactions import AnswerFormat, FormReactionEvent, FormShapeError, QuestionFormat
 from tai42_contract.interactions.models import (
     MEDIA_ROUTE_PREFIX,
@@ -38,6 +38,7 @@ from tai42_contract.interactions.models import (
 )
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.correlation_record import encode_correlation_record
 from tai42_kit.settings import reset_all_settings
 
 TEST_SIGNING_SECRET = "test-signing-secret"
@@ -498,6 +499,15 @@ def fake_redis() -> Iterator[FakeRedis]:
         yield redis
     finally:
         _stub_app.clients.clients.pop(RedisClient, None)
+
+
+def seed_correlation(fake_redis: FakeRedis, corr_key: str, callback_url: str) -> None:
+    """Store a pending correlation record (interaction ``int-7``, retry on mismatch) under ``corr_key`` for 300s."""
+    entry = Correlation(
+        callback_url=callback_url, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
+    )
+    fake_redis.store[corr_key] = encode_correlation_record(entry)
+    fake_redis.ttls[corr_key] = 300
 
 
 @pytest.fixture

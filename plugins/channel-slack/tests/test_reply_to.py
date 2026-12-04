@@ -28,6 +28,7 @@ from .conftest import (
     make_ingested,
     make_interactive_body,
     make_request,
+    seed_correlation,
     signed_headers,
 )
 
@@ -65,26 +66,12 @@ def _thread_reply(**overrides: Any) -> dict[str, Any]:
     return _message(thread_ts=_PARENT_TS, **overrides)
 
 
-def _seed_correlation(fake_redis, thread_ts: str = _PARENT_TS) -> None:
-    key = f"channel:slack:corr:{thread_ts}"
-    fake_redis.store[key] = json.dumps(
-        {
-            "callback_url": _CALLBACK,
-            "interaction_id": "int-7",
-            "timeout_at": "2999-01-01T00:00:00+00:00",
-            "on_mismatch": "retry",
-            "wording": None,
-        }
-    )
-    fake_redis.ttls[key] = 300
-
-
 # --- a typed message ----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("outcome", _LADDER_ARMS)
 async def test_a_thread_reply_answering_an_ask_hands_the_ladder_bridge_the_parent_ts(fake_redis, channels, outcome):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, f"channel:slack:corr:{_PARENT_TS}", _CALLBACK)
     channels.inbound_outcome = outcome
 
     await slack_inbound(_signed_event(_thread_reply()))
@@ -105,7 +92,7 @@ async def test_a_thread_reply_with_no_pending_ask_hands_accept_the_parent_ts(fak
 async def test_a_thread_reply_whose_ask_is_gone_at_the_ladder_bridges_with_the_parent_ts(
     fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, f"channel:slack:corr:{_PARENT_TS}", _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
 
     await slack_inbound(_signed_event(_thread_reply()))
@@ -117,7 +104,7 @@ async def test_a_thread_reply_whose_ask_is_gone_at_the_ladder_bridges_with_the_p
 async def test_a_thread_reply_outside_the_ask_channels_hands_accept_the_parent_ts(
     fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, f"channel:slack:corr:{_PARENT_TS}", _CALLBACK)
 
     await slack_inbound(_signed_event(_thread_reply(channel="C0OUTSIDE")))
 

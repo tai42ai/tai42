@@ -95,6 +95,14 @@ async def test_thread_set_is_nx(fake_redis):
     assert held.interaction_id == "a"
 
 
+@pytest.mark.parametrize("store", [slack_thread_correlation_store, slack_form_correlation_store])
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_port_non_positive_ttl_raises(fake_redis, store, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await store.set_correlation("11.22", _corr(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
+
+
 async def test_thread_release_is_idempotent(fake_redis):
     await slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60)
     await slack_thread_correlation_store.release_correlation("11.22")
@@ -136,8 +144,19 @@ async def test_store_correlation_carries_on_mismatch_and_wording(fake_redis):
     assert record["wording"] == {"lines": {"reply": "Reply below."}}
 
 
+async def test_store_correlation_refused_reservation_raises_and_keeps_the_held_record(fake_redis):
+    await store_correlation("11.22", _CALLBACK, "int-1", _deadline())
+
+    with pytest.raises(ChannelDeliveryError, match="already held"):
+        await store_correlation("11.22", _CALLBACK, "int-2", _deadline())
+
+    held = await slack_thread_correlation_store.get_correlation("11.22")
+    assert held is not None
+    assert held.interaction_id == "int-1"
+
+
 async def test_store_correlation_expired_budget_raises_and_writes_nothing(fake_redis):
-    with pytest.raises(ChannelDeliveryError, match="budget already expired"):
+    with pytest.raises(ChannelDeliveryError, match="has already passed"):
         await store_correlation("11.22", _CALLBACK, "int-9", datetime.now(UTC) - timedelta(seconds=1))
 
     assert fake_redis.store == {}
@@ -175,10 +194,11 @@ async def test_store_form_record_writes_rich_json_and_positive_ttl(fake_redis):
     record = json.loads(fake_redis.store[key])
     assert record == {
         "callback_url": _CALLBACK,
+        "interaction_id": "int-9",
+        "ttl_deadline": timeout_at.isoformat().replace("+00:00", "Z"),
+        "on_mismatch": "retry",
         "schema": _SCHEMA,
         "question": "Give details",
-        "timeout_at": timeout_at.isoformat(),
-        "on_mismatch": "retry",
     }
     ttl = fake_redis.ttls[key]
     assert ttl is not None
@@ -199,7 +219,7 @@ async def test_store_form_record_carries_wording_and_on_mismatch(fake_redis):
         _SCHEMA,
         "Give details",
         timeout_at,
-        wording=wording.model_dump(mode="json", exclude_none=True),
+        wording=wording,
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
     )
 
@@ -229,7 +249,7 @@ async def test_form_port_get_copies_on_mismatch_and_wording_into_the_correlation
         _SCHEMA,
         "q",
         _deadline(),
-        wording=wording.model_dump(mode="json", exclude_none=True),
+        wording=wording,
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
     )
 
@@ -242,7 +262,7 @@ async def test_form_port_get_copies_on_mismatch_and_wording_into_the_correlation
 
 
 async def test_store_form_record_expired_budget_raises_and_writes_nothing(fake_redis):
-    with pytest.raises(ChannelDeliveryError, match="budget already expired"):
+    with pytest.raises(ChannelDeliveryError, match="has already passed"):
         await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) - timedelta(seconds=1))
 
     assert fake_redis.store == {}

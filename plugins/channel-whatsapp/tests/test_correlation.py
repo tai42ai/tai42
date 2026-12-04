@@ -67,6 +67,13 @@ async def test_port_get_unknown_returns_none(fake_redis: FakeRedis):
     assert await whatsapp_correlation_store.get_correlation(_OKEY) is None
 
 
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_port_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
+
+
 async def test_port_set_is_nx_one_pending_per_pair(fake_redis: FakeRedis):
     first = await whatsapp_correlation_store.set_correlation(_OKEY, _corr(interaction_id="first"), ttl_seconds=300)
     assert first is True
@@ -134,8 +141,8 @@ async def test_reserve_round_trips_on_mismatch_and_the_whole_wording(fake_redis:
 
     peeked = await peek_pending(_PNID, _WA)
     assert peeked is not None
-    assert peeked.on_mismatch == "bridge"
-    assert peeked.wording == wording.model_dump(mode="json")
+    assert peeked.correlation.on_mismatch is AnswerMismatchPolicy.BRIDGE
+    assert peeked.correlation.wording == wording
 
     got = await whatsapp_correlation_store.get_correlation(_OKEY)
     assert got is not None
@@ -164,8 +171,8 @@ async def test_reserve_peek_round_trip(fake_redis: FakeRedis):
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked is not None
-    assert peeked.callback_url == _CALLBACK
-    assert peeked.interaction_id == "int-1"
+    assert peeked.correlation.callback_url == _CALLBACK
+    assert peeked.correlation.interaction_id == "int-1"
     # A peek is non-destructive — the record survives a second read.
     assert await peek_pending(_PNID, _WA) is not None
 
@@ -208,7 +215,8 @@ async def test_select_pending_round_trips_options_and_interaction_id(fake_redis:
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked == PendingQuestion(
-        callback_url=_CALLBACK, timeout_at=timeout_at, options=["staging", "production"], interaction_id="int-9"
+        correlation=Correlation(callback_url=_CALLBACK, interaction_id="int-9", ttl_deadline=timeout_at),
+        options=["staging", "production"],
     )
 
 
@@ -230,7 +238,9 @@ async def test_form_pending_round_trips_schema(fake_redis: FakeRedis):
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked == PendingQuestion(
-        callback_url=_CALLBACK, timeout_at=timeout_at, interaction_id="int-9", schema=schema, question="Q?"
+        correlation=Correlation(callback_url=_CALLBACK, interaction_id="int-9", ttl_deadline=timeout_at),
+        schema=schema,
+        question="Q?",
     )
 
 
@@ -323,7 +333,7 @@ async def test_bump_rejections_increments_and_preserves_the_record(fake_redis: F
     assert updated is not None
     assert updated.rejections == 1
     # Everything else survives, and the TTL stays the remaining budget.
-    assert updated.interaction_id == "int-9"
+    assert updated.correlation.interaction_id == "int-9"
     assert updated.schema == schema
     assert updated.question == "Q?"
     ttl = fake_redis.ttls[_KEY]
@@ -331,7 +341,11 @@ async def test_bump_rejections_increments_and_preserves_the_record(fake_redis: F
 
 
 async def test_bump_rejections_past_deadline_writes_nothing(fake_redis: FakeRedis):
-    stale = PendingQuestion(callback_url=_CALLBACK, timeout_at=datetime.now(UTC) - timedelta(seconds=1))
+    stale = PendingQuestion(
+        correlation=Correlation(
+            callback_url=_CALLBACK, interaction_id="int-1", ttl_deadline=datetime.now(UTC) - timedelta(seconds=1)
+        )
+    )
     await bump_rejections(_PNID, _WA, stale)
     assert not fake_redis.store
 
@@ -386,7 +400,7 @@ async def test_missing_redis_url_raises_on_every_store_function(fake_redis: Fake
     monkeypatch.delenv("CHANNEL_WHATSAPP_REDIS_URL")
     reset_all_settings()
 
-    question = PendingQuestion(callback_url=_CALLBACK, timeout_at=_deadline(), interaction_id="int-1")
+    question = PendingQuestion(correlation=_corr())
     for call in (
         whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=300),
         whatsapp_correlation_store.get_correlation(_OKEY),

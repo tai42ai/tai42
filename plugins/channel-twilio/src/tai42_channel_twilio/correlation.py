@@ -32,7 +32,6 @@ An SMS pair has no window and keeps no key.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import Final, cast
@@ -41,6 +40,11 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.correlation_record import (
+    correlation_lifetime_seconds,
+    read_correlation_record,
+    reserve_correlation_record,
+)
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
 from tai42_channel_twilio.settings import TwilioRedisSettings, twilio_redis_settings, twilio_settings
@@ -89,14 +93,6 @@ def _redis_settings() -> TwilioRedisSettings:
     return settings
 
 
-def _remaining_seconds(timeout_at: datetime) -> int:
-    """Whole seconds until the deadline, raising when it already passed."""
-    remaining = math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
-    if remaining <= 0:
-        raise ChannelDeliveryError(f"question deadline {timeout_at.isoformat()} has already passed")
-    return remaining
-
-
 class TwilioCorrelationStore:
     """Satisfies :class:`~tai42_contract.channels.CorrelationStore` over the plugin-owned keys.
 
@@ -110,8 +106,7 @@ class TwilioCorrelationStore:
         already pending for the pair — the one-pending-per-pair guarantee.
         """
         async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            stored = await redis.set(_pending_key(key), entry.model_dump_json(), nx=True, ex=ttl_seconds)
-        return bool(stored)
+            return await reserve_correlation_record(redis, _pending_key(key), entry, ttl_seconds=ttl_seconds)
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """The pending question's record under ``key``, or ``None``.
@@ -120,10 +115,7 @@ class TwilioCorrelationStore:
         the ladder can decide the outcome before releasing.
         """
         async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            raw = cast("str | bytes | None", await redis.get(_pending_key(key)))
-        if raw is None:
-            return None
-        return Correlation.model_validate_json(raw)
+            return await read_correlation_record(redis, _pending_key(key))
 
     async def release_correlation(self, key: str) -> None:
         """Drop any reservation under ``key``, idempotently (a no-op when free)."""
@@ -156,7 +148,7 @@ async def reserve_pending(
     delivery onto the record, so the shared answer ladder reads the caller's refusal
     sentence and policy when a typed reply is rejected.
     """
-    ttl = _remaining_seconds(timeout_at)
+    ttl = correlation_lifetime_seconds(timeout_at)
     entry = Correlation(
         callback_url=callback_url,
         interaction_id=interaction_id,

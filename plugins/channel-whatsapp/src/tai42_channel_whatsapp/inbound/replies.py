@@ -169,10 +169,10 @@ def _map_tap_to_answer(reply_id: str | None, pending: PendingQuestion) -> str | 
     pending question with no options (a text ask) all yield ``None`` — the pending
     question stays open and the caller bridges the tap's title instead.
     """
-    if reply_id is None or pending.options is None or pending.interaction_id is None:
+    if reply_id is None or pending.options is None:
         return None
     interaction_part, separator, index_part = reply_id.rpartition(":")
-    if not separator or interaction_part != pending.interaction_id or not index_part.isdigit():
+    if not separator or interaction_part != pending.correlation.interaction_id or not index_part.isdigit():
         return None
     try:
         index = int(index_part)

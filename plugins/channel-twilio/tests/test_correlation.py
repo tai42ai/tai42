@@ -47,6 +47,13 @@ def _entry(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corr
 # -- the contract port: set (NX) / get (peek) / release (idempotent) -------------
 
 
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
+
+
 async def test_set_get_round_trip(fake_redis: FakeRedis):
     entry = _entry(interaction_id="int-9")
     assert await twilio_correlation_store.set_correlation(_KEY, entry, ttl_seconds=300) is True

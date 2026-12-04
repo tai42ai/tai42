@@ -13,7 +13,7 @@ services through ``service``. Success bodies are ``{"data": ...}``; failures are
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import get_current_user_id
@@ -28,6 +28,7 @@ from tai42_kit.doors import register_door
 from tai42_accounts_postgres import backup as _backup  # noqa: F401
 from tai42_accounts_postgres import service
 from tai42_accounts_postgres.hashing import HashCapacityError, hash_password_async, verify_password
+from tai42_accounts_postgres.route_json import json_error, parse_json_body
 from tai42_accounts_postgres.service import SESSION_TOKEN_PREFIX
 
 #: The plugin's caller door: the signed-in user's own password change.
@@ -53,23 +54,6 @@ class ChangePasswordBody(BaseModel):
 
     current_password: str
     new_password: str
-
-
-def _error(message: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status_code)
-
-
-async def _parse[BodyT: BaseModel](
-    request: Request, model_cls: type[BodyT]
-) -> tuple[BodyT | None, JSONResponse | None]:
-    try:
-        body = await request.json()
-    except ValueError:
-        return None, _error("invalid JSON body", 400)
-    try:
-        return model_cls.model_validate(body), None
-    except ValidationError:
-        return None, _error("invalid request body", 422)
 
 
 def _presented_session_hash(request: Request) -> str | None:
@@ -104,27 +88,27 @@ async def change_own_password(request: Request) -> Response:
     """
     caller = get_current_user_id()
     if caller is None:
-        return _error("unauthenticated", 401)
+        return json_error("unauthenticated", 401)
 
-    body, error = await _parse(request, ChangePasswordBody)
+    body, error = await parse_json_body(request, ChangePasswordBody)
     if error is not None:
         return error
     if body is None:
         raise AssertionError
 
     if len(body.new_password) < service.PASSWORD_MIN_LENGTH:
-        return _error(f"Password must be at least {service.PASSWORD_MIN_LENGTH} characters", 422)
+        return json_error(f"Password must be at least {service.PASSWORD_MIN_LENGTH} characters", 422)
 
     user = await service.users_store().get_by_user_id(caller)
     if user is None or user["password_hash"] is None:
-        return _error("no password set for this account", 400)
+        return json_error("no password set for this account", 400)
 
     try:
         matched = await verify_password(user["password_hash"], body.current_password)
     except HashCapacityError:
-        return _error("Server busy, please retry shortly", 503)
+        return json_error("Server busy, please retry shortly", 503)
     if not matched:
-        return _error("current password is incorrect", 403)
+        return json_error("current password is incorrect", 403)
 
     new_hash = await hash_password_async(body.new_password)
     await service.users_store().set_password_hash(caller, new_hash)

@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     FormShapeKind,
     SubmittedEvent,
 )
+from tai42_contract.interactions.models import Wording
 
 from tai42_channel_slack.blocks import REPLY_ACTION_PREFIX, SELECT_ACTION_PREFIX, encode_reply_value
 from tai42_channel_slack.correlation import store_correlation, store_form_record
@@ -387,7 +388,7 @@ async def test_block_actions_open_reads_cancel_and_title_off_the_record(fake_red
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"form": {"open": "Start", "cancel": "Not now", "title": "Tell us"}},
+        wording=Wording.model_validate({"form": {"open": "Start", "cancel": "Not now", "title": "Tell us"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
@@ -407,7 +408,7 @@ async def test_block_actions_open_reads_page_less_submit_off_the_record(fake_red
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"form": {"submit": "Send it"}},
+        wording=Wording.model_validate({"form": {"submit": "Send it"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
@@ -632,7 +633,7 @@ async def test_view_submission_retry_kept_draws_caller_rejected_with_reason(fake
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "We could not accept that: {reason}"}},
+        wording=Wording.model_validate({"answer": {"rejected": "We could not accept that: {reason}"}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "full_name is required"
@@ -653,7 +654,7 @@ async def test_view_submission_retry_kept_caller_rejected_without_reason_token_i
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "Please check your entries."}},
+        wording=Wording.model_validate({"answer": {"rejected": "Please check your entries."}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "full_name is required"
@@ -674,7 +675,7 @@ async def test_view_submission_retry_kept_caller_rejected_without_door_reason_le
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "Not accepted: {reason}"}},
+        wording=Wording.model_validate({"answer": {"rejected": "Not accepted: {reason}"}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = None
@@ -754,7 +755,7 @@ async def test_view_submission_gone_ask_draws_the_caller_unavailable_line(fake_r
         _SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     channels.inbound_outcome = outcome
 
@@ -780,7 +781,7 @@ async def test_block_actions_open_carries_the_record_unavailable_line(fake_redis
         _SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
@@ -797,7 +798,7 @@ async def test_field_change_re_render_carries_the_record_unavailable_line(fake_r
         _COND_SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
@@ -890,7 +891,7 @@ async def test_field_change_re_render_reads_cancel_and_title_off_the_record(fake
         _COND_SCHEMA,
         _QUESTION,
         _future(),
-        wording={"form": {"cancel": "Not now", "title": "Tell us"}},
+        wording=Wording.model_validate({"form": {"cancel": "Not now", "title": "Tell us"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
@@ -1212,7 +1213,7 @@ async def test_field_change_reaction_failure_draws_the_caller_update_failed(
         _QUESTION,
         _future(),
         reactions=_QTY_REACTIONS,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_error = error
     http_script.results.append(httpx.Response(200, json={"ok": True}))
@@ -1255,7 +1256,7 @@ async def test_field_change_undrawable_update_draws_the_caller_update_failed_wit
         _QUESTION,
         _future(),
         reactions=reactions,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_result = {"options": {"plan": [{"value": "s", "label": "L" * 76}]}}
     http_script.results.append(httpx.Response(200, json={"ok": True}))
@@ -1286,7 +1287,7 @@ async def test_field_change_picture_slack_cannot_load_draws_the_caller_update_fa
         _future(),
         pages=pages,
         reactions=_QTY_REACTIONS,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_result = {"display": {"chart": "/api/interactions/media/" + "S" * 43}}
     http_script.results.append(httpx.Response(200, json={"ok": True}))
@@ -1432,7 +1433,7 @@ async def test_view_submission_submitted_reaction_failure_draws_the_caller_updat
         _QUESTION,
         _future(),
         reactions=reactions,
-        wording={"form": {"update_failed": "Could not check: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not check: {reason}."}}),
     )
     interactions.react_error = error
 

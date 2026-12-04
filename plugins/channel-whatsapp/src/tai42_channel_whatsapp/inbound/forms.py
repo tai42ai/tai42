@@ -18,7 +18,6 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import AnswerForwardError, SendOutcome
 from tai42_contract.conversations import AnswerPart, InboundRejectionReason
-from tai42_contract.interactions.models import Wording
 from tai42_kit.conversations.entry_params import put_entry_param
 from tai42_kit.utils.data.form_text import render_form_text
 
@@ -227,7 +226,7 @@ async def handle_form_reply(
         return
 
     pending = await peek_pending(phone_number_id, wa_id)
-    if pending is None or not isinstance(flow_token, str) or flow_token != pending.interaction_id:
+    if pending is None or not isinstance(flow_token, str) or flow_token != pending.correlation.interaction_id:
         values = _submitted_values(response)
         form_params: dict[str, str] = {}
         put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
@@ -382,18 +381,16 @@ async def recover_form_rejection(
       ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence)
       and mark the wamid seen; the ask times out on its side.
     """
-    if pending.interaction_id is None or pending.schema is None or pending.question is None:
+    if pending.schema is None or pending.question is None:
         raise AnswerForwardError(
-            f"cannot recover the form rejection for {wamid}: the pending record is missing its "
-            "interaction id, schema, or question text"
+            f"cannot recover the form rejection for {wamid}: the pending record is missing its schema or question text"
         )
-    interaction_id, schema = pending.interaction_id, pending.schema
+    interaction_id, schema = pending.correlation.interaction_id, pending.schema
     # Reproduce every per-send text from the stored wording catalogue: the form chapter's open
     # button, screen title, submit label and readback words so the re-sent Flow looks identical, the
     # caller's error line in place of the door's reason, and the caller's refusal sentences
-    # (``wording.answer.rejected`` / ``rejected_final``) carrying that line. A stored catalogue that
-    # fails to validate is a loud server-bug backstop, never a silent default.
-    wording = Wording.model_validate(pending.wording) if pending.wording is not None else None
+    # (``wording.answer.rejected`` / ``rejected_final``) carrying that line.
+    wording = pending.correlation.wording
     form = wording.form if wording is not None else None
     answer = wording.answer if wording is not None else None
     door_line = form.error_line if form is not None and form.error_line is not None else None

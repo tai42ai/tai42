@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.correlation_record import read_correlation_record, reserve_correlation_record
 
 from tai42_channel_telegram.settings import (
     TelegramCorrelationSettings,
@@ -175,14 +176,9 @@ class TelegramCorrelationStore:
 
         ``key`` is the chat-scoped ``{chat_id}:{message_id}`` anchor. Returns True when
         the anchor was free and is now held; False when it is already held.
-        ``ttl_seconds`` (the question's remaining budget) must be positive — a
-        non-positive TTL would mint a key without an expiry.
         """
-        if ttl_seconds <= 0:
-            raise ValueError(f"correlation TTL must be positive, got {ttl_seconds}")
         async with _redis_ctx() as r:
-            stored = await r.set(_key(key), entry.model_dump_json(), nx=True, ex=ttl_seconds)
-        return bool(stored)
+            return await reserve_correlation_record(r, _key(key), entry, ttl_seconds=ttl_seconds)
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """The pending question's record under ``key``, or ``None`` (unknown/expired).
@@ -190,11 +186,7 @@ class TelegramCorrelationStore:
         A non-destructive peek — it neither drops nor refreshes the reservation.
         """
         async with _redis_ctx() as r:
-            # decode_responses=True on this connection, so a hit is always ``str``.
-            raw = cast("str | None", await r.get(_key(key)))
-        if raw is None:
-            return None
-        return Correlation.model_validate_json(raw)
+            return await read_correlation_record(r, _key(key))
 
     async def release_correlation(self, key: str) -> None:
         """Drop any reservation under ``key``, idempotently (a no-op when free)."""

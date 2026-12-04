@@ -129,7 +129,7 @@ All links: https://docs.slack.dev
    plain link instead — the human answers through the callback door directly,
    and no correlation state exists. For `form` questions the message carries a
    **Fill form** button; before it is sent, a form record (`{callback_url,
-   schema, question, timeout_at}`) is stored in Redis under
+   interaction_id, ttl_deadline, schema, question, ...}`) is stored in Redis under
    `channel:slack:form:{interaction_id}` with TTL = the remaining budget
    (released if the send fails).
 4. **`form` questions.** The button click reaches the interactivity door

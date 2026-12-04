@@ -3,9 +3,9 @@
 A WhatsApp reply carries no thread, so the only correlation key is the pair
 (<phone_number_id>, <wa_id>). AT MOST ONE pending question per pair — an atomic
 ``SET NX`` reservation; a second concurrent question is rejected loudly with
-``PendingQuestionExistsError``. The value holds the ``callback_url`` and deadline;
-the key TTL is the remaining answer budget, so an expired question cannot capture
-a later reply.
+``PendingQuestionExistsError``. The value is the shared correlation record with the
+channel's decode state beside it; the key TTL is the remaining answer budget, so an
+expired question cannot capture a later reply.
 
 The record is read NON-DESTRUCTIVELY: ``peek_pending`` returns the rich record
 without claiming it, and the shared ladder (through the ``CorrelationStore``
@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -65,6 +64,14 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.conversations.correlation_record import (
+    correlation_lifetime_seconds,
+    decode_correlation_record,
+    encode_correlation_record,
+    read_correlation_record,
+    remaining_lifetime_seconds,
+    reserve_correlation_record,
+)
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
 from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS
@@ -89,13 +96,14 @@ class PendingQuestionExistsError(ChannelDeliveryError):
 class PendingQuestion:
     """The pending question reserved for one ``(phone_number_id, wa_id)`` pair."""
 
-    callback_url: str
-    timeout_at: datetime
-    # A select ask carries its option list and interaction id so an interactive
-    # tap (id ``{interaction_id}:{index}``) resolves to the exact option text
-    # under the exact ask; a text ask leaves both None.
+    # The parked ask's shared record: its answer sink, interaction id, deadline, digression
+    # policy and per-send ``wording`` catalogue (a door-rejection re-send reproduces every
+    # per-send text from it, and the shared answer ladder draws the caller's refusal sentence).
+    correlation: Correlation
+    # A select ask carries its option list so an interactive tap (id
+    # ``{interaction_id}:{index}``) resolves to the exact option text under the exact ask;
+    # a text ask leaves it None.
     options: list[str] | None = None
-    interaction_id: str | None = None
     # A form ask carries its answer schema so an inbound Flow response (nfm_reply)
     # is coerced to the schema's types before it is forwarded; non-form asks None.
     schema: dict[str, Any] | None = None
@@ -121,16 +129,6 @@ class PendingQuestion:
     # choices) so a door-rejection re-send reproduces the SAME endpoint-driven Flow (the reacting
     # shape folds into the published-Flow cache key); None for a static form or non-form ask.
     form_reactions: dict[str, Any] | None = None
-    # The ask's digression policy the shared answer ladder reads at a 400 rejection — ``"retry"``
-    # (keep + notify) or ``"bridge"`` (keep + bridge the reply, no notice), carried from the
-    # ``ChannelDelivery`` the channel delivered so the ladder honours it off the stored record.
-    on_mismatch: str = AnswerMismatchPolicy.RETRY.value
-    # The whole per-send ``wording`` catalogue (a ``Wording`` model dump) carried from the
-    # ``ChannelDelivery`` the channel delivered, so a door-rejection re-send reproduces every
-    # per-send text (the form's open button, title and submit label) and the shared answer ladder
-    # draws the caller's refusal sentence (``wording.answer.rejected``); None when the ask carried
-    # no wording.
-    wording: dict[str, Any] | None = None
 
 
 def correlation_key(phone_number_id: str, wa_id: str) -> str:
@@ -173,25 +171,19 @@ def _reply_window_key(phone_number_id: str, wa_id: str) -> str:
     return f"channel:whatsapp:reply-window:{phone_number_id}:{wa_id}"
 
 
-def _encode_pending(question: PendingQuestion) -> str:
-    return json.dumps(
-        {
-            "callback_url": question.callback_url,
-            "timeout_at": question.timeout_at.isoformat(),
-            "options": question.options,
-            "interaction_id": question.interaction_id,
-            "schema": question.schema,
-            "question": question.question,
-            "form_pages": question.form_pages,
-            "form_values": question.form_values,
-            "form_options": question.form_options,
-            "form_names": question.form_names,
-            "form_reactions": question.form_reactions,
-            "on_mismatch": question.on_mismatch,
-            "wording": question.wording,
-            "rejections": question.rejections,
-        }
-    )
+def _pending_extras(question: PendingQuestion) -> dict[str, Any]:
+    """The channel's decode state stored beside the shared correlation record."""
+    return {
+        "options": question.options,
+        "schema": question.schema,
+        "question": question.question,
+        "form_pages": question.form_pages,
+        "form_values": question.form_values,
+        "form_options": question.form_options,
+        "form_names": question.form_names,
+        "form_reactions": question.form_reactions,
+        "rejections": question.rejections,
+    }
 
 
 def _redis_settings() -> WhatsAppRedisSettings:
@@ -202,21 +194,14 @@ def _redis_settings() -> WhatsAppRedisSettings:
     return settings
 
 
-def _remaining_seconds(timeout_at: datetime) -> int:
-    """Whole seconds until the deadline, raising when it already passed."""
-    remaining = math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
-    if remaining <= 0:
-        raise ChannelDeliveryError(f"question deadline {timeout_at.isoformat()} has already passed")
-    return remaining
-
-
 async def reserve_pending(
     phone_number_id: str,
     wa_id: str,
     callback_url: str,
     timeout_at: datetime,
+    *,
+    interaction_id: str,
     options: list[str] | None = None,
-    interaction_id: str | None = None,
     schema: dict[str, Any] | None = None,
     question: str | None = None,
     form_pages: list[dict[str, Any]] | None = None,
@@ -227,27 +212,36 @@ async def reserve_pending(
     on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY,
     wording: Wording | None = None,
 ) -> None:
-    """Atomically reserve the pair for one question, or raise ``PendingQuestionExistsError``."""
-    value = _encode_pending(
-        PendingQuestion(
+    """Atomically reserve the pair for one question, or raise ``PendingQuestionExistsError``.
+
+    A deadline already passed raises ``ChannelDeliveryError`` and reserves nothing.
+    """
+    pending = PendingQuestion(
+        correlation=Correlation(
             callback_url=callback_url,
-            timeout_at=timeout_at,
-            options=options,
             interaction_id=interaction_id,
-            schema=schema,
-            question=question,
-            form_pages=form_pages,
-            form_values=form_values,
-            form_options=form_options,
-            form_names=form_names,
-            form_reactions=form_reactions,
-            on_mismatch=on_mismatch.value,
-            wording=wording.model_dump(mode="json") if wording is not None else None,
-        )
+            ttl_deadline=timeout_at,
+            on_mismatch=on_mismatch,
+            wording=wording,
+        ),
+        options=options,
+        schema=schema,
+        question=question,
+        form_pages=form_pages,
+        form_values=form_values,
+        form_options=form_options,
+        form_names=form_names,
+        form_reactions=form_reactions,
     )
-    ttl = _remaining_seconds(timeout_at)
+    ttl = correlation_lifetime_seconds(timeout_at)
     async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-        stored = await redis.set(_pending_key(phone_number_id, wa_id), value, nx=True, ex=ttl)
+        stored = await reserve_correlation_record(
+            redis,
+            _pending_key(phone_number_id, wa_id),
+            pending.correlation,
+            ttl_seconds=ttl,
+            extras=_pending_extras(pending),
+        )
     if not stored:
         raise PendingQuestionExistsError(
             f"a question is already pending for the pair ({phone_number_id}, {wa_id}); "
@@ -287,22 +281,18 @@ async def release_pending_for(phone_number_id: str, wa_id: str, interaction_id: 
 
 
 def _decode_pending(raw: str | bytes) -> PendingQuestion:
-    data = json.loads(raw)
+    correlation, extras = decode_correlation_record(raw)
     return PendingQuestion(
-        callback_url=data["callback_url"],
-        timeout_at=datetime.fromisoformat(data["timeout_at"]),
-        options=data.get("options"),
-        interaction_id=data.get("interaction_id"),
-        schema=data.get("schema"),
-        question=data["question"],
-        form_pages=data.get("form_pages"),
-        form_values=data.get("form_values"),
-        form_options=data.get("form_options"),
-        form_names=data.get("form_names"),
-        form_reactions=data.get("form_reactions"),
-        on_mismatch=data.get("on_mismatch", AnswerMismatchPolicy.RETRY.value),
-        wording=data.get("wording"),
-        rejections=data["rejections"],
+        correlation=correlation,
+        options=extras.get("options"),
+        schema=extras.get("schema"),
+        question=extras["question"],
+        form_pages=extras.get("form_pages"),
+        form_values=extras.get("form_values"),
+        form_options=extras.get("form_options"),
+        form_names=extras.get("form_names"),
+        form_reactions=extras.get("form_reactions"),
+        rejections=extras["rejections"],
     )
 
 
@@ -332,10 +322,11 @@ async def bump_rejections(phone_number_id: str, wa_id: str, question: PendingQue
     overwrite (no NX guard needed — the one-pending NX means no other reservation can
     take the pair while ours is held). A record past its deadline is left to expire.
     """
-    remaining = math.ceil((question.timeout_at - datetime.now(UTC)).total_seconds())
+    remaining = remaining_lifetime_seconds(question.correlation.ttl_deadline)
     if remaining <= 0:
         return
-    value = _encode_pending(replace(question, rejections=question.rejections + 1))
+    bumped = replace(question, rejections=question.rejections + 1)
+    value = encode_correlation_record(bumped.correlation, _pending_extras(bumped))
     async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
         await redis.set(_pending_key(phone_number_id, wa_id), value, ex=remaining)
 
@@ -348,11 +339,9 @@ class WhatsAppCorrelationStore:
     ``get`` peek and an idempotent ``release``). The channel keeps its richer decode
     state — ``options``/``schema``/``question``/``rejections`` — in the SAME stored
     record and reads it through the adapter-private :func:`peek_pending`; this port
-    projects that record down to the :class:`Correlation` fields the ladder needs
-    (``callback_url``, ``interaction_id``, ``ttl_deadline`` and the digression policy
-    + per-send ``wording`` it reads at a 400). ``set_correlation`` (used for conformance and by any port-only caller)
-    writes a minimal text-ask-shaped record — the rich deliver path uses
-    :func:`reserve_pending` instead.
+    reads and writes the record's shared :class:`Correlation` part. ``set_correlation``
+    (used for conformance and by any port-only caller) writes a minimal text-ask-shaped
+    record — the rich deliver path uses :func:`reserve_pending` instead.
     """
 
     async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
@@ -360,33 +349,19 @@ class WhatsAppCorrelationStore:
 
         True when it was free and is now held, False when a question is already pending for the pair.
         """
-        value = _encode_pending(
-            PendingQuestion(
-                callback_url=entry.callback_url,
-                timeout_at=entry.ttl_deadline,
-                interaction_id=entry.interaction_id,
-                on_mismatch=entry.on_mismatch.value,
-                wording=entry.wording.model_dump(mode="json") if entry.wording is not None else None,
-            )
-        )
         async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            stored = await redis.set(_pending_key_from_opaque(key), value, nx=True, ex=ttl_seconds)
-        return bool(stored)
+            return await reserve_correlation_record(
+                redis,
+                _pending_key_from_opaque(key),
+                entry,
+                ttl_seconds=ttl_seconds,
+                extras=_pending_extras(PendingQuestion(correlation=entry)),
+            )
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """Return the pending record's port fields under ``key``, or ``None`` — a non-destructive peek."""
         async with tai42_app.clients.client_ctx(RedisClient, _redis_settings()) as redis:
-            raw = await redis.get(_pending_key_from_opaque(key))
-        if raw is None:
-            return None
-        record = _decode_pending(raw)
-        return Correlation(
-            callback_url=record.callback_url,
-            interaction_id=record.interaction_id or "",
-            ttl_deadline=record.timeout_at,
-            on_mismatch=AnswerMismatchPolicy(record.on_mismatch),
-            wording=Wording.model_validate(record.wording) if record.wording is not None else None,
-        )
+            return await read_correlation_record(redis, _pending_key_from_opaque(key))
 
     async def release_correlation(self, key: str) -> None:
         """Drop any reservation under ``key``, idempotently (a no-op when free)."""
@@ -577,7 +552,7 @@ async def cache_endpoint_form(interaction_id: str, form: EndpointForm, timeout_a
     request itself. The entry expires with the ask's own deadline, so a stale token resolves to a
     clean miss. A record for a form past its deadline is not written (nothing left to check).
     """
-    remaining = math.ceil((timeout_at - datetime.now(UTC)).total_seconds())
+    remaining = remaining_lifetime_seconds(timeout_at)
     if remaining <= 0:
         return
     value = json.dumps(

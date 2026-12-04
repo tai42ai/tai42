@@ -949,7 +949,9 @@ async def _pending_intact(fake_redis: FakeRedis) -> bool:
 
 async def _seed_pending(callback_url: str = _CALLBACK) -> None:
     delivery = make_delivery(callback_url=callback_url)
-    await reserve_pending(PHONE_NUMBER_ID, WA_ID, delivery.callback_url, delivery.timeout_at)
+    await reserve_pending(
+        PHONE_NUMBER_ID, WA_ID, delivery.callback_url, delivery.timeout_at, interaction_id=delivery.interaction_id
+    )
 
 
 async def _seed_pending_select(

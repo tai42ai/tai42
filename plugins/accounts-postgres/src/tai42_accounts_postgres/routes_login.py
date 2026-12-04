@@ -15,7 +15,7 @@ import logging
 import math
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
@@ -36,6 +36,7 @@ from tai42_accounts_postgres.hashing import (
     verify_password,
 )
 from tai42_accounts_postgres.rate_limit import RateLimitedError, RateLimiter
+from tai42_accounts_postgres.route_json import json_error, parse_json_body
 from tai42_accounts_postgres.settings import accounts_settings
 
 #: The plugin's public door: the pre-auth password login and invite acceptance.
@@ -84,10 +85,6 @@ class InviteAcceptBody(BaseModel):
     password_confirm: str
 
 
-def _error(message: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status_code)
-
-
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -122,19 +119,6 @@ def _hash_capacity_response() -> JSONResponse:
     )
 
 
-async def _parse[BodyT: BaseModel](
-    request: Request, model_cls: type[BodyT]
-) -> tuple[BodyT | None, JSONResponse | None]:
-    try:
-        body = await request.json()
-    except ValueError:
-        return None, _error("invalid JSON body", 400)
-    try:
-        return model_cls.model_validate(body), None
-    except ValidationError:
-        return None, _error("invalid request body", 422)
-
-
 def _password_too_short(password: str) -> str | None:
     if len(password) < service.PASSWORD_MIN_LENGTH:
         return f"Password must be at least {service.PASSWORD_MIN_LENGTH} characters"
@@ -158,7 +142,7 @@ async def login_password(request: Request) -> Response:
     invite), a disabled account, and a wrong password all return the same generic
     401 and all run a real argon2 verify so timing is uniform.
     """
-    body, error = await _parse(request, PasswordLoginBody)
+    body, error = await parse_json_body(request, PasswordLoginBody)
     if error is not None:
         return error
     if body is None:
@@ -184,7 +168,7 @@ async def login_password(request: Request) -> Response:
             await _limiter().record_failure(email, ip)
         except RateLimitedError as exc:
             return _throttled_response(exc)
-        return _error("Invalid credentials", 401)
+        return json_error("Invalid credentials", 401)
 
     if user is None:
         raise AssertionError
@@ -209,7 +193,7 @@ async def login_invite_accept(request: Request) -> Response:
     The invite is consumed atomically (single-use, TTL enforced in the UPDATE); a
     miss returns a generic 400 with the detailed cause server-logged first.
     """
-    body, error = await _parse(request, InviteAcceptBody)
+    body, error = await parse_json_body(request, InviteAcceptBody)
     if error is not None:
         return error
     if body is None:
@@ -218,9 +202,9 @@ async def login_invite_accept(request: Request) -> Response:
     ip = _client_bucket(request)
     too_short = _password_too_short(body.password)
     if too_short is not None:
-        return _error(too_short, 422)
+        return json_error(too_short, 422)
     if body.password != body.password_confirm:
-        return _error("Passwords do not match", 422)
+        return json_error("Passwords do not match", 422)
 
     user_id = await service.invites_store().consume(service.token_hash(body.invite_token), _now())
     if user_id is None:
@@ -230,7 +214,7 @@ async def login_invite_accept(request: Request) -> Response:
             await _limiter().record_failure(None, ip)
         except RateLimitedError as exc:
             return _throttled_response(exc)
-        return _error("Invalid or expired invite", 400)
+        return json_error("Invalid or expired invite", 400)
 
     password_hash = await hash_password_async(body.password)
     await service.users_store().set_password_hash(user_id, password_hash)
