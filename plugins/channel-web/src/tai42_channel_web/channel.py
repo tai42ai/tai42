@@ -381,8 +381,10 @@ class WebChannel:
         past its budget is refused loudly for every format. The record is reserved
         BEFORE the transcript append so the answer door can never race a question the
         store does not yet know; a failed OR CANCELLED append releases the
-        reservation and re-raises. Every format is appended as-is — the transcript
-        entry carries the format and options, and the chat page renders the widget;
+        reservation and re-raises. An ``external`` question reserves no record: it is
+        completed at the page its widget opens, never through this plugin's doors.
+        Every format is appended as-is — the transcript entry carries the format and
+        options, and the chat page renders the widget;
         the ``form`` question also carries its answer schema, and only the
         ``external`` widget carries the ``callback_url`` page it must open. Any display
         ``media`` rides the same frame in order and renders through the same
@@ -393,14 +395,16 @@ class WebChannel:
         """
         target = self.resolve_address(delivery.recipient, None)
         identity, address = target.our_identity, target.address
-        record = QuestionRecord(
-            callback_url=delivery.callback_url,
-            identity=identity,
-            address=address,
-            timeout_at=delivery.timeout_at,
-            sensitive=delivery.sensitive,
-        )
-        await reserve_question(delivery.interaction_id, record)
+        external = delivery.answer_format == _EXTERNAL_FORMAT
+        if not external:
+            record = QuestionRecord(
+                callback_url=delivery.callback_url,
+                identity=identity,
+                address=address,
+                timeout_at=delivery.timeout_at,
+                sensitive=delivery.sensitive,
+            )
+            await reserve_question(delivery.interaction_id, record)
         appended = False
         try:
             async with transcript_order(identity, address):
@@ -412,7 +416,7 @@ class WebChannel:
                     delivery.answer_format,
                     delivery.options,
                     delivery.timeout_at,
-                    callback_url=(delivery.callback_url if delivery.answer_format == _EXTERNAL_FORMAT else None),
+                    callback_url=(delivery.callback_url if external else None),
                     schema=delivery.schema,
                     # A form question's per-send values/options and step layout ride the same
                     # frame; the widget prefills, renders the per-send choices, and steps the
@@ -441,7 +445,7 @@ class WebChannel:
                 appended = True
             return SendOutcome(our_identity=identity, address=address, message_ids=[entry_id])
         finally:
-            if not appended:
+            if not appended and not external:
                 # The append failed or was cancelled — free the reservation instead
                 # of holding it until its TTL, so the interaction times out cleanly.
                 # A release that itself fails is logged, never raised: it would

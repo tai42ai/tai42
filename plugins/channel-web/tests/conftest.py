@@ -511,6 +511,13 @@ OTHER_IDENTITY = "site-beta"
 SESSION_TOKEN = "MZ3n-visitor_session-token-0123456789"
 VISITOR_ID = "vis-0123456789ab"
 CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
+# Every page an ``external`` question's ``callback_url`` can name: the ask's own link, the
+# callback URL itself for an ask with no link, and a session's question-card page.
+EXTERNAL_PAGES = (
+    f"https://ext.example/consent?return={CALLBACK}",
+    CALLBACK,
+    "https://app.example/sessions/s-1",
+)
 # The host the hand-rolled requests below carry, and the origin it makes them reach.
 HOST = "chat.example"
 ORIGIN = f"https://{HOST}"

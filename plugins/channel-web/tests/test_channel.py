@@ -96,6 +96,14 @@ async def test_deliver_ships_the_callback_ticket_to_the_external_widget(fake_red
     assert _only_entry(fake_redis)["callback_url"] == CALLBACK
 
 
+async def test_deliver_reserves_no_record_for_an_external_question(fake_redis: FakeRedis):
+    # An external question is completed at the page its widget opens; nothing comes back
+    # through this plugin's doors, so there is no answer to forward and no record to hold.
+    await WebChannel().deliver(make_delivery(answer_format="external"))
+    assert _QUESTION_KEY not in fake_redis.store
+    assert _only_entry(fake_redis)["interaction_id"] == "int-1"
+
+
 _FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
 
 
@@ -479,6 +487,25 @@ async def test_deliver_releases_reservation_when_append_fails(fake_redis: FakeRe
         await WebChannel().deliver(make_delivery())
     # The reservation is freed rather than held until its TTL.
     assert _QUESTION_KEY not in fake_redis.store
+
+
+async def test_a_failed_append_of_an_external_question_releases_nothing(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("xadd down")
+
+    deleted: list[str] = []
+
+    async def _recording_delete(key: str) -> int:
+        deleted.append(key)
+        return 0
+
+    monkeypatch.setattr(fake_redis, "xadd", _boom)
+    monkeypatch.setattr(fake_redis, "delete", _recording_delete)
+    with pytest.raises(RuntimeError, match="xadd down"):
+        await WebChannel().deliver(make_delivery(answer_format="external"))
+    assert deleted == []
 
 
 async def test_notify_appends_out_message_and_returns_id(fake_redis: FakeRedis):

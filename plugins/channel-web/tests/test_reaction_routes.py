@@ -16,12 +16,14 @@ from starlette.requests import Request
 from tai42_kit.interactions import CallbackUrlRefusedError
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
+from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
 from tai42_channel_web.routes.reaction_routes import ReactionForwardError
 
 from .conftest import (
     _FOREIGN_ORIGIN,
     CALLBACK,
+    EXTERNAL_PAGES,
     OTHER_IDENTITY,
     SESSION_TOKEN,
     VISITOR_ID,
@@ -31,6 +33,7 @@ from .conftest import (
     _handler,
     _seed_question,
     build_request,
+    make_delivery,
     register,
     response,
 )
@@ -138,6 +141,19 @@ async def test_react_unknown_question_is_404(web_env, stub_app, registered_sessi
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
     assert fake_httpx.calls == []
+
+
+@pytest.mark.parametrize("page", EXTERNAL_PAGES)
+async def test_a_reaction_on_an_external_question_is_404_and_forwards_nothing(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, caplog, page
+):
+    await WebChannel().deliver(make_delivery(answer_format="external", callback_url=page))
+    with caplog.at_level("ERROR"):
+        resp = await _handler(stub_app, _REACT)(_react_request())
+    assert resp.status_code == 404
+    assert "question not found" in _body(resp)["error"]
+    assert fake_httpx.calls == []
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 
 async def test_react_missing_keys_is_400(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):

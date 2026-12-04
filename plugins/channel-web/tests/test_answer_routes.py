@@ -13,6 +13,7 @@ from tai42_kit.interactions import CallbackUrlRefusedError
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
+from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.answer_routes import AnswerForwardError
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
 from tai42_channel_web.store.transcript import transcript_order
@@ -22,6 +23,7 @@ from .conftest import (
     _FOREIGN_ORIGIN,
     _TRANSCRIPT_KEY,
     CALLBACK,
+    EXTERNAL_PAGES,
     IDENTITY,
     SESSION_TOKEN,
     VISITOR_ID,
@@ -31,6 +33,7 @@ from .conftest import (
     _body,
     _handler,
     _seed_question,
+    make_delivery,
     register,
     response,
 )
@@ -131,6 +134,21 @@ async def test_answer_from_another_conversation_is_404_and_keeps_the_record(
     assert "question not found" in _body(resp)["error"]
     assert "channel:web:question:int-1" in registered_session.store
     assert fake_httpx.calls == []
+
+
+@pytest.mark.parametrize("page", EXTERNAL_PAGES)
+async def test_an_answer_to_an_external_question_is_404_and_forwards_nothing(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, caplog, page
+):
+    # An external question is completed at its page, never through this door: it has no
+    # pending record, so a POST naming it gets the door's one not-found answer.
+    await WebChannel().deliver(make_delivery(answer_format="external", callback_url=page))
+    with caplog.at_level("ERROR"):
+        resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="yes"))
+    assert resp.status_code == 404
+    assert "question not found" in _body(resp)["error"]
+    assert fake_httpx.calls == []
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 
 async def test_answer_invalid_json(web_env, stub_app, registered_session: FakeRedis):
