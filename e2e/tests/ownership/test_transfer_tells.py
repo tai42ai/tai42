@@ -8,6 +8,8 @@ Over ``ownership_stack`` (access control on, the ownership completer every ``OWN
   the receiver's, and the completer tells the former owner once from the row;
 - a service principal's former owner's notification names the principal, read by every administrator on the
   deployment-wide feed and by no member (R42);
+- a transfer whose former owner is removed before the completer tells them: a person's tell written to nobody,
+  a service principal's read by every administrator on the deployment-wide feed, ``told_at`` set either way (R42);
 - the notice of a failed hook run stays its owner's at the write once the hook is transferred: its former owner
   still reads it and its new owner does not (R38).
 """
@@ -23,8 +25,8 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
-from tai42_e2e.notifications_feed import feed_writes_refused
-from tai42_e2e.principals import create_principal, display_name_of
+from tai42_e2e.notifications_feed import deployment_feed_writes_refused, feed_writes_refused
+from tai42_e2e.principals import create_principal, display_name_of, remove_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.team_things import act_on_team_thing
@@ -32,6 +34,7 @@ from tai42_e2e.team_things import act_on_team_thing
 from ._ownership_support import (
     HOOKS,
     PRESETS,
+    keyed_principal,
     notifications_with_message,
     sign_in_person,
     slug,
@@ -56,6 +59,20 @@ def _transfer_rows(stack: TaiStack, name: str) -> list[tuple[Any, ...]]:
             (name,),
         )
         return cur.fetchall()
+
+
+async def _told_row(stack: TaiStack, name: str) -> None:
+    async def told() -> list[tuple[Any, ...]] | None:
+        rows = _transfer_rows(stack, name)
+        return rows if rows and rows[0][4] else None
+
+    await wait_for_async(told, deadline=_COMPLETER_DEADLINE, message=f"the transfer of {name} was never told")
+
+
+async def _transfer_tells(reader: ApiClient, by: str, whose: str, name: str) -> list[str]:
+    opening = f"{by} transferred {whose} preset {name} to {by} at "
+    listing = (await reader.get("/api/notifications"))["notifications"]
+    return [note["message"] for note in listing if note["message"].startswith(opening)]
 
 
 async def test_a_transfer_is_on_record_and_its_former_owner_alone_reads_one_notification_of_it(
@@ -116,11 +133,7 @@ async def test_a_transfer_whose_notification_write_fails_answers_503_and_the_com
     owner = (await admin.key.get(PRESETS.resource(name)))["owner"]
     assert owner == admin.principal
 
-    async def told_row() -> list[tuple[Any, ...]] | None:
-        rows = _transfer_rows(stack, name)
-        return rows if rows and rows[0][4] else None
-
-    await wait_for_async(told_row, deadline=_COMPLETER_DEADLINE, message=f"the transfer of {name} was never told")
+    await _told_row(stack, name)
 
     async def tells() -> list[dict[str, Any]]:
         listing = (await maker.account.get("/api/notifications"))["notifications"]
@@ -160,6 +173,47 @@ async def test_a_service_principal_s_former_ownership_is_told_to_every_administr
         assert len(await notifications_with_message(administrator, told)) == 1
     for outsider in (member.account, member.key):
         assert await notifications_with_message(outsider, told) == []
+
+
+async def test_a_person_removed_before_the_completer_told_them_of_a_transfer_is_written_to_nobody(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    former = await keyed_principal(stack, uniq)
+    name = slug(uniq, "removed-former-owner")
+    await PRESETS.create(former.key, name, None, {}, 200)
+
+    with feed_writes_refused(stack, former.principal):
+        await act_on_team_thing(admin.key, PRESETS.kind_key, name, "transfer", expect=503)
+        await remove_principal(admin.key, former.principal)
+
+    await _told_row(stack, name)
+    by = await display_name_of(root, admin.principal)
+    for administrator in (admin.account, root):
+        assert await _transfer_tells(administrator, by, "your", name) == []
+
+
+async def test_a_service_principal_removed_before_the_completer_told_its_transfer_is_read_by_every_administrator(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    other_admin = await sign_in_person(stack, uniq, role="admin")
+    service = await keyed_principal(stack, uniq, kind="service")
+    name = slug(uniq, "removed-service-owner")
+    await PRESETS.create(service.key, name, None, {}, 200)
+    by = await display_name_of(root, admin.principal)
+
+    with deployment_feed_writes_refused(stack):
+        await act_on_team_thing(admin.key, PRESETS.kind_key, name, "transfer", expect=503)
+        await remove_principal(admin.key, service.principal)
+
+    await _told_row(stack, name)
+    for administrator in (admin.account, other_admin.account, root):
+        assert len(await _transfer_tells(administrator, by, f"{service.name}'s", name)) == 1
 
 
 # A condition jq cannot evaluate over the webhook body the case posts: the run fails on its first attempt.

@@ -10,6 +10,8 @@ Over ``ownership_stack`` (access control on, the ownership completer every ``OWN
   the deployment-wide feed and by no member, naming the principal;
 - a removed principal's record and a disabled one's not enabled again tell the principal nothing;
 - a self-disabled administrator's record is read by every remaining administrator (R32);
+- a re-enabled person's tell names a performer removed since, and the remover's record names the removed
+  administrator, each by the name the record carries;
 - an administrator removed by another while a pass to them is not done: the pass reaches the remover, told once
   (R35);
 - an enable arriving while the disable's vendor revocation is in flight waits for the step: the connection
@@ -18,16 +20,13 @@ Over ``ownership_stack`` (access control on, the ownership completer every ``OWN
 
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
-from tai42_e2e.connections import connect_oauth, connections_of, set_vendor_app, vendor_app_path
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.connections import connections_of
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
 from tai42_e2e.oauth_idp import OAuthIdp
@@ -39,14 +38,24 @@ from tai42_e2e.principals import (
     remove_principal,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
+from tai42_e2e_kinds.names import SIGNIN_CONNECTOR
 
+from ._end_support import (
+    EndRecord,
+    end_held_at_its_revoke,
+    end_records,
+    queued,
+    signed_in_connection,
+    signin_vendor_app,
+    tells_of,
+    told_once_between,
+)
 from ._ownership_support import (
     PRESETS,
     as_key,
     create_owned,
     form_connection,
+    keyed_principal,
     notifications_with_message,
     seed_principal,
     sign_in_person,
@@ -57,43 +66,8 @@ pytestmark = pytest.mark.needs(
     "kind:identity", "kind:interactions", "kind:accounts", "setting:seeded-access-control", "store:redis"
 )
 
-#: The completer tells within one interval; the wait allows two and the reads around them.
-_COMPLETER_DEADLINE = 2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS + 10.0
-
 #: The per-identity feed's idle expiry the case sets short, and how long it waits past it.
 _SHORT_FEED_TTL_SECONDS = 2
-
-
-async def _tells_of(reader: ApiClient, opening: str, closing: str) -> list[dict[str, Any]]:
-    listing = (await reader.get("/api/notifications"))["notifications"]
-    return [note for note in listing if note["message"].startswith(opening) and note["message"].endswith(closing)]
-
-
-async def _told_once(reader: ApiClient, opening: str, closing: str) -> dict[str, Any]:
-    """The one record of ``reader``'s feed reading ``opening … closing``, read within the completer's interval and
-    never a second one after it."""
-
-    async def landed() -> list[dict[str, Any]]:
-        return await _tells_of(reader, opening, closing)
-
-    (record,) = await wait_for_async(landed, deadline=_COMPLETER_DEADLINE, message=f"never told {opening}…{closing}")
-
-    async def twice() -> list[dict[str, Any]] | None:
-        found = await _tells_of(reader, opening, closing)
-        return found if len(found) > 1 else None
-
-    await wait_absent_async(twice, window=2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS, message="told twice")
-    return record
-
-
-def _owner_told(stack: TaiStack, principal: str) -> list[bool]:
-    """Whether each end of ``principal`` has told its principal, in the order the ends were written."""
-    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT owner_told_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
-            (principal,),
-        )
-        return [told for (told,) in cur.fetchall()]
 
 
 async def test_a_person_enabled_again_reads_who_disabled_them_and_what_passed_once(
@@ -110,12 +84,12 @@ async def test_a_person_enabled_again_reads_who_disabled_them_and_what_passed_on
     await disable_principal(admin.key, holder.owner_id)
     await enable_principal(admin.key, holder.owner_id)
 
-    await _told_once(
+    await told_once_between(
         as_key(stack, holder),
         f"{admin_name} disabled your account at ",
         f". Passed to {admin_name}: 1 presets ({name}).",
     )
-    assert _owner_told(stack, holder.owner_id) == [True]
+    assert [record.owner_told for record in end_records(stack, holder.owner_id)] == [True]
 
 
 async def test_a_person_disabled_past_the_feed_s_expiry_reads_it_once_enabled_again(
@@ -139,7 +113,7 @@ async def test_a_person_disabled_past_the_feed_s_expiry_reads_it_once_enabled_ag
         await wait_for_async(past_the_expiry, deadline=4 * _SHORT_FEED_TTL_SECONDS, message="the feed never expired")
         await enable_principal(admin.key, holder.owner_id)
 
-        await _told_once(
+        await told_once_between(
             as_key(stack, holder),
             f"{admin_name} disabled your account at ",
             f". Passed to {admin_name}: 1 presets ({name}).",
@@ -161,7 +135,7 @@ async def test_a_member_whose_end_passed_nothing_reads_that_nothing_passed(
     await disable_principal(admin.key, holder.owner_id)
     await enable_principal(admin.key, holder.owner_id)
 
-    await _told_once(
+    await told_once_between(
         as_key(stack, holder),
         f"{admin_name} disabled your account at ",
         f". Nothing of yours passed to {admin_name}.",
@@ -176,20 +150,21 @@ async def test_a_self_disabled_administrator_s_record_is_read_by_every_remaining
     admin = await sign_in_person(stack, uniq, role="admin")
     other_admin = await sign_in_person(stack, uniq, role="admin")
     member = await sign_in_person(stack, uniq, role="editor")
-    own, display = await create_principal(root, uniq, kind="human", role="admin")
-    own_key = root.with_token((await mint_key_for(root, uniq, own, scopes=["*"]))[1])
-    connection = await form_connection(own_key, "e2e-self-token")
+    own = await keyed_principal(stack, uniq, role="admin")
+    connection = await form_connection(own.key, "e2e-self-token")
 
-    await disable_principal(own_key, own)
+    await disable_principal(own.key, own.principal)
 
-    told = f"{display}'s account was disabled. Revoked: 1 connections ({connection})."
+    told = f"{own.name}'s account was disabled. Revoked: 1 connections ({connection})."
     for administrator in (admin.account, other_admin.account, root):
-        await _told_once(administrator, told, told)
+        await told_once_between(administrator, told, told)
     assert await notifications_with_message(member.account, told) == []
 
-    await enable_principal(admin.key, own)
+    await enable_principal(admin.key, own.principal)
 
-    await _told_once(own_key, f"{display} disabled your account at ", f". Nothing of yours passed to {display}.")
+    await told_once_between(
+        own.key, f"{own.name} disabled your account at ", f". Nothing of yours passed to {own.name}."
+    )
 
 
 async def test_a_service_principal_enabled_again_is_told_on_the_administrators_feed(
@@ -211,12 +186,12 @@ async def test_a_service_principal_enabled_again_is_told_on_the_administrators_f
 
     opening = f"{admin_name} disabled {display}'s account at "
     closing = f". Passed to {admin_name}: 1 presets ({name})."
-    told = await _told_once(admin.account, opening, closing)
+    told = await told_once_between(admin.account, opening, closing)
     assert told["audience"] == service
     for administrator in (other_admin.account, other_admin.key, root):
-        assert len(await _tells_of(administrator, opening, closing)) == 1
+        assert len(await tells_of(administrator, opening, closing)) == 1
     for outsider in (member.account, member.key):
-        assert await _tells_of(outsider, opening, closing) == []
+        assert await tells_of(outsider, opening, closing) == []
 
 
 async def test_a_removed_principal_and_a_disabled_one_not_enabled_again_are_told_nothing(
@@ -230,12 +205,42 @@ async def test_a_removed_principal_and_a_disabled_one_not_enabled_again_are_told
     await remove_principal(admin.key, removed.owner_id)
     await disable_principal(admin.key, disabled.owner_id)
 
-    async def owed_tell_written() -> list[bool] | None:
-        told = _owner_told(stack, removed.owner_id) + _owner_told(stack, disabled.owner_id)
-        return told if any(told) else None
+    async def owed_tell_written() -> list[EndRecord] | None:
+        told = [
+            record
+            for holder in (removed, disabled)
+            for record in end_records(stack, holder.owner_id)
+            if record.owner_told
+        ]
+        return told or None
 
     await wait_absent_async(
         owed_tell_written, window=2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS, message="an ended principal was told"
+    )
+
+
+async def test_the_tells_name_a_performer_removed_since_by_the_name_the_record_carries(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    remover = await sign_in_person(stack, uniq, role="admin")
+    performer = await keyed_principal(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    passed = slug(uniq, "named-by-record")
+    await create_owned(stack, PRESETS, holder, passed)
+    holder_name = await display_name_of(stack.api(), holder.owner_id)
+    passed_to_you = f"Passed to you: 1 presets ({passed})."
+
+    await disable_principal(performer.key, holder.owner_id)
+    await told_once_between(performer.key, f"{holder_name}'s account was disabled.", passed_to_you)
+    await remove_principal(remover.key, performer.principal)
+    await told_once_between(remover.account, f"{performer.name}'s account was removed.", passed_to_you)
+    await enable_principal(remover.key, holder.owner_id)
+
+    await told_once_between(
+        as_key(stack, holder),
+        f"{performer.name} disabled your account at ",
+        f". Passed to {performer.name}: 1 presets ({passed}).",
     )
 
 
@@ -245,34 +250,24 @@ async def test_an_administrator_removed_while_a_pass_to_them_is_not_done_passes_
     stack = ownership_stack
     root = stack.api()
     remover = await sign_in_person(stack, uniq, role="admin")
-    receiver, receiver_name = await create_principal(root, uniq, kind="human", role="admin")
-    receiver_key = root.with_token((await mint_key_for(root, uniq, receiver, scopes=["*"]))[1])
+    receiver = await keyed_principal(stack, uniq, role="admin")
     holder = seed_principal(stack, uniq)
     holder_api = as_key(stack, holder)
     passed = slug(uniq, "re-pointed")
     await create_owned(stack, PRESETS, holder, passed)
     holder_name = await display_name_of(root, holder.owner_id)
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
-    try:
-        connection = await connect_oauth(holder_api, holder_api, SIGNIN_CONNECTOR, way="signin")
-        oauth_idp.hold_revocations()
-        try:
-            ending = asyncio.ensure_future(disable_principal(receiver_key, holder.owner_id))
-            await wait_for_async(
-                lambda: _revocation_waiting(oauth_idp), deadline=30.0, message="the disable never reached the revoke"
-            )
-            await remove_principal(remover.key, receiver)
-        finally:
-            oauth_idp.release_revocations()
+    async with signin_vendor_app(root):
+        connection = await signed_in_connection(holder_api)
+        async with end_held_at_its_revoke(oauth_idp, disable_principal(receiver.key, holder.owner_id)) as ending:
+            removing = await queued(remove_principal(remover.key, receiver.principal), "the removal")
         await ending
+        await removing
 
         assert (await PRESETS.listed(remover.key))[passed]["owner"] == remover.principal
         opening = f"{holder_name}'s account was disabled."
-        told = await _told_once(remover.account, opening, f"Passed to you: 1 presets ({passed}).")
+        told = await told_once_between(remover.account, opening, f"Passed to you: 1 presets ({passed}).")
         assert f"Revoked: 1 connections ({connection})." in told["message"], told
-        assert receiver_name not in told["message"], told
-    finally:
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
+        assert receiver.name not in told["message"], told
 
 
 async def test_an_enable_while_the_disable_s_revocation_is_in_flight_waits_for_the_step(
@@ -285,19 +280,10 @@ async def test_an_enable_while_the_disable_s_revocation_is_in_flight_waits_for_t
     holder_api = as_key(stack, holder)
     holder_name = await display_name_of(root, holder.owner_id)
     admin_name = await display_name_of(root, admin.principal)
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
-    try:
-        connection = await connect_oauth(holder_api, holder_api, SIGNIN_CONNECTOR, way="signin")
-        oauth_idp.hold_revocations()
-        try:
-            disabling = asyncio.ensure_future(disable_principal(admin.key, holder.owner_id))
-            await wait_for_async(
-                lambda: _revocation_waiting(oauth_idp), deadline=30.0, message="the disable never reached the revoke"
-            )
-            enabling = asyncio.ensure_future(enable_principal(admin.key, holder.owner_id))
-            await wait_absent_async(_done(enabling), window=2.0, message="the enable did not wait for the revocation")
-        finally:
-            oauth_idp.release_revocations()
+    async with signin_vendor_app(root):
+        connection = await signed_in_connection(holder_api)
+        async with end_held_at_its_revoke(oauth_idp, disable_principal(admin.key, holder.owner_id)) as disabling:
+            enabling = await queued(enable_principal(admin.key, holder.owner_id), "the enable")
         await disabling
         await enabling
 
@@ -305,22 +291,9 @@ async def test_an_enable_while_the_disable_s_revocation_is_in_flight_waits_for_t
             row for row in await connections_of(holder_api, SIGNIN_CONNECTOR) if row["connection_id"] == connection
         ]
         assert record["state"] == "revoked", record
-        await _told_once(
+        await told_once_between(
             admin.account,
             f"{holder_name}'s account was disabled. Revoked: 1 connections ({connection}).",
             f"Revoked: 1 connections ({connection}).",
         )
-        await _told_once(holder_api, f"{admin_name} disabled your account at ", f"passed to {admin_name}.")
-    finally:
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
-
-
-async def _revocation_waiting(idp: OAuthIdp) -> bool:
-    return idp.waiting_revocations > 0
-
-
-def _done(task: asyncio.Future[Any]) -> Callable[[], Any]:
-    async def finished() -> bool:
-        return task.done()
-
-    return finished
+        await told_once_between(holder_api, f"{admin_name} disabled your account at ", f"passed to {admin_name}.")

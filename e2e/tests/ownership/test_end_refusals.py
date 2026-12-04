@@ -24,7 +24,8 @@ from tai42_e2e.seeding import ROOT_OWNER_ID
 from tai42_e2e.session_driving import opened, stored_events_named, stored_state, template
 from tai42_e2e.stack import TaiStack
 
-from ._ownership_support import PRESETS, as_key, end_rows, form_connection, seed_principal, slug
+from ._end_support import end_rows
+from ._ownership_support import PRESETS, as_key, form_connection, seed_principal, slug
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

@@ -20,12 +20,11 @@ from tai42_e2e import wait_for_async
 from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
-from tai42_e2e.keys import mint_owned, provision_human
+from tai42_e2e.keys import mint_key_for, mint_owned, provision_human
 from tai42_e2e.manifests import OWNERSHIP_MEMBERS
 from tai42_e2e.principals import create_principal
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e_kinds.names import FAKE_KIND, SIGNIN_CONNECTOR
 
 # A cadence far enough out that a schedule the table creates never fires during a case.
@@ -92,14 +91,24 @@ async def form_connection(api: ApiClient, token: str) -> str:
     return str((await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": token}))["connection_id"])
 
 
-def end_rows(stack: TaiStack, principal: str) -> list[tuple[Any, ...]]:
-    """The ``principal_ends`` rows of ``principal``: their kind and whether their act is done."""
-    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT kind, done_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
-            (principal,),
-        )
-        return cur.fetchall()
+@dataclass(frozen=True)
+class KeyedPrincipal:
+    """A principal no accounts provider claims, created through the principals door, and a key of its own."""
+
+    principal: str
+    name: str
+    key: ApiClient
+
+
+async def keyed_principal(
+    stack: TaiStack, uniq: Callable[[str], str], *, kind: str = "human", role: str = "editor"
+) -> KeyedPrincipal:
+    """A ``kind`` principal holding ``role`` and a key minted for it; an administrator's key carries ``*``."""
+    root = stack.api()
+    principal, name = await create_principal(root, uniq, kind=kind, role=role)
+    scopes = ["*"] if role == "admin" else None
+    key = root.with_token((await mint_key_for(root, uniq, principal, scopes=scopes))[1])
+    return KeyedPrincipal(principal=principal, name=name, key=key)
 
 
 async def notifications_with_message(reader: ApiClient, message: str) -> list[dict[str, Any]]:

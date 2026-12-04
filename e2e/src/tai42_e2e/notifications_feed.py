@@ -1,5 +1,6 @@
 """The caller's notifications feed as ``GET /api/notifications`` serves it: the notes naming a text, and one such note
-waited for; and a reader's own feed made to refuse every write to it, as a store that fails the write does."""
+waited for; and a reader's own feed, or the deployment-wide one, made to refuse every write to it, as a store that
+fails the write does."""
 
 from __future__ import annotations
 
@@ -29,21 +30,40 @@ async def noted(api: ApiClient, text: str, *, deadline: float = 10.0) -> None:
 
 
 @contextmanager
-def feed_writes_refused(stack: TaiStack, identity: str) -> Iterator[None]:
-    """Every write landing on ``identity``'s own feed fails while this holds: its key holds a value of another type.
-
-    The key is the sink's ``{INTERACTIONS_KEY_PREFIX}notifications:identity:<identity>``; it is removed on the way
-    out, so the feed takes its next write and a reader reads it again."""
-    key = f"{stack.config.env['INTERACTIONS_KEY_PREFIX']}notifications:identity:{identity}"
+def _writes_refused(stack: TaiStack, suffix: str) -> Iterator[None]:
+    """Every write landing on the sink's feed ``{INTERACTIONS_KEY_PREFIX}<suffix>`` fails while this holds: its key
+    holds a value of another type. The records it held wait under another key and are put back on the way out, so
+    the feed takes its next write and its readers read it as it was."""
+    key = f"{stack.config.env['INTERACTIONS_KEY_PREFIX']}{suffix}"
+    aside = f"{key}:held-aside"
     client = redis.Redis.from_url(stack.resources.redis_url)
     try:
-        if client.exists(key):
-            raise AssertionError(f"the feed of {identity} already holds records; its writes cannot be made to fail")
-        client.set(key, "a value no feed write can push onto")
-        yield
+        held = bool(client.exists(key))
+        if held:
+            client.rename(key, aside)
+        try:
+            client.set(key, "a value no feed write can push onto")
+            yield
+        finally:
+            client.delete(key)
+            if held:
+                client.rename(aside, key)
     finally:
-        client.delete(key)
         client.close()
 
 
-__all__ = ["feed_writes_refused", "messages_naming", "noted"]
+@contextmanager
+def feed_writes_refused(stack: TaiStack, identity: str) -> Iterator[None]:
+    """Every write landing on ``identity``'s own feed fails while this holds."""
+    with _writes_refused(stack, f"notifications:identity:{identity}"):
+        yield
+
+
+@contextmanager
+def deployment_feed_writes_refused(stack: TaiStack) -> Iterator[None]:
+    """Every write landing on the deployment-wide feed fails while this holds."""
+    with _writes_refused(stack, "notifications:feed"):
+        yield
+
+
+__all__ = ["deployment_feed_writes_refused", "feed_writes_refused", "messages_naming", "noted"]

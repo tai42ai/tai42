@@ -14,13 +14,13 @@ an administrator ends a principal through the principals door, the member action
   member actions are the same act;
 - an administrator removing their own principal with things held is refused, and disabling it passes nothing;
 - a repeated disable writes no second record, and a removal after a disable names nothing the disable did;
+- an invite of an email already registered rolls back the principal it created: no record, no notification;
 - a removal whose worker is lost in the middle of its steps is completed by the ownership completer from its record,
   the notification written once.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,13 +30,20 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
-from tai42_e2e.connections import connect_oauth, set_vendor_app, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
-from tai42_e2e.member_admin import handle_for_user, remove_member_raw, update_member
+from tai42_e2e.member_admin import (
+    handle_for_user,
+    invite_member,
+    invoke_raw,
+    remove_member_raw,
+    resolve_invite_action_key,
+    update_member,
+)
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import (
+    PRINCIPALS_PATH,
     create_principal,
     disable_principal,
     display_name_of,
@@ -54,16 +61,17 @@ from tai42_e2e.session_driving import (
     turn_row_connections,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.team_things import team_things_rows
-from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
+from tai42_e2e_kinds.names import SIGNIN_KIND
 
+from ._end_support import end_held_at_its_revoke, end_rows, signed_in_connection, signin_vendor_app
 from ._ownership_support import (
     HOOKS,
     PRESETS,
     as_key,
     create_owned,
     create_plugin_record,
-    end_rows,
     form_connection,
     notifications_with_message,
     plugin_records_listed,
@@ -339,21 +347,13 @@ async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_rec
     preset = slug(uniq, "lost-worker")
     await create_owned(stack, PRESETS, holder, preset)
     ended_name = await display_name_of(root, holder.owner_id)
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
-    try:
-        connection = await connect_oauth(holder_api, holder_api, SIGNIN_CONNECTOR, way="signin")
-        oauth_idp.hold_revocations()
-        try:
-            # The administrator's key is a client of the first replica, the one the loss takes.
-            ending = asyncio.ensure_future(remove_principal(admin.key, holder.owner_id))
-            await wait_for_async(
-                lambda: _waiting(oauth_idp), deadline=30.0, message="the removal never reached the vendor's revoke"
-            )
+    async with signin_vendor_app(root):
+        connection = await signed_in_connection(holder_api)
+        # The administrator's key is a client of the first replica, the one the loss takes.
+        async with end_held_at_its_revoke(oauth_idp, remove_principal(admin.key, holder.owner_id)) as ending:
             stack.kill("serve-a")
             with contextlib.suppress(httpx.HTTPError):
                 await ending
-        finally:
-            oauth_idp.release_revocations()
         stack.restart("serve-a")
 
         message = await _end_notification(admin.account, ended_name, "removed")
@@ -369,9 +369,31 @@ async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_rec
         await wait_absent_async(
             told_twice, window=2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS, message="the administrator was told twice"
         )
-    finally:
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
 
 
-async def _waiting(idp: OAuthIdp) -> bool:
-    return idp.waiting_revocations > 0
+def _ends_written(stack: TaiStack) -> int:
+    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM principal_ends")
+        (count,) = cur.fetchone() or (0,)
+        return int(count)
+
+
+async def test_an_invite_of_a_registered_email_rolls_its_principal_back_writing_no_record_and_no_notification(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    email = f"{uniq('invited')}@e2e.test"
+    await invite_member(root, email=email, role="editor")
+    written = _ends_written(stack)
+
+    refused = await invoke_raw(
+        root, action_key=await resolve_invite_action_key(root), action_input={"email": email, "role": "editor"}
+    )
+
+    assert refused.status_code == 409, refused.text
+    assert "email already registered" in refused.text, refused.text
+    assert len([row for row in await root.get(PRINCIPALS_PATH) if row["display_name"] == email]) == 1
+    assert _ends_written(stack) == written
+    listing = (await root.get("/api/notifications"))["notifications"]
+    assert [note for note in listing if note["message"].startswith(f"{email}'s account was")] == []
