@@ -16,7 +16,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum, auto
 from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import SecretStr
@@ -32,24 +31,16 @@ if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
 
 
-class UnfollowableLink(Enum):
-    """Why a runtime whose filesystem followed a symbolic link for it found no path at its end: the links never end."""
-
-    TOO_MANY_LINKS = auto()
-
-
 @dataclass(frozen=True, slots=True)
 class PathEntry:
     """What is at one path, the path's own last component read and not followed.
 
-    ``kind`` is the entry's kind. ``link_target`` is, for a symbolic link, where it points as the runtime reads it:
-    the link's own target path, relative to the link's directory or absolute; a runtime that can read only the path
-    its filesystem evaluates the link to answers that path — as far as the evaluation got where it met a
-    non-directory — or, where the links never ended, why (:class:`UnfollowableLink`). ``None`` on any other kind.
+    ``kind`` is the entry's kind. ``link_target`` is, for a symbolic link, the link's own target path, relative to
+    the link's directory or absolute, one hop; ``None`` on any other kind.
     """
 
     kind: SandboxDirEntryKind
-    link_target: str | UnfollowableLink | None
+    link_target: str | None
 
 
 class ManagedSandboxSession(ABC):
@@ -87,7 +78,7 @@ class ManagedSandboxSession(ABC):
     @property
     @abstractmethod
     def workspace_path(self) -> str:
-        """The ABSOLUTE root path of this session's workspace."""
+        """The ABSOLUTE root path of this session's workspace, with no symbolic link on it."""
 
     @abstractmethod
     async def stat_path(self, path: str) -> PathEntry | None:

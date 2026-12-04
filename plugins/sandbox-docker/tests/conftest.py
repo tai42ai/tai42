@@ -468,6 +468,8 @@ class FakeContainer:
             frames, exit_code = [], 0
         elif self.exec_by_cmd is not None:
             frames, exit_code = self.exec_by_cmd(cmd_list)
+        elif cmd_list[4:5] == ["readlink"]:
+            frames, exit_code = self._readlink(cmd_list[5:])
         else:
             frames, exit_code = list(self.exec_frames), self.exec_exit_code
         exec_obj = FakeExec(
@@ -543,6 +545,14 @@ class FakeContainer:
                     target.attachment.engine_ends()
                 return (KILL_SIGNALLED_OUTPUT_HELD if held else KILL_SIGNALLED), target._exit_code
         return nothing_running, None
+
+    def _readlink(self, operands: list[str]) -> tuple[list[tuple[int, bytes]], int]:
+        """``readlink`` of one path: the link's own target on stdout, or exit 1 where the path is no link."""
+        (path,) = operands
+        at = self._kernel_path(path)
+        if self._under_a_file(at) or at not in self.links:
+            return [], 1
+        return [(1, f"{self.links[at]}\n".encode("utf-8", "surrogateescape"))], 0
 
     def _kernel_path(self, path: str) -> str:
         """``path`` as the kernel reaches it: every link on an inner component followed, the last one left as it is."""

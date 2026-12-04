@@ -26,23 +26,26 @@ import posixpath
 import tarfile
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
+from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
+    SandboxDirEntryKind,
     SandboxDurability,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxRefusedError,
     SandboxStreamChunk,
 )
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
-from tai42_kit.sandbox.session import PathEntry, UnfollowableLink
+from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
@@ -59,15 +62,14 @@ if TYPE_CHECKING:
 WORKSPACE_PATH = "/workspace"
 
 # The archive response header carrying the path's stat, base64 JSON: its ``mode`` a Go ``os.FileMode`` of the
-# path's last component, never followed, its inner components followed by the kernel; its ``linkTarget``, for a
-# symbolic link, the link's ultimate target in the container.
+# path's last component, never followed, its inner components followed by the kernel.
 PATH_STAT_HEADER = "X-Docker-Container-Path-Stat"
 # Go ``io/fs`` ``ModeDir``, ``ModeSymlink`` and ``ModeType``, the bits of every kind that is no regular file.
 _GO_MODE_DIR = 1 << 31
 _GO_MODE_SYMLINK = 1 << 27
 _GO_MODE_TYPE = 0x8F280000
 # The engine's error text where its lstat of a path met a non-directory on the way: Go's ``*fs.PathError`` of
-# ``lstat``, the path between the two.
+# ``lstat``.
 _LSTAT_ERROR_PREFIX = "lstat "
 _NOT_A_DIRECTORY_SUFFIX = ": not a directory"
 
@@ -252,6 +254,22 @@ class DockerSandboxSession(ManagedSandboxSession):
         cannot close, a cancelled call) kills it and propagates. A kill that fails, or finds a
         process still holding the exec's output, then is logged and noted on the raised error.
         """
+        exit_code, output = await self._run_to_completion(
+            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+        )
+        return output.result(exit_code)
+
+    async def _run_to_completion(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        env: dict[str, SecretStr] | None,
+        stdin: bytes | None,
+        timeout_seconds: float,
+        output_max_bytes: int,
+    ) -> tuple[int, OneShotOutput]:
+        """Run ``argv`` to completion as :meth:`exec` states; returns its exit code and its output's bytes."""
         exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, env=env, stdin=stdin is not None)
         output = OneShotOutput(max_bytes=output_max_bytes)
         exit_code = await run_one_shot(
@@ -267,7 +285,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                 timeout_seconds=timeout_seconds, stdout_len=output.stdout_len, stderr_len=output.stderr_len
             ),
         )
-        return output.result(exit_code)
+        return exit_code, output
 
     async def exec_start(
         self,
@@ -321,18 +339,23 @@ class DockerSandboxSession(ManagedSandboxSession):
         )
 
     async def stat_path(self, path: str) -> PathEntry | None:
-        """What is at the container ``path``: the engine's stat of its archive, the archive closed unread.
+        """What is at the container ``path``: the engine's stat of its archive, the archive closed unread but a link's.
 
-        A link's target is the one the engine evaluates; where the engine's lstat met a non-directory, the answer is a
-        link to the path it reached — through a link's target, or ``path`` itself; a link whose evaluation never ends
-        is answered with why.
+        A link's target is its own, read from its entry in the archive. The engine archives a link only once its
+        evaluation of the whole route ends; where that evaluation fails, ``path`` is read with ``readlink`` in the
+        container.
         """
         async with self._archive(path) as archive:
-            if archive is None or isinstance(archive, PathEntry):
-                return archive
-            mode, link_target, response = archive
+            if archive is None:
+                return None
+            if isinstance(archive, _FailedEvaluation):
+                return PathEntry("symlink", await self._read_own_link_target(path))
+            mode, response = archive
+            kind = _entry_kind(mode)
+            if kind == "symlink":
+                return PathEntry("symlink", _own_link_target(await response.read(), path))
             response.close()
-            return _path_entry(mode, link_target)
+            return PathEntry(kind, None)
 
     async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         """Write ``data`` to the resolved ``path``, its missing directories made under ``existing_directory``.
@@ -355,13 +378,28 @@ class DockerSandboxSession(ManagedSandboxSession):
                 raise SandboxError(f"sandbox path {path!r} is not a regular file")
             return extracted.read()
 
-    @contextlib.asynccontextmanager
-    async def _archive(self, target: str) -> AsyncIterator[tuple[int, str, Any] | PathEntry | None]:
-        """The engine's archive GET of ``target``: its stat's mode and link target with the open response.
+    async def _read_own_link_target(self, path: str) -> str:
+        """The target of the link ``path``, read by a ``readlink`` exec in the container from its output's bytes."""
+        settings = self._sandbox.sandbox_settings()
+        exit_code, output = await self._run_to_completion(
+            ["readlink", path],
+            cwd=WORKSPACE_PATH,
+            env=None,
+            stdin=None,
+            timeout_seconds=settings.file_transfer_timeout_seconds,
+            output_max_bytes=settings.exec_output_max_bytes,
+        )
+        if exit_code != 0 or output.bound_passed.is_set() or not output.stdout.endswith(b"\n"):
+            result = output.result(exit_code)
+            raise SandboxError(f"readlink of {path!r} failed (exit {exit_code}): {result.stderr}")
+        return _utf8_link_target(bytes(output.stdout[:-1]), path)
 
-        ``None`` where nothing is at ``target``; where the engine's lstat met a non-directory, a link to the path it
-        reached — through a link's target, or ``target`` itself — and a link with why where the evaluation never
-        ended. Any other engine error raises.
+    @contextlib.asynccontextmanager
+    async def _archive(self, target: str) -> AsyncIterator[tuple[int, Any] | _FailedEvaluation | None]:
+        """The engine's archive GET of ``target``: its stat's mode with the open response.
+
+        ``None`` where nothing is at ``target``; how the engine's evaluation of the route to ``target`` failed, where
+        it met a non-directory or never ended. Any other engine error raises.
         """
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -371,8 +409,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                     )
                 )
             except DockerError as exc:
-                # The engine reports each of these facts by its message alone, no structured code; the path its lstat
-                # reached — through a link's target, or the target itself — by that lstat's error alone.
+                # The engine reports each of these facts by its message alone, no structured code.
                 if exc.status == 404 and exc.message.startswith("Could not find the file "):
                     yield None
                 elif (
@@ -380,29 +417,28 @@ class DockerSandboxSession(ManagedSandboxSession):
                     and exc.message.startswith(_LSTAT_ERROR_PREFIX)
                     and exc.message.endswith(_NOT_A_DIRECTORY_SUFFIX)
                 ):
-                    yield PathEntry("symlink", exc.message[len(_LSTAT_ERROR_PREFIX) : -len(_NOT_A_DIRECTORY_SUFFIX)])
+                    yield _FailedEvaluation.NON_DIRECTORY
                 elif exc.status == 500 and exc.message.startswith("evalSymlinksInScope: too many links in "):
-                    yield PathEntry("symlink", UnfollowableLink.TOO_MANY_LINKS)
+                    yield _FailedEvaluation.TOO_MANY_LINKS
                 else:
                     raise self._sandbox._engine_error(exc) from exc
                 return
             await stack.enter_async_context(response)
             stat = json.loads(base64.b64decode(response.headers[PATH_STAT_HEADER]))
-            yield int(stat["mode"]), str(stat["linkTarget"]), response
+            yield int(stat["mode"]), response
 
     async def _read_archive(self, target: str) -> bytes:
         """The archive of the regular file at the resolved ``target``.
 
-        A workspace changed since the kit read it is refused unread: nothing there now, or a non-directory on its way
-        (the engine's answer is then a link to the path its lstat reached), is a miss, a directory there now
-        :class:`SandboxIsADirectoryError`, a link there now a failure.
+        A workspace changed since the kit read it is refused unread: nothing there now, or a non-directory on its way,
+        is a miss, a directory there now :class:`SandboxIsADirectoryError`, a link there now a failure.
         """
         async with self._archive(target) as archive:
-            if isinstance(archive, PathEntry) and archive.link_target is UnfollowableLink.TOO_MANY_LINKS:
+            if archive is _FailedEvaluation.TOO_MANY_LINKS:
                 raise _a_link_again(target)
-            if archive is None or isinstance(archive, PathEntry):
+            if archive is None or isinstance(archive, _FailedEvaluation):
                 raise SandboxFileNotFoundError(target)
-            mode, _, response = archive
+            mode, response = archive
             if mode & _GO_MODE_DIR:
                 response.close()
                 raise SandboxIsADirectoryError(target)
@@ -475,19 +511,53 @@ async def _feed_stdin(attachment: ExecAttachment, data: bytes) -> None:
         attachment.end_input()
 
 
+class _FailedEvaluation(Enum):
+    """How the engine's evaluation of the route to a path failed: it met a non-directory, or its links never ended."""
+
+    NON_DIRECTORY = auto()
+    TOO_MANY_LINKS = auto()
+
+
 def _a_link_again(target: str) -> SandboxError:
     return SandboxError(f"sandbox path {target!r} is a symbolic link again: the workspace changed under the read")
 
 
-def _path_entry(mode: int, link_target: str) -> PathEntry:
-    """The entry the engine's stat of a path's Go ``mode`` names, a link's ``link_target`` with it."""
+def _entry_kind(mode: int) -> SandboxDirEntryKind:
+    """The kind of entry the engine's stat of a path's Go ``mode`` names."""
     if mode & _GO_MODE_DIR:
-        return PathEntry("directory", None)
+        return "directory"
     if mode & _GO_MODE_SYMLINK:
-        return PathEntry("symlink", link_target)
+        return "symlink"
     if mode & _GO_MODE_TYPE == 0:
-        return PathEntry("file", None)
-    return PathEntry("other", None)
+        return "file"
+    return "other"
+
+
+def _own_link_target(archive: bytes, path: str) -> str:
+    """The target text of the link ``path`` as its entry in the engine's ``archive`` of it holds it.
+
+    An archive whose entry is no link is a workspace changed under the read.
+    """
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        member = tar.next()
+    if member is None or member.name != posixpath.basename(path) or not member.issym():
+        raise SandboxError(
+            f"sandbox path {path!r} is no symbolic link in its archive: the workspace changed under the read"
+        )
+    return _utf8_link_target(member.linkname.encode("utf-8", "surrogateescape"), path)
+
+
+def _utf8_link_target(target: bytes, path: str) -> str:
+    """The link ``path``'s ``target`` as text; a target that is no UTF-8 is refused.
+
+    The engine is asked by text, its client dropping what is not UTF-8, so it cannot be asked about such a target.
+    """
+    try:
+        return target.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SandboxRefusedError(
+            f"the symbolic link {path!r} names a target that is no UTF-8, which this runtime cannot follow"
+        ) from exc
 
 
 def _tar_single_member(name: str, data: bytes) -> bytes:

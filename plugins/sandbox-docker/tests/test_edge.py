@@ -8,11 +8,14 @@ from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxRefusedError,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, ExecDeadline, permissive_policy
-from tai42_kit.sandbox.session import PathEntry, UnfollowableLink
+from tai42_kit.sandbox.path_walk import walk_workspace_path
+from tai42_kit.sandbox.session import PathEntry
 
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox, volume_name
@@ -214,38 +217,124 @@ async def test_stat_path_answers_nothing_where_the_engine_finds_nothing() -> Non
     assert await session.stat_path("/workspace/absent") is None
 
 
-async def test_stat_path_answers_a_link_with_the_target_the_engine_evaluates() -> None:
+async def test_stat_path_answers_a_link_with_its_own_target_read_from_the_archive() -> None:
     container = bare_container()
-    container.links["/workspace/link.txt"] = "/workspace/real.txt"
+    container.files["/workspace/real.txt"] = b"bytes"
+    container.links["/workspace/link.txt"] = "real.txt"
     session = _session(container)
-    assert await session.stat_path("/workspace/link.txt") == PathEntry("symlink", "/workspace/real.txt")
+    assert await session.stat_path("/workspace/link.txt") == PathEntry("symlink", "real.txt")
+    assert [response.closed for response in container.docker.responses] == [True]
 
 
-async def test_stat_path_answers_a_link_to_a_link_with_the_end_the_engine_evaluates() -> None:
+async def test_stat_path_answers_a_link_to_a_link_with_the_first_hop_alone() -> None:
     container = bare_container()
+    container.files["/workspace/real.txt"] = b"bytes"
     container.links["/workspace/one"] = "two"
     container.links["/workspace/two"] = "real.txt"
     session = _session(container)
-    assert await session.stat_path("/workspace/one") == PathEntry("symlink", "/workspace/real.txt")
+    assert await session.stat_path("/workspace/one") == PathEntry("symlink", "two")
     assert container.docker.requested == ["/workspace/one"]
 
 
-async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_with_the_path_the_engine_reached() -> None:
+async def test_a_route_back_into_the_workspace_through_a_link_outside_it_is_refused() -> None:
+    container = bare_container()
+    container.files["/workspace/y"] = b"inside"
+    container.files["/tmp"] = None
+    container.links["/tmp/x"] = "/workspace/y"
+    container.links["/workspace/l"] = "../tmp/x"
+    session = _session(container)
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
+        await walk_workspace_path("l", root=WORKSPACE_PATH, stat=session.stat_path)
+    assert refused.value.path == "l"
+    assert container.docker.requested == ["/workspace/l"]
+
+
+def _readlinks(container: FakeContainer) -> list[list[str]]:
+    return [exec_obj.cmd[4:] for exec_obj in container.execs if exec_obj.cmd[4:5] == ["readlink"]]
+
+
+async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_with_its_own_target_read_in_the_container() -> (
+    None
+):
     container = bare_container()
     container.files["/workspace/note.txt"] = b"bytes"
-    container.links["/workspace/dlink"] = "/workspace/note.txt/y"
+    container.links["/workspace/dlink"] = "note.txt/y"
     session = _session(container)
-    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", "/workspace/note.txt/y")
+    assert await session.stat_path("/workspace/dlink") == PathEntry("symlink", "note.txt/y")
     assert container.docker.requested == ["/workspace/dlink"]
+    assert _readlinks(container) == [["readlink", "/workspace/dlink"]]
 
 
-async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_outside_with_that_path() -> None:
+async def test_stat_path_answers_a_link_whose_target_lies_under_a_file_outside_with_its_own_target() -> None:
     container = bare_container()
     container.files["/etc/passwd"] = b"root"
     container.links["/workspace/elink"] = "/etc/passwd/x"
     session = _session(container)
     assert await session.stat_path("/workspace/elink") == PathEntry("symlink", "/etc/passwd/x")
     assert container.docker.requested == ["/workspace/elink"]
+
+
+async def test_stat_path_where_the_path_is_no_link_once_the_engine_failed_on_it_raises() -> None:
+    container = bare_container()
+    container.files["/workspace/file"] = b"bytes"
+    session = _session(container)
+    with pytest.raises(SandboxError, match=r"^readlink of '/workspace/file/x' failed \(exit 1\)"):
+        await session.stat_path("/workspace/file/x")
+
+
+# A link target of one byte that is no UTF-8, as the host's filesystem encoding carries it.
+_NOT_UTF8 = b"\xff".decode("utf-8", "surrogateescape")
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        {"/workspace/l": _NOT_UTF8},
+        {"/workspace/l": _NOT_UTF8, f"/workspace/{_NOT_UTF8}": "l"},
+    ],
+    ids=["read-from-the-archive", "read-in-the-container"],
+)
+async def test_stat_path_refuses_a_link_whose_target_is_no_utf8(links: dict[str, str]) -> None:
+    container = bare_container()
+    container.links.update(links)
+    session = _session(container)
+    with pytest.raises(
+        SandboxRefusedError,
+        match=r"^the symbolic link '/workspace/l' names a target that is no UTF-8, which this runtime cannot follow$",
+    ):
+        await session.stat_path("/workspace/l")
+
+
+async def test_a_loop_inside_the_workspace_is_refused_after_three_engine_reads_and_three_readlinks() -> None:
+    container = bare_container()
+    container.links["/workspace/loop-a"] = "loop-b"
+    container.links["/workspace/loop-b"] = "loop-a"
+    session = _session(container)
+    with pytest.raises(SandboxRefusedError, match=r"^path 'loop-a' follows too many symbolic links$"):
+        await walk_workspace_path("loop-a", root=WORKSPACE_PATH, stat=session.stat_path)
+    assert container.docker.requested == ["/workspace/loop-a", "/workspace/loop-b", "/workspace/loop-a"]
+    assert len(_readlinks(container)) == 3
+
+
+@pytest.mark.parametrize(
+    "outside",
+    [
+        {"/tmp/x": "/workspace/file/y"},
+        {"/tmp/x": "/tmp/a", "/tmp/a": "/tmp/x"},
+    ],
+    ids=["through-a-file", "a-loop"],
+)
+async def test_a_route_back_through_a_link_outside_whose_evaluation_fails_is_refused(outside: dict[str, str]) -> None:
+    container = bare_container()
+    container.files["/workspace/file"] = b"bytes"
+    container.files["/tmp"] = None
+    container.links.update(outside)
+    container.links["/workspace/l"] = "../tmp/x"
+    session = _session(container)
+    with pytest.raises(SandboxPathOutsideWorkspaceError) as refused:
+        await walk_workspace_path("l", root=WORKSPACE_PATH, stat=session.stat_path)
+    assert refused.value.path == "l"
+    assert container.docker.requested == ["/workspace/l"]
 
 
 async def test_stat_path_failing_not_a_directory_by_no_lstat_raises_the_engine_error(
@@ -262,13 +351,14 @@ async def test_stat_path_failing_not_a_directory_by_no_lstat_raises_the_engine_e
         await session.stat_path("/workspace/x")
 
 
-async def test_stat_path_answers_a_looping_link_as_too_many_links_in_one_request() -> None:
+async def test_stat_path_answers_a_looping_link_with_its_own_target_read_in_the_container() -> None:
     container = bare_container()
     container.links["/workspace/loop-a"] = "loop-b"
     container.links["/workspace/loop-b"] = "loop-a"
     session = _session(container)
-    assert await session.stat_path("/workspace/loop-a") == PathEntry("symlink", UnfollowableLink.TOO_MANY_LINKS)
+    assert await session.stat_path("/workspace/loop-a") == PathEntry("symlink", "loop-b")
     assert container.docker.requested == ["/workspace/loop-a"]
+    assert _readlinks(container) == [["readlink", "/workspace/loop-a"]]
 
 
 async def test_stat_path_on_a_removed_container_raises_the_engine_error() -> None:

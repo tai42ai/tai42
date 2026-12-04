@@ -140,7 +140,8 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
     """A file verb's path resolving outside the workspace is refused, an absolute one included.
 
     So is one a symbolic link on it resolves outside the workspace — a link whose target lies under a file there
-    included — on a get, a put and a listing, and one whose links loop, on a get and a put, nothing written.
+    included — on a get, a put and a listing, and one whose links loop, on a get and a put, nothing written. A link
+    stepping above the workspace and back is judged by the links on its route.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-contain"))
     try:
@@ -181,8 +182,62 @@ async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxCo
         await expect_file_as_put(
             session, "inside.txt", b"inside", "an absolute path inside the workspace did not resolve there"
         )
+        await _check_links_above_the_workspace(session)
     finally:
         await session.destroy()
+
+
+async def _check_links_above_the_workspace(session: SandboxSession) -> None:
+    """A link stepping above the workspace and back is followed, refused where a link outside lies on its route.
+
+    The route may step above the filesystem root too. The link outside is refused whether its own route leads into
+    the workspace, under a file there, or round a loop; a refusal holds on a get and a put, nothing written.
+    ``inside.txt`` holds ``inside`` in the workspace.
+    """
+    root = session.workspace_path
+    to_the_filesystem_root = "/".join([".."] * (root.count("/") + 1))
+    stepping_back = {
+        "back-from-the-parent": f"../{posixpath.basename(root)}/inside.txt",
+        "back-from-the-filesystem-root": f"{to_the_filesystem_root}{root}/inside.txt",
+    }
+    for link, target in stepping_back.items():
+        await make_symbolic_link(session, target, link)
+        await expect_file_as_put(
+            session, link, b"inside", f"a link to {target!r}, above the workspace and back, did not resolve there"
+        )
+    made = await session.exec(["mktemp", "-d"], timeout_seconds=30)
+    if made.exit_code != 0:
+        raise AssertionError(
+            f"a directory outside the workspace could not be made (exit {made.exit_code}): {made.stderr}"
+        )
+    outside = made.stdout.removesuffix("\n")
+    try:
+        inside = f"{root}/inside.txt"
+        for target, name in (
+            (inside, "back"),
+            (f"{inside}/y", "under-a-file"),
+            ("loop-b", "loop-a"),
+            ("loop-a", "loop-b"),
+        ):
+            await make_symbolic_link(session, target, f"{outside}/{name}")
+        for name in ("back", "under-a-file", "loop-a"):
+            link = f"through-outside-{name}"
+            await make_symbolic_link(session, f"{to_the_filesystem_root}{outside}/{name}", link)
+            through: dict[str, Callable[[], Awaitable[object]]] = {
+                "get_file": lambda link=link: session.get_file(link),
+                "put_file": lambda link=link: session.put_file(link, b"escape"),
+            }
+            for verb, call in through.items():
+                try:
+                    await call()
+                except SandboxPathOutsideWorkspaceError:
+                    continue
+                raise AssertionError(f"{verb} through the link outside the workspace {name!r} was not refused")
+        await expect_file_as_put(session, "inside.txt", b"inside", "a put through a link outside the workspace wrote")
+    finally:
+        removed = await session.exec(["rm", "-r", outside], timeout_seconds=30)
+        if removed.exit_code != 0:
+            raise AssertionError(f"the directory {outside!r} outside the workspace was not removed: {removed.stderr}")
 
 
 async def _expect_loop_refused(verb: str, call: Callable[[], Awaitable[object]]) -> None:
