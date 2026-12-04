@@ -42,15 +42,15 @@ async def walk_workspace_path(path: str, *, root: str, stat: PathStat) -> Walked
     """``path``, relative to the workspace ``root`` or absolute, resolved through ``stat``'s answers.
 
     The root is the workspace directory and is never asked. Past a missing component nothing is asked: every
-    component under it is missing. A ``..`` steps up from the path resolved so far. A path or a link target
-    reaching outside ``root`` raises :class:`SandboxPathOutsideWorkspaceError`, a walk past
-    :data:`MAX_SYMBOLIC_LINK_HOPS` links or through a link the runtime found never ending
-    :class:`SandboxRefusedError`; each names ``path``. A link answered with no target raises
-    :class:`SandboxError`.
+    component under it is missing. A ``..`` steps up from the path resolved so far. A path reaching outside
+    ``root``, or a link's target as ``stat`` answers it (a runtime that resolves links answers it resolved), raises
+    :class:`SandboxPathOutsideWorkspaceError`, a walk past :data:`MAX_SYMBOLIC_LINK_HOPS` links or through a link
+    the runtime found never ending :class:`SandboxRefusedError`; each names ``path``. A link answered with no target
+    raises :class:`SandboxError`.
     """
     names = _components_under_root(path, path=path, root=root) if path.startswith("/") else path.split("/")
     position = _Position.at_root(root)
-    hops = 0
+    links = _LinkFollower(path)
     while names:
         name, names = names[0], names[1:]
         if name in ("", "."):
@@ -62,22 +62,16 @@ async def walk_workspace_path(path: str, *, root: str, stat: PathStat) -> Walked
         if position.entry is None:
             position.step_into(candidate, None)
             continue
-        if position.entry.kind != "directory":
-            return WalkedPath(path=posixpath.join(candidate, *names), entry=None, existing_directory=None)
-        found = await stat(candidate)
-        if found is None or found.kind != "symlink":
-            position.step_into(candidate, found)
-            continue
-        hops += 1
-        if hops > MAX_SYMBOLIC_LINK_HOPS:
-            raise _too_many_links(path)
-        followed = _link_target_components(found.link_target, link=candidate, path=path, root=root)
-        if followed is None:
-            return WalkedPath(path=posixpath.join(candidate, *names), entry=None, existing_directory=None)
-        components, from_root = followed
-        names = components + names
-        if from_root:
-            position = _Position.at_root(root)
+        if position.entry.kind == "directory":
+            found = await stat(candidate)
+            if found is None or found.kind != "symlink":
+                position.step_into(candidate, found)
+                continue
+            followed = links.follow(candidate, found.link_target, position=position, rest=names)
+            if followed is not None:
+                position, names = followed
+                continue
+        return WalkedPath(path=posixpath.join(candidate, *names), entry=None, existing_directory=None)
     return WalkedPath(path=position.prefix, entry=position.entry, existing_directory=position.existing)
 
 
@@ -115,28 +109,34 @@ class _Position:
             self.existing = candidate
 
 
-def _link_target_components(
-    target: str | UnfollowableLink | None, *, link: str, path: str, root: str
-) -> tuple[list[str], bool] | None:
-    """The components the ``link``'s answered ``target`` puts in front of the rest, and whether they start at the root.
+@dataclass(slots=True)
+class _LinkFollower:
+    """The symbolic links one walk of the caller's ``path`` follows, counted against :data:`MAX_SYMBOLIC_LINK_HOPS`."""
 
-    ``None`` where a non-directory lies on the link's way. A target the runtime found never ending refuses ``path``
-    as following too many links, an absolute one outside ``root`` as outside the workspace; a link answered with no
-    target is the runtime's failure.
-    """
-    if target is UnfollowableLink.TOO_MANY_LINKS:
-        raise _too_many_links(path)
-    if target is UnfollowableLink.CROSSES_NON_DIRECTORY:
-        return None
-    if target is None:
-        raise SandboxError(f"the runtime answered the symbolic link {link!r} with no target")
-    if target.startswith("/"):
-        return _components_under_root(target, path=path, root=root), True
-    return target.split("/"), False
+    path: str
+    hops: int = 0
 
+    def follow(
+        self, link: str, target: str | UnfollowableLink | None, *, position: _Position, rest: list[str]
+    ) -> tuple[_Position, list[str]] | None:
+        """The position and names the walk goes on from after ``link``, its ``target`` as the runtime answered it.
 
-def _too_many_links(path: str) -> SandboxRefusedError:
-    return SandboxRefusedError(f"path {path!r} follows too many symbolic links")
+        A relative target's components go in front of ``rest`` at ``position``, the link's directory; an absolute
+        one's at the root. ``None`` where a non-directory lies on the link's way. A hop past the limit or a target
+        the runtime found never ending refuses ``path`` as following too many links, an absolute target outside the
+        root as outside the workspace; a link answered with no target is the runtime's failure.
+        """
+        self.hops += 1
+        if self.hops > MAX_SYMBOLIC_LINK_HOPS or target is UnfollowableLink.TOO_MANY_LINKS:
+            raise SandboxRefusedError(f"path {self.path!r} follows too many symbolic links")
+        if target is UnfollowableLink.CROSSES_NON_DIRECTORY:
+            return None
+        if target is None:
+            raise SandboxError(f"the runtime answered the symbolic link {link!r} with no target")
+        if target.startswith("/"):
+            components = _components_under_root(target, path=self.path, root=position.root)
+            return _Position.at_root(position.root), components + rest
+        return position, target.split("/") + rest
 
 
 def _components_under_root(absolute: str, *, path: str, root: str) -> list[str]:
