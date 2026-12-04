@@ -47,8 +47,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/cli/CHANGELOG.md"
 [project.entry-points.console_scripts]
 # `tai` is the documented command. `tai42` is an alias so a deployment that
 # already has an unrelated `tai` on PATH still has an unambiguous entry point.
-tai = "tai42_cli.app:app"
-tai42 = "tai42_cli.app:app"
+tai = "tai42_cli.main:main"
+tai42 = "tai42_cli.main:main"
 # Release API-diff gate, runnable in any repo laid out like this workspace. Its
 # dependencies (griffe, pyyaml) ride the `api-gate` extra, never the runtime deps.
 tai42-api-gate = "tai42_cli.api_gate:main"

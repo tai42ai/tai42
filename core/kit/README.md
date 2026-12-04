@@ -239,7 +239,12 @@ imports `fn`'s module afresh in a process with no app bound, so that module must
 import without touching `tai42_app`: no `@tai42_app.tools.tool` registration
 beside the job and no module-level `tai42_app.settings` read. A job from a
 module that does fails in the worker, and that import error is raised in the
-caller like any exception the job raises. The job's own exception is raised in
+caller like any exception the job raises. Before it imports `fn`'s module,
+`spawn` runs the entry module (`__main__`) of the process that started the pool
+again in the worker, so whatever that entry imports at top level is loaded into
+every worker: a process that starts a pool keeps its entry import-light. The
+`tai` command's entry does; a program that runs the kit under its own entry must
+as well. The job's own exception is raised in
 the caller as itself, with the worker's traceback chained as its cause
 (`WorkerTraceback`); an exception that cannot be rebuilt in the caller raises
 `ComputeJobFailedError`, which carries its type and message, with the same
