@@ -5,11 +5,13 @@ worker tools (ping, active workers, task status and result, cancel, active, rese
 registered and failed tasks, worker stats and queues) answer through it. A view of the workers
 or their tasks returns a JSON object keyed as the vendor keys it (by worker, queue or task), and
 the failed tasks view a list of JSON objects, one per task; the data inside is the vendor's own
-shape. The view tools declare these types, so every view's reply reaches an MCP client as
-structured content. A backend that cannot answer a view refuses it loudly
-rather than answering empty; one that cannot narrow a view to one worker, or does not serve the
-stop of a running task, says so through :attr:`WorkerInspection.addresses_workers` and
-:attr:`WorkerInspection.terminates`, and such a call is refused before it reaches the view. A
+shape. The scheduled tasks view is the one shape on every backend: each task by its id with its
+due time, a :class:`ScheduledTask`; the backend gives only each task's due time. The view tools
+declare these types, so every view's reply reaches an MCP client as structured content. A
+backend that cannot answer a view refuses it loudly rather than answering empty; one that cannot
+narrow a view to one worker, or does not serve the stop of a running task, says so through
+:attr:`WorkerInspection.addresses_workers` and :attr:`WorkerInspection.terminates`, and such a
+call is refused before it reaches the view. A
 cancel without ``terminate`` never stops a running task; a backend that cannot cancel a running
 task without stopping it refuses that call. Every reply of a cancel says what was done: when a
 worker answers that it cannot stop the task it runs, the call is refused rather than answering
@@ -19,6 +21,27 @@ that it did, and a stop the workers did not confirm is reported as not confirmed
 from __future__ import annotations
 
 from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, computed_field
+
+from tai42_contract.backend.scheduling import posix_to_utc_iso
+
+
+class ScheduledTask(BaseModel):
+    """One task of the scheduled tasks view: when it is due.
+
+    ``next_run_at_ts`` is the POSIX timestamp it is due at; ``next_run_at_iso`` its UTC ISO-8601 form.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    next_run_at_ts: float
+
+    @computed_field
+    @property
+    def next_run_at_iso(self) -> str:
+        """The UTC ISO-8601 form of :attr:`next_run_at_ts`."""
+        return posix_to_utc_iso(self.next_run_at_ts)
 
 
 class WorkerInspection(Protocol):
@@ -82,8 +105,11 @@ class WorkerInspection(Protocol):
         """The tasks taken off the queue and waiting for a free worker slot."""
         ...
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        """The tasks waiting for a later time (an ``eta`` or ``countdown``)."""
+    async def scheduled_tasks(self) -> dict[str, float]:
+        """The tasks waiting for a later time (an ``eta`` or ``countdown``).
+
+        Each task by its id, with the POSIX timestamp it is due at.
+        """
         ...
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:

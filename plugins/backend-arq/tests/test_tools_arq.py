@@ -12,6 +12,7 @@ import orjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_prefix
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
+from tai42_contract.backend import ScheduledTask
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 from tai42_kit.utils.schedule_export import platform_schedule_export
@@ -127,7 +128,7 @@ async def test_active_tasks_reads_each_job_in_one_round_trip(arq_redis, monkeypa
 
 async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) -> None:
     """Due ids are listed per queue, every known queue keyed (an empty one as ``[]``);
-    future ids merge into one id-to-due-time map."""
+    future ids merge into one id-to-due-time map, each due time a POSIX timestamp."""
     due_main = await submit_job()
     future_main = await submit_job(countdown=60)
     due_gpu = await submit_job(queue="gpu")
@@ -141,7 +142,8 @@ async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) ->
     }
     scheduled = await backend_tools().backend_scheduled_tasks()
     assert set(scheduled) == {future_main.job_id, future_gpu.job_id}
-    assert scheduled[future_gpu.job_id] == await arq_redis.zscore(f"{SETTINGS_QUEUE}.gpu", future_gpu.job_id)
+    due_ms = await arq_redis.zscore(f"{SETTINGS_QUEUE}.gpu", future_gpu.job_id)
+    assert scheduled[future_gpu.job_id] == ScheduledTask(next_run_at_ts=due_ms / 1000)
 
 
 async def test_list_failed_tasks_rows_carry_stored_failure_detail(bind_pool) -> None:

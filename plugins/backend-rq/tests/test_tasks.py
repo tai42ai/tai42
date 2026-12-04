@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import pickle
+import zlib
 from typing import Any
 
 import pytest
-from rq.exceptions import NoSuchJobError
+from rq.job import JobStatus
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.utils.schedule_subject import (
@@ -17,7 +20,7 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import make_client_ctx
+from .conftest import FakeAsyncRedis, _patch_redis
 
 _CONTEXT = {
     "door": "api",
@@ -68,55 +71,20 @@ async def test_tool_execution_raises_the_tool_s_error(app):
 # --- callback_job ------------------------------------------------------------
 
 
-class FakeResult:
-    """Result-shaped: its str() is a repr, the failure text lives in exc_string."""
-
-    def __init__(self, exc_string: str | None) -> None:
-        if exc_string is not None:
-            self.exc_string = exc_string
-
-    def __repr__(self) -> str:
-        return "Result(id=r-1, type=FAILED)"
+def _patch_primary(monkeypatch, status: JobStatus | None, stream: list[Any] | None = None) -> None:
+    """Hold the primary job ``job-1`` at ``status`` (none for ``None``) with its result stream."""
+    settings = rq_settings()
+    hashes = {} if status is None else {settings.rq_job_key("job-1"): {"status": status.encode()}}
+    streams = {} if stream is None else {settings.rq_result_key("job-1"): stream}
+    _patch_redis(monkeypatch, FakeAsyncRedis(hashes=hashes, streams=streams))
 
 
-class FakeFetchedJob:
-    def __init__(
-        self,
-        *,
-        failed: bool = False,
-        finished: bool = True,
-        value: Any = None,
-        exc_string: str | None = "job failed hard",
-    ) -> None:
-        self.is_failed = failed
-        self.is_finished = finished
-        self._value = value
-        self._exc_string = exc_string
-
-    def latest_result(self) -> FakeResult:
-        return FakeResult(self._exc_string)
-
-    def return_value(self) -> Any:
-        return self._value
-
-    def get_status(self) -> str:
-        return "started"
-
-
-def _patch_job_fetch(monkeypatch, job: FakeFetchedJob | Exception) -> None:
-    class FakeJobClass:
-        @staticmethod
-        def fetch(job_id: str, connection: Any = None) -> FakeFetchedJob:
-            if isinstance(job, Exception):
-                raise job
-            return job
-
-    monkeypatch.setattr(tasks, "Job", FakeJobClass)
-    monkeypatch.setattr(tasks, "client_ctx", make_client_ctx(object()))
+def _returned(value: Any) -> list[Any]:
+    return [(b"0-1", {b"return_value": base64.b64encode(pickle.dumps(value))})]
 
 
 async def test_callback_job_runs_callback_on_success(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(value={"n": 3}))
+    _patch_primary(monkeypatch, JobStatus.FINISHED, _returned({"n": 3}))
     seen: list[tuple[Any, Any]] = []
 
     async def fake_callback_execution(result: Any, callback: Any, *, settings: Any) -> str:
@@ -130,29 +98,28 @@ async def test_callback_job_runs_callback_on_success(monkeypatch):
     assert seen == [({"n": 3}, callback)]
 
 
-async def test_callback_job_raises_on_a_failed_primary_with_exc_string(monkeypatch):
-    """The raised error carries the Result's persisted traceback text, not the
-    Result object's repr."""
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(failed=True))
-    with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 failed: job failed hard$"):
-        await tasks.callback_job("job-1", CallbackSchema(tool="t"))
-
-
-async def test_callback_job_failed_primary_without_exc_string_names_the_result(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(failed=True, exc_string=None))
-    with pytest.raises(RuntimeError, match=r"failed: Result\(id=r-1, type=FAILED\)$"):
+async def test_callback_job_raises_on_a_failed_primary_with_its_traceback_text(monkeypatch):
+    exc_string = base64.b64encode(zlib.compress(b"job failed hard"))
+    _patch_primary(monkeypatch, JobStatus.FAILED, [(b"0-1", {b"exc_string": exc_string})])
+    with pytest.raises(RuntimeError, match=r"^Task job-1 failed: job failed hard$"):
         await tasks.callback_job("job-1", CallbackSchema(tool="t"))
 
 
 async def test_callback_job_raises_on_an_unfinished_primary(monkeypatch):
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(finished=False))
+    _patch_primary(monkeypatch, JobStatus.STARTED)
     with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 is still started$"):
         await tasks.callback_job("job-1", CallbackSchema(tool="t"))
 
 
-async def test_callback_job_missing_primary_raises(monkeypatch):
-    _patch_job_fetch(monkeypatch, NoSuchJobError("gone"))
-    with pytest.raises(NoSuchJobError):
+async def test_callback_job_raises_on_a_missing_primary(monkeypatch):
+    _patch_primary(monkeypatch, None)
+    with pytest.raises(RuntimeError, match=r"^Task job-1 not found$"):
+        await tasks.callback_job("job-1", CallbackSchema(tool="t"))
+
+
+async def test_callback_job_raises_on_a_primary_whose_result_is_no_longer_held(monkeypatch):
+    _patch_primary(monkeypatch, JobStatus.FINISHED)
+    with pytest.raises(RuntimeError, match=r"^No result found for task job-1 in stream "):
         await tasks.callback_job("job-1", CallbackSchema(tool="t"))
 
 
@@ -162,7 +129,7 @@ async def test_callback_job_missing_primary_raises(monkeypatch):
 async def test_callback_job_that_asks_parks_under_the_forwarded_identity(app, monkeypatch):
     # A dequeued callback whose tool asks parks under the carried identity + context and hands back the
     # re-park sentinel — the ask is never returned as the callback's value.
-    _patch_job_fetch(monkeypatch, FakeFetchedJob(value={"value": 3}))
+    _patch_primary(monkeypatch, JobStatus.FINISHED, _returned({"value": 3}))
     sentinel = SuspendedInteraction(interaction_id="i-1", caller_interaction_ids=["i-1"])
     app.interactions.park_sentinel = sentinel
 

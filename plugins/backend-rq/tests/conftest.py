@@ -527,11 +527,12 @@ class FakeAsyncRedis:
 
 
 def _patch_redis(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:
-    """Make ``client_ctx(...)`` inside the schedule store and the inspection yield the fake."""
-    from tai42_backend_rq import inspection, schedule_store
+    """Make ``client_ctx(...)`` inside the schedule store, the inspection and the job-end wait yield the fake."""
+    from tai42_backend_rq import inspection, job_status, schedule_store
 
     monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(redis))
     monkeypatch.setattr(inspection, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(job_status, "client_ctx", make_client_ctx(redis))
 
 
 def backend_tools() -> SimpleNamespace:
@@ -692,7 +693,7 @@ def rq_server(monkeypatch: pytest.MonkeyPatch) -> Any:
     import fakeredis
     from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
-    from tai42_backend_rq import inspection
+    from tai42_backend_rq import inspection, job_status
 
     server = fakeredis.FakeServer()
     clients = {
@@ -705,6 +706,7 @@ def rq_server(monkeypatch: pytest.MonkeyPatch) -> Any:
         yield clients[client_cls]
 
     monkeypatch.setattr(inspection, "client_ctx", _ctx)
+    monkeypatch.setattr(job_status, "client_ctx", _ctx)
     return clients[SyncRedisClient]
 
 

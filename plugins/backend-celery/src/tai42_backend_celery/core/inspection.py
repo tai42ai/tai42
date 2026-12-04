@@ -1,7 +1,8 @@
 """The Celery worker inspection: Celery's control ``inspect`` API and ``AsyncResult``.
 
 Each worker view broadcasts one ``inspect`` call and replies Celery's own shape, a mapping of
-worker name to that worker's answer; with no worker answering it is ``{}``. A cancel of a task
+worker name to that worker's answer, except the scheduled tasks view, which keys each held task
+by its id; with no worker answering it is ``{}``. A cancel of a task
 that has not ended broadcasts one revoke and replies from the workers' answers to it and the
 task's state. Every broadcast waits for answers for :data:`REPLY_SECONDS`. The calls block, so
 each runs on a thread. Celery keeps no queryable index of failed tasks, so ``failed_tasks`` keeps
@@ -11,6 +12,7 @@ the base's refusal.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from celery.app.control import Inspect
@@ -30,6 +32,13 @@ _ENDED = frozenset({"SUCCESS", "FAILURE"})
 
 def _inspect(worker_name: str | None) -> Inspect:
     return celery_app.control.inspect([worker_name] if worker_name is not None else None, timeout=REPLY_SECONDS)
+
+
+def _due_ts(task_id: str, eta: str | None) -> float:
+    """The POSIX timestamp of a held task's ``eta``, the timezone-aware ISO-8601 text a worker replies."""
+    if eta is None:
+        raise ValueError(f"Task {task_id} is held for later with no eta")
+    return datetime.fromisoformat(eta).timestamp()
 
 
 def _state(task_id: str) -> str:
@@ -143,9 +152,14 @@ class CeleryInspection(BackendInspection):
         """Each worker's prefetched tasks, not yet started."""
         return await asyncio.to_thread(lambda: _inspect(None).reserved() or {})
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        """Each worker's tasks held for their ``eta``, each with its request."""
-        return await asyncio.to_thread(lambda: _inspect(None).scheduled() or {})
+    async def scheduled_tasks(self) -> dict[str, float]:
+        """Each task a worker holds for its ``eta``, by its id, with the POSIX timestamp it is due at."""
+        replies = await asyncio.to_thread(lambda: _inspect(None).scheduled() or {})
+        return {
+            held["request"]["id"]: _due_ts(held["request"]["id"], held["eta"])
+            for worker_held in replies.values()
+            for held in worker_held
+        }
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's registered task names."""

@@ -9,7 +9,6 @@ cancel, and the scheduled listing names a ``b`` job held for later.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -177,8 +176,7 @@ async def test_a_job_held_for_later_on_a_queue_is_read_listed_and_cancelled_by_i
     assert _tool_text(await _call(stack, "backend_task_status", {"task_id": task_id})) == _HELD[engine]
 
     async def listed() -> bool:
-        scheduled = _tool_map(await _call(stack, "backend_scheduled_tasks", {}))
-        return task_id in json.dumps(scheduled)
+        return task_id in _tool_map(await _call(stack, "backend_scheduled_tasks", {}))
 
     await wait_for_async(listed, deadline=20.0, message=f"{task_id} never listed as scheduled")
 

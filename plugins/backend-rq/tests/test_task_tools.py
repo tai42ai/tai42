@@ -16,6 +16,7 @@ from rq import Queue
 from rq.exceptions import InvalidJobOperation
 from rq.job import Job, JobStatus
 from rq.registry import CanceledJobRegistry, ScheduledJobRegistry
+from tai42_contract.backend import ScheduledTask
 
 from tai42_backend_rq import inspection
 from tai42_backend_rq.schedules import scheduler_for
@@ -219,8 +220,8 @@ async def test_reserved_scheduled_and_queues(monkeypatch):
 
     assert await tools.backend_reserved_tasks() == {"default": ["j2", "j3"]}
     assert await tools.backend_scheduled_tasks() == {
-        "sched-1": {"next_run_at_ts": 123.0},
-        "eta-1": {"next_run_at_ts": 456.0},
+        "sched-1": ScheduledTask(next_run_at_ts=123.0),
+        "eta-1": ScheduledTask(next_run_at_ts=456.0),
     }
 
     queues = await tools.backend_worker_queues()

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
+from tai42_contract.backend import ScheduledTask
 from tai42_kit.backend import UnsupportedBackendTool
 
 from tai42_backend_celery.core import inspection
@@ -83,8 +84,31 @@ async def test_inspect_tools_pass_replies_through_to_the_named_worker(tools, fak
     for name in ("backend_active_tasks", "backend_registered_tasks", "backend_worker_stats", "backend_worker_queues"):
         assert await getattr(tools, name)(worker_name="celery@a") == {"celery@a": ["something"]}
     assert await tools.backend_reserved_tasks() == {"celery@a": ["something"]}
-    assert await tools.backend_scheduled_tasks() == {"celery@a": ["something"]}
-    assert destinations == [["celery@a"]] * 4 + [None, None]
+    assert destinations == [["celery@a"]] * 4 + [None]
+
+
+def _held(task_id: str, eta: str | None) -> dict[str, Any]:
+    """One entry of a worker's ``scheduled`` answer: the task's ``eta`` and its request."""
+    return {"eta": eta, "priority": 6, "request": {"id": task_id, "name": "tool_execution"}}
+
+
+async def test_scheduled_tasks_key_each_held_task_by_its_id_with_its_due_time(tools, fake_inspect):
+    fake, destinations = fake_inspect
+    fake._payload = {
+        "celery@a": [_held("t1", "2023-11-14T22:13:20.500000+00:00")],
+        "celery@b": [_held("t2", "2023-11-15T00:13:20+02:00")],
+    }
+    assert await tools.backend_scheduled_tasks() == {
+        "t1": ScheduledTask(next_run_at_ts=1_700_000_000.5),
+        "t2": ScheduledTask(next_run_at_ts=1_700_000_000.0),
+    }
+    assert destinations == [None]
+
+
+async def test_a_held_task_with_no_eta_is_refused(tools, fake_inspect):
+    fake_inspect[0]._payload = {"celery@a": [_held("t1", None)]}
+    with pytest.raises(ValueError, match=r"^Task t1 is held for later with no eta$"):
+        await tools.backend_scheduled_tasks()
 
 
 # --- task status, result and cancel over AsyncResult ------------------------

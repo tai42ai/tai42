@@ -241,14 +241,14 @@ class ArqInspection(BackendInspection):
             return reserved
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each future-dated job id with its due time in epoch milliseconds (the queue zset score)."""
+        """Each future-dated job id with the POSIX timestamp it is due at (the queue zset score, in milliseconds)."""
         async with pool.arq_connection() as arq_redis:
             now_ms = timestamp_ms()
             scheduled: dict[str, float] = {}
             for queue in await known_queues(arq_redis):
                 scheduled.update(
                     {
-                        job.job_id: float(job.score)
+                        job.job_id: job.score / 1000
                         for job in await arq_redis.queued_jobs(queue_name=queue)
                         if job.job_id is not None and job.score is not None and job.score > now_ms
                     }

@@ -36,15 +36,6 @@ async def sample_tool(text: str) -> str:
 class _FinishedJob:
     id = "job-1"
 
-    def refresh(self) -> None:
-        pass
-
-    def get_status(self) -> str:
-        return JobStatus.FINISHED
-
-    def return_value(self) -> Any:
-        return "done"
-
 
 @pytest.fixture
 def enqueued(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:

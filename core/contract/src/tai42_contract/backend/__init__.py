@@ -4,7 +4,8 @@ Exposes the ``Backend`` ABC, the ``BackendRuntime`` ABC one launch subcommand im
 its liveness declarations, the ``CallbackSchema``, the scheduling protocol's names and models, and
 the three seams a backend plugs its engine into: the ``TaskDoor`` (its queue), the ``ScheduleStore``
 (its schedule storage, read back as ``StoredSchedule``; its ``ScheduleWriter`` part is the one
-schedule writer) and the ``WorkerInspection`` (its worker views).
+schedule writer) and the ``WorkerInspection`` (its worker views, the scheduled tasks one read
+as ``ScheduledTask``).
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 from tai42_contract.backend.base import Backend
 from tai42_contract.backend.callback import CallbackSchema
 from tai42_contract.backend.dispatch import TaskDoor, TaskWaitTimeoutError
-from tai42_contract.backend.inspection import WorkerInspection
+from tai42_contract.backend.inspection import ScheduledTask, WorkerInspection
 from tai42_contract.backend.runtime import (
     CONSUMING_RUNTIME,
     PROCESS_PRELUDE_ENV,
@@ -100,6 +101,7 @@ __all__ = [
     "ScheduleRowError",
     "ScheduleStore",
     "ScheduleWriter",
+    "ScheduledTask",
     "StoredSchedule",
     "TaskDoor",
     "TaskWaitTimeoutError",

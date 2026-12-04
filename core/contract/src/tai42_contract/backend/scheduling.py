@@ -166,6 +166,11 @@ class ScheduleRowError(BaseModel):
     at_iso: str | None = None
 
 
+def posix_to_utc_iso(ts: float) -> str:
+    """The UTC ISO-8601 form of the POSIX timestamp ``ts``."""
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
+
+
 class ScheduleListRow(BaseModel):
     """One row of the schedule listing: no arguments, no kwargs.
 
@@ -196,7 +201,7 @@ class ScheduleListRow(BaseModel):
     @model_validator(mode="after")
     def _next_run_at_iso(self) -> ScheduleListRow:
         ts = self.next_run_at_ts
-        derived = None if ts is None else datetime.fromtimestamp(ts, tz=UTC).isoformat()
+        derived = None if ts is None else posix_to_utc_iso(ts)
         if "next_run_at_iso" in self.model_fields_set and self.next_run_at_iso != derived:
             raise ValueError(
                 f"next_run_at_iso {self.next_run_at_iso!r} disagrees with next_run_at_ts {ts!r} (derived {derived!r})"

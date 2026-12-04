@@ -296,7 +296,8 @@ it reached, and a stop not confirmed within the task timeout says so),
 `description`, `origin` queue, `status`, `enqueued_at` and `started_at` from
 RQ's job record),
 `backend_reserved_tasks` (keyed by queue name — RQ reserves work per queue),
-`backend_scheduled_tasks` (keyed by job id, value carries `next_run_at_ts`),
+`backend_scheduled_tasks` (keyed by job id, each carrying its due time as
+`next_run_at_ts` and `next_run_at_iso`),
 `backend_worker_stats` (keyed by worker name), `backend_worker_queues`,
 `backend_ping_worker`, `backend_list_active_workers`. `backend_ping_worker`,
 `backend_active_tasks`, `backend_worker_stats` and `backend_worker_queues`

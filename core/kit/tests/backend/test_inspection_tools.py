@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.backend import ScheduledTask
 
 from tai42_kit.backend import INSPECTION_TOOLS, BackendInspection, UnsupportedBackendTool, register_inspection_tools
 from tai42_kit.backend.job_context import running_job
@@ -79,8 +80,8 @@ class _Inspection(BackendInspection):
     async def reserved_tasks(self) -> dict[str, Any]:
         return {"reserved": None}
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        return {"scheduled": None}
+    async def scheduled_tasks(self) -> dict[str, float]:
+        return {"t2": 1_700_000_000.5}
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
         return {"registered": worker_name}
@@ -122,7 +123,7 @@ _REPLY_TYPES: dict[str, Any] = {
     "backend_cancel_task": str,
     "backend_active_tasks": dict[str, Any],
     "backend_reserved_tasks": dict[str, Any],
-    "backend_scheduled_tasks": dict[str, Any],
+    "backend_scheduled_tasks": dict[str, ScheduledTask],
     "backend_registered_tasks": dict[str, Any],
     "backend_list_failed_tasks": list[dict[str, Any]],
     "backend_worker_stats": dict[str, Any],
@@ -163,11 +164,19 @@ async def test_each_tool_replies_its_view() -> None:
     assert await tools["backend_cancel_task"]("t1", terminate=True) == "cancel t1 terminate=True"
     assert await tools["backend_active_tasks"]("w1") == {"active": "w1"}
     assert await tools["backend_reserved_tasks"]() == {"reserved": None}
-    assert await tools["backend_scheduled_tasks"]() == {"scheduled": None}
+    assert await tools["backend_scheduled_tasks"]() == {"t2": ScheduledTask(next_run_at_ts=1_700_000_000.5)}
     assert await tools["backend_registered_tasks"]("w1") == {"registered": "w1"}
     assert await tools["backend_list_failed_tasks"]() == [{"failed": None}]
     assert await tools["backend_worker_stats"]("w1") == {"stats": "w1"}
     assert await tools["backend_worker_queues"]("w1") == {"queues": "w1"}
+
+
+async def test_the_scheduled_tasks_view_replies_each_task_by_its_id_with_its_due_time() -> None:
+    tools = _register(_Inspection())
+    reply = await tools["backend_scheduled_tasks"]()
+    assert {task_id: task.model_dump(mode="json") for task_id, task in reply.items()} == {
+        "t2": {"next_run_at_ts": 1_700_000_000.5, "next_run_at_iso": "2023-11-14T22:13:20.500000+00:00"}
+    }
 
 
 @pytest.mark.parametrize("name", _ADDRESSED)
