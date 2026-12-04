@@ -33,6 +33,7 @@ from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.caller_identity import bound_caller_identity, gate_on_with_built_keys
 from .._fakes.ownership_check import set_ownership_gate
+from .._helpers import record_settles
 from ._continuation_support import (
     EvalBarrierRedis,
     RecordingHooks,
@@ -166,6 +167,7 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
         recipient="@ops",
     )
     await wired.store.add(wired.fake, req, idle_ttl=86400, continuation_fingerprint="fp-1")
+    record_settles(monkeypatch)
 
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1

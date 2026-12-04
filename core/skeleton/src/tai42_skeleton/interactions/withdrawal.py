@@ -15,6 +15,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.interactions.continuation_dispatch import (
     CANCEL_ANSWERED_BY,
     continuation_due_timing,
@@ -65,22 +66,25 @@ def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
 async def withdraw_session_ask(interaction_id: str, cause: str) -> bool:
     """Close the session's pending ask ``interaction_id`` as withdrawn for ``cause``, firing nothing.
 
-    ``False`` where it was resolved already or is gone: nothing is written then.
+    ``False`` where it was resolved already or is gone: nothing is written or settled then.
     """
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
         if state is None:
             return False
-        return await store.record_withdrawal(
+        withdrawn = await store.record_withdrawal(
             r, _withdrawal(interaction_id, SESSION_WITHDRAWN_BY), state.group_id, cause=cause
         )
+    if withdrawn:
+        await _settle_withdrawn(state)
+    return withdrawn
 
 
 async def cancel_session_ask(r: Any, store: InteractionStore, state: InteractionState) -> bool:
     """Withdraw a session's pending ask for a person's cancel and fire its continuation with the cancel provenance.
 
-    ``False`` where it was resolved between the read and the claim: nothing is written or fired then.
+    ``False`` where it was resolved between the read and the claim: nothing is written, fired or settled then.
     """
     interaction_id = state.request.interaction_id
     response = _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
@@ -95,7 +99,16 @@ async def cancel_session_ask(r: Any, store: InteractionStore, state: Interaction
     )
     if withdrawn:
         await fire_continuation_after_claim(r, store, state.request, response)
+        await _settle_withdrawn(state)
     return withdrawn
+
+
+async def _settle_withdrawn(state: InteractionState) -> None:
+    """Settle the channel delivery of ``state``'s ask, withdrawn."""
+    request = state.request
+    await settle_channel_delivery(
+        channel=request.channel, recipient=request.recipient, interaction_id=request.interaction_id, end="withdrawn"
+    )
 
 
 __all__ = [

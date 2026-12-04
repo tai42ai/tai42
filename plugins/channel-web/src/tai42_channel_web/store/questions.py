@@ -1,4 +1,4 @@
-"""Pending-question records: the one-shot claim that forwards a web answer."""
+"""Pending-question records: the plugin's one-shot hold per delivered question."""
 
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class QuestionRecord:
-    """A pending web question.
+    """A pending web question: the plugin's hold on it, claimed once — by its own forward or by its settle.
 
-    The callback door to forward the answer to, and the transcript pair the ``chat.answered`` frame
-    is appended to on success.
+    ``callback_url`` is the callback door to forward the answer to, ``None`` for an ``external``
+    question, which is completed at its own page and never forwarded through this plugin's doors.
+    ``identity`` and ``address`` are the transcript pair the question's end frame is appended to.
 
     ``sensitive`` is the question's own flag that its answer body must not be persisted: the
     ``chat.answered`` frame of a sensitive question records that it was answered and carries no
@@ -30,7 +31,7 @@ class QuestionRecord:
     is what bounds a visitor looping an answer the callback door keeps refusing.
     """
 
-    callback_url: str
+    callback_url: str | None
     identity: str
     address: str
     timeout_at: datetime

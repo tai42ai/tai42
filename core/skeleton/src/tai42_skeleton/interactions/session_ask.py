@@ -19,11 +19,15 @@ from typing import Any, Final, Protocol
 from pydantic import BaseModel
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.states import StateContext
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.interactions.ask import validate
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape, PreparedAsk, draft_ask
 from tai42_skeleton.interactions.ask.session_frames import session_ask_frames
+from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
 
 #: The platform's one continuation every session ask is stored toward.
 SESSION_ANSWER_TOOL: Final = "session_answer"
@@ -172,6 +176,13 @@ async def deliver_session_ask(prepared: PreparedAsk, session_id: str) -> None:
     await prepared.deliver_frames(frames)
 
 
+async def session_ask_held(interaction_id: str) -> bool:
+    """Whether the machinery holds the session's ask ``interaction_id``: its persist landed and its state is kept."""
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        return await store.get_state(r, interaction_id) is not None
+
+
 __all__ = [
     "SESSION_ANSWER_TOOL",
     "SessionAskPlace",
@@ -181,5 +192,6 @@ __all__ = [
     "draft_session_ask",
     "elsewhere_refusal",
     "refuse_elsewhere",
+    "session_ask_held",
     "session_asker",
 ]

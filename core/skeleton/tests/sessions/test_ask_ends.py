@@ -1,6 +1,6 @@
 """A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it; a
 withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery once its raise has
-persisted it."""
+persisted it; a take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it."""
 
 from __future__ import annotations
 
@@ -21,7 +21,12 @@ from tai42_contract.secrets import SecretValue
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
-from tai42_skeleton.sessions.actor.ask_ends import answer_outcome, close_if_ended, execute_withdraw
+from tai42_skeleton.sessions.actor.ask_ends import (
+    answer_outcome,
+    close_if_ended,
+    execute_withdraw,
+    withdraw_unheld_asks,
+)
 from tai42_skeleton.sessions.actor.asks import call_answer
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.queue import Command
@@ -198,3 +203,54 @@ async def test_a_persisted_ask_s_end_is_read_and_a_withdrawal_closes_it(
 
     assert await close_if_ended(asked) is ended
     assert closes == closed
+
+
+def _asked(ask_id: str) -> LoggedEvent:
+    return LoggedEvent(session_id="s1", seq=1, turn=1, at=datetime.now(UTC), event="ask", data={"ask_id": ask_id})
+
+
+@dataclass
+class _UnheldWrite:
+    """The fenced write a take-over's withdrawal writes in, its appends and commands recorded."""
+
+    acts: list[tuple[Any, ...]] = field(default_factory=list)
+    conn: object = field(default_factory=object)
+
+    async def append(self, session_id: str, turn: int, event: str, data: dict[str, Any]) -> None:
+        self.acts.append(("append", event, data))
+
+    async def write_command(self, session_id: str, kind: str, payload: dict[str, Any]) -> None:
+        self.acts.append(("command", kind, payload))
+
+
+async def test_a_take_over_withdraws_only_the_unheld_asks_nothing_ended_and_no_answer_awaits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write = _UnheldWrite()
+    ended_since = _asked("ended")
+    awaited = _asked("awaited")
+    lost = _asked("lost")
+
+    async def ask_ended(asked: LoggedEvent, *, conn: Any) -> LoggedEvent | None:
+        assert conn is write.conn
+        if asked is not ended_since:
+            return None
+        return LoggedEvent(
+            session_id="s1", seq=2, turn=1, at=datetime.now(UTC), event="ask.answered", data={"ask_id": "ended"}
+        )
+
+    async def answer_command_written(of: Any, session_id: str, ask_id: str) -> bool:
+        assert of is write
+        return ask_id == "awaited"
+
+    async def reread(conn_write: Any) -> Any:
+        return SimpleNamespace(state="running")
+
+    monkeypatch.setattr(ask_ends, "ask_ended", ask_ended)
+    monkeypatch.setattr(ask_ends, "answer_command_written", answer_command_written)
+    held = SimpleNamespace(session_id="s1", reread=reread)
+
+    await withdraw_unheld_asks(cast(Any, held), cast(Any, write), [ended_since, awaited, lost])
+
+    withdrawn = {"ask_id": "lost", "cause": "worker lost"}
+    assert write.acts == [("append", "ask.withdrawn", withdrawn), ("command", "withdraw", withdrawn)]

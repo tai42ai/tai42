@@ -118,7 +118,7 @@ describe('QuestionCard', () => {
         media: [{ kind: 'image', url: 'https://example.com/a.png', caption: 'A', filename: null }],
       }),
       {
-        answered: true,
+        settled: 'answered',
       },
     );
 
@@ -131,7 +131,7 @@ describe('QuestionCard', () => {
     const { container } = render(
       <QuestionCard
         question={question('text')}
-        answered={false}
+        settled={null}
         onAnswer={vi.fn().mockResolvedValue(undefined)}
         onAnswered={vi.fn()}
         locked={false}
@@ -142,11 +142,34 @@ describe('QuestionCard', () => {
   });
 
   it('settles into a badge with no controls once answered', () => {
-    renderCard(question('confirm'), { answered: true });
+    renderCard(question('confirm'), { settled: 'answered' });
 
     expect(screen.getByText('Answered')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
   });
+
+  it.each([
+    ['answered', 'Answered'],
+    ['expired', 'Expired'],
+    ['withdrawn', 'Session ended'],
+  ] as const)(
+    'settles into the %s badge with no controls when the question ended elsewhere',
+    (end, badge) => {
+      renderCard(question('confirm'), { settled: end });
+
+      expect(screen.getByText(badge)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(['answered', 'expired', 'withdrawn'] as const)(
+    'offers no Open button on an external question settled %s',
+    (end) => {
+      renderCard(question('external'), { settled: end });
+
+      expect(screen.queryByText('Open to answer')).not.toBeInTheDocument();
+    },
+  );
 
   it('settles into a badge with no controls once the deadline has passed', () => {
     renderCard(question('confirm', { timeoutAt: new Date(Date.now() - 1000).toISOString() }));
@@ -243,7 +266,7 @@ describe('QuestionCard', () => {
     render(
       <QuestionCard
         question={question('confirm')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -269,7 +292,7 @@ describe('QuestionCard', () => {
     render(
       <QuestionCard
         question={question('confirm')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -304,7 +327,7 @@ describe('QuestionCard', () => {
 describe("QuestionCard draws the send's status wording", () => {
   it("draws the caller's answered badge", () => {
     renderCard(question('confirm', { wording: statusWordingCatalogue({ answered: 'Recorded' }) }), {
-      answered: true,
+      settled: 'answered',
     });
     expect(screen.getByText('Recorded')).toBeInTheDocument();
   });
@@ -371,7 +394,7 @@ describe("QuestionCard draws the send's status wording", () => {
             },
           },
         })}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -406,7 +429,7 @@ describe("QuestionCard draws the send's status wording", () => {
             },
           },
         })}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -449,7 +472,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -469,7 +492,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good.{reason}', null)}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -492,7 +515,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', null)}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -512,7 +535,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}

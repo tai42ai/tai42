@@ -3,8 +3,8 @@
 Every step of the open is idempotent over the kept disks and is run again from the record's facts:
 a ledger row says the create happened, ``built_version`` that the build did, ``session.opened``
 not yet written that the engine's start is run again before it. The take-over ends what a lost
-holder held alone — its bridge calls in flight, its engine turns written and not taken — then
-reattaches where the compute is up.
+holder held alone — its bridge calls in flight, the kind's asks it logged and never persisted, its
+engine turns written and not taken — then reattaches where the compute is up.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState
 from tai42_contract.monitoring import TokenUsage
 
-from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks
+from tai42_skeleton.interactions.session_ask import session_ask_held
+from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_digest, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle
@@ -116,6 +117,22 @@ async def _answer_lost_calls(holder: Holder) -> None:
         await end_bridge_call(bridge_end_writer(holder, event.turn), made, lost_result(call_id))
 
 
+async def _withdraw_unheld_asks(holder: Holder) -> None:
+    """Withdraw the kind's asks the log holds pending and the machinery does not, before the kind is told of its asks.
+
+    The machinery's reads run outside the fence.
+    """
+    held = holder.held
+    unheld = [
+        asked
+        for asked in await pending_asks(held.session_id)
+        if asked.data.get("call_id") is None and not await session_ask_held(str(asked.data["ask_id"]))
+    ]
+    if unheld:
+        async with held.fenced() as write:
+            await withdraw_unheld_asks(held, write, unheld)
+
+
 async def _refuse_lost_engine_turns(holder: Holder, write: SessionWrite) -> None:
     for command in await pending_commands(holder.held.session_id):
         if command.kind == "engine_turn" and command.taken_at is None:
@@ -136,6 +153,7 @@ async def take_over(holder: Holder) -> None:
     if record.state in {"opening", "closed"}:
         return
     await _answer_lost_calls(holder)
+    await _withdraw_unheld_asks(holder)
     async with held.fenced() as write:
         await _refuse_lost_engine_turns(holder, write)
     acknowledged = await logged_acknowledgement(held.session_id)

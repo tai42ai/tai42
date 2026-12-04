@@ -63,7 +63,7 @@ from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
-    ChannelWithdrawal,
+    ChannelSettlement,
     ReplyWindow,
     SendOutcome,
 )
@@ -176,7 +176,7 @@ def _target_number(settings: TwilioSettings, requested: str | None) -> str:
     """The "To" number an address names: ``requested`` when set, else ``CHANNEL_TWILIO_DEFAULT_RECIPIENT``.
 
     The address resolution alone, with no send fence — shared by every outbound send and by a
-    withdrawal, so a withdrawal releases the very pair its delivery reserved. No requested number
+    settle, so a settle releases the very pair its delivery reserved. No requested number
     and no default is a :class:`ChannelAddressError`.
     """
     if requested is not None:
@@ -292,30 +292,32 @@ class TwilioChannel:
             raise
         return SendOutcome(our_identity=from_number, address=target, message_ids=[sid])
 
-    async def withdraw(self, withdrawal: ChannelWithdrawal) -> None:
-        """Release what this channel kept for a delivered question the platform has taken down.
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Release what this channel kept for a delivered question that ended, whatever its end.
 
         The pair's pending reservation is dropped only while it is still held for
-        ``withdrawal.interaction_id`` (a newer ask's hold on the same pair stays). The pair is
+        ``settlement.interaction_id`` (a newer ask's hold on the same pair stays). The pair is
         resolved exactly as ``deliver`` resolved it — ``CHANNEL_TWILIO_FROM`` and the recipient, or
         ``CHANNEL_TWILIO_DEFAULT_RECIPIENT`` when none was named — without the allowlist fence,
-        which guards a send: a withdrawal sends nothing, and an address removed from the allowlist
+        which guards a send: a settle sends nothing, and an address removed from the allowlist
         after its delivery is still released. Idempotent, and a no-op when nothing is held (a
-        link-answered format never reserved). The question already sent is left as it is. A store
-        fault raises a retryable :class:`ChannelDeliveryError`.
+        link-answered format never reserved). The medium shows no settled state: the question
+        already sent is left as it is. A store fault raises a retryable
+        :class:`ChannelDeliveryError`.
         """
         settings = twilio_settings()
         from_number = require_delivery_setting(settings.from_number, "CHANNEL_TWILIO_FROM")
-        target = _target_number(settings, withdrawal.recipient)
+        target = _target_number(settings, settlement.recipient)
         try:
-            released = await release_pending_for(from_number, target, withdrawal.interaction_id)
+            released = await release_pending_for(from_number, target, settlement.interaction_id)
         except RedisError as exc:
             raise ChannelDeliveryError(
-                f"could not release the withdrawn question {withdrawal.interaction_id}: {exc}", retryable=True
+                f"could not release the settled question {settlement.interaction_id}: {exc}", retryable=True
             ) from exc
         logger.info(
-            "withdrawn question %s: %s",
-            withdrawal.interaction_id,
+            "settled question %s (%s): %s",
+            settlement.interaction_id,
+            settlement.end,
             "released the pair's reservation" if released else "no reservation held for it",
         )
 

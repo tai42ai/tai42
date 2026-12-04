@@ -13,8 +13,8 @@ from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
+    ChannelSettlement,
     ChannelTemplate,
-    ChannelWithdrawal,
     ReplyWindow,
     SendOutcome,
 )
@@ -194,33 +194,34 @@ class WhatsAppChannel:
             raise
         return send_outcome(phone_number_id, sent)
 
-    async def withdraw(self, withdrawal: ChannelWithdrawal) -> None:
-        """Release what this channel kept for a delivered question the platform has taken down.
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Release what this channel kept for a delivered question that ended, whatever its end.
 
         The pair's pending reservation is dropped only while it is still held for
-        ``withdrawal.interaction_id`` (a newer ask's hold on the same pair stays), and an
+        ``settlement.interaction_id`` (a newer ask's hold on the same pair stays), and an
         endpoint-driven form's data-endpoint sidecar is deleted. The pair is resolved exactly as ``deliver``
         resolved it: the configured default ``phone_number_id`` and the recipient ``wa_id``; a
-        withdrawal with no recipient holds nothing, since ``deliver`` refuses a missing recipient
+        settle with no recipient holds nothing, since ``deliver`` refuses a missing recipient
         before any reservation. Idempotent, and a no-op when nothing is held (a link-answered
-        format never reserved). The question already in the chat is left as it is. A store fault
-        raises a retryable :class:`ChannelDeliveryError`.
+        format never reserved). The medium shows no settled state: the question already in the
+        chat is left as it is. A store fault raises a retryable :class:`ChannelDeliveryError`.
         """
-        if withdrawal.recipient is None:
+        if settlement.recipient is None:
             return
         phone_number_id = require_delivery_setting(
             whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
         )
         try:
-            released = await release_pending_for(phone_number_id, withdrawal.recipient, withdrawal.interaction_id)
-            await drop_endpoint_form(withdrawal.interaction_id)
+            released = await release_pending_for(phone_number_id, settlement.recipient, settlement.interaction_id)
+            await drop_endpoint_form(settlement.interaction_id)
         except RedisError as exc:
             raise ChannelDeliveryError(
-                f"could not release the withdrawn question {withdrawal.interaction_id}: {exc}", retryable=True
+                f"could not release the settled question {settlement.interaction_id}: {exc}", retryable=True
             ) from exc
         logger.info(
-            "withdrawn question %s: %s",
-            withdrawal.interaction_id,
+            "settled question %s (%s): %s",
+            settlement.interaction_id,
+            settlement.end,
             "released the pair's reservation" if released else "no reservation held for it",
         )
 

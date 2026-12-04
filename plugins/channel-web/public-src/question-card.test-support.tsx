@@ -139,7 +139,7 @@ export function renderCard(item: QuestionItem, overrides = {}) {
   render(
     <QuestionCard
       question={item}
-      answered={false}
+      settled={null}
       onAnswer={onAnswer}
       onAnswered={onAnswered}
       locked={false}

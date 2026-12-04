@@ -203,7 +203,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
             // describe the conversation they left and must not outlive it.
             key={reset.epoch}
             entries={entries}
-            answeredIds={stream.answeredIds}
+            settled={stream.settled}
             typing={typing.typing}
             loading={loading}
             locked={ended}

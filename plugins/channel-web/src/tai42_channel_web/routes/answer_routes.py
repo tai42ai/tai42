@@ -20,26 +20,26 @@ from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import AnswerResultResponse, _answer_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
+from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND, peek_forwardable_question
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
     _SESSION_MISSING,
     _SESSION_MISSING_CODE,
-    _serves,
     _session,
     _store_off,
 )
 from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _mint_id
-from tai42_channel_web.store.questions import QuestionRecord, claim_question, peek_question, restore_question
+from tai42_channel_web.store.questions import QuestionRecord, claim_question, restore_question
+from tai42_channel_web.store.registrations import SessionRegistration
 from tai42_channel_web.store.transcript import append_answered, transcript_order
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
-_QUESTION_NOT_FOUND = "question not found (unknown, expired, or already answered)"
 _ALREADY_ANSWERED = "that question was already answered"
 # The line answered when the callback door refused an answer without an error message of
 # its own — never the raw body an intermediary may have written.
@@ -127,21 +127,22 @@ def _answer_from_body(raw: Any) -> tuple[Any, JSONResponse | None]:
     return answer, None
 
 
-async def _claim_owned_question(registration: Any, interaction_id: str) -> QuestionRecord | JSONResponse:
-    """Claim the pending question for this caller, or a uniform 404.
+async def _claim_owned_question(
+    registration: SessionRegistration, interaction_id: str
+) -> tuple[QuestionRecord, str] | JSONResponse:
+    """Claim the pending question for this caller with its forward target, or a uniform 404.
 
-    The record is READ first and refused as not-found unless BOTH the web route
-    identity and the address are the caller's own — a foreign question is never
-    revealed as existing — then claimed with ``GETDEL`` (a missing record, or a claim
-    a racing duplicate already took, is the same 404).
+    The record is READ first and refused as not-found unless the caller may forward to it
+    (``peek_forwardable_question``), then claimed with ``GETDEL`` (a claim a racing duplicate
+    or the question's settle already took is the same 404).
     """
-    pending = await peek_question(interaction_id)
-    if pending is None or not _serves(registration, pending.identity) or pending.address != registration.visitor_id:
-        return _error(_QUESTION_NOT_FOUND, 404)
+    forwardable = await peek_forwardable_question(registration, interaction_id)
+    if forwardable is None:
+        return _error(QUESTION_NOT_FOUND, 404)
     record = await claim_question(interaction_id)
     if record is None:
-        return _error(_QUESTION_NOT_FOUND, 404)
-    return record
+        return _error(QUESTION_NOT_FOUND, 404)
+    return record, forwardable.callback_url
 
 
 async def _apply_forward_result(
@@ -255,17 +256,17 @@ async def web_answer(request: Request) -> Response:
     claimed = await _claim_owned_question(registration, interaction_id)
     if isinstance(claimed, JSONResponse):
         return claimed
-    record = claimed
+    record, callback_url = claimed
     # The claimed record is NOT restored on a refusal: a stored callback outside the platform's
     # prefix is poisoned, and the raise answers 500 with nothing sent.
-    pin_stored_callback(record.callback_url, interaction_id=interaction_id, forwarded="answer")
+    pin_stored_callback(callback_url, interaction_id=interaction_id, forwarded="answer")
 
     restores = settings.max_answer_restores
     # The answer's medium id is the id its chat.answered entry is appended under, minted
     # before the forward so the callback door records the same id the transcript shows.
     answered_id = _mint_id()
     try:
-        forwarded = await _forward_answer(record.callback_url, answer, answered_id, params)
+        forwarded = await _forward_answer(callback_url, answer, answered_id, params)
     except httpx.HTTPError:
         # Transport failure — restore so the visitor's retry still resolves it.
         await restore_question(interaction_id, record, restores)

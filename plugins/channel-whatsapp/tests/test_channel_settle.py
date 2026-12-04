@@ -1,4 +1,4 @@
-"""``WhatsAppChannel.withdraw`` — the platform took a delivered question down: release the pair's hold."""
+"""``WhatsAppChannel.settle`` — a delivered question ended: release the pair's hold."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_contract.channels import ChannelDeliveryError, ChannelWithdrawal
+from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.correlation import (
@@ -68,8 +68,9 @@ async def _reserve(interaction_id: str) -> None:
     )
 
 
-async def test_withdraw_frees_the_pair_so_a_second_form_is_accepted(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
+    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
 ):
     channel = WhatsAppChannel()
     fake_httpx.responses.append(_accepted("wamid.A"))
@@ -79,7 +80,7 @@ async def test_withdraw_frees_the_pair_so_a_second_form_is_accepted(
     with pytest.raises(PendingQuestionExistsError):
         await channel.deliver(_form_delivery("int-B"))
 
-    await channel.withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))
+    await channel.settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end=end))  # type: ignore[arg-type]
 
     fake_httpx.responses.append(_accepted("wamid.B"))
     await channel.deliver(_form_delivery("int-B"))
@@ -88,35 +89,35 @@ async def test_withdraw_frees_the_pair_so_a_second_form_is_accepted(
     assert [c["json"]["interactive"]["action"]["parameters"]["flow_token"] for c in sends] == ["int-A", "int-B"]
 
 
-async def test_withdraw_never_drops_another_asks_reservation(fake_redis: FakeRedis):
+async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis):
     await _reserve("int-A")
 
-    await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-X", recipient=ALLOWED_A))
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-X", recipient=ALLOWED_A, end="withdrawn"))
 
     assert _held_by(fake_redis) == "int-A"
 
 
-async def test_withdraw_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
-    await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))
-    # A second withdrawal of the same ask is the same no-op.
-    await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))
+async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
+    # A second settle of the same ask is the same no-op.
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
 
     assert fake_redis.store == {}
 
 
-async def test_withdraw_without_a_recipient_touches_nothing(fake_redis: FakeRedis):
+async def test_settle_without_a_recipient_touches_nothing(fake_redis: FakeRedis):
     await _reserve("int-A")
     before = dict(fake_redis.store)
     events_before = list(fake_redis.events)
 
-    await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-A"))
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", end="withdrawn"))
 
     # ``deliver`` refuses a missing recipient before any reservation, so there is nothing to release.
     assert fake_redis.store == before
     assert fake_redis.events == events_before
 
 
-async def test_withdraw_drops_the_endpoint_form_sidecar(fake_redis: FakeRedis):
+async def test_settle_drops_the_endpoint_form_sidecar(fake_redis: FakeRedis):
     delivery = make_delivery(interaction_id="int-A")
     await _reserve("int-A")
     form = EndpointForm(
@@ -125,13 +126,13 @@ async def test_withdraw_drops_the_endpoint_form_sidecar(fake_redis: FakeRedis):
     await cache_endpoint_form("int-A", form, delivery.timeout_at)
     assert await get_endpoint_form("int-A") is not None
 
-    await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
 
     assert await get_endpoint_form("int-A") is None
     assert _held_by(fake_redis) is None
 
 
-async def test_withdraw_store_fault_raises_a_retryable_delivery_error(
+async def test_settle_store_fault_raises_a_retryable_delivery_error(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     async def _down(*_args: object, **_kwargs: object) -> int:
@@ -140,5 +141,5 @@ async def test_withdraw_store_fault_raises_a_retryable_delivery_error(
     monkeypatch.setattr(fake_redis, "eval", _down)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await WhatsAppChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A))
+        await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
     assert excinfo.value.retryable is True

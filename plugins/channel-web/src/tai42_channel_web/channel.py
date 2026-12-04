@@ -10,7 +10,10 @@ and that visitor's id.
 ``ChannelDelivery`` carries no ``sender_identity``, so a web ask names its target as
 ``recipient = "<identity>:<visitor-id>"``: the channel splits it back into
 the transcript pair and stores both in the pending-question record so the later
-``chat.answered`` frame lands on the same stream. ``notify`` takes either shape:
+``chat.answered`` frame lands on the same stream. A delivered question that ends
+anywhere but at this plugin's own answer door reaches ``settle``, which claims the
+same record and appends one ``chat.settled`` frame naming the end, so the page
+settles the question's card. ``notify`` takes either shape:
 the conversation bridge sets ``sender_identity`` and a bare visitor-id
 ``recipient``; the ``notify_user`` door sets no ``sender_identity``, so its
 ``recipient`` carries the same composite encoding as a delivery.
@@ -31,12 +34,14 @@ import asyncio
 import logging
 from typing import ClassVar
 
+from redis.exceptions import RedisError
 from tai42_contract.channels import (
     ChannelAddress,
     ChannelAddressError,
     ChannelDelivery,
     ChannelDeliveryError,
     ChannelNotification,
+    ChannelSettlement,
     LinkOption,
     Option,
     OptionSection,
@@ -56,12 +61,18 @@ from tai42_contract.interactions.models import (
 from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds
 
 from tai42_channel_web.store.forms import FormRecord, store_form_record
-from tai42_channel_web.store.questions import QuestionRecord, release_question, reserve_question
+from tai42_channel_web.store.questions import (
+    QuestionRecord,
+    claim_question,
+    release_question,
+    reserve_question,
+)
 from tai42_channel_web.store.transcript import (
     append_form,
     append_media,
     append_message,
     append_question,
+    append_settled,
     transcript_order,
 )
 from tai42_channel_web.store.working import append_working
@@ -382,8 +393,9 @@ class WebChannel:
         past its budget is refused loudly for every format. The record is reserved
         BEFORE the transcript append so the answer door can never race a question the
         store does not yet know; a failed OR CANCELLED append releases the
-        reservation and re-raises. An ``external`` question reserves no record: it is
-        completed at the page its widget opens, never through this plugin's doors.
+        reservation and re-raises. The record of an ``external`` question names no
+        forward target: it is completed at the page its widget opens, never through
+        this plugin's doors, and its record is claimed by its settle alone.
         Every format is appended as-is — the transcript entry carries the format and
         options, and the chat page renders the widget;
         the ``form`` question also carries its answer schema, and only the
@@ -398,15 +410,14 @@ class WebChannel:
         identity, address = target.our_identity, target.address
         correlation_lifetime_seconds(delivery.timeout_at)
         external = delivery.answer_format == _EXTERNAL_FORMAT
-        if not external:
-            record = QuestionRecord(
-                callback_url=delivery.callback_url,
-                identity=identity,
-                address=address,
-                timeout_at=delivery.timeout_at,
-                sensitive=delivery.sensitive,
-            )
-            await reserve_question(delivery.interaction_id, record)
+        record = QuestionRecord(
+            callback_url=None if external else delivery.callback_url,
+            identity=identity,
+            address=address,
+            timeout_at=delivery.timeout_at,
+            sensitive=delivery.sensitive,
+        )
+        await reserve_question(delivery.interaction_id, record)
         appended = False
         try:
             async with transcript_order(identity, address):
@@ -447,7 +458,7 @@ class WebChannel:
                 appended = True
             return SendOutcome(our_identity=identity, address=address, message_ids=[entry_id])
         finally:
-            if not appended and not external:
+            if not appended:
                 # The append failed or was cancelled — free the reservation instead
                 # of holding it until its TTL, so the interaction times out cleanly.
                 # A release that itself fails is logged, never raised: it would
@@ -460,6 +471,25 @@ class WebChannel:
                         "it will expire on its own TTL",
                         delivery.interaction_id,
                     )
+
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Settle a delivered question that ended elsewhere: claim its record, then append one ``chat.settled`` frame.
+
+        Nothing held — the question was forwarded by this plugin's own door, lapsed, or settled
+        already — appends nothing. The frame lands on the transcript pair ``deliver`` stored in the
+        record. A store fault raises a retryable :class:`ChannelDeliveryError`.
+        """
+        try:
+            record = await claim_question(settlement.interaction_id)
+            if record is None:
+                return
+            async with transcript_order(record.identity, record.address):
+                await append_settled(record.identity, record.address, settlement.interaction_id, settlement.end)
+        except RedisError as exc:
+            raise ChannelDeliveryError(
+                f"could not settle the question {settlement.interaction_id}: {exc}", retryable=True
+            ) from exc
+        logger.info("settled question %s: %s", settlement.interaction_id, settlement.end)
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         """Append one agent entry to the recipient's transcript and return the send's outcome.

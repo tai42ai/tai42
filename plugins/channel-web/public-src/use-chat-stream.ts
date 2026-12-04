@@ -10,13 +10,13 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { applyFrame, type WorkingFrame } from '@/frame-reducer';
-import { type ChatItem, EMPTY_MODEL, type StreamModel } from '@/transcript-model';
+import { type ChatItem, EMPTY_MODEL, type SettledEnd, type StreamModel } from '@/transcript-model';
 import { streamTranscript, type TranscriptSink } from '@/transcript-subscription';
 
 /** The live state of one visitor's transcript. */
 export interface ChatStreamState {
   readonly items: readonly ChatItem[];
-  readonly answeredIds: ReadonlySet<string>;
+  readonly settled: ReadonlyMap<string, SettledEnd>;
   /** The latest `chat.working` frame, or null before one arrives. A fresh object
    * per frame, so a repeated assert is a new value. */
   readonly working: WorkingFrame | null;
@@ -34,7 +34,7 @@ export interface ChatStreamState {
 
 const INITIAL_STATE: ChatStreamState = {
   items: EMPTY_MODEL.items,
-  answeredIds: EMPTY_MODEL.answeredIds,
+  settled: EMPTY_MODEL.settled,
   working: null,
   connected: false,
   backlogLoaded: false,
@@ -84,7 +84,7 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
         setState((prev) => ({
           ...prev,
           items: outcome.model.items,
-          answeredIds: outcome.model.answeredIds,
+          settled: outcome.model.settled,
           error: null,
         }));
       },

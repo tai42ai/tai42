@@ -1,5 +1,6 @@
-"""``WebChannel.deliver`` and ``.notify`` — recipient splitting, reserve-before-
-append ordering, the release-on-append-failure path, and the text-only notify."""
+"""``WebChannel.deliver``, ``.settle`` and ``.notify`` — recipient splitting, reserve-before-
+append ordering, the release-on-append-failure path, the settled frame of a question that
+ended elsewhere, and the text-only notify."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelNotification,
+    ChannelSettlement,
     ChannelTemplate,
     LinkOption,
     OptionSection,
@@ -97,12 +99,77 @@ async def test_deliver_ships_the_callback_ticket_to_the_external_widget(fake_red
     assert _only_entry(fake_redis)["callback_url"] == CALLBACK
 
 
-async def test_deliver_reserves_no_record_for_an_external_question(fake_redis: FakeRedis):
-    # An external question is completed at the page its widget opens; nothing comes back
-    # through this plugin's doors, so there is no answer to forward and no record to hold.
+async def test_deliver_reserves_a_record_with_no_forward_target_for_an_external_question(fake_redis: FakeRedis):
+    # An external question is completed at the page its widget opens and never forwarded
+    # through this plugin's doors; its record is held for its settle alone.
     await WebChannel().deliver(make_delivery(answer_format="external"))
-    assert _QUESTION_KEY not in fake_redis.store
+    assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] is None
     assert _only_entry(fake_redis)["interaction_id"] == "int-1"
+
+
+def _settled_frames(fake: FakeRedis) -> list[dict]:
+    return [
+        json.loads(fields["data"]) for _, fields in fake.streams[_TRANSCRIPT_KEY] if fields["event"] == "chat.settled"
+    ]
+
+
+def _settlement(end: str, interaction_id: str = "int-1") -> ChannelSettlement:
+    return ChannelSettlement(interaction_id=interaction_id, recipient=f"{IDENTITY}:{VISITOR_ID}", end=end)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+@pytest.mark.parametrize("answer_format", ["external", "text"])
+async def test_settle_appends_one_settled_frame_and_claims_the_record(
+    fake_redis: FakeRedis, answer_format: str, end: str
+):
+    await WebChannel().deliver(make_delivery(answer_format=answer_format))
+
+    await WebChannel().settle(_settlement(end))
+
+    (frame,) = _settled_frames(fake_redis)
+    assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": end}
+    assert "answer" not in frame
+    assert _QUESTION_KEY not in fake_redis.store
+
+
+async def test_a_second_settle_appends_nothing(fake_redis: FakeRedis):
+    await WebChannel().deliver(make_delivery(answer_format="external"))
+    await WebChannel().settle(_settlement("answered"))
+
+    await WebChannel().settle(_settlement("answered"))
+
+    assert len(_settled_frames(fake_redis)) == 1
+
+
+async def test_settle_of_a_question_never_reserved_appends_nothing(fake_redis: FakeRedis):
+    await WebChannel().settle(_settlement("withdrawn", interaction_id="int-never"))
+
+    assert _TRANSCRIPT_KEY not in fake_redis.streams
+
+
+async def test_settle_after_the_plugin_s_own_forward_appends_nothing(fake_redis: FakeRedis):
+    await WebChannel().deliver(make_delivery())
+    # The plugin's own answer door claims the record before it forwards.
+    assert await fake_redis.getdel(_QUESTION_KEY) is not None
+
+    await WebChannel().settle(_settlement("answered"))
+
+    assert _settled_frames(fake_redis) == []
+
+
+async def test_a_settle_store_fault_raises_a_retryable_delivery_error(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    async def _down(key: str) -> str | None:
+        raise RedisConnectionError("connection refused")
+
+    monkeypatch.setattr(fake_redis, "getdel", _down)
+
+    with pytest.raises(ChannelDeliveryError) as excinfo:
+        await WebChannel().settle(_settlement("expired"))
+    assert excinfo.value.retryable is True
 
 
 @pytest.mark.parametrize("answer_format", ["text", "external"])
@@ -501,23 +568,16 @@ async def test_deliver_releases_reservation_when_append_fails(fake_redis: FakeRe
     assert _QUESTION_KEY not in fake_redis.store
 
 
-async def test_a_failed_append_of_an_external_question_releases_nothing(
+async def test_a_failed_append_of_an_external_question_releases_its_reservation(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     async def _boom(*args, **kwargs):
         raise RuntimeError("xadd down")
 
-    deleted: list[str] = []
-
-    async def _recording_delete(key: str) -> int:
-        deleted.append(key)
-        return 0
-
     monkeypatch.setattr(fake_redis, "xadd", _boom)
-    monkeypatch.setattr(fake_redis, "delete", _recording_delete)
     with pytest.raises(RuntimeError, match="xadd down"):
         await WebChannel().deliver(make_delivery(answer_format="external"))
-    assert deleted == []
+    assert _QUESTION_KEY not in fake_redis.store
 
 
 async def test_notify_appends_out_message_and_returns_id(fake_redis: FakeRedis):

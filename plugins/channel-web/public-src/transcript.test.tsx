@@ -178,7 +178,7 @@ function transcript(
   return (
     <Transcript
       entries={entries}
-      answeredIds={new Set()}
+      settled={new Map()}
       typing={false}
       loading={false}
       locked={false}

@@ -461,6 +461,8 @@ async def ask(
             reply_key=prepared.reply_key,
             question=question,
             sensitive=sensitive,
+            channel=channel,
+            recipient=recipient,
         )
         answered(received.medium_message_id)
         return received.answer

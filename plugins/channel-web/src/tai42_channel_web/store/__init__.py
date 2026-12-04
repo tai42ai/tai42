@@ -28,13 +28,15 @@ through the shared connection helpers in :mod:`connection`:
   message door holds a conversation's lock from ``accept`` until the visitor's own
   frame is written, and every agent-side append takes it, so a reply the accepted turn
   spawns can never precede the message that caused it.
-* :mod:`questions` — a pending-question record, the string key
-  ``channel:web:question:{id}`` holding the delivery's ``callback_url`` plus the
-  ``(identity, address)`` the ``chat.answered`` frame is later appended to.
+* :mod:`questions` — a pending-question record, the plugin's hold per delivered
+  question: the string key ``channel:web:question:{id}`` holding the delivery's
+  ``callback_url`` (``None`` for an ``external`` question, never forwarded here) plus
+  the ``(identity, address)`` the question's end frame is later appended to.
   ``reserve_question`` writes it with a TTL of the remaining answer budget (an expired
   question cannot be answered); ``peek_question`` reads it without claiming (the
   answer door checks ownership first); ``claim_question`` claims it with ``GETDEL``
-  (atomic — a duplicate answer POST gets ``None``); ``restore_question`` puts it back
+  (atomic — a duplicate answer POST, or the settle after this plugin's own forward,
+  gets ``None``); ``restore_question`` puts it back
   with ``SET NX`` after a failed forward, refused with a loud log rather than
   clobbering a newer reservation, and refused again once the record has already been
   restored ``max_restores`` times.

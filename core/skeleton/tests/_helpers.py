@@ -7,10 +7,17 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from tai42_contract.channels import ChannelAddress, ChannelDelivery, ChannelNotification, SendOutcome
+from tai42_contract.channels import (
+    ChannelAddress,
+    ChannelDelivery,
+    ChannelNotification,
+    ChannelSettlement,
+    SendOutcome,
+)
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import bus_settings as bus_settings_module
+from tai42_skeleton.channels import settle as settle_module
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
@@ -89,6 +96,27 @@ class DeliverOnlyChannel(AddressingChannel):
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         raise NotImplementedError
+
+
+class _SettlingChannel:
+    """A neutral channel that records each settle it is handed, under the channel name it was resolved by."""
+
+    def __init__(self, name: str, ledger: list[tuple[str, ChannelSettlement]]) -> None:
+        self._name = name
+        self._ledger = ledger
+
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        self._ledger.append((self._name, settlement))
+
+
+def record_settles(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ChannelSettlement]]:
+    """Resolve every channel the platform settles a delivery on to a neutral settling channel; its ledger.
+
+    Each entry is the channel's name and the settlement it was handed, in order.
+    """
+    ledger: list[tuple[str, ChannelSettlement]] = []
+    monkeypatch.setattr(settle_module, "resolve_channel", lambda name: _SettlingChannel(name, ledger))
+    return ledger
 
 
 async def await_add_event(fake_redis, store, timeout: float = 2.0) -> tuple[str, str]:

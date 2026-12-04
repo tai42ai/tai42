@@ -38,6 +38,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import bound_identity
+from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
@@ -281,6 +282,9 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
         # stored continuation ONCE (the shared post-claim seam both answer doors run,
         # so the fire happens exactly once regardless of which door claimed).
         await fire_continuation_after_claim(r, store, state.request, response)
+    await settle_channel_delivery(
+        channel=state.request.channel, recipient=state.request.recipient, interaction_id=interaction_id, end="answered"
+    )
 
     return {"interaction_id": interaction_id, "status": "answered"}
 

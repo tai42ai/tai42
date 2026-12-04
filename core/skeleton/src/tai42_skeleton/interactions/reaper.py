@@ -23,6 +23,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, InteractionReque
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.interactions.continuation_dispatch import (
     EXPIRY_ANSWER,
     EXPIRY_ANSWERED_BY,
@@ -31,7 +32,7 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     redeliver_continuation,
 )
 from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
-from tai42_skeleton.interactions.kill import kill_park, redeliver_kill
+from tai42_skeleton.interactions.kill import EXPIRY_KILL_REASON, kill_park, redeliver_kill
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import (
     CONTINUATION_DROPPED,
@@ -47,9 +48,6 @@ logger = logging.getLogger(__name__)
 # hook on this topic in config to decide what an operator sees. It RIDES ALONGSIDE the
 # expiry continuation the reaper fires — it never perturbs the claim/continuation flow.
 ASK_EXPIRED_UNANSWERED_EVENT_TOPIC = "interactions_ask_expired_unanswered"
-
-# The reason tag on the removed event + kill-due record for an expiry kill (``on_expiry="kill"``).
-_EXPIRED_REASON = "expired"
 
 # The platform-event topic emitted ONCE when a whole-run kill is PERMANENTLY abandoned — the
 # kill-due reaper leg dropped its record past the give-up deadline with the driver teardown still
@@ -193,14 +191,14 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         # committed between this read and the claim leaves the park to its own continuation — the
         # kill writes nothing, delivers no FAILED, and returns ``"answered"`` here (not ``"pruned"``),
         # so no expiry event fires either. On a genuine expiry ``kill_park`` prunes the park, fires
-        # the driver teardown, withdraws the channel delivery and delivers the run's single FAILED,
+        # the driver teardown, settles the channel delivery and delivers the run's single FAILED,
         # and the expiry event is emitted.
         result = await kill_park(
             r,
             store,
             interaction_id,
             state.group_id,
-            reason=_EXPIRED_REASON,
+            reason=EXPIRY_KILL_REASON,
             act_on=KILL_ACT_ON_PENDING,
             terminal=PARK_COMPLETION_FAILED,
         )
@@ -236,6 +234,12 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         # (or a sibling reaper) that claimed first returns False here and its
         # own door fired the continuation.
         dispatch_continuation(store, state.request, fingerprint, response)
+        await settle_channel_delivery(
+            channel=state.request.channel,
+            recipient=state.request.recipient,
+            interaction_id=interaction_id,
+            end="expired",
+        )
         # State the expiry as a best-effort platform event AFTER the continuation is
         # dispatched, so a hooks failure (swallowed inside) can never come between the
         # claim and the continuation fire. Rides alongside; never perturbs the flow.

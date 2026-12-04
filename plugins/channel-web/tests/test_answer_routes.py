@@ -140,14 +140,16 @@ async def test_answer_from_another_conversation_is_404_and_keeps_the_record(
 async def test_an_answer_to_an_external_question_is_404_and_forwards_nothing(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, caplog, page
 ):
-    # An external question is completed at its page, never through this door: it has no
-    # pending record, so a POST naming it gets the door's one not-found answer.
+    # An external question is completed at its page, never through this door: its record
+    # names no forward target, so a POST naming it gets the door's one not-found answer and
+    # consumes nothing — the record stays for the question's settle.
     await WebChannel().deliver(make_delivery(answer_format="external", callback_url=page))
     with caplog.at_level("ERROR"):
         resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="yes"))
     assert resp.status_code == 404
     assert "question not found" in _body(resp)["error"]
     assert fake_httpx.calls == []
+    assert "channel:web:question:int-1" in registered_session.store
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 

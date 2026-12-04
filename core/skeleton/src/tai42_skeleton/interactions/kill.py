@@ -15,8 +15,9 @@ Per kill, in order:
   UNCONDITIONAL clear of its continuation-due record, its leave of the run index, the run's
   taken-down mark, and a durable kill-due record carrying the run's copied delivery identity, the
   ask's channel and address, its continuation tool and the door's terminal; then its channel
-  delivery withdrawn (``withdraw_channel_delivery``), so its address is free when the kill
-  returns. A raise here propagates to the door;
+  delivery settled (``settle_channel_delivery``) — ``expired`` for an expiry's kill, else
+  ``withdrawn`` — so its address is free when the kill returns. A raise here propagates to the
+  door;
 * the revoke of every OTHER park of the run, read off the run index (``run_members``), the same
   way — so every park of the run is revoked before any driver is told;
 * the completion of each revoked park's kill-due record: every key of it — the park id and each
@@ -39,6 +40,7 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from tai42_contract.channels import SettlementEnd
 from tai42_contract.interactions import PARK_COMPLETION_FAILED
 from tai42_contract.states import SubjectCandidates
 from tai42_kit.clients import client_ctx
@@ -46,7 +48,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, fire_park_killed
 
 from tai42_skeleton.authz.execution import IdentityBindError
-from tai42_skeleton.channels.withdraw import withdraw_channel_delivery
+from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -62,6 +64,15 @@ logger = logging.getLogger(__name__)
 # ``withdrawn``); a subject-tracked ``failed`` kill stores it as the failure a subject owner reads.
 # Carries the removal reason for observability.
 _KILL_OUTCOME_KEY: Final[str] = "tai42:run_killed"
+
+#: The reason an expiry's kill tags its removal and kill-due record with; a kill for any other reason withdrew its
+#: question.
+EXPIRY_KILL_REASON: Final[str] = "expired"
+
+
+def _kill_end(reason: str) -> SettlementEnd:
+    """How a killed park's delivered question ended, read off the kill's ``reason``."""
+    return "expired" if reason == EXPIRY_KILL_REASON else "withdrawn"
 
 
 def _candidates(subjects: dict[str, Any] | None) -> SubjectCandidates | None:
@@ -87,9 +98,9 @@ async def _revoke(
 
     A waiting outcome (a completed run's result) is dropped — no run to end, no channel
     reservation, no record. A run-less park (a sync question, or one that carried no run-delivery
-    context) is pruned and its channel delivery withdrawn — no run to end, no record. Any other
+    context) is pruned and its channel delivery settled — no run to end, no record. Any other
     kind goes through ``enqueue_kill`` (prune, ticket clear, run-index leave, the run's
-    taken-down mark, the kill-due record) and then its channel delivery is withdrawn; the returned
+    taken-down mark, the kill-due record) and then its channel delivery is settled; the returned
     :class:`KillDue` is the record that MULTI wrote. ``"gone"`` and a door's ``"skipped"`` write
     nothing and return no record (``"skipped"`` is reported as the ``"answered"`` state the park
     now holds). A raise propagates.
@@ -102,12 +113,15 @@ async def _revoke(
         return "pruned", None
     if target.run_delivery_id is None:
         # No outbox for a run-less park: a raise propagates, and a crash between the prune and the
-        # withdrawal leaves the channel's hold to its own deadline and to the inbound ladder's
+        # settle leaves the channel's hold to its own deadline and to the inbound ladder's
         # no-longer-pending path.
         result = await store.prune_pending(r, interaction_id, group_id or target.group_id or "", reason=reason)
         if result == "pruned":
-            await withdraw_channel_delivery(
-                channel=target.channel, recipient=target.recipient, interaction_id=interaction_id
+            await settle_channel_delivery(
+                channel=target.channel,
+                recipient=target.recipient,
+                interaction_id=interaction_id,
+                end=_kill_end(reason),
             )
         return result, None
 
@@ -143,7 +157,9 @@ async def _revoke(
         # A single-park door on a park answered in the claim window: nothing was written, the run
         # keeps resuming under its own continuation.
         return "answered", None
-    await withdraw_channel_delivery(channel=target.channel, recipient=target.recipient, interaction_id=interaction_id)
+    await settle_channel_delivery(
+        channel=target.channel, recipient=target.recipient, interaction_id=interaction_id, end=_kill_end(reason)
+    )
     due = KillDue(
         interaction_id=interaction_id,
         reason=reason,
@@ -306,7 +322,7 @@ async def kill_park(
     window, nothing is written, the answer's own continuation owns the run, and this reports
     ``"answered"``.
 
-    When this returns, the named park is revoked and its channel delivery withdrawn (a raise there
+    When this returns, the named park is revoked and its channel delivery settled (a raise there
     propagates). Every other park of its run (``walked`` — the ids this walk already reached,
     shared across it — excepted) is revoked with :data:`KILL_ACT_ON_ANY`, and every revoked park's
     keys are fired and its terminal delivered; what cannot finish now keeps its kill-due record
@@ -325,17 +341,19 @@ async def kill_park(
 
 
 async def redeliver_kill(store: InteractionStore, due: KillDue) -> None:
-    """The reaper's kill-due redelivery: re-withdraw the channel delivery, then finish the kill again.
+    """The reaper's kill-due redelivery: settle the channel delivery again, then finish the kill again.
 
     Reads the run's delivery identity, the killed park's lineage and continuation tool, the ask's
     channel and address and the door's terminal off the durable kill-due record (the kill already
-    pruned the state), so it never re-reads a state hash. The withdrawal is idempotent; a raise
+    pruned the state), so it never re-reads a state hash. The settle is idempotent; a raise
     there propagates (the reaper's per-member guard logs and leaves the record for the next
     backoff window). The run index is re-read, so a park a crashed pass never revoked is revoked
     now; every record still standing is completed by its own redelivery.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        await withdraw_channel_delivery(channel=due.channel, recipient=due.recipient, interaction_id=due.interaction_id)
+        await settle_channel_delivery(
+            channel=due.channel, recipient=due.recipient, interaction_id=due.interaction_id, end=_kill_end(due.reason)
+        )
         await _finish_kill(r, store, due, walked={due.interaction_id})
 
 

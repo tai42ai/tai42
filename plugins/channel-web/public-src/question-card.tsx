@@ -2,9 +2,9 @@
  * The inline card for one `ask` question: the prompt, any display media, the
  * per-format answer controls, a live countdown, and the settled-state badge.
  *
- * A question is LIVE only while it is neither answered nor past its deadline.
- * Answered is authoritative from the transcript (`chat.answered`), so a question
- * settled from another tab settles here too. The deadline is watched by a
+ * A question is LIVE only while it is neither settled nor past its deadline.
+ * Settled is authoritative from the transcript (`chat.answered`, `chat.settled`),
+ * so a question answered from another tab, or ended anywhere else, settles here too. The deadline is watched by a
  * SELF-RESCHEDULING timer that sleeps until the last minute and only then ticks
  * per second — a question hours out costs one timer, not one render a second. The
  * per-second text is for the eye alone; what is SPOKEN changes only at coarse
@@ -21,7 +21,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ANSWER_REFUSED_CODE, ANSWER_RETRIES_SPENT_CODE, ChatApiError } from '@/api';
 import { MediaItems } from '@/media-card';
 import { QuestionControls, type QuestionItem } from '@/question-controls';
-import type { AnswerWording, CountdownWording, StatusWording } from '@/transcript-model';
+import type {
+  AnswerWording,
+  CountdownWording,
+  SettledEnd,
+  StatusWording,
+} from '@/transcript-model';
 import { fillToken } from '@/words';
 
 export type { QuestionItem };
@@ -96,8 +101,9 @@ function resolveBadges(status: StatusWording | null | undefined): {
 
 export interface QuestionCardProps {
   readonly question: QuestionItem;
-  /** Settled by a `chat.answered` frame — the durable answer state. */
-  readonly answered: boolean;
+  /** How the question ended, from a `chat.answered` or `chat.settled` frame; null while
+   * it has not. */
+  readonly settled: SettledEnd | null;
   /** Sends one answer to the answer door. Rejects with the visitor-facing reason. */
   readonly onAnswer: (interactionId: string, answer: unknown) => Promise<void>;
   /** Called after an accepted answer so the page can put focus back where the
@@ -132,7 +138,7 @@ export function countdownAnnouncement(remaining: number, words: CountdownWords):
  * The self-rescheduling deadline clock: one timer, rescheduled after each tick.
  * Far from the deadline it sleeps until the countdown window opens; inside it ticks
  * every second; at the deadline it stops. `active` is false for a card that can no
- * longer be answered (answered, or a locked page), so such a card runs no timer.
+ * longer be answered (settled, or a locked page), so such a card runs no timer.
  */
 function useDeadlineClock(timeoutAt: string, active: boolean): number {
   const [now, setNow] = useState<number>(() => Date.now());
@@ -168,24 +174,28 @@ function useSettleFocus(live: boolean): {
   return { cardRef, hadFocus };
 }
 
-/** The settled-state badge: answered, expired, or shut out by an ended session. Each
- * word is the caller's or the platform's own. */
+/** The settled-state badge: answered, expired (settled so, or past its deadline on the
+ * clock), or closed (withdrawn, or shut out by an ended session). Each word is the
+ * caller's or the platform's own. */
 function QuestionBadges({
-  answered,
-  expired,
+  settled,
+  lapsed,
   locked,
   words,
 }: {
-  readonly answered: boolean;
-  readonly expired: boolean;
+  readonly settled: SettledEnd | null;
+  readonly lapsed: boolean;
   readonly locked: boolean;
   readonly words: { readonly answered: string; readonly expired: string; readonly closed: string };
 }): ReactElement {
+  const open = settled === null && !lapsed;
   return (
     <>
-      {answered ? <Badge variant="success">{words.answered}</Badge> : null}
-      {expired ? <Badge variant="warning">{words.expired}</Badge> : null}
-      {!answered && !expired && locked ? <Badge variant="neutral">{words.closed}</Badge> : null}
+      {settled === 'answered' ? <Badge variant="success">{words.answered}</Badge> : null}
+      {settled === 'expired' || lapsed ? <Badge variant="warning">{words.expired}</Badge> : null}
+      {settled === 'withdrawn' || (open && locked) ? (
+        <Badge variant="neutral">{words.closed}</Badge>
+      ) : null}
     </>
   );
 }
@@ -221,7 +231,7 @@ function QuestionCountdown({
 
 export function QuestionCard({
   question,
-  answered,
+  settled,
   onAnswer,
   onAnswered,
   locked,
@@ -231,10 +241,10 @@ export function QuestionCard({
   const [error, setError] = useState<string | null>(null);
   const timeoutAt = question.timeoutAt;
 
-  const now = useDeadlineClock(timeoutAt, !answered && !locked);
+  const now = useDeadlineClock(timeoutAt, settled === null && !locked);
   const remaining = secondsLeft(timeoutAt, now);
-  const expired = !answered && remaining === 0;
-  const live = !answered && !expired && !locked;
+  const lapsed = settled === null && remaining === 0;
+  const live = settled === null && !lapsed && !locked;
 
   const status = question.wording?.status;
   const badgeWords = resolveBadges(status);
@@ -283,16 +293,11 @@ export function QuestionCard({
       >
         <div className="tcw-question-head">
           <p className="tcw-text">{question.question}</p>
-          <QuestionBadges
-            answered={answered}
-            expired={expired}
-            locked={locked}
-            words={badgeWords}
-          />
+          <QuestionBadges settled={settled} lapsed={lapsed} locked={locked} words={badgeWords} />
         </div>
         {/* Display media rides between the prompt and its controls — the same
          * component a media card uses, so a question's images/links render
-         * identically. Shown in every state (answered, expired, locked): the media
+         * identically. Shown in every state (settled, expired, locked): the media
          * is context for the prompt, not an answer control. */}
         {question.media !== null ? <MediaItems media={question.media} /> : null}
         {live ? (

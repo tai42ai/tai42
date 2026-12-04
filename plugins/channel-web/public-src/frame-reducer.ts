@@ -33,6 +33,7 @@ import {
   type LocationPoint,
   type MediaItem,
   type OptionSection,
+  type SettledEnd,
   type StreamModel,
 } from '@/transcript-model';
 import { wordingOf } from '@/wording-parse';
@@ -65,13 +66,13 @@ function withItem(model: StreamModel, item: ChatItem): StreamModel {
     return {
       items: [...model.items, item],
       ids: new Set(model.ids).add(item.id),
-      answeredIds: model.answeredIds,
+      settled: model.settled,
     };
   }
   return {
     items: model.items.map((existing) => (existing.id === item.id ? item : existing)),
     ids: model.ids,
-    answeredIds: model.answeredIds,
+    settled: model.settled,
   };
 }
 
@@ -273,6 +274,28 @@ function applyUnavailableFrame(
   };
 }
 
+const SETTLED_ENDS: ReadonlySet<string> = new Set<SettledEnd>(['answered', 'expired', 'withdrawn']);
+
+function isSettledEnd(value: unknown): value is SettledEnd {
+  return typeof value === 'string' && SETTLED_ENDS.has(value);
+}
+
+/** Record how a question ended. Recorded by interaction id rather than applied to
+ * the question item, so an end that arrives BEFORE its question (or without one)
+ * still settles the widget when the question shows up; a question keeps the
+ * first end it was given. */
+function withSettled(model: StreamModel, interactionId: string, end: SettledEnd): FrameOutcome {
+  if (model.settled.has(interactionId)) return { kind: 'model', model };
+  return {
+    kind: 'model',
+    model: {
+      items: model.items,
+      ids: model.ids,
+      settled: new Map(model.settled).set(interactionId, end),
+    },
+  };
+}
+
 function applyAnsweredFrame(
   model: StreamModel,
   payload: Record<string, unknown>,
@@ -280,17 +303,17 @@ function applyAnsweredFrame(
 ): FrameOutcome {
   const interactionId = payload.interaction_id;
   if (typeof interactionId !== 'string') return malformed(event);
-  // Recorded by interaction id rather than applied to the question item, so an
-  // answered frame that arrives BEFORE its question (or without one) still
-  // settles the widget when the question shows up.
-  return {
-    kind: 'model',
-    model: {
-      items: model.items,
-      ids: model.ids,
-      answeredIds: new Set(model.answeredIds).add(interactionId),
-    },
-  };
+  return withSettled(model, interactionId, 'answered');
+}
+
+function applySettledFrame(
+  model: StreamModel,
+  payload: Record<string, unknown>,
+  event: string,
+): FrameOutcome {
+  const { interaction_id: interactionId, end } = payload;
+  if (typeof interactionId !== 'string' || !isSettledEnd(end)) return malformed(event);
+  return withSettled(model, interactionId, end);
 }
 
 function applyWorkingFrame(
@@ -327,6 +350,8 @@ export function applyFrame(model: StreamModel, frame: SseFrame): FrameOutcome {
       return applyQuestionFrame(model, payload, id, frame.event);
     case 'chat.answered':
       return applyAnsweredFrame(model, payload, frame.event);
+    case 'chat.settled':
+      return applySettledFrame(model, payload, frame.event);
     case 'chat.unavailable':
       return applyUnavailableFrame(model, payload, id, frame.event);
     case 'chat.working':

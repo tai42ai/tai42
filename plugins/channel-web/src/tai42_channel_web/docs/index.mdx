@@ -215,6 +215,14 @@ gave one; the widget fills it into the caller's sentence as `{reason}`.
 For a question asked as sensitive, the `chat.answered` frame records that the question
 was answered and carries no answer.
 
+A question that ends anywhere but at the web answer door — answered in the inbox or at
+its own page, expired, or withdrawn — gets one `chat.settled` frame carrying the
+question's `interaction_id` and its `end` (`answered`, `expired` or `withdrawn`), and no
+answer. The page settles the question card with the matching badge and removes its
+controls. An `external` question is never answered through the web door: its answer and
+reaction POSTs are answered with the uniform not-found, and its card settles from the
+`chat.settled` frame alone.
+
 ## Link parameters
 
 Query parameters on the chat page URL are **captured with the visitor's session**

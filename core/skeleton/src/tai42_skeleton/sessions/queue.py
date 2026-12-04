@@ -60,6 +60,10 @@ _PENDING_SQL: Final = (
     "WHERE session_id = %s AND done_at IS NULL ORDER BY id"
 )
 
+_ANSWER_WRITTEN_SQL: Final = (
+    "SELECT 1 FROM session_commands WHERE session_id = %s AND kind = 'answer' AND payload ->> 'ask_id' = %s"
+)
+
 _PENDING_FAIL_SQL: Final = (
     "SELECT id, kind, payload, written_at, taken_at, taken_by FROM session_commands "
     "WHERE session_id = %s AND kind = 'fail' AND done_at IS NULL ORDER BY id LIMIT 1"
@@ -132,6 +136,12 @@ async def pending_fail(session_id: str, write: SessionWrite | None = None) -> Co
     return None if row is None else _command(session_id, row)
 
 
+async def answer_command_written(write: SessionWrite, session_id: str, ask_id: str) -> bool:
+    """Whether the session's queue holds an ``answer`` command for ``ask_id``, done or not, read in ``write``."""
+    cursor = await write.execute(_ANSWER_WRITTEN_SQL, (session_id, ask_id))
+    return await cursor.fetchone() is not None
+
+
 async def pending_command(session_id: str, command_id: int) -> Command | None:
     """The session's command ``command_id`` while it is not done, else ``None``."""
     return next((command for command in await pending_commands(session_id) if command.id == command_id), None)
@@ -140,6 +150,7 @@ async def pending_command(session_id: str, command_id: int) -> Command | None:
 __all__ = [
     "Command",
     "CommandKind",
+    "answer_command_written",
     "pending_command",
     "pending_commands",
     "pending_fail",

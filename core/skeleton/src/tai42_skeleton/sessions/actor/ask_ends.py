@@ -12,7 +12,8 @@ command per ask: executed when read, it hands a bridge call waiting on the ask t
 close the interaction, once a raise of the ask still in flight has ended its persist. A close that failed or was lost
 leaves the command not done, and the next holder executes it. A raise reads the log once its persist ended and closes
 an ask withdrawn meanwhile itself, so a persist that lands after its close is closed too. A raise that fails withdraws
-its ask only where the log holds no end of it, so an ask ends once.
+its ask only where the log holds no end of it, so an ask ends once. A take-over withdraws, ``worker lost``, the asks a
+lost holder logged and never persisted: no interaction and no ``answer`` command holds them, so nothing else ends them.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -32,7 +33,7 @@ from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_ses
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.log import LoggedEvent, ask_ended, ask_raised, pending_turn_asks
-from tai42_skeleton.sessions.queue import Command
+from tai42_skeleton.sessions.queue import Command, answer_command_written
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -125,6 +126,21 @@ async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, 
     """Withdraw, in ``write``, every ask pending on ``turn`` itself as the turn ends, for ``cause``."""
     pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
     await _log_withdrawals(held, write, [asked for asked in pending if _is_turn_ask(asked)], cause)
+
+
+async def withdraw_unheld_asks(held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent]) -> None:
+    """Withdraw, in ``write``, ``worker lost``, those of ``asks`` still pending that no ``answer`` command awaits.
+
+    ``asks`` are the kind's asks the machinery was found not to hold: their raise died with the lost holder between
+    its log and its persist.
+    """
+    unheld = [
+        asked
+        for asked in asks
+        if await ask_ended(asked, conn=write.conn) is None
+        and not await answer_command_written(write, held.session_id, str(asked.data["ask_id"]))
+    ]
+    await _withdraw_asks(held, write, unheld, "worker lost")
 
 
 async def withdraw_work_asks(held: HeldSession, write: SessionWrite, works: Mapping[str, int]) -> None:
@@ -228,5 +244,6 @@ __all__ = [
     "withdraw_call_asks",
     "withdraw_failed_ask",
     "withdraw_turn_asks",
+    "withdraw_unheld_asks",
     "withdraw_work_asks",
 ]

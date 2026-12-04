@@ -153,6 +153,7 @@ async def test_a_reaction_on_an_external_question_is_404_and_forwards_nothing(
     assert resp.status_code == 404
     assert "question not found" in _body(resp)["error"]
     assert fake_httpx.calls == []
+    assert "channel:web:question:int-1" in registered_session.store
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 

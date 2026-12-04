@@ -15,7 +15,7 @@ export const CLIENT_MESSAGE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 export function streamState(overrides: Partial<ChatStreamState> = {}): ChatStreamState {
   return {
     items: [],
-    answeredIds: new Set(),
+    settled: new Map(),
     working: null,
     connected: true,
     backlogLoaded: true,

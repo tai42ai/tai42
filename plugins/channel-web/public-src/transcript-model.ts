@@ -401,16 +401,19 @@ export type ChatItem =
       readonly ts: string;
     };
 
-/** The folded stream: the ordered items, a fast id index for the dedupe, and the
- * interaction ids a `chat.answered` frame has settled. */
+/** How a question ended, as a `chat.answered` or `chat.settled` frame reports it. */
+export type SettledEnd = 'answered' | 'expired' | 'withdrawn';
+
+/** The folded stream: the ordered items, a fast id index for the dedupe, and how
+ * each settled question ended, by interaction id. */
 export interface StreamModel {
   readonly items: readonly ChatItem[];
   readonly ids: ReadonlySet<string>;
-  readonly answeredIds: ReadonlySet<string>;
+  readonly settled: ReadonlyMap<string, SettledEnd>;
 }
 
 export const EMPTY_MODEL: StreamModel = {
   items: [],
   ids: new Set(),
-  answeredIds: new Set(),
+  settled: new Map(),
 };

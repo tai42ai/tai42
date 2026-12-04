@@ -15,7 +15,7 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.routers import interactions as router
 
 from ..._fakes.caller_identity import deployment_caller
-from ..._helpers import set_public_base_url
+from ..._helpers import record_settles, set_public_base_url
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,9 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(served_media_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module.secrets, "token_urlsafe", lambda n: "TKT")
     store = InteractionStore(settings.key_prefix)
-    return SimpleNamespace(settings=settings, store=store, fake=fake_redis, monkeypatch=monkeypatch)
+    # A delivered question's end settles its channel; every channel name resolves to a neutral settling one.
+    settles = record_settles(monkeypatch)
+    return SimpleNamespace(settings=settings, store=store, fake=fake_redis, monkeypatch=monkeypatch, settles=settles)
 
 
 @pytest.fixture

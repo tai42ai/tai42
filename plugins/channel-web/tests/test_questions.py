@@ -83,6 +83,16 @@ async def test_a_record_round_trips_whether_its_answer_is_sensitive(fake_redis: 
     assert claimed.sensitive is sensitive
 
 
+async def test_a_record_with_no_forward_target_round_trips(fake_redis: FakeRedis):
+    record = QuestionRecord(
+        callback_url=None, identity=IDENTITY, address=VISITOR_ID, timeout_at=_deadline(), sensitive=False
+    )
+    await reserve_question("int-1", record)
+
+    assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] is None
+    assert await claim_question("int-1") == record
+
+
 async def test_peek_unknown_question_is_none(fake_redis: FakeRedis):
     assert await peek_question("int-nope") is None
 

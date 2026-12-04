@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from tai42_contract.channels import ChannelSettlement
 from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
 
 from tai42_skeleton.interactions import InteractionStore, ask
@@ -78,6 +79,18 @@ async def test_post_valid_body_wakes_caller(wired):
     assert state is not None
     assert state.response is not None
     assert state.response.answered_by == "system:external-callback"
+
+
+async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wired):
+    request = _external_request(wired.store).model_copy(update={"channel": "neutral", "recipient": "r1"})
+    await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+
+    first = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
+    second = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
+
+    assert _json(first)["data"]["status"] == "answered"
+    assert _json(second)["data"]["status"] == "already_answered"
+    assert wired.settles == [("neutral", ChannelSettlement(interaction_id="i1", recipient="r1", end="answered"))]
 
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):

@@ -262,7 +262,7 @@ async def release_pending(phone_number_id: str, wa_id: str) -> None:
 
 
 # Compare-and-delete in one atomic step: the pair's record is dropped only while it is held for
-# ARGV[1], so a withdrawal never releases a hold a newer ask has taken on the same pair.
+# ARGV[1], so a settle never releases a hold a newer ask has taken on the same pair.
 _RELEASE_PENDING_FOR_LUA: Final[str] = (
     "local raw = redis.call('GET', KEYS[1]) "
     "if not raw then return 0 end "

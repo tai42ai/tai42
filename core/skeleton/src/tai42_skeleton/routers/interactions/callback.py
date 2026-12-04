@@ -38,6 +38,7 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
@@ -206,6 +207,9 @@ async def _record_callback_answer(
     # (the shared post-claim seam both answer doors run).
     await fire_continuation_after_claim(r, store, state.request, response)
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
+    await settle_channel_delivery(
+        channel=state.request.channel, recipient=state.request.recipient, interaction_id=interaction_id, end="answered"
+    )
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
 
 

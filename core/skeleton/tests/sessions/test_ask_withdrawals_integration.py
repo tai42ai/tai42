@@ -1,5 +1,6 @@
 """A session ask withdrawn, on a REAL Postgres and Redis: the session runs again where its turn goes on, and the
-machinery's close is a command of the queue, executed again by the next holder where a hold lost it.
+machinery's close is a command of the queue, executed again by the next holder where a hold lost it; a take-over
+withdraws the kind's ask a lost holder logged and never persisted.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -15,9 +16,12 @@ import pytest
 from tai42_contract.agent_kinds import Acknowledged, EngineState
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
+from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.ask.prepared import AskDraft
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
 from tai42_skeleton.operations.errors import ConflictError
@@ -25,6 +29,7 @@ from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.sessions.actor import ask_ends, asks
 from tai42_skeleton.sessions.actor.ask_ends import execute_withdraw
+from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.store import sessions_read
 
@@ -324,3 +329,94 @@ async def test_a_persist_landing_after_its_ask_s_close_closed_nothing_is_closed_
 
     assert await interaction_status(ask_id) == ("withdrawn", "stopped")
     assert delivered == []
+
+
+async def _raise_lost_before_its_persist(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """A session whose turn waits on the kind's ask its lost holder logged and never persisted; the session and the
+    ask."""
+    world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
+    persist = AskDraft.persist
+    persisting = asyncio.Event()
+    monkeypatch.setattr(AskDraft, "persist", call_held_between(persisting, asyncio.Event(), persist))
+    session_id = await world.opened()
+    await world.turn_held(session_id, "deploy")
+    await asyncio.wait_for(persisting.wait(), 10)
+    (asked,) = await world.events_named(session_id, "ask")
+    ask_id = str(asked.data["ask_id"])
+    assert await world.state(session_id) == "waiting"
+    world.kind.ask_in_turn = None
+    monkeypatch.setattr(AskDraft, "persist", persist)
+    await holder_lost(session_id)
+    assert await interaction_status(ask_id) is None
+    return session_id, ask_id
+
+
+def _attached(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, engine_state: EngineState) -> list[Acknowledged]:
+    """Have the kind's ``attach`` report ``engine_state``; each acknowledgement it is handed, in order."""
+    seen: list[Acknowledged] = []
+
+    async def attach(rt: Any, acknowledged: Acknowledged) -> EngineState:
+        seen.append(acknowledged)
+        return engine_state
+
+    monkeypatch.setattr(world.kind, "attach", attach)
+    return seen
+
+
+async def test_a_take_over_withdraws_the_ask_its_lost_holder_never_persisted_and_the_turn_goes_on(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    session_id, ask_id = await _raise_lost_before_its_persist(world, monkeypatch)
+    seen = _attached(world, monkeypatch, "mid_turn")
+
+    await taken_by_the_next_holder(session_id)
+
+    async def attached() -> bool:
+        return bool(seen)
+
+    await world.until(attached)
+    assert [acknowledged.asks for acknowledged in seen] == [[]]
+    await until_commands_done(world, session_id, "withdraw")
+    withdrawn = await world.events_named(session_id, "ask.withdrawn")
+    assert [event.data for event in withdrawn] == [{"ask_id": ask_id, "cause": "worker lost"}]
+    assert await world.state(session_id) == "running"
+    assert await world.events_named(session_id, "turn.ended") == []
+    world.kind.hold_turn.set()
+    await world.until_event(session_id, "turn.ended")
+
+
+async def test_a_take_over_that_ends_the_turn_ends_the_never_persisted_ask_once(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    session_id, ask_id = await _raise_lost_before_its_persist(world, monkeypatch)
+    _attached(world, monkeypatch, "gone")
+
+    await taken_by_the_next_holder(session_id)
+
+    (ended,) = await world.until_event(session_id, "turn.ended")
+    assert ended.data["cause"] == "worker lost"
+    await until_commands_done(world, session_id, "withdraw")
+    withdrawn = await world.events_named(session_id, "ask.withdrawn")
+    assert [event.data for event in withdrawn] == [{"ask_id": ask_id, "cause": "worker lost"}]
+
+
+async def test_a_take_over_leaves_a_never_persisted_ask_its_answer_command_ends(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    session_id, ask_id = await _raise_lost_before_its_persist(world, monkeypatch)
+    seen = _attached(world, monkeypatch, "mid_turn")
+
+    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+        await session_answer(ask_id, {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY)
+
+    (expired,) = await world.until_event(session_id, "ask.expired")
+    assert expired.data == {"ask_id": ask_id, "on_expiry": "resume"}
+    await until_commands_done(world, session_id, "answer")
+    assert await world.events_named(session_id, "ask.withdrawn") == []
+    assert [[ask.ask_id for ask in acknowledged.asks] for acknowledged in seen] == [[ask_id]]
+    assert await world.state(session_id) == "running"
+    world.kind.hold_turn.set()
+    await world.until_event(session_id, "turn.ended")

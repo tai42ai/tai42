@@ -25,24 +25,22 @@ from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import ReactionResultResponse, _reaction_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
+from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND, peek_forwardable_question
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
     _SESSION_MISSING,
     _SESSION_MISSING_CODE,
-    _serves,
     _session,
     _store_off,
 )
 from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
-from tai42_channel_web.store.questions import QuestionRecord, peek_question
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
-_QUESTION_NOT_FOUND = "question not found (unknown, expired, or already answered)"
 # The line answered when the ticket react door refused the reaction without an error
 # message of its own — never the raw body an intermediary may have written.
 _REACTION_REFUSED = "the reaction was refused"
@@ -99,20 +97,6 @@ def _reaction_from_body(raw: Any) -> tuple[Any, Any, JSONResponse | None]:
     if bad is not None:
         return None, None, _error(bad, 422)
     return event, values, None
-
-
-async def _owned_question(registration: Any, interaction_id: str) -> QuestionRecord | JSONResponse:
-    """The pending question PEEKED for this caller, or a uniform 404.
-
-    The record is READ (never claimed — a reaction leaves the question open) and refused as
-    not-found unless BOTH the web route identity and the address are the caller's own, so a
-    foreign question is never revealed as existing — the SAME ownership rule the answer door
-    applies before it claims.
-    """
-    pending = await peek_question(interaction_id)
-    if pending is None or not _serves(registration, pending.identity) or pending.address != registration.visitor_id:
-        return _error(_QUESTION_NOT_FOUND, 404)
-    return pending
 
 
 async def _forward_reaction(react_url: str, event: Any, values: Any) -> httpx.Response:
@@ -208,12 +192,12 @@ async def web_react(request: Request) -> Response:
     if refusal is not None:
         return refusal
 
-    owned = await _owned_question(registration, interaction_id)
-    if isinstance(owned, JSONResponse):
-        return owned
-    record = owned
+    # The record is READ, never claimed: a reaction leaves the question open.
+    forwardable = await peek_forwardable_question(registration, interaction_id)
+    if forwardable is None:
+        return _error(QUESTION_NOT_FOUND, 404)
     # The STORED value is pinned, never the derived ``/react`` URL (the pin refuses a second segment).
-    pin_stored_callback(record.callback_url, interaction_id=interaction_id, forwarded="reaction")
+    pin_stored_callback(forwardable.callback_url, interaction_id=interaction_id, forwarded="reaction")
 
-    forwarded = await _forward_reaction(_react_url(record.callback_url), event, values)
+    forwarded = await _forward_reaction(_react_url(forwardable.callback_url), event, values)
     return _apply_reaction_result(forwarded)

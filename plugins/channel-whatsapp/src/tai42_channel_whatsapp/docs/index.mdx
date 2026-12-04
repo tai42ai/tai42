@@ -280,11 +280,11 @@ this plugin's own *the form could not be processed* line, and the ask times out.
 in is refused at deliver.
 
 One question is open per participant at a time: a second ask to the same participant
-is refused while the first is pending. When the platform withdraws the open question
-(a cancel, a route's `cancel_expr`, or an erase of its thread, route or person), the
-channel releases the participant at once and sends them nothing, so the next ask goes
-out straight away. The withdrawn form stays in the chat; a late reply to it arrives as
-a new inbound turn.
+is refused while the first is pending. When the open question ends anywhere but in the
+chat (answered elsewhere, expired, or withdrawn by a cancel, a route's `cancel_expr`, or
+an erase of its thread, route or person), the channel releases the participant at once
+and sends them nothing, so the next ask goes out straight away. The form stays in the
+chat; a late reply to it arrives as a new inbound turn.
 
 ## Inbound entry parameters
 

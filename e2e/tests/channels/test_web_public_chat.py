@@ -210,7 +210,7 @@ async def test_answer_door_fails_closed_without_the_owning_session(
     assert len(case.sends_matching(question)) == 1
 
 
-async def test_external_question_carries_the_ticket_and_a_late_web_answer_is_409(
+async def test_external_question_carries_the_ticket_and_settles_when_answered_at_its_page(
     web_case: WebChannelCase, uniq: Callable[[str], str]
 ) -> None:
     case = web_case
@@ -239,13 +239,21 @@ async def test_external_question_carries_the_ticket_and_a_late_web_answer_is_409
     # An external answer resolves as the callback door's own payload, not a bare string.
     assert external_answer in json.dumps(resolved)
 
-    # The plugin's own pending record was never claimed, so the page can still POST an
-    # answer for it — the interactions door recorded SOMEONE ELSE's, so the door reports
-    # 409 and writes no ``chat.answered`` frame that would show a value never recorded.
-    late = await case.web.answer(record["interaction_id"], late_answer)
-    assert late.status_code == 409, late.text
+    # The answer reached the platform at the question's own page, so the platform settled
+    # the web delivery before the callback door answered: the transcript holds one
+    # ``chat.settled`` frame naming the end, and a late POST from the page meets the web
+    # door's not-found and writes no ``chat.answered`` frame.
     replayed = await case.web.frames()
-    assert not any(event == "chat.answered" and data["answer"] == late_answer for event, data in replayed)
+    ends = [
+        data["end"]
+        for event, data in replayed
+        if event == "chat.settled" and data["interaction_id"] == record["interaction_id"]
+    ]
+    assert ends == ["answered"]
+    late = await case.web.answer(record["interaction_id"], late_answer)
+    assert late.status_code == 404, late.text
+    replayed = await case.web.frames()
+    assert not any(event == "chat.answered" for event, _ in replayed)
 
 
 async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(

@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 MESSAGE_EVENT = "chat.message"
 QUESTION_EVENT = "chat.question"
 ANSWERED_EVENT = "chat.answered"
+SETTLED_EVENT = "chat.settled"
 MEDIA_EVENT = "chat.media"
 FORM_EVENT = "chat.form"
 UNAVAILABLE_EVENT = "chat.unavailable"
@@ -315,6 +316,17 @@ async def append_answered(
         data["answer"] = answer
     await _append(identity, address, ANSWERED_EVENT, data)
     return answered_id
+
+
+async def append_settled(identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``) and return its id.
+
+    The question ended elsewhere, so the frame carries how it ended and no answer.
+    """
+    settled_id = _mint_id()
+    data = {"id": settled_id, "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
+    await _append(identity, address, SETTLED_EVENT, data)
+    return settled_id
 
 
 async def append_form(
