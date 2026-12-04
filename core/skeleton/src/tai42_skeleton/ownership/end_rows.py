@@ -140,6 +140,11 @@ _CLOSE_ON_ENABLE_SQL: Final = (
 
 _READ_SQL: Final = f"SELECT {_COLUMNS} FROM principal_ends WHERE id = %(id)s"  # noqa: S608 -- constant fragment
 
+_ENDED_PARTY_SQL: Final = (
+    "SELECT principal, principal_name, principal_kind FROM principal_ends WHERE principal = %(principal)s "
+    "ORDER BY written_at DESC LIMIT 1"
+)
+
 _STEP_SQL: Final = (
     "UPDATE principal_ends SET expired = %(expired)s, revoked = %(revoked)s, "  # noqa: S608 -- constant fragment
     "removed_with_account = %(removed_with_account)s, passed = %(passed)s, needs_key = %(needs_key)s, "
@@ -282,6 +287,16 @@ async def read_end_on(conn: Any, end_id: str) -> EndRow:
     return _row(values)
 
 
+async def ended_party_on(conn: Any, principal: str) -> EndParty | None:
+    """``principal`` as its newest end's record names it, on ``conn``; ``None`` where no end of it is on record."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(_ENDED_PARTY_SQL, {"principal": principal})
+        values = await cursor.fetchone()
+    if values is None:
+        return None
+    return EndParty(principal=values[0], name=values[1], kind=cast("PrincipalKind", values[2]))
+
+
 async def write_step_on(conn: Any, row: EndRow, holder: str, *, done: bool) -> bool:
     """Write ``row``'s tallies on ``conn``, fenced by ``holder`` on a record not done; ``done`` sets ``done_at``.
 
@@ -348,6 +363,7 @@ __all__ = [
     "RevokedConnection",
     "WorksOn",
     "close_ends_on",
+    "ended_party_on",
     "insert_end_on",
     "mark_administrator_told_on",
     "mark_owner_told_on",

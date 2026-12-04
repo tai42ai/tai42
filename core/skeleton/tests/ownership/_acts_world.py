@@ -3,8 +3,9 @@
 Principals and the two act tables live in the real database; the owned kinds are neutral
 in-memory ones registered as a plugin registers them — a team kind, a removable personal kind and
 a connection kind — beside the real session kind over the real session table. A connection's
-read through its service, its revocation at its vendor and its removal, a session's holder, the
-notification sink and the enforcement refresh are recorded: each is proven by its own module's tests.
+read through its service, its revocation at its vendor (one gone refused as the store refuses it)
+and its removal, a session's holder, the notification sink and the enforcement refresh are
+recorded: each is proven by its own module's tests.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from tai42_skeleton.access_control import roles
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import completer, end_steps, principal_end, tells
 from tai42_skeleton.sessions.ownership import session_registration
@@ -100,6 +102,14 @@ async def column(sql: str, *params: Any) -> Any:
     return await fetch_store_value(sql, params)  # type: ignore[arg-type]
 
 
+async def lapse_ends(*principals: str) -> None:
+    """Lapse the hold on every end record of ``principals``: its worker lost, the record the completer's to take."""
+    await execute_store_sql(
+        "UPDATE principal_ends SET lease_until = now() - interval '1 second' WHERE principal = ANY(%s)",
+        (list(principals),),
+    )
+
+
 @contextmanager
 def acting_as(principal: str | None) -> Iterator[None]:
     """Bind ``principal``'s request identity, or none."""
@@ -144,10 +154,12 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(instance, "_app", app)
 
     async def revoke(connection_id: str) -> str | None:
+        record = world.links.records.get(connection_id)
+        if record is None:
+            raise ConnectionNotFoundError(connection_id)
         if connection_id in world.failing:
             raise RuntimeError(f"vendor down for {connection_id}")
         world.revoked.append(connection_id)
-        record = world.links.records[connection_id]
         world.links.records[connection_id] = record.rewritten({"state": "revoked"})
         return world.vendor_answers.get(connection_id, "revoked")
 
@@ -241,5 +253,6 @@ __all__ = [
     "add_session",
     "column",
     "gadget",
+    "lapse_ends",
     "link",
 ]

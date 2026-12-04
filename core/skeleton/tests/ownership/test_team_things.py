@@ -74,6 +74,35 @@ async def test_a_full_page_names_its_last_row_and_the_next_page_goes_on_from_it(
     assert second.next is None
 
 
+@pytest.mark.parametrize(
+    ("after", "gadgets_asked", "widgets_asked"),
+    [
+        (None, [(4, None)], []),
+        (
+            TeamThingCursor(kind="gadgets", name="g-maker-shared-disabled"),
+            [(4, "g-maker-shared-disabled")],
+            [(2, None)],
+        ),
+        (TeamThingCursor(kind="widgets", name="w-a"), [], [(4, "w-a")]),
+    ],
+    ids=["first-page", "cursor-in-the-first-kind", "cursor-in-the-second-kind"],
+)
+async def test_each_kind_the_page_reaches_is_asked_for_the_rows_the_page_still_needs(
+    stores: dict[str, TeamKindStore],
+    monkeypatch: pytest.MonkeyPatch,
+    after: TeamThingCursor | None,
+    gadgets_asked: list[tuple[int, str | None]],
+    widgets_asked: list[tuple[int, str | None]],
+) -> None:
+    monkeypatch.setenv("TAI_OWNERSHIP_VIEW_PAGE_SIZE", "4")
+    reset_all_settings()
+
+    await list_team_things(ADMIN, owners=None, kind=None, after=after)
+
+    assert [(query.limit, query.after_name) for query in stores["gadgets"].asked] == gadgets_asked
+    assert [(query.limit, query.after_name) for query in stores["widgets"].asked] == widgets_asked
+
+
 async def test_the_view_narrows_to_the_owners_and_the_kind_given(stores: dict[str, TeamKindStore]) -> None:
     by_owner = await list_team_things(ADMIN, owners=[OTHER, ADMIN], kind=None, after=None)
     by_kind = await list_team_things(ADMIN, owners=[MAKER], kind="widgets", after=None)

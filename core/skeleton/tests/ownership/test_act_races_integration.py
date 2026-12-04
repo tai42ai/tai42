@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control import roles
 from tai42_skeleton.ownership import end_steps, team_thing_transfer, team_things
@@ -23,31 +22,14 @@ from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
-from ._acts_world import ActsWorld, acting_as, acts_world, column, gadget, link
+from ._acts_world import ActsWorld, acting_as, acts_world, column, gadget, lapse_ends, link
+from ._held import Held
 
 pytestmark = pytest.mark.integration
 
 __all__ = ["acts_world"]
 
 _WAITING_ON_A_LOCK = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
-
-
-class Held:
-    """The first call of a wrapped function held until :meth:`release`; every later call goes straight through."""
-
-    def __init__(self, wrapped: Callable[..., Awaitable[Any]]) -> None:
-        self._wrapped = wrapped
-        self.reached = asyncio.Event()
-        self._go = asyncio.Event()
-
-    async def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        if not self.reached.is_set():
-            self.reached.set()
-            await self._go.wait()
-        return await self._wrapped(*args, **kwargs)
-
-    def release(self) -> None:
-        self._go.set()
 
 
 async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
@@ -142,9 +124,7 @@ async def test_a_transfer_and_an_end_s_pass_move_one_record_once(
     with acting_as(world.second_admin), pytest.raises(RuntimeError, match="vendor down"):
         await roles.set_principal_disabled(world.maker, True)
     world.failing.clear()
-    await execute_store_sql(
-        "UPDATE principal_ends SET lease_until = now() - interval '1 second' WHERE principal = %s", (world.maker,)
-    )
+    await lapse_ends(world.maker)
     held = _held_receiver(monkeypatch)
 
     transferred, completed = await _interleave(
@@ -156,6 +136,38 @@ async def test_a_transfer_and_an_end_s_pass_move_one_record_once(
     assert world.gadgets.records["g-private"].owner == world.admin
     assert await column("SELECT former_owner FROM owner_transfers WHERE name = 'g-private'") == world.maker
     assert world.told_to(world.second_admin) == ["Max's account was disabled. Revoked: 1 connections (c-down)."]
+
+
+async def test_a_transfer_of_a_removed_owner_s_record_before_the_removal_s_pass_names_the_owner_off_its_end(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.links.records["c-down"] = link(world.maker)
+    world.failing.add("c-down")
+    with acting_as(world.second_admin), pytest.raises(RuntimeError, match="vendor down"):
+        await roles.delete_principal(world.maker)
+    world.failing.clear()
+    await lapse_ends(world.maker)
+    held = _held_receiver(monkeypatch)
+
+    transferred, completed = await _interleave(
+        held, transfer_team_thing(world.admin, "gadgets", "g-private", None), complete_once
+    )
+
+    assert not isinstance(transferred, BaseException), transferred
+    assert not isinstance(completed, BaseException), completed
+    assert world.gadgets.records["g-private"].owner == world.admin
+    former = (
+        "SELECT concat_ws('/', former_owner, former_owner_name, former_owner_kind) FROM owner_transfers WHERE name = %s"
+    )
+    ended = "SELECT concat_ws('/', principal, principal_name, principal_kind) FROM principal_ends WHERE principal = %s"
+    assert await column(former, "g-private") == await column(ended, world.maker) == f"{world.maker}/Max/human"
+    (told,) = world.told_to(world.maker)
+    assert told.startswith("Ada transferred your gadget g-private to Ada at ")
+    assert world.told_to(world.second_admin) == [
+        "Max's account was removed. Revoked: 1 connections (c-down). Removed with the account: 1 connections (c-down)."
+    ]
 
 
 async def test_a_disable_after_a_transfer_to_the_caller_is_the_caller_s_own_record_out_of_reach(
@@ -200,3 +212,74 @@ async def test_an_administrator_s_tell_lands_on_the_record_naming_the_administra
     told = "SELECT administrator FROM principal_ends WHERE principal = %s AND administrator_told_at IS NOT NULL"
     assert await column(told, world.maker) == world.admin
     assert world.told_to(world.admin) == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
+
+
+async def test_an_end_s_worker_whose_hold_lapsed_writes_nothing_after_the_completer_finished_it(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    held = Held(end_steps.lock_owned_records)
+    monkeypatch.setattr(end_steps, "lock_owned_records", held)
+    passes: list[tuple[str, bool]] = []
+    write_step_on = end_steps.write_step_on
+
+    async def recorded(conn: Any, row: Any, holder: str, *, done: bool) -> bool:
+        wrote = await write_step_on(conn, row, holder, done=done)
+        if done:
+            passes.append((holder, wrote))
+        return wrote
+
+    monkeypatch.setattr(end_steps, "write_step_on", recorded)
+
+    async def end_the_maker() -> None:
+        with acting_as(world.admin):
+            await roles.set_principal_disabled(world.maker, True)
+
+    async def complete_after_the_lapse() -> None:
+        await lapse_ends(world.maker)
+        await complete_once()
+
+    ended, completed = await _interleave(held, end_the_maker(), complete_after_the_lapse)
+
+    assert not isinstance(ended, BaseException), ended
+    assert not isinstance(completed, BaseException), completed
+    (completer, completer_wrote), (worker, worker_wrote) = passes
+    assert (completer_wrote, worker_wrote) == (True, False)
+    assert completer != worker
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert world.told_to(world.admin) == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
+    record = (
+        "SELECT passed::text || '/' || (holder IS NULL)::text || '/' || (administrator_told_at IS NOT NULL)::text "
+        "FROM principal_ends WHERE principal = %s"
+    )
+    assert await column(record, world.maker) == (
+        '[{"kind": "gadgets", "noun": "gadgets", "names": ["g-private"]}]/true/true'
+    )
+
+
+async def test_a_receiver_removed_between_the_pass_and_the_tell_leaves_the_tell_to_the_remover(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    held = Held(end_steps._tell)
+    monkeypatch.setattr(end_steps, "_tell", held)
+
+    async def end_the_maker() -> None:
+        with acting_as(world.second_admin):
+            await roles.set_principal_disabled(world.maker, True)
+
+    async def remove_the_receiver() -> None:
+        with acting_as(world.admin):
+            await roles.delete_principal(world.second_admin)
+
+    ended, removed = await _interleave(held, end_the_maker(), remove_the_receiver)
+
+    assert not isinstance(ended, BaseException), ended
+    assert not isinstance(removed, BaseException), removed
+    assert world.told_to(world.second_admin) == []
+    makers = [text for text in world.told_to(world.admin) if text.startswith("Max's")]
+    assert makers == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]
+    told = "SELECT administrator FROM principal_ends WHERE principal = %s AND administrator_told_at IS NOT NULL"
+    assert await column(told, world.maker) == world.admin

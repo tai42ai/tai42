@@ -37,20 +37,24 @@ from .conftest import (
 pytestmark = pytest.mark.integration
 
 
-async def _expire_in(session_id: str, seconds: float) -> None:
+async def _expire_in(session_id: str, seconds: float, cause: str | None = None) -> None:
+    """Put ``session_id``'s deadline ``seconds`` ahead, its ``expiry_cause`` ``cause`` where given."""
     async with skeleton_transaction() as conn:
         await conn.execute(
-            "UPDATE sessions SET expires_at = now() + make_interval(secs => %s) WHERE id = %s", (seconds, session_id)
+            "UPDATE sessions SET expires_at = now() + make_interval(secs => %s), "
+            "expiry_cause = coalesce(%s, expiry_cause) WHERE id = %s",
+            (seconds, cause, session_id),
         )
 
 
-async def _a_queued_input_past_the_deadline(world: SessionWorld) -> tuple[str, str]:
-    """A session whose running turn ends after its deadline passed, an input queued behind it."""
+async def _a_queued_input_past_the_deadline(world: SessionWorld, cause: str | None = None) -> tuple[str, str]:
+    """A session whose running turn ends after its deadline passed, an input queued behind it; the deadline's
+    cause ``cause`` where given."""
     session_id = await world.opened()
     await world.turn_held(session_id, "first")
     queued = await world.send(session_id, "second")
     assert queued["turn"] is None
-    await _expire_in(session_id, 0.3)
+    await _expire_in(session_id, 0.3, cause)
     await asyncio.sleep(0.5)
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended")
@@ -104,6 +108,31 @@ async def test_an_expire_read_first_that_fails_writes_its_error_and_the_input_is
     assert [event.data["code"] for event in events if event.event == "error"] == ["expire_failed"]
     expires, holder = await _expire_commands_and_the_input_taker(session_id, input_id)
     assert expires == [(True, holder)]
+
+
+async def test_the_holder_s_deadline_check_expires_the_session_for_the_record_s_cause(world: SessionWorld) -> None:
+    session_id, input_id = await _a_queued_input_past_the_deadline(world, "account_ended")
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+
+    expired = await world.events_named(session_id, "session.expired")
+    assert [event.data["cause"] for event in expired] == ["account_ended"]
+    expires, holder = await _expire_commands_and_the_input_taker(session_id, input_id)
+    assert expires == [(True, holder)]
+
+
+async def test_the_walk_expires_the_session_for_the_record_s_cause(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    await _expire_in(session_id, -1, "account_ended")
+
+    await walked(session_id)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+
+    expired = await world.events_named(session_id, "session.expired")
+    assert [event.data["cause"] for event in expired] == ["account_ended"]
+    assert await commands_taken_and_done(session_id, "expire") == [(True, True)]
 
 
 async def _an_engine_turn_ended_at_its_interrupt(world: SessionWorld) -> str:

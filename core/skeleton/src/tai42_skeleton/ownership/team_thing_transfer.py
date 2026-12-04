@@ -3,10 +3,11 @@
 The record is read, its reach and its receiver decided, and the rewrite and the row landed under
 the record's lock in one transaction under a share of the principal guard's lock
 (:func:`~tai42_skeleton.ownership.team_things.team_thing_act`), the receiver's standing and the
-three principals' names read in it; the row is held by this worker from its write. After the
-commit the former owner is told and the row marked told in one write fenced by the hold, which it
-releases. A tell that fails leaves the row owed to the ownership
-completer, the transfer standing as written.
+three principals' names read in it — a former owner whose removal deleted its row before the
+removal's pass reached the record named as its end's record names it; the row is held by this
+worker from its write. After the commit the former owner is told and the row marked told in one
+write fenced by the hold, which it releases. A tell that fails leaves the row owed to the
+ownership completer, the transfer standing as written.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any, cast
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.ownership import OwnerRewrite
 
+from tai42_skeleton.ownership.end_rows import EndParty, ended_party_on
 from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.ownership.standing import refuse_ended_owners
 from tai42_skeleton.ownership.team_thing_refusals import FormerOwnerNotToldError
@@ -40,11 +42,24 @@ class TransferredThing:
 
 
 def _standing_row(principals: dict[str, dict[str, Any]], principal: str) -> dict[str, Any]:
-    """The row of ``principal`` read under the share; a principal with no row is an invariant breach, raised."""
+    """The row of ``principal`` read under the share; a principal with no row is raised."""
     row = principals.get(principal)
     if row is None:
         raise LookupError(f"principal {principal} has no principal row to name it on the transfer's record")
     return row
+
+
+async def _former_owner(conn: Any, principals: dict[str, dict[str, Any]], principal: str) -> EndParty:
+    """The former owner as its row names it under the share, or, its row removed, as its newest end's record does.
+
+    A former owner with neither is raised as :func:`_standing_row` raises it.
+    """
+    if principal not in principals:
+        ended = await ended_party_on(conn, principal)
+        if ended is not None:
+            return ended
+    row = _standing_row(principals, principal)
+    return EndParty(principal=principal, name=row["display_name"], kind=cast("PrincipalKind", row["kind"]))
 
 
 async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None) -> TransferredThing:
@@ -64,15 +79,15 @@ async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None)
         principals = await share.read_principals({former_owner, receiver, caller})
         refuse_ended_owners(registration.kind, (receiver,), principals)
         receiving = principals[receiver]
-        former = _standing_row(principals, former_owner)
+        former = await _former_owner(share.connection, principals, former_owner)
         by = _standing_row(principals, caller)
         row = TransferRow(
             id=str(uuid.uuid4()),
             kind=kind,
             name=name,
             former_owner=former_owner,
-            former_owner_name=former["display_name"],
-            former_owner_kind=cast("PrincipalKind", former["kind"]),
+            former_owner_name=former.name,
+            former_owner_kind=former.kind,
             owner=receiver,
             owner_name=receiving["display_name"],
             transferred_by=caller,

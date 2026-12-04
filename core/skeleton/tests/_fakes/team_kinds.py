@@ -6,13 +6,22 @@ for an administrator, two makers and a service principal, and the person each be
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
+import dataclasses
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.ownership import (
+    ExistenceQuery,
+    KindNoun,
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnedRecordRow,
+    OwnershipLevel,
+)
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -44,12 +53,14 @@ class Keepsake(OwnedRecord):
 
 
 class TeamKindStore:
-    """One kind's records by name, every ``enabled`` write the registration made, and every record an act locked."""
+    """One kind's records by name, every ``enabled`` write the registration made, every record an act locked and every
+    existence page the registration was asked."""
 
     def __init__(self, records: dict[str, OwnedRecord]) -> None:
         self.records = records
         self.writes: list[tuple[str, bool]] = []
         self.locked: list[str] = []
+        self.asked: list[ExistenceQuery] = []
 
     async def read_all(self) -> list[tuple[str, OwnedRecord]]:
         return list(self.records.items())
@@ -58,6 +69,18 @@ class TeamKindStore:
         if new.enabled != self.records[name].enabled:
             self.writes.append((name, new.enabled))
         self.records[name] = new
+
+
+def _registration(kind: OwnedKind, store: TeamKindStore) -> OwnedKindRegistration:
+    """``kind``'s whole-store registration over ``store``, each existence page it is asked recorded on ``store``."""
+    registration = whole_store_registration(kind, read_all=store.read_all, rewrite=store.rewrite)
+    list_for_existence = registration.list_for_existence
+
+    async def recorded(query: ExistenceQuery) -> Sequence[OwnedRecordRow]:
+        store.asked.append(query)
+        return await list_for_existence(query)
+
+    return dataclasses.replace(registration, list_for_existence=recorded)
 
 
 def _private(cls: type[OwnedRecord], owner: str, *, enabled: bool = True) -> OwnedRecord:
@@ -84,7 +107,7 @@ def installed_team_kinds(monkeypatch: pytest.MonkeyPatch) -> dict[str, TeamKindS
     keepsakes = TeamKindStore({"k-maker": _private(Keepsake, MAKER)})
     app = TaiMCP(name="team-things")
     for kind, store in ((GADGETS, gadgets), (WIDGETS, widgets), (KEEPSAKES, keepsakes)):
-        app.ownership.register(whole_store_registration(kind, read_all=store.read_all, rewrite=store.rewrite))
+        app.ownership.register(_registration(kind, store))
     monkeypatch.setattr(instance, "_app", app)
     rows = {principal: {"kind": "human"} for principal in (ADMIN, MAKER, OTHER)} | {SERVICE: {"kind": "service"}}
 
