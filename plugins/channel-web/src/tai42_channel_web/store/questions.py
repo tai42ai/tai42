@@ -6,10 +6,14 @@ import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds, remaining_lifetime_seconds
 
 from tai42_channel_web.store.connection import _redis
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +108,24 @@ async def claim_question(interaction_id: str) -> QuestionRecord | None:
     if raw is None:
         return None
     return _decode_record(raw)
+
+
+async def watch_question(pipe: Pipeline, interaction_id: str) -> QuestionRecord | None:
+    """WATCH the pending record on ``pipe`` and read it; ``None`` when there is none.
+
+    A claim another door takes before ``pipe``'s ``EXEC`` fails that transaction.
+    """
+    key = _question_key(interaction_id)
+    await pipe.watch(key)
+    raw = await pipe.get(key)
+    if raw is None:
+        return None
+    return _decode_record(raw)
+
+
+def queue_question_claim(pipe: Pipeline, interaction_id: str) -> None:
+    """Queue the removal of the pending record on ``pipe``'s transaction."""
+    pipe.delete(_question_key(interaction_id))
 
 
 async def restore_question(interaction_id: str, record: QuestionRecord, max_restores: int) -> bool:

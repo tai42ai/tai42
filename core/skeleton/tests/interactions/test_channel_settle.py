@@ -2,8 +2,8 @@
 
 Each door settles once, after its end is committed and only where its own claim won: the inbox answer and the
 session's own withdrawal and a person's cancel of a session's ask, the expiry reaper's resume claim and the sync
-wait's timeout prune. A question no channel delivered settles nothing. The callback door and the whole-run kill
-are proven beside their own suites.
+wait's timeout prune and cancel prune. A question no channel delivered settles nothing. The callback door and the
+whole-run kill are proven beside their own suites.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.channels import ChannelSettlement
+from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -20,6 +20,7 @@ from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdraw_session_ask
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError
@@ -187,3 +188,75 @@ async def test_a_sync_wait_that_times_out_on_an_answered_question_settles_nothin
     await _waited_out(wired.store, "s2")
 
     assert settles == []
+
+
+def _open_window() -> DeadlineWindow:
+    now = datetime.now(UTC)
+    deadline = asyncio.get_running_loop().time() + 60
+    return DeadlineWindow(budget=60, created_at=now, timeout_at=now + timedelta(seconds=60), deadline=deadline)
+
+
+async def _cancelled_while_waiting(monkeypatch, store, iid: str, *, before_cancel=None) -> asyncio.Task:
+    """Start a sync wait on ``iid`` that blocks on its reply, run ``before_cancel``, cancel it; the finished task."""
+    waiting = asyncio.Event()
+
+    async def _blocks(self, *args, **kwargs):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(InteractionStore, "wait_for_reply", _blocks)
+    task = asyncio.create_task(
+        wait_module.await_answer(
+            store,
+            _open_window(),
+            interaction_id=iid,
+            group="sg",
+            reply_key=store.reply_key(iid),
+            question="proceed?",
+            sensitive=False,
+            channel="neutral",
+            recipient="r1",
+        )
+    )
+    await waiting.wait()
+    if before_cancel is not None:
+        await before_cancel()
+    task.cancel()
+    await asyncio.wait([task])
+    return task
+
+
+async def test_a_sync_wait_cancelled_while_pending_settles_the_delivery_withdrawn(monkeypatch, wired, settles):
+    await wired.store.add(wired.fake, _delivered(_sync_request(wired.store, "s3")), idle_ttl=100)
+
+    task = await _cancelled_while_waiting(monkeypatch, wired.store, "s3")
+
+    assert task.cancelled()
+    assert settles == [_settled("s3", "withdrawn")]
+
+
+async def test_a_sync_wait_cancelled_after_an_answer_settles_nothing(monkeypatch, wired, settles):
+    await wired.store.add(wired.fake, _delivered(_sync_request(wired.store, "s4")), idle_ttl=100)
+    response = InteractionResponse(
+        interaction_id="s4", answer="yes", answered_by="tester", answered_at=datetime.now(UTC)
+    )
+
+    async def _answered() -> None:
+        assert await wired.store.record_answer(wired.fake, response, "sg", reply_ttl=60) is True
+
+    task = await _cancelled_while_waiting(monkeypatch, wired.store, "s4", before_cancel=_answered)
+
+    assert task.cancelled()
+    assert settles == []
+
+
+async def test_a_settle_fault_in_a_cancelled_sync_wait_surfaces_chained_on_the_cancellation(monkeypatch, wired):
+    settles = record_settles(monkeypatch, faults=1)
+    await wired.store.add(wired.fake, _delivered(_sync_request(wired.store, "s5")), idle_ttl=100)
+
+    task = await _cancelled_while_waiting(monkeypatch, wired.store, "s5")
+
+    error = task.exception()
+    assert isinstance(error, ChannelDeliveryError)
+    assert isinstance(error.__context__, asyncio.CancelledError)
+    assert settles == [_settled("s5", "withdrawn")]

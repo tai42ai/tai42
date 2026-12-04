@@ -8,6 +8,7 @@ answer paths reach clients via ``tai42_app.clients.client_ctx``; a stub bound he
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from redis.exceptions import WatchError
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from tai42_contract.app import tai42_app
@@ -349,11 +351,18 @@ def _redis_glob_match(pattern: str, value: str) -> bool:
 
 class FakePipeline:
     """Buffers commands the way redis-py's pipeline does — every queued call returns
-    the pipeline, and ``execute`` replays them against the fake in order."""
+    the pipeline, and ``execute`` replays them against the fake in order.
+
+    A transaction follows redis-py's shape: ``watch`` and a ``get`` before ``multi`` run at
+    once; ``execute`` raises ``WatchError`` when a watched key's value changed since its
+    ``watch``, and applies the queued commands all or none — a command that raises leaves
+    the fake as it was before ``execute``."""
 
     def __init__(self, redis: FakeRedis) -> None:
         self._redis = redis
         self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self._watched: dict[str, str | None] = {}
+        self._in_multi = False
 
     def __getattr__(self, name: str) -> Callable[..., FakePipeline]:
         def queue(*args: Any, **kwargs: Any) -> FakePipeline:
@@ -362,9 +371,43 @@ class FakePipeline:
 
         return queue
 
-    async def execute(self) -> list[Any]:
-        results = [await getattr(self._redis, name)(*args, **kwargs) for name, args, kwargs in self._queued]
+    async def __aenter__(self) -> FakePipeline:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.reset()
+
+    async def watch(self, *keys: str) -> bool:
+        for key in keys:
+            self._watched[key] = self._redis.store.get(key)
+        return True
+
+    def get(self, key: str) -> Any:
+        if self._watched and not self._in_multi:
+            return self._redis.get(key)
+        self._queued.append(("get", (key,), {}))
+        return self
+
+    def multi(self) -> None:
+        self._in_multi = True
+
+    async def reset(self) -> None:
         self._queued.clear()
+        self._watched.clear()
+        self._in_multi = False
+
+    async def execute(self) -> list[Any]:
+        if any(self._redis.store.get(key) != value for key, value in self._watched.items()):
+            await self.reset()
+            raise WatchError("Watched variable changed.")
+        saved = (dict(self._redis.store), copy.deepcopy(self._redis.streams), dict(self._redis.ttls))
+        try:
+            results = [await getattr(self._redis, name)(*args, **kwargs) for name, args, kwargs in self._queued]
+        except BaseException:
+            self._redis.store, self._redis.streams, self._redis.ttls = saved
+            raise
+        finally:
+            await self.reset()
         return results
 
 

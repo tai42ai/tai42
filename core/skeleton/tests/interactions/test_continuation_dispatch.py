@@ -185,6 +185,33 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
     assert expired_at.tzinfo is not None  # an aware ISO8601 UTC timestamp
 
 
+async def test_a_resume_expiry_whose_settle_raises_still_emits_its_event_and_logs_the_fault(
+    wired, captured, monkeypatch, caplog
+):
+    # The settle runs after the event, so a channel store fault costs the settle alone: the
+    # claimed park's continuation fires and is counted, its event is stated once, the pass logs the fault.
+    from tai42_skeleton.hooks import cache as hooks_cache
+
+    hooks = RecordingHooks()
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    settles = record_settles(monkeypatch, faults=1)
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    request = async_req(wired.store, iid="sf1", expiry_at=past).model_copy(
+        update={"channel": "neutral", "recipient": "r1"}
+    )
+    await wired.store.add(wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1")
+
+    with caplog.at_level(logging.ERROR, logger=reaper_module.__name__):
+        assert await reaper_module.reap_expired_parks_once() == 1
+    await await_continuation_tasks()
+
+    assert len(captured) == 1
+    assert [event.topic for event in hooks.events] == [reaper_module.ASK_EXPIRED_UNANSWERED_EVENT_TOPIC]
+    assert hooks.events[0].payload["interaction_id"] == "sf1"
+    assert [settlement.end for _, settlement in settles] == ["expired"]
+    assert any("sf1" in record.getMessage() for record in caplog.records)
+
+
 async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, monkeypatch):
     # A studio-inbox-only park (no channel/recipient) still emits — the two fields ride
     # as ``None`` rather than being dropped.
@@ -625,7 +652,7 @@ async def test_expiry_pass_survives_a_poison_member(wired, monkeypatch, caplog):
 
     caplog.set_level(logging.ERROR)
     assert await reaper_module.reap_expired_parks_once() == 0
-    assert any("poison" in rec.message and "skipping it this pass" in rec.message for rec in caplog.records)
+    assert any("poison" in rec.message and "retried by the next pass" in rec.message for rec in caplog.records)
     # The healthy (vanished) member was reconciled off despite the poison member; the
     # poison member is left for the next pass rather than starving the index.
     remaining = await wired.fake.zrangebyscore(wired.store.pending_expiry_key, 0, past_ms + 1)

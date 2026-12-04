@@ -1096,23 +1096,25 @@ async def test_kill_without_a_channel_or_without_the_member_settles_nothing(wire
     assert [entry[0] for entry in ledger] == ["deliver", "deliver"]
 
 
-async def test_kill_of_an_unknown_channel_raises_and_keeps_the_kill_due(wired, monkeypatch, kill_handlers):
+async def test_kill_of_an_unknown_channel_keeps_the_kill_due_and_logs_the_fault(
+    wired, monkeypatch, kill_handlers, caplog
+):
     ledger: list[tuple[Any, ...]] = []
     _ledger_tools(monkeypatch, ledger, _channels())
     _register(_recording_handler([]))
     await _add_park(wired, iid="gone1", delivery=_ADDRESS, run_delivery_id="rd-g", channel="gone", recipient="r1")
 
-    with pytest.raises(ValueError, match="unknown channel"):
-        await kill_park(wired.fake, wired.store, "gone1", "kg", reason="cancelled")
+    assert await kill_park(wired.fake, wired.store, "gone1", "kg", reason="cancelled") == "pruned"
 
     assert await _kill_due_present(wired, "gone1")
     assert ledger == []
+    assert any("unknown channel" in str(record.exc_info[1]) for record in caplog.records if record.exc_info)
 
 
 async def test_settle_raise_keeps_the_kill_due_and_the_redelivery_settles_and_delivers_once(
     wired, monkeypatch, kill_handlers
 ):
-    from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
+    from tai42_contract.channels import ChannelSettlement
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     ledger: list[tuple[Any, ...]] = []
@@ -1121,8 +1123,12 @@ async def test_settle_raise_keeps_the_kill_due_and_the_redelivery_settles_and_de
     _register(_recording_handler([]))
     await _add_park(wired, iid="wr", delivery=_ADDRESS, run_delivery_id="rd-wr", channel="stub", recipient="r1")
 
-    with pytest.raises(ChannelDeliveryError):
-        await kill_park(wired.fake, wired.store, "wr", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
+    result = await kill_park(
+        wired.fake, wired.store, "wr", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN
+    )
+
+    # The kill is recorded: the door is answered, the record kept for the redelivery.
+    assert result == "pruned"
     assert await _kill_due_present(wired, "wr")
     assert ledger == [("settle", "wr", "withdrawn")]
 
@@ -1140,7 +1146,6 @@ async def test_settle_raise_keeps_the_kill_due_and_the_redelivery_settles_and_de
 
 
 async def test_kill_due_record_carries_terminal_channel_and_recipient(wired, monkeypatch, kill_handlers):
-    from tai42_contract.channels import ChannelDeliveryError
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     from tai42_skeleton.interactions.store import KillDue, serde
@@ -1150,8 +1155,10 @@ async def test_kill_due_record_carries_terminal_channel_and_recipient(wired, mon
     _register(_recording_handler([]))
     await _add_park(wired, iid="kd", delivery=_ADDRESS, run_delivery_id="rd-kd", channel="stub", recipient="r1")
 
-    with pytest.raises(ChannelDeliveryError):
-        await kill_park(wired.fake, wired.store, "kd", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
+    result = await kill_park(
+        wired.fake, wired.store, "kd", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN
+    )
+    assert result == "pruned"
 
     raw = await wired.fake.hgetall(wired.store.kill_due_key("kd"))
     fields = {serde.as_str(k): serde.as_str(v) for k, v in raw.items()}
@@ -1346,7 +1353,7 @@ async def _redeliver(wired, iid: str) -> int:
 async def test_an_expiry_kill_settles_the_channel_delivery_expired_and_its_redelivery_too(
     wired, monkeypatch, kill_handlers
 ):
-    from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
+    from tai42_contract.channels import ChannelSettlement
 
     from tai42_skeleton.interactions.kill import EXPIRY_KILL_REASON
 
@@ -1356,13 +1363,68 @@ async def test_an_expiry_kill_settles_the_channel_delivery_expired_and_its_redel
     _register(_recording_handler([]))
     await _add_park(wired, iid="ex", delivery=_ADDRESS, run_delivery_id="rd-ex", channel="stub", recipient="r1")
 
-    with pytest.raises(ChannelDeliveryError):
-        await kill_park(wired.fake, wired.store, "ex", "kg", reason=EXPIRY_KILL_REASON)
+    assert await kill_park(wired.fake, wired.store, "ex", "kg", reason=EXPIRY_KILL_REASON) == "pruned"
     await wired.fake.zadd(wired.store.kill_due_index_key, {"ex": 0})
     assert await reaper_module.redeliver_due_kills_once() == 1
 
     assert stub.settled == [ChannelSettlement(interaction_id="ex", recipient="r1", end="expired")] * 2
     assert not await _kill_due_present(wired, "ex")
+
+
+async def test_an_expiry_kill_whose_settle_raises_emits_its_event_and_the_redelivery_settles(
+    wired, monkeypatch, kill_handlers
+):
+    from tai42_contract.channels import ChannelSettlement
+
+    from tai42_skeleton.hooks import cache as hooks_cache
+
+    hooks = RecordingHooks()
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    ledger: list[tuple[Any, ...]] = []
+    stub = _StubChannel(ledger, fail_first=True)
+    _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
+    _register(_recording_handler([]))
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    request = InteractionRequest(
+        interaction_id="exf",
+        group_id="kg",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=wired.store.reply_key("exf"),
+        created_at=datetime.now(UTC),
+        timeout_at=past,
+        mode="async",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        expiry_at=past,
+        on_expiry="kill",
+        run_delivery_id="rd-exf",
+        delivery=_ADDRESS,
+        channel="stub",
+        recipient="r1",
+    )
+    await wired.store.add(
+        wired.fake,
+        request,
+        idle_ttl=86400,
+        continuation_fingerprint="fp-1",
+        delivery=_ADDRESS,
+        run_delivery_id="rd-exf",
+    )
+
+    assert await reaper_module.reap_expired_parks_once() == 1
+
+    assert [event.topic for event in hooks.events] == [reaper_module.ASK_EXPIRED_UNANSWERED_EVENT_TOPIC]
+    assert ledger == [("settle", "exf", "expired")]
+    assert await _kill_due_present(wired, "exf")
+
+    assert await _redeliver(wired, "exf") == 1
+
+    # One settle per attempt; the terminal once, after the settle that landed.
+    assert stub.settled == [ChannelSettlement(interaction_id="exf", recipient="r1", end="expired")] * 2
+    assert ledger == [("settle", "exf", "expired"), ("settle", "exf", "expired"), ("deliver", PARK_COMPLETION_FAILED)]
+    assert not await _kill_due_present(wired, "exf")
+    assert len(hooks.events) == 1
 
 
 def _deliver_statuses(tools: _Tools) -> list[str]:

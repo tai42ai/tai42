@@ -156,9 +156,11 @@ class Channel(Protocol):
     ``delivery.recipient``, and settles what its medium shows of the question. It MUST compare
     the stored interaction id and never drop a hold another ask now has on the same address. It
     MUST be idempotent and a no-op when nothing is held (expired, already forwarded, settled,
-    never reserved). It touches no message already sent on the medium: the question sent stays
-    where it is, and a late reply to it takes the inbound answer ladder's no-longer-pending
-    path. It raises :class:`ChannelDeliveryError` (``retryable=True`` for a transient store
+    never reserved). What it keeps for a delivered question lapses with the question's
+    ``timeout_at`` at the latest, so an end past the deadline finds nothing held and the
+    platform settles nothing there. It touches no message already sent on the medium: the
+    question sent stays where it is, and a late reply to it takes the inbound answer ladder's
+    no-longer-pending path. It raises :class:`ChannelDeliveryError` (``retryable=True`` for a transient store
     fault) only on a fault, never for "nothing to release". A channel that keeps nothing and
     shows nothing of a question omits the member.
 

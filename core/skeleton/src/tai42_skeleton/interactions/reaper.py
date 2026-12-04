@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -153,20 +154,46 @@ async def reap_expired_parks_once() -> int:
         for interaction_id in await store.due_expiries(r, now):
             # Guard each member: one park that deterministically raises must not abort
             # the whole pass every interval and starve the others. Log loudly, continue.
+            # A fault before the park's claim is retried by the next pass; one after it
+            # (the channel settle) is not, the park being resolved and off the index.
             try:
-                if await _reap_one_expired_park(r, store, interaction_id, now):
-                    fired += 1
+                resolved = await _reap_one_expired_park(r, store, interaction_id, now)
+                if resolved is None:
+                    continue
+                # Counted before the settle: the park's continuation already fired.
+                fired += 1
+                if resolved.settle_request is not None:
+                    await settle_channel_delivery(
+                        channel=resolved.settle_request.channel,
+                        recipient=resolved.settle_request.recipient,
+                        interaction_id=interaction_id,
+                        end="expired",
+                    )
             except Exception:
                 logger.error(
-                    "interactions expiry reaper failed on park %s; skipping it this pass",
+                    "interactions expiry reaper failed on park %s; a fault before its claim is retried "
+                    "by the next pass, one after it is not",
                     interaction_id,
                     exc_info=True,
                 )
     return fired
 
 
-async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
-    """Resolve a single due park by expiry; return True when this call resolved it.
+@dataclass(frozen=True)
+class _ResolvedExpiry:
+    """A park one reaper call resolved by expiry.
+
+    ``settle_request`` is the claimed ``resume`` park's request, whose channel delivery the pass
+    settles ``expired`` after counting it; ``None`` for a kill, which settles its own.
+    """
+
+    settle_request: InteractionRequest | None
+
+
+async def _reap_one_expired_park(
+    r: Redis, store: InteractionStore, interaction_id: str, now: datetime
+) -> _ResolvedExpiry | None:
+    """Resolve a single due park by expiry; return what this call resolved, ``None`` when it resolved nothing.
 
     Branches on the park's stored ``on_expiry``: ``"kill"`` (the default) takes the whole run
     down through ``kill_park`` (the channel delivery withdrawn) and delivers the run's single
@@ -181,10 +208,10 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
     state = await store.get_state(r, interaction_id)
     if state is None or state.status != "pending" or state.request.mode != "async" or state.request.expiry_at is None:
         await _settle_unresolved_expiry(r, store, interaction_id)
-        return False
+        return None
     if now < state.request.expiry_at:
         # Indexed but not yet due (a boundary member); leave it for a later pass.
-        return False
+        return None
     if state.request.on_expiry == "kill":
         # Expiry kills the whole run, but claims ONLY a park still pending at claim time: the kill
         # seam's atomic pending-gate (``KILL_ACT_ON_PENDING``) is the claim, so an answer that
@@ -192,7 +219,9 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         # kill writes nothing, delivers no FAILED, and returns ``"answered"`` here (not ``"pruned"``),
         # so no expiry event fires either. On a genuine expiry ``kill_park`` prunes the park, fires
         # the driver teardown, settles the channel delivery and delivers the run's single FAILED,
-        # and the expiry event is emitted.
+        # and the expiry event is emitted. A settle fault of a recorded kill keeps its kill-due
+        # record for the redelivery and the event is still emitted; one after a run-less park's
+        # prune raises before the event and is not retried.
         result = await kill_park(
             r,
             store,
@@ -204,11 +233,11 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         )
         if result == "gone":
             await _settle_unresolved_expiry(r, store, interaction_id)
-            return False
+            return None
         if result != "pruned":
-            return False
+            return None
         await _emit_ask_expired_unanswered(state.request, state.group_id, now)
-        return True
+        return _ResolvedExpiry(settle_request=None)
     fingerprint = await store.continuation_fingerprint(r, interaction_id)
     response = InteractionResponse(
         interaction_id=interaction_id,
@@ -234,19 +263,14 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
         # (or a sibling reaper) that claimed first returns False here and its
         # own door fired the continuation.
         dispatch_continuation(store, state.request, fingerprint, response)
-        await settle_channel_delivery(
-            channel=state.request.channel,
-            recipient=state.request.recipient,
-            interaction_id=interaction_id,
-            end="expired",
-        )
         # State the expiry as a best-effort platform event AFTER the continuation is
         # dispatched, so a hooks failure (swallowed inside) can never come between the
         # claim and the continuation fire. Rides alongside; never perturbs the flow.
         await _emit_ask_expired_unanswered(state.request, state.group_id, now)
-        return True
+        # The pass settles the delivery last, so a fault in it costs the settle alone.
+        return _ResolvedExpiry(settle_request=state.request)
     await _settle_unresolved_expiry(r, store, interaction_id)
-    return False
+    return None
 
 
 async def redeliver_due_continuations_once() -> int:

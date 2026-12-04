@@ -165,11 +165,59 @@ async def test_a_settle_store_fault_raises_a_retryable_delivery_error(
     async def _down(key: str) -> str | None:
         raise RedisConnectionError("connection refused")
 
-    monkeypatch.setattr(fake_redis, "getdel", _down)
+    monkeypatch.setattr(fake_redis, "get", _down)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
         await WebChannel().settle(_settlement("expired"))
     assert excinfo.value.retryable is True
+
+
+async def test_a_settle_whose_append_fails_keeps_the_record_and_its_retry_lands_the_frame(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    await WebChannel().deliver(make_delivery(answer_format="external"))
+    working_xadd = fake_redis.xadd
+
+    async def _dropped(*args: object, **kwargs: object) -> str:
+        raise RedisConnectionError("connection reset")
+
+    monkeypatch.setattr(fake_redis, "xadd", _dropped)
+
+    with pytest.raises(ChannelDeliveryError) as excinfo:
+        await WebChannel().settle(_settlement("answered"))
+    assert excinfo.value.retryable is True
+    assert _QUESTION_KEY in fake_redis.store
+    assert _settled_frames(fake_redis) == []
+
+    monkeypatch.setattr(fake_redis, "xadd", working_xadd)
+    await WebChannel().settle(_settlement("answered"))
+
+    (frame,) = _settled_frames(fake_redis)
+    assert frame["end"] == "answered"
+    assert _QUESTION_KEY not in fake_redis.store
+
+
+async def test_a_claim_taken_between_the_settle_s_read_and_its_write_appends_nothing(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    await WebChannel().deliver(make_delivery())
+    read = fake_redis.get
+
+    async def _read_then_forwarded(key: str) -> str | None:
+        value = await read(key)
+        if key == _QUESTION_KEY and value is not None:
+            # The plugin's own answer door claims the record right after the settle read it.
+            await fake_redis.getdel(key)
+        return value
+
+    monkeypatch.setattr(fake_redis, "get", _read_then_forwarded)
+
+    await WebChannel().settle(_settlement("answered"))
+
+    assert _settled_frames(fake_redis) == []
+    assert _QUESTION_KEY not in fake_redis.store
 
 
 @pytest.mark.parametrize("answer_format", ["text", "external"])

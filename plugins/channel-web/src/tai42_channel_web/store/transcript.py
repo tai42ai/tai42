@@ -13,10 +13,13 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _as_str, _mint_id, _now_iso, _redis
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -99,24 +102,28 @@ async def transcript_order(identity: str, address: str) -> AsyncIterator[None]:
             del _transcript_locks[key]
 
 
-async def _append(identity: str, address: str, event: str, data: dict[str, Any]) -> None:
-    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL.
+def _queue_append(pipe: Pipeline, identity: str, address: str, event: str, data: dict[str, Any]) -> None:
+    """Queue on ``pipe`` the XADD of one frame to the pair's transcript stream and the stream's TTL refresh.
 
-    Trims EXACTLY to the max-entries cap and refreshes the key TTL — one pipeline, so an
-    append is a single round trip and the TTL cannot be left behind by a lost second
-    command.
+    Trims EXACTLY to the max-entries cap; the two commands travel together so the TTL cannot be
+    left behind by a lost second command.
     """
     settings = web_settings()
     key = transcript_key(identity, address)
+    pipe.xadd(
+        key,
+        {"event": event, "data": json.dumps(data)},
+        maxlen=settings.transcript_max_entries,
+        approximate=False,
+    )
+    pipe.expire(key, settings.transcript_ttl_seconds)
+
+
+async def _append(identity: str, address: str, event: str, data: dict[str, Any]) -> None:
+    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL, in one round trip."""
     async with _redis() as redis:
         pipe = redis.pipeline()
-        pipe.xadd(
-            key,
-            {"event": event, "data": json.dumps(data)},
-            maxlen=settings.transcript_max_entries,
-            approximate=False,
-        )
-        pipe.expire(key, settings.transcript_ttl_seconds)
+        _queue_append(pipe, identity, address, event, data)
         await pipe.execute()
 
 
@@ -318,14 +325,14 @@ async def append_answered(
     return answered_id
 
 
-async def append_settled(identity: str, address: str, interaction_id: str, end: str) -> str:
-    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``) and return its id.
+def queue_settled(pipe: Pipeline, identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id.
 
     The question ended elsewhere, so the frame carries how it ended and no answer.
     """
     settled_id = _mint_id()
     data = {"id": settled_id, "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
-    await _append(identity, address, SETTLED_EVENT, data)
+    _queue_append(pipe, identity, address, SETTLED_EVENT, data)
     return settled_id
 
 

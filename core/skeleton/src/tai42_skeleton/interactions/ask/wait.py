@@ -57,7 +57,7 @@ async def await_answer(
     the question is pruned (else it inflates the group count and stays claimable by a late
     callback); a timeout then raises ``InteractionTimeoutError`` naming which of the three end
     states the question reached. A timeout that pruned the question settles its delivery on
-    ``channel`` to ``recipient`` ``expired`` first.
+    ``channel`` to ``recipient`` ``expired`` first; a cancel that pruned it settles ``withdrawn``.
     """
     loop = asyncio.get_running_loop()
     # Redis BLPOP reads its timeout at 1ms resolution and a 0/negative timeout as
@@ -86,7 +86,10 @@ async def await_answer(
             # open index. The status gate makes the cancelled-after-answer race a no-op.
             # A cleanup failure propagates (chained on the CancelledError context).
             mark_parked_question(exc, interaction_id, question, sensitive)
-            await prune(store, interaction_id, group)
+            if await prune(store, interaction_id, group) == "pruned":
+                await settle_channel_delivery(
+                    channel=channel, recipient=recipient, interaction_id=interaction_id, end="withdrawn"
+                )
             raise
     if response is None:
         # Timeout: prune first, else the abandoned question inflates the group count

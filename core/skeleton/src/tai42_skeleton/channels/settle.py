@@ -2,7 +2,9 @@
 
 Every end that is not the channel's own forwarded reply calls :func:`settle_channel_delivery` once
 it is committed, so the channel that delivered the question releases what it kept for it and
-settles what its medium shows of it, through the channel's optional ``settle`` member. The
+settles what its medium shows of it, through the channel's optional ``settle`` member. The one
+end that calls nothing is the inbox listing's prune of a sync question past its deadline: every
+hold a channel keeps lapses with the question's deadline, so nothing is left to settle. The
 skeleton knows no channel's keys: it hands over only the interaction id, the address the
 delivery carried and the end.
 """

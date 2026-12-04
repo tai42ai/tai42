@@ -63,16 +63,15 @@ from tai42_kit.conversations.correlation_record import correlation_lifetime_seco
 from tai42_channel_web.store.forms import FormRecord, store_form_record
 from tai42_channel_web.store.questions import (
     QuestionRecord,
-    claim_question,
     release_question,
     reserve_question,
 )
+from tai42_channel_web.store.settlement import settle_question
 from tai42_channel_web.store.transcript import (
     append_form,
     append_media,
     append_message,
     append_question,
-    append_settled,
     transcript_order,
 )
 from tai42_channel_web.store.working import append_working
@@ -473,22 +472,21 @@ class WebChannel:
                     )
 
     async def settle(self, settlement: ChannelSettlement) -> None:
-        """Settle a delivered question that ended elsewhere: claim its record, then append one ``chat.settled`` frame.
+        """Settle a delivered question that ended elsewhere: claim its record and append one ``chat.settled`` frame.
 
         Nothing held — the question was forwarded by this plugin's own door, lapsed, or settled
         already — appends nothing. The frame lands on the transcript pair ``deliver`` stored in the
-        record. A store fault raises a retryable :class:`ChannelDeliveryError`.
+        record, together with the claim. A store fault raises a retryable
+        :class:`ChannelDeliveryError` and leaves the record for the retry.
         """
         try:
-            record = await claim_question(settlement.interaction_id)
-            if record is None:
-                return
-            async with transcript_order(record.identity, record.address):
-                await append_settled(record.identity, record.address, settlement.interaction_id, settlement.end)
+            record = await settle_question(settlement.interaction_id, settlement.end)
         except RedisError as exc:
             raise ChannelDeliveryError(
                 f"could not settle the question {settlement.interaction_id}: {exc}", retryable=True
             ) from exc
+        if record is None:
+            return
         logger.info("settled question %s: %s", settlement.interaction_id, settlement.end)
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
