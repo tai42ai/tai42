@@ -1,4 +1,4 @@
-"""A ``free`` answer from a run driving the session: ``interaction_answer`` is the answer door's tool face (R47).
+"""A ``free`` answer from a run driving the session: ``interaction_answer`` is the answer door's tool face.
 
 The session's turn calls ``ask`` through its bridge with a ``free`` question and a ``schema``; the run driving the
 session reads the ask through ``session_wait`` and answers it through ``interaction_answer``. An answer that misses the

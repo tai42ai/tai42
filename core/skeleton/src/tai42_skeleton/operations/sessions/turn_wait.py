@@ -1,16 +1,16 @@
 """A run's read of the turn its input started: the turn's state, never one event of it.
 
 The read answers the turn's end, the turn's oldest pending ask whose answer the answer door takes, or the input's
-drop. Each wake reads the log of the input and its turn after the last ``seq`` read, and the interactions record of
+drop. Each read takes the log of the input and its turn after the last ``seq`` read, and the interactions record of
 each ask of the turn the log has not ended: an ask the record no longer holds pending is passed over, and an
 ``external`` one by the ``answer_format`` its event carries, its record never read. Where the read finds nothing to
-answer it blocks on the session's live stream, its position taken before the log is first read, for the next entry,
-and reads again; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is.
+answer it waits on the session's log and reads again when the log may hold more; past
+``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is, and a session removed meanwhile is refused
+as one the caller does not reach.
 """
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -25,16 +25,15 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.interactions import pending_frame
-from tai42_skeleton.operations.sessions.session_views import reached_session
+from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
+from tai42_skeleton.sessions.actor.ask_end_events import ASK_END_EVENTS
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, wait_on_session_log
 from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.log import LoggedEvent, read_input_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
-from tai42_skeleton.sessions.streams import events_key, read_stream, stream_position
 
 #: The most events one read of the log brings.
 _BATCH = 500
-
-_ASK_ENDS = frozenset({"ask.answered", "ask.expired", "ask.withdrawn"})
 
 
 class TurnWaitBoundError(OperationError):
@@ -84,7 +83,7 @@ class _TurnRead:
             self.usage = {name: data[name] for name in ("input_tokens", "output_tokens", "cost_usd")}
         elif event.event == "ask" and "work_id" not in data and data.get("answer_format") != AnswerFormat.EXTERNAL:
             self.asks[str(data["ask_id"])] = event
-        elif event.event in _ASK_ENDS:
+        elif event.event in ASK_END_EVENTS:
             self.asks.pop(str(data["ask_id"]), None)
         return False
 
@@ -150,26 +149,24 @@ async def wait_for_input_turn(session_id: str, input_id: str) -> dict[str, Any]:
         raise BadRequestError("a session cannot wait on its own turn")
     await _reached_input(session_id, input_id)
     bound = sessions_settings().input_wait_max_seconds
-    deadline = time.monotonic() + bound
-    stream = events_key(session_id)
-    position = await stream_position(stream)
     read = _TurnRead(session_id, input_id)
-    while True:
+
+    async def answered() -> dict[str, Any] | None:
         await read.read_log()
         if read.dropped is not None:
             raise ConflictError(f"input {input_id} was dropped: {read.dropped}")
         if read.ended is not None:
             return read.end()
         ask = await _oldest_pending_ask(read.asks)
-        if ask is not None:
-            return {"turn": read.turn, "ask": ask}
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            state = "queued" if read.turn is None else "running"
-            raise TurnWaitBoundError(f"the turn did not end within {bound} seconds; input {input_id} is {state}")
-        entries = await read_stream(stream, position, min(sessions_settings().stream_block_seconds, remaining))
-        if entries:
-            position = entries[-1][0]
+        return None if ask is None else {"turn": read.turn, "ask": ask}
+
+    try:
+        return await wait_on_session_log(session_id, answered, bound_seconds=bound)
+    except LookupError as exc:
+        raise not_yours(session_id) from exc
+    except WaitBoundPassedError as exc:
+        state = "queued" if read.turn is None else "running"
+        raise TurnWaitBoundError(f"the turn did not end within {bound} seconds; input {input_id} is {state}") from exc
 
 
 __all__ = ["TurnWaitBoundError", "input_not_yours", "wait_for_input_turn"]

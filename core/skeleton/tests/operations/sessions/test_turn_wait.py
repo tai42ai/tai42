@@ -11,6 +11,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.sessions import turn_wait
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import LoggedEvent
 
@@ -130,3 +131,31 @@ async def test_a_restricted_key_reads_its_own_inputs_alone(monkeypatch: pytest.M
     assert refused.value.message == "input in1 is not yours or does not exist"
     with bound_caller_identity("alice"):
         await turn_wait._reached_input("s1", "in1")
+
+
+async def _waited_on(monkeypatch: pytest.MonkeyPatch, ends: BaseException) -> None:
+    async def reached(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def wait_on_session_log(*args: Any, **kwargs: Any) -> Any:
+        raise ends
+
+    monkeypatch.setattr(turn_wait, "reached_session", reached)
+    monkeypatch.setattr(turn_wait, "_reached_input", reached)
+    monkeypatch.setattr(turn_wait, "wait_on_session_log", wait_on_session_log)
+    await turn_wait.wait_for_input_turn("s1", "in1")
+
+
+async def test_a_session_removed_while_the_read_waits_is_refused_as_not_the_caller_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(NotFoundError) as refused:
+        await _waited_on(monkeypatch, LookupError("session s1 does not exist"))
+    assert refused.value.message == "session s1 is not yours or does not exist"
+
+
+async def test_a_read_past_its_bound_refuses_with_the_input_s_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(turn_wait.TurnWaitBoundError) as refused:
+        await _waited_on(monkeypatch, WaitBoundPassedError("bound"))
+    bound = turn_wait.sessions_settings().input_wait_max_seconds
+    assert refused.value.message == f"the turn did not end within {bound} seconds; input in1 is queued"

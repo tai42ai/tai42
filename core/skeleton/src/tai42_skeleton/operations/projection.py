@@ -27,11 +27,11 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from mcp.types import ToolAnnotations
-from tai42_contract.errors import OperationError
 from tai42_contract.tools import TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
+from tai42_skeleton.operations.errors import refusals_as_tool_errors
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
@@ -126,14 +126,12 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
         # its member. A call cancelled before it settled abandons the exit, ERROR-logged.
         with writer_exit_scope() as exits:
             try:
-                if op.holds_writer_exit:
-                    from tai42_skeleton.app import instance
+                with refusals_as_tool_errors():
+                    if op.holds_writer_exit:
+                        from tai42_skeleton.app import instance
 
-                    exits.hold_exit(instance.app.bus, op.summary)
-                result = await func(**kwargs)
-            except OperationError as exc:
-                await _settle_writer_exit(exits)
-                raise ToolError(exc.message) from exc
+                        exits.hold_exit(instance.app.bus, op.summary)
+                    result = await func(**kwargs)
             except Exception:
                 await _settle_writer_exit(exits)
                 raise

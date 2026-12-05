@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
+from tai42_contract.agent_kinds import MessageDeltaEvent, MessageText
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
@@ -26,6 +27,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import turn_wait
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.sessions import event_wait
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
@@ -238,13 +240,15 @@ async def test_a_connection_request_s_ask_is_waited_through_and_its_answer_is_th
 
 
 class _Counted:
-    """The reads the run's read of a turn makes, counted: log reads, interactions record reads, stream wakes."""
+    """The reads the run's read of a turn makes, counted: log reads, interactions record reads, stream wakes, and the
+    wakes that brought live-only entries alone."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.log_reads = 0
         self.record_reads = 0
         self.wakes = 0
-        read_log, read_stream = turn_wait.read_input_events_after, turn_wait.read_stream
+        self.delta_wakes = 0
+        read_log, read_stream = turn_wait.read_input_events_after, event_wait.read_stream
         get_state = InteractionStore.get_state
 
         async def counted_log(*args: Any, **kwargs: Any) -> Any:
@@ -253,20 +257,23 @@ class _Counted:
 
         async def counted_stream(*args: Any, **kwargs: Any) -> Any:
             self.wakes += 1
-            return await read_stream(*args, **kwargs)
+            entries = await read_stream(*args, **kwargs)
+            if entries and all(fields.get("delta") for _, fields in entries):
+                self.delta_wakes += 1
+            return entries
 
         async def counted_state(store: InteractionStore, *args: Any, **kwargs: Any) -> Any:
             self.record_reads += 1
             return await get_state(store, *args, **kwargs)
 
         monkeypatch.setattr(turn_wait, "read_input_events_after", counted_log)
-        monkeypatch.setattr(turn_wait, "read_stream", counted_stream)
+        monkeypatch.setattr(event_wait, "read_stream", counted_stream)
         monkeypatch.setattr(InteractionStore, "get_state", counted_state)
 
     def taken(self) -> tuple[int, int, int]:
         """The counts so far, then zeroed."""
         counts = (self.log_reads, self.record_reads, self.wakes)
-        self.log_reads = self.record_reads = self.wakes = 0
+        self.log_reads = self.record_reads = self.wakes = self.delta_wakes = 0
         return counts
 
 
@@ -299,3 +306,34 @@ async def test_the_read_costs_a_log_read_per_wake_and_a_record_read_per_open_ask
     # answered ask while the log has not ended it, none once it has.
     assert record_reads <= wakes + 1
     assert log_reads == wakes + 2
+
+
+async def test_a_wake_that_brings_deltas_alone_reads_no_log_and_no_record(
+    world: SessionWorld, tools: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deltas = 5
+    own_turn = world.kind.turn
+
+    async def streaming_turn(rt: Any, turn_input: Any) -> AsyncIterator[Any]:
+        async for event in own_turn(rt, turn_input):
+            if event.event == "message.final":
+                for n in range(deltas):
+                    yield MessageDeltaEvent(frame_id=f"fd{n}", data=MessageText(text=f"part {n}"))
+                    await asyncio.sleep(0.05)
+            yield event
+
+    monkeypatch.setattr(world.kind, "turn", streaming_turn)
+    session_id = await world.opened()
+    await world.turn_held(session_id, "stream")
+    input_id = (await world.events_named(session_id, "turn.started"))[0].data["input_id"]
+    counted = _Counted(monkeypatch)
+    reading = asyncio.create_task(tools.session_wait(session_id, input_id))
+    await asyncio.sleep(0.2)
+    world.kind.hold_turn.set()
+    ended = await asyncio.wait_for(reading, 10)
+    assert ended["message"] == "echo: stream"
+    delta_wakes = counted.delta_wakes
+    log_reads, record_reads, wakes = counted.taken()
+    # The two reads to the turn's start, then one log read per wake that brought a logged event or nothing.
+    assert delta_wakes >= 1
+    assert (log_reads, record_reads) == (2 + wakes - delta_wakes, 0)

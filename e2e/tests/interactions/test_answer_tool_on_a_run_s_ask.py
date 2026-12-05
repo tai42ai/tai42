@@ -1,4 +1,4 @@
-"""``interaction_answer`` on an ask of a run that is no session (R48): a detached run of ``ask`` parks on its question,
+"""``interaction_answer`` on an ask of a run that is no session: a detached run of ``ask`` parks on its question,
 a run the gates admit answers it through the tool with the door's answer, and the asking run resumes to its end with
 that answer.
 """

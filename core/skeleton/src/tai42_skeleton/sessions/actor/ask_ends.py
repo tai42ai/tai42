@@ -30,6 +30,7 @@ from tai42_contract.interactions import AskAnswer
 
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_session_ask
+from tai42_skeleton.sessions.actor.ask_end_events import ASK_ANSWERED_EVENT, ASK_EXPIRED_EVENT, ASK_WITHDRAWN_EVENT
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.log import LoggedEvent, ask_ended, ask_raised, pending_turn_asks
@@ -55,11 +56,14 @@ def answer_outcome(answer: Any, answered_by: str) -> AskOutcome:
 def _end_event(asked: LoggedEvent, outcome: AskOutcome, answered_by: str) -> tuple[str, dict[str, Any]]:
     ask_id = asked.data["ask_id"]
     if isinstance(outcome, AskAnswered):
-        return "ask.answered", {"ask_id": ask_id, "by": answered_by}
+        return ASK_ANSWERED_EVENT, {"ask_id": ask_id, "by": answered_by}
     if isinstance(outcome, AskExpired):
         on_expiry = asked.data.get("on_expiry")
-        return "ask.expired", {"ask_id": ask_id} if on_expiry is None else {"ask_id": ask_id, "on_expiry": on_expiry}
-    return "ask.withdrawn", {"ask_id": ask_id, "cause": outcome.cause}
+        return ASK_EXPIRED_EVENT, {"ask_id": ask_id} if on_expiry is None else {
+            "ask_id": ask_id,
+            "on_expiry": on_expiry,
+        }
+    return ASK_WITHDRAWN_EVENT, {"ask_id": ask_id, "cause": outcome.cause}
 
 
 def _is_turn_ask(asked: LoggedEvent) -> bool:
@@ -91,7 +95,7 @@ async def _log_withdrawals(
     """Log each of ``asks`` withdrawn for ``cause`` in ``write``, each with the ``withdraw`` command that closes it."""
     for asked in asks:
         data = {"ask_id": asked.data["ask_id"], "cause": cause}
-        await write.append(held.session_id, asked.turn, "ask.withdrawn", data)
+        await write.append(held.session_id, asked.turn, ASK_WITHDRAWN_EVENT, data)
         await write.write_command(held.session_id, "withdraw", data)
 
 
@@ -117,7 +121,7 @@ async def close_if_ended(asked: LoggedEvent) -> bool:
     ended = await ask_ended(asked)
     if ended is None:
         return False
-    if ended.event == "ask.withdrawn":
+    if ended.event == ASK_WITHDRAWN_EVENT:
         await withdraw_session_ask(str(asked.data["ask_id"]), str(ended.data["cause"]))
     return True
 

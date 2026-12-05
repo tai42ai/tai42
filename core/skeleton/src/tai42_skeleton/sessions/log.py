@@ -13,6 +13,7 @@ from typing import Any, Final
 
 from tai42_kit.clients.impl.postgres import Json
 
+from tai42_skeleton.sessions.actor.ask_end_events import ASK_END_EVENTS
 from tai42_skeleton.sessions.store import sessions_read
 
 _NEXT_SEQ_SQL: Final = "UPDATE sessions SET event_seq = event_seq + 1 WHERE id = %s RETURNING event_seq"
@@ -69,7 +70,7 @@ _UNANSWERED_CALLS_SQL: Final = (
 
 # An ask's end: answered, expired or withdrawn. It is logged under the ask's own turn, so it is read from that turn's
 # events alone.
-_ASK_ENDS: Final = "('ask.answered', 'ask.expired', 'ask.withdrawn')"
+_ASK_ENDS: Final = "(" + ", ".join(f"'{name}'" for name in ASK_END_EVENTS) + ")"
 
 _ASK_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s "  # noqa: S608 -- constant fragment
