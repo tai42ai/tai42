@@ -9,11 +9,11 @@ wrote the end: it is handed again. One that finds its ask ended by another is do
 
 A withdrawal is written to the log in the write that ends what the ask waited on, with one ``withdraw {ask_id, cause}``
 command per ask: executed when read, it hands a bridge call waiting on the ask the withdrawal and has the machinery
-close the interaction, once a raise of the ask still in flight has ended its persist. A close that failed or was lost
-leaves the command not done, and the next holder executes it. A raise reads the log once its persist ended and closes
-an ask withdrawn meanwhile itself, so a persist that lands after its close is closed too. A raise that fails withdraws
-its ask only where the log holds no end of it, so an ask ends once. A take-over withdraws, ``worker lost``, the asks a
-lost holder logged and never persisted: no interaction and no ``answer`` command holds them, so nothing else ends them.
+close the interaction. A close that failed or was lost leaves the command not done, and the next holder executes it.
+A raise reads the log once its persist ended and closes an ask withdrawn meanwhile itself, so a persist that lands
+after its close is closed too. A raise that fails withdraws its ask only where the log holds no end of it, so an ask
+ends once. A take-over withdraws, ``worker lost``, the asks a lost holder logged and never persisted: no interaction
+and no ``answer`` command holds them, so nothing else ends them.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -193,9 +193,8 @@ async def execute_answer(holder: Holder, command: Command) -> None:
 async def execute_withdraw(holder: Holder, command: Command) -> None:
     """Take the command, hand the withdrawn ask's waiting call its withdrawal, close the ask, then mark it done.
 
-    The close waits for a raise of the ask still in flight to end its persist. A close that finds no ask to close —
-    resolved, gone, or never persisted — is done. The machinery's close is idempotent: a ``withdraw`` a lost hold left
-    not done is executed again.
+    A close that finds no ask to close — resolved, gone, or never persisted (its raise closes it once it is) — is
+    done. The machinery's close is idempotent: a ``withdraw`` a lost hold left not done is executed again.
     """
     held = holder.held
     ask_id = str(command.payload["ask_id"])
@@ -206,9 +205,6 @@ async def execute_withdraw(holder: Holder, command: Command) -> None:
     waiter = held.ask_waiters.pop(ask_id, None)
     if waiter is not None and not waiter.done():
         waiter.set_result(AskWithdrawn(cause=cause))
-    raising = held.ask_raises.get(ask_id)
-    if raising is not None:
-        await raising.wait()
     await withdraw_session_ask(ask_id, cause)
     async with held.fenced() as write:
         await write.done(command.id)

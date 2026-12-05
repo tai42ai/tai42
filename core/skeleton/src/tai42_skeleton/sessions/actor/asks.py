@@ -139,8 +139,7 @@ async def raise_session_ask(
 ) -> RaisedAsk:
     """Raise the ask as the session's: logged, persisted and delivered.
 
-    A bridge call's ask has its waiter registered under its id before the log holds it. The raise is registered in
-    flight under the ask's id from before the log holds it to its end, so a withdrawal's close waits for its persist.
+    A bridge call's ask has its waiter registered under its id before the log holds it.
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
@@ -170,15 +169,11 @@ async def raise_session_ask(
     waiter = None if site.call_id is None else new_waiter()
     if waiter is not None:
         held.ask_waiters[ask_id] = waiter
-    persisted = held.ask_raises[ask_id] = asyncio.Event()
     try:
         logged = await _log_ask(held, site, _ask_event(draft, site, expires))
         try:
-            try:
-                with execution_identity_scope(bind.identity):
-                    prepared = await draft.persist()
-            finally:
-                persisted.set()
+            with execution_identity_scope(bind.identity):
+                prepared = await draft.persist()
             if not await close_if_ended(logged):
                 await deliver_session_ask(prepared, held.session_id)
             else:
@@ -190,9 +185,6 @@ async def raise_session_ask(
     except BaseException:
         held.ask_waiters.pop(ask_id, None)
         raise
-    finally:
-        persisted.set()
-        del held.ask_raises[ask_id]
     return RaisedAsk(ask_id=ask_id, budget=draft.window.budget, waiter=waiter)
 
 

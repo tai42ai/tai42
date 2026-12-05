@@ -1,6 +1,6 @@
 """A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it; a
-withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery once its raise has
-persisted it; a take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it."""
+withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery where it holds it; a
+take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it."""
 
 from __future__ import annotations
 
@@ -73,11 +73,10 @@ def test_a_bridge_call_s_withdrawn_ask_fails_with_the_withdrawal() -> None:
 
 @dataclass
 class _Held:
-    """The holder's view of its session a ``withdraw`` reads: its token, its waiters, its raises, its fenced writes."""
+    """The holder's view of its session a ``withdraw`` reads: its token, its waiters, its fenced writes."""
 
     acts: list[tuple[Any, ...]] = field(default_factory=list)
     ask_waiters: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
-    ask_raises: dict[str, asyncio.Event] = field(default_factory=dict)
     token: str = "hold-1"
 
     @asynccontextmanager
@@ -142,23 +141,6 @@ async def test_a_withdraw_a_lost_hold_took_is_closed_again_with_no_waiter_to_han
     await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=True))
 
     assert closes == [("close", "a1", "work ended"), ("done", 7)]
-
-
-async def test_a_withdraw_of_an_ask_whose_raise_is_in_flight_closes_it_once_its_persist_ended(
-    closes: list[tuple[Any, ...]],
-) -> None:
-    held = _Held(acts=closes)
-    persisted = asyncio.Event()
-    held.ask_raises["a1"] = persisted
-    withdrawing = asyncio.create_task(execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False)))
-    for _ in range(5):
-        await asyncio.sleep(0)
-
-    closes.append(("persisted",))
-    persisted.set()
-    await withdrawing
-
-    assert closes == [("take", 7, "hold-1"), ("persisted",), ("close", "a1", "work ended"), ("done", 7)]
 
 
 async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pytest.MonkeyPatch) -> None:

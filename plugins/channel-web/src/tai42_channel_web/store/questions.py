@@ -103,11 +103,7 @@ async def peek_question(interaction_id: str) -> QuestionRecord | None:
     Lets the answer door refuse a question belonging to another conversation before the destructive
     ``GETDEL``.
     """
-    async with _redis() as redis:
-        raw = await redis.get(_question_key(interaction_id))
-    if raw is None:
-        return None
-    return _decode_record(raw)
+    return decode_question(await read_question_raw(interaction_id))
 
 
 async def claim_question(interaction_id: str) -> QuestionRecord | None:
@@ -117,9 +113,7 @@ async def claim_question(interaction_id: str) -> QuestionRecord | None:
     """
     async with _redis() as redis:
         raw = await redis.getdel(_question_key(interaction_id))
-    if raw is None:
-        return None
-    return _decode_record(raw)
+    return decode_question(raw)
 
 
 async def watch_question(pipe: Pipeline, interaction_id: str) -> QuestionRecord | None:
@@ -130,9 +124,7 @@ async def watch_question(pipe: Pipeline, interaction_id: str) -> QuestionRecord 
     key = _question_key(interaction_id)
     await pipe.watch(key)
     raw = await pipe.get(key)
-    if raw is None:
-        return None
-    return _decode_record(raw)
+    return decode_question(raw)
 
 
 def queue_question_claim(pipe: Pipeline, interaction_id: str) -> None:
