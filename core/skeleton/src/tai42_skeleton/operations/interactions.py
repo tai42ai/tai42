@@ -371,12 +371,12 @@ async def cancel_interaction(interaction_id: str) -> dict:
 
     Status-gated exactly like the answer door: only a PENDING (or parked) question cancels.
     A question already ``answered`` (its state retained) is a loud ``409`` conflict. A session's
-    ask keeps its state once withdrawn, and an ask withdrawn before it was persisted leaves its
-    withdrawn mark, each until the ask's retention lapses; every later act on either meanwhile —
-    a re-cancel among them — meets the withdrawal's ``409`` above. A question whose state is
-    GONE — a run chain's ask expired or already cancelled, any ask past its retention, or an id
-    never held (all leave no distinguishable tombstone, the same limit the answer door has) — is
-    a ``404``: the teardown re-run on a withdrawn run chain's ask is a clean no-op, so its
+    ask keeps its state once withdrawn until its retention lapses, and an ask withdrawn before it
+    was persisted leaves its withdrawn mark until the ask's expiry; every later act on either
+    meanwhile — a re-cancel among them — meets the withdrawal's ``409`` above. A question whose
+    state is GONE — a run chain's ask expired or already cancelled, a session's ask past those
+    ends, or an id never held (all leave no distinguishable tombstone, the same limit the answer
+    door has) — is a ``404``: the teardown re-run on a withdrawn run chain's ask is a clean no-op, so its
     re-cancel simply reports the question gone rather than double-tearing anything
     down. It is a TEARDOWN door, so unlike the user-facing answer door it accepts a CALLER ask
     (``to="caller"``) as well as a user ask, and unlike the answer door it is
