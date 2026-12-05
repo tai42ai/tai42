@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.process_testing import kill_process, process_is_gone
-from tai42_kit.sandbox import HostProcess, anchored_exec, run_host_process
+from tai42_kit.sandbox import HostProcess, anchored_exec, host_process, run_host_process
 from tai42_kit.sandbox.host_process import _OUTPUT_HIGH_WATER, _PipeProtocol
 
 from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
@@ -507,6 +508,63 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
         )
     finally:
         subprocess.run(["pkill", "-KILL", "-f", marker], check=False)
+
+
+async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_the_group_before_the_env_pipe_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A feed that stops after its second write and leaves its end open: the bootstrap waits for the rest of its env.
+    writes = 0
+    feed_write = anchored_exec.PipeFeed._write
+
+    def write_twice_then_wait(feed: anchored_exec.PipeFeed) -> None:
+        nonlocal writes
+        writes += 1
+        feed_write(feed)
+        if not feed._stopped and writes >= 2:
+            feed._loop.remove_writer(feed._fd)
+
+    monkeypatch.setattr(anchored_exec.PipeFeed, "_write", write_twice_then_wait)
+    # The kit's thread preempted between the cancel's landing and the hold check.
+    kill_group = HostProcess.kill_group
+
+    def kill_group_after_a_stall(process: HostProcess) -> bool:
+        time.sleep(0.2)
+        return kill_group(process)
+
+    monkeypatch.setattr(HostProcess, "kill_group", kill_group_after_a_stall)
+    # The cancel lands in the spawn's wait for the report, never in the loop's own start of the child.
+    waits_for_the_report = asyncio.Event()
+    read_report = host_process.read_to_eof
+
+    async def read_report_noted(fd: int) -> bytes:
+        waits_for_the_report.set()
+        return await read_report(fd)
+
+    monkeypatch.setattr(host_process, "read_to_eof", read_report_noted)
+    marker = str(tmp_path / "command-ran")
+    # More env than a pipe holds, so the bootstrap's read of it is still pending at the cancel.
+    env = {"PATH": os.environ["PATH"], "ACME_LARGE": "x" * 200_000}
+    spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + PROMPT_SECONDS
+    await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
+    async with asyncio.timeout(PROMPT_SECONDS):
+        await waits_for_the_report.wait()
+    [pid] = map(int, subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).stdout.split())
+    with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        spawning.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(PROMPT_SECONDS):
+                await spawning
+    assert calls == [pid], "the cancelled spawn did not signal its bootstrap's group"
+    assert HOLD_ENDED.format(pid=pid) not in caplog.messages
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        deadline=deadline + PROMPT_SECONDS,
+        failure="the cancelled spawn left its bootstrap running",
+    )
 
 
 def _open_fds() -> set[int]:

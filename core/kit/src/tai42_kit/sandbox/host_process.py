@@ -330,8 +330,9 @@ class HostProcess:
                 kit_ends.callback(os.close, report)
                 bootstrap_ends.callback(os.close, report_end)
                 env_end, env_feed = os.pipe()
-                kit_ends.callback(os.close, env_feed)
                 bootstrap_ends.callback(os.close, env_end)
+                feed = PipeFeed.start(env_feed, encoded_env)
+                kit_ends.callback(feed.abort)
                 ours.setblocking(False)
                 transport, protocol = await loop.subprocess_exec(
                     lambda: _PipeProtocol(loop),
@@ -347,18 +348,15 @@ class HostProcess:
             kit_ends.pop_all()
         process = cls(transport, protocol, ours)
         try:
-            feed = PipeFeed.start(env_feed, encoded_env)
-        except BaseException:
-            os.close(report)
-            await process.kill()
-            raise
-        try:
             failure = await read_to_eof(report)
             broken = None if failure else await feed.closed()
         except BaseException:
-            # A bootstrap whose env pipe ends early never runs the command; the kill reaps its group.
-            feed.abort()
-            await process.kill()
+            # The group is signalled before the env pipe ends: a bootstrap whose env ended short
+            # exits on its own, and the hold would read as ended before the kill.
+            try:
+                await process.kill()
+            finally:
+                feed.abort()
             raise
         if broken is not None:
             # The bootstrap ended without a report before it took all its env.
