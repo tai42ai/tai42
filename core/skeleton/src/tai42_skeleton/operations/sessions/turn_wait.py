@@ -27,7 +27,7 @@ from tai42_skeleton.operations.errors import BadRequestError, ConflictError, Not
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
 from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, wait_on_session_log
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, WaitSessionRemovedError, wait_on_session_log
 from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent, read_input_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -161,7 +161,7 @@ async def wait_for_input_turn(session_id: str, input_id: str) -> dict[str, Any]:
 
     try:
         return await wait_on_session_log(session_id, answered, bound_seconds=bound)
-    except LookupError as exc:
+    except WaitSessionRemovedError as exc:
         raise not_yours(session_id) from exc
     except WaitBoundPassedError as exc:
         state = "queued" if read.turn is None else "running"

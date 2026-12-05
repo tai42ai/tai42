@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.sessions import event_wait
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, first_event_after, wait_on_session_log
+from tai42_skeleton.sessions.event_wait import (
+    WaitBoundPassedError,
+    WaitSessionRemovedError,
+    first_event_after,
+    wait_on_session_log,
+)
 from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent
 
 _LOGGED = {"seq": "4", "frame": "{}"}
@@ -77,7 +82,7 @@ async def test_a_block_that_brings_nothing_reads_again(monkeypatch: pytest.Monke
 async def test_a_session_removed_while_the_wait_runs_ends_it(monkeypatch: pytest.MonkeyPatch) -> None:
     stream = _Stream(monkeypatch, [])
     stream.present = False
-    with pytest.raises(LookupError, match=r"^session s1 does not exist$"):
+    with pytest.raises(WaitSessionRemovedError, match=r"^session s1 does not exist$"):
         await wait_on_session_log("s1", _Reads(answers_on=None))
 
 

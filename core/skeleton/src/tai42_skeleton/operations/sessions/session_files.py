@@ -45,7 +45,7 @@ from tai42_skeleton.operations.sessions.session_views import not_yours, reached_
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail, state_read
-from tai42_skeleton.sessions.event_wait import first_event_after
+from tai42_skeleton.sessions.event_wait import WaitSessionRemovedError, first_event_after
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.store import mark_files_act, newest_event_seq, read_record
 from tai42_skeleton.sessions.writes import session_write
@@ -93,7 +93,7 @@ async def _reread(session_id: str) -> SessionRecord:
 async def _waited(session_id: str, after: int, ends: Any) -> LoggedEvent:
     try:
         return await first_event_after(session_id, after, ends)
-    except LookupError as exc:
+    except WaitSessionRemovedError as exc:
         raise not_yours(session_id) from exc
 
 

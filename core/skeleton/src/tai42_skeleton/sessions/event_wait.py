@@ -3,8 +3,8 @@
 The live stream's position is taken before the log is first read, and the stream is read in bounded blocks only to
 end a wait: a block that brings a logged event reads the log again, and so does a block that brings nothing, so an
 entry the stream's trim passed loses nothing; a block that brings live-only entries alone (``message.delta``) reads
-nothing. A session removed while the wait runs ends it with :class:`LookupError`; a bounded wait whose bound passed
-ends with :class:`WaitBoundPassedError`.
+nothing. A session removed while the wait runs ends it with :class:`WaitSessionRemovedError`; a bounded wait whose
+bound passed ends with :class:`WaitBoundPassedError`.
 """
 
 from __future__ import annotations
@@ -20,6 +20,10 @@ from tai42_skeleton.sessions.streams import events_key, read_stream, stream_posi
 
 class WaitBoundPassedError(Exception):
     """A bounded wait on a session's log reached its bound with no read answering."""
+
+
+class WaitSessionRemovedError(Exception):
+    """The session whose log the wait is on was removed while the wait ran."""
 
 
 async def wait_on_session_log[T](
@@ -49,7 +53,7 @@ async def _stream_block(session_id: str, stream: str, position: str, block: floa
     entries = await read_stream(stream, position, block)
     if not entries:
         if await read_record(session_id) is None:
-            raise LookupError(f"session {session_id} does not exist")
+            raise WaitSessionRemovedError(f"session {session_id} does not exist")
         return position, True
     return entries[-1][0], any(not fields.get("delta") for _, fields in entries)
 
@@ -72,4 +76,4 @@ async def first_event_after(session_id: str, after: int, ends: Callable[[LoggedE
     return await wait_on_session_log(session_id, read)
 
 
-__all__ = ["WaitBoundPassedError", "first_event_after", "wait_on_session_log"]
+__all__ = ["WaitBoundPassedError", "WaitSessionRemovedError", "first_event_after", "wait_on_session_log"]

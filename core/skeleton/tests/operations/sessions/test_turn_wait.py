@@ -11,7 +11,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.sessions import turn_wait
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, WaitSessionRemovedError
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import LoggedEvent
 
@@ -150,7 +150,7 @@ async def test_a_session_removed_while_the_read_waits_is_refused_as_not_the_call
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.raises(NotFoundError) as refused:
-        await _waited_on(monkeypatch, LookupError("session s1 does not exist"))
+        await _waited_on(monkeypatch, WaitSessionRemovedError("session s1 does not exist"))
     assert refused.value.message == "session s1 is not yours or does not exist"
 
 
