@@ -22,6 +22,7 @@ import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control.roles import (
+    OwnedKeysNotRevokedError,
     SkeletonAccountsAdminServices,
     apply_role,
     create_principal,
@@ -581,6 +582,29 @@ async def test_services_remove_policy_of_a_principal_owning_no_key_bumps_the_pol
     before = redis.policy_version()
     await SkeletonAccountsAdminServices().remove_policy("bob")
     assert redis.policy_version() == before + 1
+
+
+async def test_services_remove_policy_whose_owned_keys_revocation_fails_raises_it_and_does_not_bump(
+    mem, pg: FakeAccessControlPg, provider, redis_mgmt, monkeypatch
+):
+    import tai42_skeleton.access_control.roles as roles_module
+
+    pg.add_principal("bob")
+    await access_control_store().create_policy("bob", [])
+
+    async def identity_provider_down(_user_id: str) -> None:
+        raise RuntimeError("identity provider down")
+
+    monkeypatch.setattr(roles_module, "revoke_owned_keys", identity_provider_down)
+    before = redis_mgmt.policy_version()
+    with pytest.raises(OwnedKeysNotRevokedError) as raised:
+        await SkeletonAccountsAdminServices().remove_policy("bob")
+
+    assert raised.value.status == 503
+    assert str(raised.value) == "principal bob was removed; its owned keys are not all revoked: identity provider down"
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert redis_mgmt.policy_version() == before
+    assert pg.principal("bob") is None
 
 
 async def test_revoke_owned_keys_revokes_every_key_the_principal_owns_and_no_other(

@@ -36,12 +36,16 @@ from tai42_contract.accounts.errors import (
     MemberActionNotFoundError,
 )
 from tai42_contract.accounts.models import SessionRevocation
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.template import TemplatedText
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import roles
-from tai42_skeleton.access_control.roles import SkeletonAccountsAdminServices
+from tai42_skeleton.access_control.roles import (
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
+    SkeletonAccountsAdminServices,
+)
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -60,14 +64,7 @@ from tai42_skeleton.operations.member_actions import (
     _encode_action_key,
     _encode_handle,
 )
-from tai42_skeleton.ownership.owed_completion import (
-    CompletionOwedError,
-    EnforcementNotRefreshedError,
-    OwnedKeysNotRevokedError,
-    PrincipalEndNotCompleteError,
-    PrincipalEndNotToldError,
-    hold_owed_completion_for_the_door,
-)
+from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._process_app import record_active_auth_provider
@@ -455,7 +452,10 @@ async def test_join_raises_loud_on_a_dangling_principal_id(
 
 
 class _EndingProvider(_NeutralActionsProvider):
-    """A provider whose row action ends its target through the platform's admin services, then its own steps."""
+    """A provider whose row action ends its target through the platform's admin services, then runs its own steps.
+
+    Its steps run whether the end completed or owes its completion, which it raises again after them.
+    """
 
     def __init__(
         self, ended: Literal["disabled", "removed"] = "disabled", *, then_raise: Exception | None = None
@@ -467,32 +467,39 @@ class _EndingProvider(_NeutralActionsProvider):
 
     async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
         assert target is not None
-        if self._ended == "disabled":
-            await SkeletonAccountsAdminServices().set_user_disabled(target, True)
-        else:
-            await SkeletonAccountsAdminServices().remove_policy(target)
+        try:
+            if self._ended == "disabled":
+                await SkeletonAccountsAdminServices().set_user_disabled(target, True)
+            else:
+                await SkeletonAccountsAdminServices().remove_policy(target)
+        except CompletionOwedError:
+            self._run_own_steps(target)
+            raise
+        self._run_own_steps(target)
+        return _PokeResult(link=f"{self._ended}:{target}")
+
+    def _run_own_steps(self, target: str) -> None:
         self.later_steps.append(f"sessions of {target} deleted")
         if self._then_raise is not None:
             raise self._then_raise
         self.later_steps.append(f"{target} marked {self._ended}")
-        return _PokeResult(link=f"{self._ended}:{target}")
 
 
-def _ends_landed_holding(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
-    """Both end acts land and hold what their completion owes for the door, then return."""
+def _ends_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
+    """Both end acts land and raise what their completion owes."""
 
-    async def disabled_holding(user_id: str, disabled: bool) -> None:
-        hold_owed_completion_for_the_door(owed(user_id))
+    async def disabled_owing(user_id: str, disabled: bool) -> None:
+        raise owed(user_id)
 
-    async def removed_holding(user_id: str, *, person: str | None = None) -> None:
-        hold_owed_completion_for_the_door(owed(user_id))
+    async def removed_owing(user_id: str, *, person: str | None = None) -> None:
+        raise owed(user_id)
 
-    monkeypatch.setattr(roles, "set_principal_disabled", disabled_holding)
-    monkeypatch.setattr(roles, "delete_principal", removed_holding)
+    monkeypatch.setattr(roles, "set_principal_disabled", disabled_owing)
+    monkeypatch.setattr(roles, "delete_principal", removed_owing)
 
 
 def _end_landed_untold(monkeypatch: pytest.MonkeyPatch) -> None:
-    _ends_landed_holding(
+    _ends_landed_owing(
         monkeypatch,
         lambda user_id: PrincipalEndNotToldError(user_id, "disabled", "administrator A", RuntimeError("feed down")),
     )
@@ -546,7 +553,7 @@ async def test_invoke_answers_503_for_an_end_that_landed_owing_its_completion_af
     text: str,
 ) -> None:
     resolve_caller_as_admin(monkeypatch, member_actions_ops)
-    _ends_landed_holding(monkeypatch, owed)
+    _ends_landed_owing(monkeypatch, owed)
     provider = _EndingProvider(ended)
     record_active_auth_provider("neutral", provider)
 
@@ -580,6 +587,12 @@ async def test_invoke_answers_the_provider_s_own_refusal_over_an_end_that_landed
 
     assert raised.value.status == 409
     assert provider.later_steps == ["sessions of usr-2 deleted"]
+    provider_refusal = raised.value.__cause__
+    assert isinstance(provider_refusal, MemberActionConflictError)
+    assert isinstance(provider_refusal.__context__, PrincipalEndNotToldError)
+    assert (
+        str(provider_refusal.__context__) == "principal usr-2 was disabled; administrator A is not yet told: feed down"
+    )
 
 
 def _invoke_request(body: dict[str, Any]) -> Request:

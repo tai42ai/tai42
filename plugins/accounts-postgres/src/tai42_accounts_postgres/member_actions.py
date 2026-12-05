@@ -32,6 +32,7 @@ from tai42_contract.accounts.errors import (
     MemberActionNotFoundError,
     PrincipalEndRefusedError,
 )
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 
 from tai42_accounts_postgres import service
@@ -234,7 +235,9 @@ async def _update_member(
     go through the admin services, which refuse the last enabled admin and an end that holds
     things nobody can receive (each a conflict). A
     disable kills credentials first: the principal is disabled, then the sessions are
-    deleted, then the plugin's own row is marked; a re-enable reverses it (marker last).
+    deleted, then the plugin's own row is marked; a re-enable reverses it (marker last). The
+    credential's own steps run whether the platform's change completed or still owes its
+    completion, which is raised again after them.
     """
     if target is None:
         raise MemberActionBadRequestError("changing a member requires a target member")
@@ -259,13 +262,21 @@ async def _update_member(
                 await admin.set_user_disabled(target, True)
             except (LastAdminError, PrincipalEndRefusedError) as exc:
                 raise MemberActionConflictError(str(exc)) from exc
-            await service.sessions_store().delete_for_user(target)
-            await store.set_disabled(target, True)
+            except CompletionOwedError:
+                await _credential_disabled(target)
+                raise
+            await _credential_disabled(target)
         else:
             await store.set_disabled(target, False)
             await admin.set_user_disabled(target, False)
 
     return NoResult()
+
+
+async def _credential_disabled(user_id: str) -> None:
+    """Delete ``user_id``'s sessions, then mark its row disabled."""
+    await service.sessions_store().delete_for_user(user_id)
+    await service.users_store().set_disabled(user_id, True)
 
 
 async def _current_role(admin: AccountsAdminServices, user_id: str) -> str | None:
@@ -282,9 +293,10 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     The principal's policy goes first through the admin services (revoking owned keys),
     which refuse the last enabled admin and an end that holds things nobody can receive (each a
     conflict, nothing removed); then the person's
-    per-person settings override, the sessions, the invites and the row. A mid-way failure
-    leaves a re-deletable user, never an orphaned live credential: a re-run finds the
-    principal already removed and completes the remaining steps.
+    per-person settings override, the sessions, the invites and the row. These steps run whether
+    the platform's removal completed or still owes its completion, which is raised again after
+    them. A mid-way failure leaves a re-deletable user, never an orphaned live credential: a re-run
+    finds the principal already removed and completes the remaining steps.
     """
     if target is None:
         raise MemberActionBadRequestError("removing a member requires a target member")
@@ -300,8 +312,16 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
             await admin.remove_policy(target)
         except (LastAdminError, PrincipalEndRefusedError) as exc:
             raise MemberActionConflictError(str(exc)) from exc
-    await admin.remove_person_limits(target)
-    await service.sessions_store().delete_for_user(target)
-    await service.invites_store().delete_for_user(target)
-    await store.delete(target)
+        except CompletionOwedError:
+            await _member_rows_removed(admin, target)
+            raise
+    await _member_rows_removed(admin, target)
     return NoResult()
+
+
+async def _member_rows_removed(admin: AccountsAdminServices, user_id: str) -> None:
+    """Remove ``user_id``'s per-person settings override, sessions, invites and row, in that order."""
+    await admin.remove_person_limits(user_id)
+    await service.sessions_store().delete_for_user(user_id)
+    await service.invites_store().delete_for_user(user_id)
+    await service.users_store().delete(user_id)

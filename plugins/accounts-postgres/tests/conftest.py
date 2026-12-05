@@ -28,6 +28,7 @@ from starlette.requests import Request
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.app import HostedUiPaths
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import CompletionOwedError
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
@@ -471,7 +472,8 @@ class FakeAdminServices:
     name outside it raises ``KeyError`` before writing. ``None`` accepts every name.
     ``fail_apply_role`` fails role application with a store fault. The principals in
     ``holding`` hold things nobody can receive: their disable and removal raise
-    ``PrincipalEndRefusedError`` with nothing written.
+    ``PrincipalEndRefusedError`` with nothing written. The principals in ``owing`` land their
+    disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
     """
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
@@ -480,6 +482,7 @@ class FakeAdminServices:
     roles: dict[str, str | None] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
     holding: set[str] = field(default_factory=set)
+    owing: set[str] = field(default_factory=set)
 
     def _refuse_if_last_admin(self, user_id: str) -> None:
         if self.roles.get(user_id) != "admin" or user_id in self.disabled:
@@ -492,6 +495,12 @@ class FakeAdminServices:
         if user_id in self.holding:
             raise PrincipalEndRefusedError(
                 f"principal {user_id} holds 1 things and no administrator is bound to receive them"
+            )
+
+    def _raise_if_owing(self, user_id: str, change: str) -> None:
+        if user_id in self.owing:
+            raise CompletionOwedError(
+                f"principal {user_id} was {change}", "its end is not yet complete", RuntimeError("vendor down")
             )
 
     async def create_principal(
@@ -528,6 +537,7 @@ class FakeAdminServices:
         self._refuse_if_holding(user_id)
         self.roles.pop(user_id)
         self.disabled.discard(user_id)
+        self._raise_if_owing(user_id, "removed")
 
     async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
         self.calls.append(("set_user_disabled", user_id, str(disabled)))
@@ -537,6 +547,7 @@ class FakeAdminServices:
             self.disabled.add(user_id)
         else:
             self.disabled.discard(user_id)
+        self._raise_if_owing(user_id, "disabled" if disabled else "enabled")
 
     async def principal_roles(self, user_ids: Sequence[str]) -> dict[str, str | None]:
         self.calls.append(("principal_roles", tuple(user_ids)))

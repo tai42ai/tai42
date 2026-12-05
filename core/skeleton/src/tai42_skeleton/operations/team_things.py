@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.ownership import OwnerEndedError
 
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
@@ -17,7 +18,6 @@ from tai42_skeleton.operations.errors import (
 )
 from tai42_skeleton.ownership import acting_owner
 from tai42_skeleton.ownership import team_things as _team_things
-from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import (
     AlreadyOwnedError,
     NotAPersonError,
@@ -136,7 +136,7 @@ async def list_team_things(
         NotAPersonError,
         AlreadyOwnedError,
         OwnerEndedError,
-        FormerOwnerNotToldError,
+        CompletionOwedError,
     ],
     request_model=TransferBody,
     response_model=TransferredThingView,

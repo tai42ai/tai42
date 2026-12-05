@@ -67,9 +67,10 @@ class AccountsAdminServices(Protocol):
         written) when the principal is the last enabled admin, and
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
         it holds things nobody can receive. Raises ``KeyError`` when the principal or its policy
-        is absent. A removal that landed returns to the provider: what the platform still owes of
-        it — its owned keys' revocation, its enforcement refresh, a step of its end not done or a
-        reader not told — it answers to its own caller at the door serving the provider's act.
+        is absent. Raises :class:`~tai42_contract.errors.CompletionOwedError` after the removal
+        landed where what the platform still owes of it failed — its owned keys' revocation, its
+        enforcement refresh, a step of its end or a reader's notification; a provider with steps of
+        its own after the call runs them on it and raises it again.
         """
         ...
 
@@ -80,10 +81,11 @@ class AccountsAdminServices(Protocol):
         :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing written) when the
         principal is the last enabled admin, and
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
-        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. A change
-        that landed returns to the provider: what the platform still owes of it — its enforcement
-        refresh, a step of its end not done or a reader not told — it answers to its own caller at
-        the door serving the provider's act.
+        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the change landed where what the
+        platform still owes of it failed — its enforcement refresh, a step of its end or a reader's
+        notification; a provider with steps of its own after the call runs them on it and raises it
+        again.
         """
         ...
 

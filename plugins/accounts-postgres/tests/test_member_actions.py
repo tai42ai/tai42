@@ -14,6 +14,7 @@ from tai42_contract.accounts.errors import (
     MemberActionConflictError,
     MemberActionNotFoundError,
 )
+from tai42_contract.errors import CompletionOwedError
 
 from tai42_accounts_postgres import service
 from tai42_accounts_postgres.member_actions import (
@@ -257,6 +258,29 @@ async def test_update_member_combined_role_and_disable_applies_both(wire):
     assert wire.users.rows["usr-2"]["disabled"] is True
 
 
+async def test_update_member_disable_owing_its_completion_kills_credentials_then_raises_it(wire):
+    _add_user(wire, "usr-2", role="viewer")
+    wire.admin.owing.add("usr-2")
+    wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
+    with pytest.raises(CompletionOwedError, match=r"^principal usr-2 was disabled; its end is not yet complete"):
+        await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=True)
+        )
+    assert "th" not in wire.sessions.rows
+    assert wire.users.rows["usr-2"]["disabled"] is True
+
+
+async def test_update_member_enable_owing_its_completion_writes_both_homes_then_raises_it(wire):
+    _add_user(wire, "usr-2", role="viewer", disabled=True)
+    wire.admin.owing.add("usr-2")
+    with pytest.raises(CompletionOwedError, match=r"^principal usr-2 was enabled; "):
+        await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=False)
+        )
+    assert wire.users.rows["usr-2"]["disabled"] is False
+    assert "usr-2" not in wire.admin.disabled
+
+
 async def test_update_member_cannot_disable_last_admin(wire):
     # The platform refuses; the plugin maps it to a conflict and kills no credential.
     _add_user(wire, "usr-1", role="admin")
@@ -422,6 +446,37 @@ async def test_remove_member_retried_after_a_mid_way_failure_completes(wire, mon
     assert isinstance(result, NoResult)
     assert "usr-2" not in wire.users.rows
     assert wire.sessions.rows == {}
+
+
+async def test_remove_member_owing_its_completion_removes_the_member_s_rows_then_raises_it(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    wire.admin.owing.add("usr-2")
+    wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
+    wire.invites.rows["ih"] = {"user_id": "usr-2", "expires_at": future(), "consumed_at": None}
+    with pytest.raises(CompletionOwedError, match=r"^principal usr-2 was removed; its end is not yet complete"):
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    assert ("remove_person_limits", "usr-2") in wire.admin.calls
+    assert wire.sessions.rows == {}
+    assert wire.invites.rows == {}
+    assert "usr-2" not in wire.users.rows
+
+
+async def test_remove_member_whose_own_step_fails_after_an_owing_removal_raises_it_chained_from_the_owed_error(
+    wire, monkeypatch
+):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    wire.admin.owing.add("usr-2")
+
+    async def failing_delete(user_id, keep_token_hash=None):
+        raise RuntimeError("sessions store unavailable")
+
+    monkeypatch.setattr(wire.sessions, "delete_for_user", failing_delete)
+    with pytest.raises(RuntimeError, match="sessions store unavailable") as raised:
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    assert isinstance(raised.value.__context__, CompletionOwedError)
+    assert "usr-2" in wire.users.rows
 
 
 async def test_remove_member_unknown_not_found(wire):

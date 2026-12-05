@@ -53,11 +53,11 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
@@ -69,11 +69,6 @@ from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
-from tai42_skeleton.ownership.owed_completion import (
-    EnforcementNotRefreshedError,
-    OwnedKeysNotRevokedError,
-    held_for_the_door,
-)
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -562,6 +557,30 @@ async def create_principal(
     return principal
 
 
+class EnforcementNotRefreshedError(CompletionOwedError):
+    """A principal's change that landed whose enforcement refresh failed.
+
+    The enforcement caches follow at their lifetime or the next policy-version bump; the policy's
+    version history lacks the change until the principal's policy is written again.
+    """
+
+    def __init__(self, principal: str, change: Literal["disabled", "enabled", "removed"], cause: BaseException) -> None:
+        """Report ``principal`` ``change``, its enforcement not refreshed for ``cause``."""
+        super().__init__(f"principal {principal} was {change}", "its enforcement is not yet refreshed", cause)
+
+
+class OwnedKeysNotRevokedError(CompletionOwedError):
+    """A principal's removal that landed whose owned api keys were not all revoked.
+
+    Every key of a principal with no policy is refused at the gate; a key's records left behind are
+    the residue a revoke of that key clears.
+    """
+
+    def __init__(self, principal: str, cause: BaseException) -> None:
+        """Report ``principal`` removed, its owned keys not all revoked for ``cause``."""
+        super().__init__(f"principal {principal} was removed", "its owned keys are not all revoked", cause)
+
+
 async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
     """Bump the policy version and write the committed body into the enforcement cache.
 
@@ -575,9 +594,8 @@ async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
 async def revoke_owned_keys(user_id: str) -> None:
     """Revoke every api key ``user_id`` owns.
 
-    The post-commit half of a principal delete, shared by the guarded principals door and the
-    accounts-services wrapper. Owned keys are walked from the management/listing home
-    (``policy_data``'s ``OWNER_USER_ID_CLAIM``); each revoke touches the identity provider
+    The owned keys' revocation after a principal delete commits. Owned keys are walked from the
+    management/listing home (``policy_data``'s ``OWNER_USER_ID_CLAIM``); each revoke touches the identity provider
     (Redis) and so cannot join the guarded delete transaction. Running it AFTER that
     transaction commits keeps the last-admin count and the row delete atomic (a refusal rolls
     back with nothing revoked): the owned-key policy rows carry their own fingerprint and
@@ -603,9 +621,11 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     not done, each with what its steps are found to have done, in its transaction. The guard writes
     both the authoritative ``access_control_principals.disabled`` column and its
     ``policy_data['disabled']`` projection in one transaction; enforcement is refreshed after it
-    commits. What the change still owes after the commit — its enforcement refresh, its end's
-    completion — is held for the door open around the act, or raised where none is open. Raises
-    ``KeyError`` when the principal (or its policy row) is absent.
+    commits, then the end is completed. The first of them to fail after the commit raises, and
+    nothing after it runs in this call: an enforcement refresh as
+    :class:`EnforcementNotRefreshedError`, the end's completion as
+    :func:`~tai42_skeleton.ownership.end_steps.complete_end` names it, the end left to the
+    ownership completer. Raises ``KeyError`` when the principal (or its policy row) is absent.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import close_open_ends, complete_end
@@ -625,8 +645,10 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
         else:
             committed = await guard.set_disabled(user_id, False)
             await close_open_ends(guard.connection, user_id)
-    async with held_for_the_door(partial(EnforcementNotRefreshedError, user_id, "disabled" if disabled else "enabled")):
+    try:
         await refresh_enforcement(user_id, committed)
+    except Exception as exc:
+        raise EnforcementNotRefreshedError(user_id, "disabled" if disabled else "enabled", exc) from exc
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 
@@ -641,11 +663,13 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     its record is written with the delete. The guard deletes both rows in one transaction, with
     ``person``'s per-person settings override where ``person`` is given, so the rows and the override
     go together or not at all. After it commits, the owned keys are revoked (see
-    :func:`revoke_owned_keys`), the policy version is bumped whatever the revocations did, and the end
-    is completed (:func:`~tai42_skeleton.ownership.end_steps.complete_end`); what the removal still
-    owes of them is held for the door open around the act, or raised where none is open. The
-    principal is expected to EXIST: a missing policy row or principal row is an invariant breach and
-    raises ``KeyError`` (loud) rather than proceeding silently.
+    :func:`revoke_owned_keys`), the policy version is bumped, and the end is completed
+    (:func:`~tai42_skeleton.ownership.end_steps.complete_end`). The first of them to fail raises, and
+    nothing after it runs in this call: the keys' revocation as :class:`OwnedKeysNotRevokedError`, the
+    bump as :class:`EnforcementNotRefreshedError`, the end's completion as ``complete_end`` names it,
+    the end left to the ownership completer. The principal is expected to EXIST: a missing policy row
+    or principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding
+    silently.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end
@@ -662,10 +686,14 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
         if person is not None:
             await person_limits_store().remove(person, conn=guard.connection)
         opened = await record_principal_end(guard, listed)
-    async with held_for_the_door(partial(OwnedKeysNotRevokedError, user_id)):
+    try:
         await revoke_owned_keys(user_id)
-    async with held_for_the_door(partial(EnforcementNotRefreshedError, user_id, "removed")):
+    except Exception as exc:
+        raise OwnedKeysNotRevokedError(user_id, exc) from exc
+    try:
         await policy_version.bump_policy_version()
+    except Exception as exc:
+        raise EnforcementNotRefreshedError(user_id, "removed", exc) from exc
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 
