@@ -371,7 +371,8 @@ async def cancel_interaction(interaction_id: str) -> dict:
 
     Status-gated exactly like the answer door: only a PENDING (or parked) question cancels.
     A question already ``answered`` (its state retained) is a loud ``409`` conflict; a
-    question whose state is GONE — expired, already cancelled, or never existed (all
+    session's ask withdrawn before it was persisted meets the withdrawal's ``409`` above; any
+    other question whose state is GONE — expired, already cancelled, or never existed (all
     leave no distinguishable tombstone, the same limit the answer door has) — is a ``404``.
     Idempotent at the store seam: the teardown re-run on a withdrawn question is a
     clean no-op, so a re-cancel simply reports the question gone (``404``) rather than
