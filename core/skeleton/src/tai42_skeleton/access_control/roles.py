@@ -584,8 +584,8 @@ class OwnedKeysNotRevokedError(CompletionOwedError):
 async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
     """Bump the policy version and write the committed body into the enforcement cache.
 
-    The post-commit half of a guarded disabled flip: once the advisory-locked transaction has
-    committed, enforcement is refreshed so the change takes effect on the next request.
+    A disabled flip's enforcement refresh after its advisory-locked transaction commits, so the
+    change takes effect on the next request.
     """
     await policy_version.bump_policy_version()
     await ac_policy_store().write(user_id, committed)

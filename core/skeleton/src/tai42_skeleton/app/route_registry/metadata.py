@@ -121,6 +121,9 @@ class RouteMetadata:
     # read). It is the only way a WRITE-method door documents the query it reads.
     query_model: type[BaseModel] | None = None
     destructive: bool = False
+    # Whether the route answers the ``503`` of a change that landed whose completion is owed
+    # (``CompletionOwedError``): the plain envelope, published with that error's own description.
+    answers_completion_owed: bool = False
     # A surface served by a MOUNTED ASGI app (an MCP transport, the sub-MCP mount),
     # recorded by :meth:`RouteRegistry.record_mounted` so the registry describes the
     # WHOLE served surface. It is not a handler route: it carries no feature tags and

@@ -10,6 +10,7 @@ from typing import Any, cast
 import pytest
 from pydantic import BaseModel
 from starlette.responses import Response
+from tai42_contract.errors import CompletionOwedError, UnavailableError
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -228,6 +229,26 @@ def test_an_operation_declaring_no_hold_declares_none_to_its_route():
     recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/unheld")
     assert recorded.holds_writer_exit is False
     assert recorded.answers_leaving is False
+
+
+class _NotToldError(CompletionOwedError):
+    """A kind of owed completion an operation names among its errors."""
+
+
+def test_an_operation_naming_an_owed_completion_declares_it_apart_from_its_retriable_503():
+    reg = OperationRegistry()
+    _register(reg, path="/api/sample/owed", errors=[_NotToldError])
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/owed")
+    assert recorded.answers_completion_owed is True
+    assert 503 not in recorded.error_statuses
+
+
+def test_an_operation_naming_an_owed_completion_and_a_retriable_503_declares_both():
+    reg = OperationRegistry()
+    _register(reg, path="/api/sample/owed-or-busy", errors=[_NotToldError, UnavailableError])
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/owed-or-busy")
+    assert recorded.answers_completion_owed is True
+    assert 503 in recorded.error_statuses
 
 
 def test_path_params_passed_through():

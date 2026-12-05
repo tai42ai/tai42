@@ -148,36 +148,7 @@ class RouteRegistry:
         _check_route_door(door, path, method_key, authed=authed)
         resolved_action = _resolve_route_action(action, method_key, path, authed)
         resolved_media_types = _resolve_success_media_types(path, method_key, success_media_types, enveloped=enveloped)
-        if declared is None:
-            reload_gated = False
-            holds_writer_exit = False
-            answers_leaving = False
-            reads_body = False
-            error_statuses: tuple[int, ...] = ()
-            success_status = 200
-            additional_success_statuses: tuple[int, ...] = ()
-            max_body_bytes: int | None = None
-            max_body_refusal: str | None = None
-            request_media_types: tuple[str, ...] | None = None
-            rate_limit_family: str | None = None
-            rate_limit_budget: RateLimitBudget | None = None
-        else:
-            reload_gated = declared.reload_gated
-            holds_writer_exit = declared.holds_writer_exit
-            reads_body = declared.reads_body
-            # A route holding the writer's exit answers the leaving ``503`` on a worker that decided
-            # to leave, as does a route that declares it relays that refusal.
-            answers_leaving = holds_writer_exit or declared.answers_leaving
-            error_statuses = declared.error_statuses
-            success_status = declared.success_status
-            additional_success_statuses = declared.additional_success_statuses
-            max_body_bytes = declared.max_body_bytes
-            max_body_refusal = declared.max_body_refusal
-            request_media_types = declared.request_media_types
-            rate_limit_family = declared.rate_limit_family
-            rate_limit_budget = declared.rate_limit_budget
-            if rate_limit_budget is not None:
-                _check_rate_limit_budget(path, rate_limit_budget)
+        behaviour = _route_behaviour(path, declared)
         meta = RouteMetadata(
             path=path,
             methods=method_key,
@@ -189,13 +160,14 @@ class RouteRegistry:
             request_model=request_model,
             response_model=response_model,
             query_model=query_model,
-            reload_gated=reload_gated,
-            holds_writer_exit=holds_writer_exit,
-            answers_leaving=answers_leaving,
-            reads_body=reads_body,
-            error_statuses=error_statuses,
-            success_status=success_status,
-            additional_success_statuses=additional_success_statuses,
+            reload_gated=behaviour.reload_gated,
+            holds_writer_exit=behaviour.holds_writer_exit,
+            answers_leaving=behaviour.answers_leaving,
+            answers_completion_owed=behaviour.answers_completion_owed,
+            reads_body=behaviour.reads_body,
+            error_statuses=behaviour.error_statuses,
+            success_status=behaviour.success_status,
+            additional_success_statuses=behaviour.additional_success_statuses,
             success_media_types=resolved_media_types,
             action=resolved_action,
             door=door,
@@ -208,11 +180,11 @@ class RouteRegistry:
             public=public,
             no_body_reason=no_body_reason,
             enveloped=enveloped,
-            max_body_bytes=max_body_bytes,
-            max_body_refusal=max_body_refusal,
-            request_media_types=request_media_types,
-            rate_limit_family=rate_limit_family,
-            rate_limit_budget=rate_limit_budget,
+            max_body_bytes=behaviour.max_body_bytes,
+            max_body_refusal=behaviour.max_body_refusal,
+            request_media_types=behaviour.request_media_types,
+            rate_limit_family=behaviour.rate_limit_family,
+            rate_limit_budget=behaviour.rate_limit_budget,
         )
         self._record_shape(meta, method_key)
         self._routes[path, method_key] = meta
@@ -523,6 +495,25 @@ def _check_route_door(door: str, path: str, methods: tuple[str, ...], *, authed:
         raise RouteDoorError(
             f"route {route} is authenticated but its door {door!r} declares identity 'public', which reads no principal"
         )
+
+
+# The behaviour recorded for a route that declares none: its behavioural metadata is never emitted.
+_UNDECLARED_BEHAVIOUR = DeclaredRouteMetadata(
+    reload_gated=False, reads_body=False, error_statuses=(), success_status=200
+)
+
+
+def _route_behaviour(path: str, declared: DeclaredRouteMetadata | None) -> DeclaredRouteMetadata:
+    """The behaviour a route records: its declaration checked, or the undeclared defaults.
+
+    A route holding the writer's exit answers the leaving ``503`` on a worker that decided to leave,
+    as does a route that declares it relays that refusal.
+    """
+    if declared is None:
+        return _UNDECLARED_BEHAVIOUR
+    if declared.rate_limit_budget is not None:
+        _check_rate_limit_budget(path, declared.rate_limit_budget)
+    return replace(declared, answers_leaving=declared.holds_writer_exit or declared.answers_leaving)
 
 
 def _check_rate_limit_budget(path: str, budget: RateLimitBudget) -> None:

@@ -28274,7 +28274,7 @@
     },
     "/api/auth/member-actions/invoke": {
       "post": {
-        "description": "Invoke one declared member action by its opaque key (admin only).\n\nThe key decodes to ``(provider, action_id)`` and the optional handle to the\n``(provider, target)`` the action acts on; a malformed token or a key/handle naming\ndifferent providers is a loud :class:`BadRequestError`. The per-action ``input`` is\nvalidated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type\nerror is a 422, an unknown key is ignored). The provider's typed failure propagates and\nthe platform reads no field of the opaque result. An action whose change to a principal landed\nwith its completion owed — its enforcement refresh, its owned keys' revocation, its end's step\nor a reader's notification — answers 503 after the provider's own steps, the platform finishing\nwhat it owes as the error names.",
+        "description": "Invoke one declared member action by its opaque key (admin only).\n\nThe key decodes to ``(provider, action_id)`` and the optional handle to the\n``(provider, target)`` the action acts on; a malformed token or a key/handle naming\ndifferent providers is a loud :class:`BadRequestError`. The per-action ``input`` is\nvalidated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type\nerror is a 422, an unknown key is ignored). The provider's typed failure propagates and\nthe platform reads no field of the opaque result. An action whose change to a principal landed\nwith its completion owed — its enforcement refresh, its owned keys' revocation, its end's step\nor a reader's notification — answers 503 after the provider's own steps, the error naming what\nlanded and what is owed; what stands then, and what finishes it, each kind of\n:class:`~tai42_contract.errors.CompletionOwedError` states.",
         "operationId": "post_api_auth_member_actions_invoke",
         "requestBody": {
           "content": {
@@ -28373,7 +28373,7 @@
                 }
               }
             },
-            "description": "The server cannot serve this request right now; retry shortly."
+            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
           }
         },
         "security": [
@@ -28582,7 +28582,7 @@
     },
     "/api/auth/principals/{user_id}": {
       "delete": {
-        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal that landed whose completion is owed — its owned keys'\nrevocation, its enforcement refresh, its end's step or notification — answers 503, the\nprincipal removed and the platform finishing what it owes as the error names. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
+        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal that landed whose completion is owed — its owned keys'\nrevocation, its enforcement refresh, its end's step or notification — answers 503 with the\nprincipal removed, the error naming what landed and what is owed; what stands then, and what\nfinishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
         "operationId": "delete_api_auth_principals_user_id",
         "parameters": [
           {
@@ -28661,7 +28661,7 @@
                 }
               }
             },
-            "description": "The server cannot serve this request right now; retry shortly."
+            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
           }
         },
         "security": [
@@ -28676,7 +28676,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A change that landed whose completion is owed — its\nenforcement refresh, a disable's end step or notification — answers 503 after the display name\nis written, the platform finishing what it owes as the error names. A display-name edit is\naccepted for any kind. Returns the updated principal; a missing\nprincipal is a 404.",
+        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A change that landed whose completion is owed — its\nenforcement refresh, a disable's end step or notification — answers 503 after the display name\nis written, the error naming what landed and what is owed; what stands then, and what finishes\nit, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit\nis accepted for any kind. Returns the updated principal; a missing principal is a 404.",
         "operationId": "put_api_auth_principals_user_id",
         "parameters": [
           {
@@ -28775,7 +28775,7 @@
                 }
               }
             },
-            "description": "The server cannot serve this request right now; retry shortly."
+            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
           }
         },
         "security": [
@@ -42078,7 +42078,7 @@
                 }
               }
             },
-            "description": "The server cannot serve this request right now; retry shortly."
+            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
           }
         },
         "security": [

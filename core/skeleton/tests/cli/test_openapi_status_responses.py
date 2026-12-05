@@ -3,11 +3,15 @@ their shapes, and per-door documented status sets."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
+from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.cli.openapi import _unavailable_response
 
 from .conftest import _openapi_path, _operation
 
@@ -58,7 +62,9 @@ def test_gated_routes_declare_the_retriable_503(spec: dict, api_routes: list[Rou
 # the published shape has to follow the source rather than the status:
 #
 # * a declared ``503`` (an operation's ``UnavailableError``, or a native handler that
-#   declares one) answers the plain ``{"error": <message>}`` envelope — ``Error``;
+#   declares one) answers the plain ``{"error": <message>}`` envelope — ``Error`` — and so does
+#   a landed change's owed completion (``answers_completion_owed``), which only its description
+#   tells apart;
 # * the reload gate (``reload_gated``) answers the constant-message ``ReloadingError``
 #   body plus a ``Retry-After`` header;
 # * the leaving refusal (``answers_leaving``: every route holding the writer's exit, and run-tool,
@@ -249,7 +255,7 @@ def _503_source_classes(api_routes: list[RouteMetadata]) -> dict[tuple[str, ...]
         shapes = tuple(
             shape
             for shape, present in (
-                (_ERROR, 503 in meta.error_statuses),
+                (_ERROR, 503 in meta.error_statuses or meta.answers_completion_owed),
                 (_RELOADING, meta.reload_gated),
                 (_LEAVING, meta.answers_leaving),
             )
@@ -283,6 +289,38 @@ def test_each_503_publishes_the_shape_of_each_of_its_sources(
 def test_a_declared_only_503_names_the_unavailable_reason(spec: dict) -> None:
     response = spec["paths"]["/api/notifications"]["post"]["responses"]["503"]
     assert response["description"] == "The server cannot serve this request right now; retry shortly."
+
+
+# The routes answering a landed change's owed completion: its 503 says the request was served.
+_EXPECTED_COMPLETION_OWED: set[tuple[str, str]] = {
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
+    ("PUT", "/api/auth/principals/{user_id}"),
+    ("DELETE", "/api/auth/principals/{user_id}"),
+    ("POST", "/api/auth/member-actions/invoke"),
+}
+
+
+def test_the_routes_answering_an_owed_completion_match_ground_truth(api_routes: list[RouteMetadata]) -> None:
+    owed = {(method, meta.path) for meta in api_routes if meta.answers_completion_owed for method in meta.methods}
+    assert owed == _EXPECTED_COMPLETION_OWED
+
+
+@pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_COMPLETION_OWED))
+def test_an_owed_completion_503_is_described_as_served_not_retriable(spec: dict, method: str, path: str) -> None:
+    response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
+    assert response["description"] == CompletionOwedError.response_description
+
+
+def test_a_route_with_a_retriable_503_and_an_owed_completion_names_each_meaning_on_one_envelope(
+    api_routes: list[RouteMetadata],
+) -> None:
+    owed = next(meta for meta in api_routes if meta.answers_completion_owed)
+    response = _unavailable_response(replace(owed, error_statuses=(*owed.error_statuses, 503)))
+    assert response is not None
+    assert response["description"] == (
+        f"The server cannot serve this request right now; retry shortly. {CompletionOwedError.response_description}"
+    )
+    assert response["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Error"}
 
 
 def test_the_leaving_shape_requires_the_message_and_the_reason(spec: dict) -> None:

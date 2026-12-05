@@ -185,8 +185,9 @@ async def invoke_member_action(
     error is a 422, an unknown key is ignored). The provider's typed failure propagates and
     the platform reads no field of the opaque result. An action whose change to a principal landed
     with its completion owed — its enforcement refresh, its owned keys' revocation, its end's step
-    or a reader's notification — answers 503 after the provider's own steps, the platform finishing
-    what it owes as the error names.
+    or a reader's notification — answers 503 after the provider's own steps, the error naming what
+    landed and what is owed; what stands then, and what finishes it, each kind of
+    :class:`~tai42_contract.errors.CompletionOwedError` states.
     """
     caller = await resolve_caller()
     require_admin(caller)

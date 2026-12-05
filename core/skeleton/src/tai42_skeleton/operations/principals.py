@@ -183,9 +183,9 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
     holds things nobody can receive. A change that landed whose completion is owed — its
     enforcement refresh, a disable's end step or notification — answers 503 after the display name
-    is written, the platform finishing what it owes as the error names. A display-name edit is
-    accepted for any kind. Returns the updated principal; a missing
-    principal is a 404.
+    is written, the error naming what landed and what is owed; what stands then, and what finishes
+    it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit
+    is accepted for any kind. Returns the updated principal; a missing principal is a 404.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -232,8 +232,9 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
     things nobody can receive. A removal that landed whose completion is owed — its owned keys'
-    revocation, its enforcement refresh, its end's step or notification — answers 503, the
-    principal removed and the platform finishing what it owes as the error names. A missing
+    revocation, its enforcement refresh, its end's step or notification — answers 503 with the
+    principal removed, the error naming what landed and what is owed; what stands then, and what
+    finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing
     principal is a 404. A ``human`` principal no provider claims is its own person: its
     per-person settings override goes with it.
     """

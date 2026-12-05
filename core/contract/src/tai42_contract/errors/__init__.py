@@ -236,9 +236,16 @@ class UnavailableError(OperationError):
 class CompletionOwedError(UnavailableError):
     """An act that landed whose completion is still owed.
 
-    The message names what landed and what is owed; the error is chained from the failure. A
-    caller with steps of its own after the act runs them on it and raises it again.
+    The message names what landed and what is owed; the error is chained from the failure. Each
+    kind states what stands then and what finishes it. A caller with steps of its own after the act
+    runs them on it and raises it again.
     """
+
+    # The meaning of this ``503``: the request was served, so it is no transient refusal.
+    response_description: ClassVar[str] = (
+        "The request's change landed, and a step it owes after the change failed; the error names "
+        "what landed and what is owed."
+    )
 
     def __init__(self, landed: str, owed: str, cause: BaseException) -> None:
         """Report what ``landed`` and what is ``owed`` for ``cause``."""

@@ -16,14 +16,17 @@ both roles with schemas that differ between the modes is split into pydantic's
 ``-Input`` / ``-Output`` components automatically, and each ``$ref`` resolves to the
 component for its role; a model used in one mode keeps its bare name.
 
-The three sources of a ``503`` are kept apart, because they answer with different
-bodies. A route's ``error_statuses`` are the statuses it answers with the plain
-``{"error": ...}`` envelope, so a declared ``503`` (an operation's
-``UnavailableError``) documents that envelope. The other two are declared by flags and
-this module owns their shapes: the reload gate (``reload_gated``) answers the
-constant-message ``ReloadingError`` body plus the ``Retry-After`` header, and the
-leaving refusal (``answers_leaving``) answers the ``LeavingError`` body naming why the
-worker leaves. A route carrying several publishes one ``503`` admitting each of its bodies.
+The sources of a ``503`` are kept apart, because they answer with different bodies or
+mean different things. A route's ``error_statuses`` are the statuses it answers with the
+plain ``{"error": ...}`` envelope, so a declared ``503`` (an operation's
+``UnavailableError``) documents that envelope as a retriable refusal. The others are
+declared by flags: the reload gate (``reload_gated``) answers the constant-message
+``ReloadingError`` body plus the ``Retry-After`` header, and the leaving refusal
+(``answers_leaving``) answers the ``LeavingError`` body naming why the worker leaves, both
+retriable and their shapes owned by this module; a landed change's owed completion
+(``answers_completion_owed``) answers the plain envelope, described as
+:class:`~tai42_contract.errors.CompletionOwedError` describes it. A route carrying several
+publishes one ``503`` admitting each of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
 importing the router modules, so no database, Redis, or live config/manifest is
@@ -42,6 +45,7 @@ from typing import Any
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from tai42_contract.access_control import API_KEY_HEADER
+from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes, method_to_action
@@ -89,8 +93,8 @@ _STATUS_DESCRIPTIONS: dict[int, str] = {
     500: "Internal server error.",
 }
 
-# What each ``503`` body says happened, in the order a route's one ``503`` slot lists its
-# bodies; the slot's description names the reason of each body it admits.
+# What each retriable ``503`` body says happened, in the order a route's one ``503`` slot lists
+# its bodies; the slot's description names the reason of each body it admits.
 _UNAVAILABLE_REASON = "the server cannot serve this request right now"
 _RELOADING_REASON = "the server is applying a config reload"
 _LEAVING_REASON = "this worker is leaving and begins no change"
@@ -369,29 +373,42 @@ def _error_response(status: int) -> dict[str, Any]:
 def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
     """The route's one ``503`` slot, admitting the body of every source of a ``503`` it carries.
 
-    The sources: a declared ``503`` (``503`` in ``error_statuses``) answers the plain ``Error``
-    envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError`` body plus
-    the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
-    ``LeavingError`` body. One source publishes its body's ``$ref``; several publish ``anyOf`` —
-    not ``oneOf``: ``Error`` is open (it constrains only ``error``), so a reloading or leaving
-    body satisfies two branches, and under ``oneOf``, which demands exactly one match, the route's
-    own answer would fail its own spec. ``None`` for a route with no source.
+    The retriable sources: a declared ``503`` (``503`` in ``error_statuses``) answers the plain
+    ``Error`` envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError``
+    body plus the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
+    ``LeavingError`` body. A landed change's owed completion (``answers_completion_owed``) answers
+    the ``Error`` envelope too and is described apart, since its request was served. One shape
+    publishes its body's ``$ref``; several publish ``anyOf`` — not ``oneOf``: ``Error`` is open (it
+    constrains only ``error``), so a reloading or leaving body satisfies two branches, and under
+    ``oneOf``, which demands exactly one match, the route's own answer would fail its own spec.
+    ``None`` for a route with no source.
     """
-    sources = [
-        (shape, reason)
-        for shape, reason, present in (
-            (_ERROR_SCHEMA, _UNAVAILABLE_REASON, 503 in meta.error_statuses),
-            (_RELOADING_ERROR_SCHEMA, _RELOADING_REASON, meta.reload_gated),
-            (_LEAVING_ERROR_SCHEMA, _LEAVING_REASON, meta.answers_leaving),
+    shapes = [
+        shape
+        for shape, present in (
+            (_ERROR_SCHEMA, 503 in meta.error_statuses or meta.answers_completion_owed),
+            (_RELOADING_ERROR_SCHEMA, meta.reload_gated),
+            (_LEAVING_ERROR_SCHEMA, meta.answers_leaving),
         )
         if present
     ]
-    if not sources:
+    if not shapes:
         return None
-    refs: list[dict[str, Any]] = [{"$ref": f"{_REF_PREFIX}{shape}"} for shape, _ in sources]
-    reasons = ", or ".join(reason for _, reason in sources)
+    reasons = ", or ".join(
+        reason
+        for reason, present in (
+            (_UNAVAILABLE_REASON, 503 in meta.error_statuses),
+            (_RELOADING_REASON, meta.reload_gated),
+            (_LEAVING_REASON, meta.answers_leaving),
+        )
+        if present
+    )
+    descriptions = [f"{reasons[0].upper()}{reasons[1:]}; retry shortly."] if reasons else []
+    if meta.answers_completion_owed:
+        descriptions.append(CompletionOwedError.response_description)
+    refs: list[dict[str, Any]] = [{"$ref": f"{_REF_PREFIX}{shape}"} for shape in shapes]
     response: dict[str, Any] = {
-        "description": f"{reasons[0].upper()}{reasons[1:]}; retry shortly.",
+        "description": " ".join(descriptions),
         "content": {"application/json": {"schema": refs[0] if len(refs) == 1 else {"anyOf": refs}}},
     }
     if meta.reload_gated:
