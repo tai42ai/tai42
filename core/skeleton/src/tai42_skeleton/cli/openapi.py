@@ -24,8 +24,7 @@ declared by flags: the reload gate (``reload_gated``) answers the constant-messa
 ``ReloadingError`` body plus the ``Retry-After`` header, and the leaving refusal
 (``answers_leaving``) answers the ``LeavingError`` body naming why the worker leaves, both
 retriable and their shapes owned by this module; a landed change's owed completion
-(``answers_completion_owed``) answers the plain envelope, described as
-:class:`~tai42_contract.errors.CompletionOwedError` describes it. A route carrying several
+(``answers_completion_owed``) answers the plain envelope, described as served, not retriable. A route carrying several
 publishes one ``503`` admitting each of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
@@ -45,7 +44,6 @@ from typing import Any
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from tai42_contract.access_control import API_KEY_HEADER
-from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes, method_to_action
@@ -98,6 +96,11 @@ _STATUS_DESCRIPTIONS: dict[int, str] = {
 _UNAVAILABLE_REASON = "the server cannot serve this request right now"
 _RELOADING_REASON = "the server is applying a config reload"
 _LEAVING_REASON = "this worker is leaving and begins no change"
+# The owed completion's ``503`` was served, so it is no transient refusal.
+_COMPLETION_OWED_DESCRIPTION = (
+    "The request's change landed, and a step it owes after the change failed; the error names "
+    "what landed and what is owed."
+)
 
 
 def _openapi_path(path: str) -> str:
@@ -405,7 +408,7 @@ def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
     )
     descriptions = [f"{reasons[0].upper()}{reasons[1:]}; retry shortly."] if reasons else []
     if meta.answers_completion_owed:
-        descriptions.append(CompletionOwedError.response_description)
+        descriptions.append(_COMPLETION_OWED_DESCRIPTION)
     refs: list[dict[str, Any]] = [{"$ref": f"{_REF_PREFIX}{shape}"} for shape in shapes]
     response: dict[str, Any] = {
         "description": " ".join(descriptions),

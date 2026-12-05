@@ -78,8 +78,8 @@ class DeclaredRouteMetadata:
     #: the writer's exit answers it too, whatever this says.
     answers_leaving: bool = False
     #: Whether the route answers the ``503`` of a change that landed whose completion is owed
-    #: (``CompletionOwedError``): the plain ``{"error": …}`` envelope, published with that error's
-    #: own description rather than as a retriable refusal, and so not among ``error_statuses``.
+    #: (``CompletionOwedError``): the plain ``{"error": …}`` envelope, published as served rather
+    #: than as a retriable refusal, and so not among ``error_statuses``.
     answers_completion_owed: bool = False
 
 

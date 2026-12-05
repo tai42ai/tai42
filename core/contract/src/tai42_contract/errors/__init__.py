@@ -241,12 +241,6 @@ class CompletionOwedError(UnavailableError):
     runs them on it and raises it again.
     """
 
-    # The meaning of this ``503``: the request was served, so it is no transient refusal.
-    response_description: ClassVar[str] = (
-        "The request's change landed, and a step it owes after the change failed; the error names "
-        "what landed and what is owed."
-    )
-
     def __init__(self, landed: str, owed: str, cause: BaseException) -> None:
         """Report what ``landed`` and what is ``owed`` for ``cause``."""
         super().__init__(f"{landed}; {owed}: {str(cause) or type(cause).__name__}")

@@ -7,11 +7,10 @@ from dataclasses import replace
 
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
-from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata
-from tai42_skeleton.cli.openapi import _unavailable_response
+from tai42_skeleton.cli.openapi import _COMPLETION_OWED_DESCRIPTION, _unavailable_response
 
 from .conftest import _openapi_path, _operation
 
@@ -308,7 +307,7 @@ def test_the_routes_answering_an_owed_completion_match_ground_truth(api_routes: 
 @pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_COMPLETION_OWED))
 def test_an_owed_completion_503_is_described_as_served_not_retriable(spec: dict, method: str, path: str) -> None:
     response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
-    assert response["description"] == CompletionOwedError.response_description
+    assert response["description"] == _COMPLETION_OWED_DESCRIPTION
 
 
 def test_a_route_with_a_retriable_503_and_an_owed_completion_names_each_meaning_on_one_envelope(
@@ -318,7 +317,7 @@ def test_a_route_with_a_retriable_503_and_an_owed_completion_names_each_meaning_
     response = _unavailable_response(replace(owed, error_statuses=(*owed.error_statuses, 503)))
     assert response is not None
     assert response["description"] == (
-        f"The server cannot serve this request right now; retry shortly. {CompletionOwedError.response_description}"
+        f"The server cannot serve this request right now; retry shortly. {_COMPLETION_OWED_DESCRIPTION}"
     )
     assert response["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Error"}
 
