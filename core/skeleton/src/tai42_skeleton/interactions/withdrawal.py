@@ -1,7 +1,8 @@
 """The withdrawal of a session's ask: closed unanswered, so it leaves every inbox and a later answer is refused.
 
 A session's ask ends with what it waits on. The platform's withdrawal closes it and fires nothing: the
-session already wrote the ask's end. A person's cancel closes it and fires its continuation with the
+session already wrote the ask's end; an ask not persisted yet is marked withdrawn in advance, so its persist is
+refused. A person's cancel closes it and fires its continuation with the
 cancel provenance, so the session reads the withdrawal on the path an answer takes.
 """
 
@@ -63,17 +64,24 @@ def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
     )
 
 
-async def withdraw_session_ask(interaction_id: str, cause: str) -> bool:
+async def withdraw_session_ask(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
     """Close the session's pending ask ``interaction_id`` as withdrawn for ``cause``, firing nothing.
 
-    ``False`` where it was resolved already or is gone: nothing is written or settled then, and a
-    settle another end owes is left to its own completion.
+    ``True`` where this call closed the ask, or marked it withdrawn until ``expiry_at`` where no state of it is held
+    yet. ``False`` where it was resolved already, or is gone past its expiry: nothing is written or settled then, and
+    a settle another end owes is left to its own completion.
     """
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
         if state is None:
-            return False
+            until_ms = int(expiry_at.timestamp() * 1000)
+            if await store.mark_withdrawn_before_persist(r, interaction_id, cause, until_ms=until_ms):
+                return True
+            # Not marked: persisted since the read, or past its expiry.
+            state = await store.get_state(r, interaction_id)
+            if state is None:
+                return False
         withdrawn = await store.record_withdrawal(
             r, _withdrawal(interaction_id, SESSION_WITHDRAWN_BY), state.group_id, cause=cause
         )

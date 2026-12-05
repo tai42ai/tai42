@@ -7,13 +7,13 @@ it, or, for the kind's ask that expired with ``kill``, as the stop of its turn �
 hand-off, the done releasing the answer from its payload. A command taken and not done was taken by a lost hold that
 wrote the end: it is handed again. One that finds its ask ended by another is done and hands nothing.
 
-A withdrawal is written to the log in the write that ends what the ask waited on, with one ``withdraw {ask_id, cause}``
-command per ask: executed when read, it hands a bridge call waiting on the ask the withdrawal and has the machinery
-close the interaction. A close that failed or was lost leaves the command not done, and the next holder executes it.
-A raise reads the log once its persist ended and closes an ask withdrawn meanwhile itself, so a persist that lands
-after its close is closed too. A raise that fails withdraws its ask only where the log holds no end of it, so an ask
-ends once. A take-over withdraws, ``worker lost``, the asks a lost holder logged and never persisted: no interaction
-and no ``answer`` command holds them, so nothing else ends them.
+A withdrawal is written to the log in the write that ends what the ask waited on, with one
+``withdraw {ask_id, cause, expiry_at}`` command per ask: executed when read, it hands a bridge call waiting on the ask
+the withdrawal and has the machinery close the interaction. A close that failed or was lost leaves the command not
+done, and the next holder executes it. A close that finds no ask to close marks it withdrawn in the machinery until
+its expiry, so a persist that lands after the close is refused. A raise that fails withdraws its ask only where the
+log holds no end of it, so an ask ends once. A take-over withdraws, ``worker lost``, the asks a lost holder logged and
+never persisted: no interaction and no ``answer`` command holds them, so nothing else ends them.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
 it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskWithdrawn, WithdrawCause
@@ -92,11 +93,14 @@ async def _turn_goes_on(held: HeldSession, write: SessionWrite, ended: Sequence[
 async def _log_withdrawals(
     held: HeldSession, write: SessionWrite, asks: Sequence[LoggedEvent], cause: WithdrawCause
 ) -> None:
-    """Log each of ``asks`` withdrawn for ``cause`` in ``write``, each with the ``withdraw`` command that closes it."""
+    """Log each of ``asks`` withdrawn for ``cause`` in ``write``, each with the ``withdraw`` command that closes it.
+
+    The command carries the ask's expiry, which bounds the mark of an ask not persisted yet.
+    """
     for asked in asks:
         data = {"ask_id": asked.data["ask_id"], "cause": cause}
         await write.append(held.session_id, asked.turn, ASK_WITHDRAWN_EVENT, data)
-        await write.write_command(held.session_id, "withdraw", data)
+        await write.write_command(held.session_id, "withdraw", {**data, "expiry_at": asked.data["expiry_at"]})
 
 
 async def _withdraw_asks(
@@ -111,19 +115,6 @@ async def withdraw_failed_ask(held: HeldSession, write: SessionWrite, asked: Log
     """Withdraw, in ``write``, the ask a raise logged and could not persist or deliver, ``failed``, unless it ended."""
     if await ask_ended(asked, conn=write.conn) is None:
         await _withdraw_asks(held, write, [asked], "failed")
-
-
-async def close_if_ended(asked: LoggedEvent) -> bool:
-    """Whether the log holds an end of the persisted ask ``asked``, closing the ask where that end is a withdrawal.
-
-    An answer or an expiry is written off the interaction itself, which has resolved already.
-    """
-    ended = await ask_ended(asked)
-    if ended is None:
-        return False
-    if ended.event == ASK_WITHDRAWN_EVENT:
-        await withdraw_session_ask(str(asked.data["ask_id"]), str(ended.data["cause"]))
-    return True
 
 
 async def withdraw_turn_asks(held: HeldSession, write: SessionWrite, turn: int, cause: WithdrawCause) -> None:
@@ -193,19 +184,21 @@ async def execute_answer(holder: Holder, command: Command) -> None:
 async def execute_withdraw(holder: Holder, command: Command) -> None:
     """Take the command, hand the withdrawn ask's waiting call its withdrawal, close the ask, then mark it done.
 
-    A close that finds no ask to close — resolved, gone, or never persisted (its raise closes it once it is) — is
-    done. The machinery's close is idempotent: a ``withdraw`` a lost hold left not done is executed again.
+    A close that finds no ask to close marks it withdrawn in the machinery until its expiry: a persist that lands
+    after the close is refused by the mark; an ask resolved or gone meanwhile is left as it is. The machinery's close
+    is idempotent: a ``withdraw`` a lost hold left not done is executed again.
     """
     held = holder.held
     ask_id = str(command.payload["ask_id"])
     cause: WithdrawCause = command.payload["cause"]
+    expiry_at = datetime.fromisoformat(str(command.payload["expiry_at"]))
     if command.taken_at is None:
         async with held.fenced() as write:
             await write.take(command.id, held.token)
     waiter = held.ask_waiters.pop(ask_id, None)
     if waiter is not None and not waiter.done():
         waiter.set_result(AskWithdrawn(cause=cause))
-    await withdraw_session_ask(ask_id, cause)
+    await withdraw_session_ask(ask_id, cause, expiry_at=expiry_at)
     async with held.fenced() as write:
         await write.done(command.id)
 
@@ -237,7 +230,6 @@ def new_waiter() -> asyncio.Future[AskOutcome]:
 __all__ = [
     "ASK_EXPIRED_STOP_CAUSE",
     "answer_outcome",
-    "close_if_ended",
     "execute_answer",
     "execute_withdraw",
     "new_waiter",

@@ -2,11 +2,11 @@
 
 A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the owner, stored toward
 ``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
-pending ask — then persists it, so no answer reaches an ask the log does not hold, and delivers it to the address of
-the route its turn came through where the log holds no end of it by then; an ask withdrawn meanwhile is closed instead,
-never delivered. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, where
-the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by the ``answer`` command or
-by its withdrawal.
+pending ask — then persists it — refused where the machinery holds it withdrawn — so no answer reaches an ask the log
+does not hold, and delivers it to the address of the route its turn came through where the log holds no end of it by
+then; an ask withdrawn meanwhile is never delivered. A raise whose persist or delivery fails withdraws the ask it
+logged, ``failed``, where the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by
+the ``answer`` command or by its withdrawal.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
 from tai42_contract.conversations import door_channel
-from tai42_contract.interactions import AskAnswer
+from tai42_contract.interactions import AskAnswer, AskWithdrawnError
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
 
@@ -30,12 +30,12 @@ from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_a
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
-from tai42_skeleton.sessions.actor.ask_ends import close_if_ended, new_waiter, withdraw_failed_ask
+from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError, session_identity, turn_bind
 from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.inputs import input_of_turn
-from tai42_skeleton.sessions.log import LoggedEvent
+from tai42_skeleton.sessions.log import LoggedEvent, ask_ended
 from tai42_skeleton.sessions.settings import sessions_settings
 
 if TYPE_CHECKING:
@@ -127,6 +127,22 @@ async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> Lo
     return logged
 
 
+async def _persist_and_deliver(draft: AskDraft, identity: Any, logged: LoggedEvent, session_id: str) -> None:
+    """Persist the logged ask as ``identity``, then deliver it where the log holds no end of it by then.
+
+    A persist the machinery refuses as withdrawn wrote nothing: the log holds the ask's end, nothing is delivered.
+    """
+    try:
+        with execution_identity_scope(identity):
+            prepared = await draft.persist()
+    except AskWithdrawnError:
+        return
+    if await ask_ended(logged) is None:
+        await deliver_session_ask(prepared, session_id)
+    else:
+        await prepared.leave_undelivered()
+
+
 async def raise_session_ask(
     holder: Holder,
     site: AskSite,
@@ -172,12 +188,7 @@ async def raise_session_ask(
     try:
         logged = await _log_ask(held, site, _ask_event(draft, site, expires))
         try:
-            with execution_identity_scope(bind.identity):
-                prepared = await draft.persist()
-            if not await close_if_ended(logged):
-                await deliver_session_ask(prepared, held.session_id)
-            else:
-                await prepared.leave_undelivered()
+            await _persist_and_deliver(draft, bind.identity, logged, held.session_id)
         except Exception:
             async with held.fenced() as write:
                 await withdraw_failed_ask(held, write, logged)

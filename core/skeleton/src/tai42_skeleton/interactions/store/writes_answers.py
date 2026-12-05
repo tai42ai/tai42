@@ -205,6 +205,31 @@ class _StoreAnswerWrites(_StoreWritesBase):
             due_timing=(continuation_due_ttl, continuation_first_attempt_at_ms),
         )
 
+    async def mark_withdrawn_before_persist(self, r: Redis, interaction_id: str, cause: str, *, until_ms: int) -> bool:
+        """Mark the ask ``interaction_id`` withdrawn for ``cause`` until ``until_ms``, where no state of it is held.
+
+        The state's absence and the mark are one WATCHed MULTI, so a persist landing between them aborts the mark.
+        ``False`` where the state is held, or ``until_ms`` has passed: nothing is written then.
+        """
+        if not cause.strip():
+            raise ValueError("mark_withdrawn_before_persist(): a withdrawal names its cause")
+        state_key = self.state_key(interaction_id)
+        async with r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(state_key)
+                    remaining_ms = until_ms - ttl._now_ms()
+                    if remaining_ms <= 0 or await pipe.exists(state_key):
+                        await pipe.reset()
+                        return False
+                    pipe.multi()
+                    pipe.set(self.withdrawn_key(interaction_id), cause, px=remaining_ms, nx=True)
+                    await pipe.execute()
+                except WatchError:
+                    continue
+                else:
+                    return True
+
     async def _claim(
         self,
         r: Redis,

@@ -318,23 +318,25 @@ async def test_a_person_s_cancel_of_a_session_s_ask_settles_the_delivery_withdra
 
 
 async def test_a_session_s_own_withdrawal_settles_the_delivery_withdrawn_where_it_won(wired, settles):
-    request = async_req(wired.store, iid="w1")
+    expiry = datetime.now(UTC) + timedelta(hours=1)
+    request = async_req(wired.store, iid="w1", expiry_at=expiry)
     await _add_delivered(wired, request)
 
-    assert await withdraw_session_ask("w1", "stopped") is True
-    assert await withdraw_session_ask("w1", "stopped") is False
+    assert await withdraw_session_ask("w1", "stopped", expiry_at=expiry) is True
+    assert await withdraw_session_ask("w1", "stopped", expiry_at=expiry) is False
 
     assert settles == [_settled(request, "withdrawn")]
 
 
 async def test_a_withdrawal_whose_settle_faults_is_completed_by_the_reaper(wired, monkeypatch):
     settles = record_settles(monkeypatch, faults=1)
-    request = async_req(wired.store, iid="w2")
+    expiry = datetime.now(UTC) + timedelta(hours=1)
+    request = async_req(wired.store, iid="w2", expiry_at=expiry)
     await _add_delivered(wired, request)
 
-    assert await withdraw_session_ask("w2", "stopped") is True
+    assert await withdraw_session_ask("w2", "stopped", expiry_at=expiry) is True
     # The command's re-execution finds the ask resolved: nothing is written or settled by it.
-    assert await withdraw_session_ask("w2", "stopped") is False
+    assert await withdraw_session_ask("w2", "stopped", expiry_at=expiry) is False
     assert settles == [_settled(request, "withdrawn")]
     owed = await _owed(wired, "w2")
     assert owed is not None

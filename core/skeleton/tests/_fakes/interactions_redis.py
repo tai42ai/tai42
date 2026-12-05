@@ -1,7 +1,7 @@
 """In-memory async fake of the redis surface the interactions store, the
 ``ask`` helper, and the interactions router exercise.
 
-Covers hashes, strings (incr/decr/set with EX), streams (xadd/xrange/xrevrange/
+Covers hashes, strings (incr/decr/set with EX/PX/PXAT and NX), streams (xadd/xrange/xrevrange/
 xread), sorted sets (zadd with ``GT``, zrem/zremrangebyscore/zcard/zrange/
 zrangebyscore), sets (sadd/smembers), lists (lpush/rpush/lrange/ltrim) with a
 blocking ``blpop``, key TTLs with ``EXPIRE`` ``NX``/``GT`` options and ``TTL``
@@ -95,6 +95,9 @@ class _FakePipeline:
 
     def get(self, *a, **k):
         return self._dispatch("get", a, k)
+
+    def exists(self, *a, **k):
+        return self._dispatch("exists", a, k)
 
     def set(self, *a, **k):
         return self._dispatch("set", a, k)
@@ -287,7 +290,7 @@ class FakeRedis:
         self._expired(key)
         return self._strings.get(key)
 
-    def _set(self, key, value, ex=None, nx=False, pxat=None) -> bool | None:
+    def _set(self, key, value, ex=None, nx=False, px=None, pxat=None) -> bool | None:
         self._expired(key)
         if nx and key in self._strings:
             # Mirror ``SET ... NX``: an existing key is left as it stands and the reply is nil.
@@ -296,6 +299,8 @@ class FakeRedis:
         # Mirror ``SET`` without KEEPTTL: a new value discards any prior TTL.
         if ex is not None:
             self._ttls[key] = self.time + ex
+        elif px is not None:
+            self._ttls[key] = self.time + px / 1000
         elif pxat is not None:
             self._ttls[key] = self._at(pxat)
         else:
@@ -481,8 +486,8 @@ class FakeRedis:
     async def get(self, key):
         return self._get(key)
 
-    async def set(self, key, value, ex=None, nx=False, pxat=None) -> bool | None:
-        return self._set(key, value, ex=ex, nx=nx, pxat=pxat)
+    async def set(self, key, value, ex=None, nx=False, px=None, pxat=None) -> bool | None:
+        return self._set(key, value, ex=ex, nx=nx, px=px, pxat=pxat)
 
     async def zadd(self, key, mapping, gt=False) -> int:
         return self._zadd(key, mapping, gt=gt)
@@ -622,6 +627,9 @@ class FakeRedis:
         return self.time + (when_ms / 1000 - time.time())
 
     async def exists(self, *keys) -> int:
+        return self._exists(*keys)
+
+    def _exists(self, *keys) -> int:
         count = 0
         for key in keys:
             self._expired(key)

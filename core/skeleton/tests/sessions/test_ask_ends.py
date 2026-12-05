@@ -23,7 +23,6 @@ from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
 from tai42_skeleton.sessions.actor.ask_ends import (
     answer_outcome,
-    close_if_ended,
     execute_withdraw,
     withdraw_unheld_asks,
 )
@@ -93,13 +92,16 @@ class _Held:
         yield _Write()
 
 
+_EXPIRY = datetime(2031, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+
 def _withdraw(*, taken: bool) -> Command:
     now = datetime.now(UTC)
     return Command(
         id=7,
         session_id="s1",
         kind="withdraw",
-        payload={"ask_id": "a1", "cause": "work ended"},
+        payload={"ask_id": "a1", "cause": "work ended", "expiry_at": _EXPIRY.isoformat()},
         written_at=now,
         taken_at=now if taken else None,
         taken_by="lost-hold" if taken else None,
@@ -111,8 +113,8 @@ def closes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """The machinery closes the ``withdraw`` makes, recorded in order."""
     made: list[tuple[Any, ...]] = []
 
-    async def close(interaction_id: str, cause: str) -> bool:
-        made.append(("close", interaction_id, cause))
+    async def close(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
+        made.append(("close", interaction_id, cause, expiry_at))
         return True
 
     monkeypatch.setattr(ask_ends, "withdraw_session_ask", close)
@@ -130,7 +132,7 @@ async def test_a_withdraw_hands_the_waiting_call_its_withdrawal_then_closes_the_
 
     assert waiter.result() == AskWithdrawn(cause="work ended")
     assert held.ask_waiters == {}
-    assert closes == [("take", 7, "hold-1"), ("close", "a1", "work ended"), ("done", 7)]
+    assert closes == [("take", 7, "hold-1"), ("close", "a1", "work ended", _EXPIRY), ("done", 7)]
 
 
 async def test_a_withdraw_a_lost_hold_took_is_closed_again_with_no_waiter_to_hand(
@@ -140,13 +142,13 @@ async def test_a_withdraw_a_lost_hold_took_is_closed_again_with_no_waiter_to_han
 
     await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=True))
 
-    assert closes == [("close", "a1", "work ended"), ("done", 7)]
+    assert closes == [("close", "a1", "work ended", _EXPIRY), ("done", 7)]
 
 
 async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pytest.MonkeyPatch) -> None:
     held = _Held()
 
-    async def refused(interaction_id: str, cause: str) -> bool:
+    async def refused(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
         raise RuntimeError("the interactions store refused the close")
 
     monkeypatch.setattr(ask_ends, "withdraw_session_ask", refused)
@@ -156,39 +158,9 @@ async def test_a_close_that_raises_leaves_the_withdraw_not_done(monkeypatch: pyt
     assert held.acts == [("take", 7, "hold-1")]
 
 
-@pytest.mark.parametrize(
-    ("end", "data", "closed", "ended"),
-    [
-        (None, None, [], False),
-        ("ask.withdrawn", {"ask_id": "a1", "cause": "worker lost"}, [("close", "a1", "worker lost")], True),
-        ("ask.answered", {"ask_id": "a1", "by": "alice"}, [], True),
-        ("ask.expired", {"ask_id": "a1"}, [], True),
-    ],
-)
-async def test_a_persisted_ask_s_end_is_read_and_a_withdrawal_closes_it(
-    closes: list[tuple[Any, ...]],
-    monkeypatch: pytest.MonkeyPatch,
-    end: str | None,
-    data: dict[str, Any] | None,
-    closed: list[tuple[Any, ...]],
-    ended: bool,
-) -> None:
-    asked = LoggedEvent(session_id="s1", seq=1, turn=1, at=datetime.now(UTC), event="ask", data={"ask_id": "a1"})
-
-    async def ask_ended(of: LoggedEvent) -> LoggedEvent | None:
-        assert of is asked
-        if end is None or data is None:
-            return None
-        return LoggedEvent(session_id="s1", seq=2, turn=1, at=datetime.now(UTC), event=end, data=data)
-
-    monkeypatch.setattr(ask_ends, "ask_ended", ask_ended)
-
-    assert await close_if_ended(asked) is ended
-    assert closes == closed
-
-
 def _asked(ask_id: str) -> LoggedEvent:
-    return LoggedEvent(session_id="s1", seq=1, turn=1, at=datetime.now(UTC), event="ask", data={"ask_id": ask_id})
+    data = {"ask_id": ask_id, "expiry_at": _EXPIRY.isoformat()}
+    return LoggedEvent(session_id="s1", seq=1, turn=1, at=datetime.now(UTC), event="ask", data=data)
 
 
 @dataclass
@@ -235,4 +207,5 @@ async def test_a_take_over_withdraws_only_the_unheld_asks_nothing_ended_and_no_a
     await withdraw_unheld_asks(cast(Any, held), cast(Any, write), [ended_since, awaited, lost])
 
     withdrawn = {"ask_id": "lost", "cause": "worker lost"}
-    assert write.acts == [("append", "ask.withdrawn", withdrawn), ("command", "withdraw", withdrawn)]
+    closing = {**withdrawn, "expiry_at": _EXPIRY.isoformat()}
+    assert write.acts == [("append", "ask.withdrawn", withdrawn), ("command", "withdraw", closing)]

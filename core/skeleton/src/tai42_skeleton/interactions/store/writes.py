@@ -7,12 +7,13 @@ cap, and prune an abandoned or timed-out question.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import (
+    AskWithdrawnError,
     DeliveryAddress,
     InteractionRequest,
     InteractionState,
@@ -120,9 +121,12 @@ class _StoreWrites(_StoreWritesBase):
         index (``run_parks_key``), so a kill reaches every park of the run.
 
         A park for a run that was taken down (its ``run_killed_key`` mark stands) is refused
-        with :class:`~tai42_contract.interactions.ParkRunTakenDownError` and nothing is written.
+        with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, a session's ask whose
+        withdrawn mark stands (``withdrawn_key``) with :class:`~tai42_contract.interactions.AskWithdrawnError`:
+        nothing of it is written then, and the open slot it reserved is released.
         """
         if run_delivery_id is not None and await r.exists(self.run_killed_key(run_delivery_id)):
+            await self._release_reserved_slot(r, request, to, open_member_reserved)
             raise ParkRunTakenDownError(
                 f"interaction {request.interaction_id!r}: its run was taken down; nothing of it parks again"
             )
@@ -145,12 +149,51 @@ class _StoreWrites(_StoreWritesBase):
             request, continuation_fingerprint, thread_id, to, delivery, run_delivery_id
         )
         new_media_ids = ttl._media_ids_of(request)
-        pipe = r.pipeline()
-        index_keys = self._queue_record_writes(
-            pipe, request, state_mapping, ticket, ticket_ttl, open_member_reserved, to
-        )
-        self._queue_ttls(pipe, request, idle_ttl, index_keys, new_media_ids)
-        await pipe.execute()
+
+        def queue(pipe: Any) -> None:
+            index_keys = self._queue_record_writes(
+                pipe, request, state_mapping, ticket, ticket_ttl, open_member_reserved, to
+            )
+            self._queue_ttls(pipe, request, idle_ttl, index_keys, new_media_ids)
+
+        if request.session is None:
+            pipe = r.pipeline()
+            queue(pipe)
+            await pipe.execute()
+            return
+        cause = await self._add_unless_withdrawn(r, request.interaction_id, queue)
+        if cause is not None:
+            await self._release_reserved_slot(r, request, to, open_member_reserved)
+            raise AskWithdrawnError(f"ask {request.interaction_id!r} was withdrawn ({cause}) before it was persisted")
+
+    async def _add_unless_withdrawn(self, r: Redis, interaction_id: str, queue: Callable[[Any], None]) -> str | None:
+        """Run the session ask's writes ``queue`` queues in one MULTI WATCHing its withdrawn mark.
+
+        The mark's cause, nothing written, where the mark stands; ``None`` once the writes ran.
+        """
+        withdrawn_key = self.withdrawn_key(interaction_id)
+        async with r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(withdrawn_key)
+                    cause = await pipe.get(withdrawn_key)
+                    if cause is not None:
+                        await pipe.reset()
+                        return str(cause)
+                    pipe.multi()
+                    queue(pipe)
+                    await pipe.execute()
+                except WatchError:
+                    continue
+                else:
+                    return None
+
+    async def _release_reserved_slot(
+        self, r: Redis, request: InteractionRequest, to: AskTo, open_member_reserved: bool
+    ) -> None:
+        """Release the open slot ``reserve_open_slot`` reserved for a refused ``request``."""
+        if open_member_reserved:
+            await r.zrem(self._open_key_for(to), request.interaction_id)
 
     def _build_state_mapping(
         self,

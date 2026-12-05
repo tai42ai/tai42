@@ -219,6 +219,13 @@ class _StoreKeys:
         """
         return f"{self._p}run-killed:{run_delivery_id}"
 
+    def withdrawn_key(self, interaction_id: str) -> str:
+        """The mark a session's withdrawal writes where no state of its ask is held yet, holding the cause.
+
+        While it stands the ask's persist is refused; it lapses at the ask's expiry.
+        """
+        return f"{self._p}withdrawn:{interaction_id}"
+
     def kill_due_key(self, interaction_id: str) -> str:
         """The durable KILL-DUE record for one whole-run kill, mirroring the continuation-due outbox.
 

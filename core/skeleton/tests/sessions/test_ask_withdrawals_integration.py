@@ -1,6 +1,7 @@
 """A session ask withdrawn, on a REAL Postgres and Redis: the session runs again where its turn goes on, and the
-machinery's close is a command of the queue, executed again by the next holder where a hold lost it; a take-over
-withdraws the kind's ask a lost holder logged and never persisted.
+machinery's close is a command of the queue, executed again by the next holder where a hold lost it, and a close
+that lands before its ask's persist refuses that persist, in every order of the two; a take-over withdraws the kind's
+ask a lost holder logged and never persisted.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -24,7 +25,7 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
-from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.sessions.actor import ask_ends, asks
@@ -167,11 +168,16 @@ async def test_a_stop_writes_each_withdrawal_and_its_close_in_one_transaction(as
     withdrawn = await world.until_event(session_id, "ask.withdrawn", count=2)
     await until_commands_done(world, session_id, "withdraw", count=2)
     rows = await _withdraw_rows(session_id)
-    assert [payload for _, payload in rows] == [
+    expiry = {
+        str(asked.data["ask_id"]): asked.data["expiry_at"] for asked in await world.events_named(session_id, "ask")
+    }
+    assert [event.data for event in withdrawn] == [
         {"ask_id": ask_id, "cause": "stopped"},
         {"ask_id": second, "cause": "stopped"},
     ]
-    assert [event.data for event in withdrawn] == [payload for _, payload in rows]
+    assert [payload for _, payload in rows] == [
+        {**event.data, "expiry_at": expiry[event.data["ask_id"]]} for event in withdrawn
+    ]
     assert [written_at for written_at, _ in rows] == [event.at for event in withdrawn]
     assert await interaction_status(ask_id) == ("withdrawn", "stopped")
     assert await interaction_status(second) == ("withdrawn", "stopped")
@@ -206,7 +212,7 @@ async def test_a_close_that_raised_fails_the_hold_and_the_next_holder_executes_i
     session_id, ask_id = await _ask_pending(world)
     refused = RuntimeError("the interactions store refused the close")
 
-    async def refusing(interaction_id: str, cause: str) -> bool:
+    async def refusing(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
         raise refused
 
     monkeypatch.setattr(ask_ends, "withdraw_session_ask", refusing)
@@ -280,21 +286,30 @@ def _deliveries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return delivered
 
 
-async def test_a_withdrawal_logged_while_its_ask_persists_closes_it_once_persisted(
+async def test_a_close_executed_before_its_ask_persists_leaves_nothing_held_even_where_its_raise_is_then_cancelled(
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
     delivered = _deliveries(monkeypatch)
-    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+    persisted = AskDraft.persist
+
+    async def persisted_then_cancelled(draft: AskDraft) -> Any:
+        await persisted(draft)
+        raise asyncio.CancelledError
+
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch, persisted_then_cancelled)
+    await until_commands_done(world, session_id, "withdraw")
 
     persist.set()
-    ask_id = await raising
-    assert delivered == []
+    await asyncio.wait([raising])
 
-    await until_commands_done(world, session_id, "withdraw")
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
-    with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
+    (asked,) = await world.events_named(session_id, "ask")
+    ask_id = str(asked.data["ask_id"])
+    assert await interaction_status(ask_id) is None
+    assert delivered == []
+    with pytest.raises(NotFoundError, match=r"^Interaction not found$"):
         await answer_interaction(ask_id, True)
+    assert raising.result() == ask_id
 
 
 async def test_a_raise_that_fails_after_its_ask_was_withdrawn_logs_no_second_end(
@@ -314,21 +329,56 @@ async def test_a_raise_that_fails_after_its_ask_was_withdrawn_logs_no_second_end
     assert [event.data["cause"] for event in await world.events_named(session_id, "ask.withdrawn")] == ["stopped"]
 
 
-async def test_a_persist_landing_after_its_ask_s_close_closed_nothing_is_closed_by_its_raise(
+async def test_a_raise_cancelled_once_its_persist_landed_leaves_its_ask_to_its_close(
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
     delivered = _deliveries(monkeypatch)
-    _close_lost(monkeypatch)
-    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+    persisted = AskDraft.persist
+
+    async def persisted_then_cancelled(draft: AskDraft) -> Any:
+        await persisted(draft)
+        raise asyncio.CancelledError
+
+    closing = asyncio.Event()
+    monkeypatch.setattr(ask_ends, "execute_withdraw", call_held_between(asyncio.Event(), closing, execute_withdraw))
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch, persisted_then_cancelled)
+
+    persist.set()
+    with pytest.raises(asyncio.CancelledError):
+        await raising
     (asked,) = await world.events_named(session_id, "ask")
-    assert await withdraw_session_ask(str(asked.data["ask_id"]), "stopped") is False
+    ask_id = str(asked.data["ask_id"])
+    assert await interaction_status(ask_id) == ("pending", None)
+
+    closing.set()
+    await until_commands_done(world, session_id, "withdraw")
+    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert delivered == []
+    with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
+        await answer_interaction(ask_id, True)
+
+
+async def test_a_close_lost_before_its_ask_persisted_is_executed_on_the_persisted_ask_by_the_next_holder(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    delivered = _deliveries(monkeypatch)
+    reached = _close_lost(monkeypatch)
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
+    await asyncio.wait_for(reached.wait(), 10)
 
     persist.set()
     ask_id = await raising
-
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
     assert delivered == []
+    assert await interaction_status(ask_id) == ("pending", None)
+
+    await holder_lost(session_id)
+    monkeypatch.setattr(ask_ends, "execute_withdraw", execute_withdraw)
+    await walked(session_id)
+
+    await until_commands_done(world, session_id, "withdraw")
+    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
 
 
 async def _raise_lost_before_its_persist(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
