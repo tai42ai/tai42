@@ -8,7 +8,6 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,11 +18,11 @@ from tai42_contract.agent_kinds.events import FinalMessage, MessageDeltaEvent, M
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
+from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.writes import LeaseLostError
 
-from .conftest import ENGINE_ORIGIN, held_session, holding_until
+from .conftest import ENGINE_ORIGIN, held_session, holding_until, running_turn
 
 
 class _TurnCleanupBroke(BaseException):
@@ -48,16 +47,7 @@ def _turn_cleaning_up(cleaned: list[str], *, breaks: bool = False) -> Coroutine[
 
 def _run_turn_on(holder: Holder, turn_run: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
     """Make ``turn_run`` the task of the turn ``holder`` runs; that task."""
-    turn = RunningTurn(
-        number=1,
-        command_id=1,
-        input_id="i-1",
-        door="d",
-        principal="p",
-        key=None,
-        run_id="turn-s-1-1",
-        started_at=datetime.now(UTC),
-    )
+    turn = running_turn(input_id="i-1", door="d")
     turn.task = asyncio.create_task(turn_run)
     holder.held.turn = turn
     return turn.task
@@ -280,16 +270,7 @@ def _kind_holder(monkeypatch: pytest.MonkeyPatch, ends: asyncio.Event, *, engine
 
     monkeypatch.setattr(held, "reread", reread)
     if engine_turn:
-        held.turn = RunningTurn(
-            number=1,
-            command_id=1,
-            input_id=None,
-            door="engine",
-            principal="p",
-            key=None,
-            run_id="turn-s-1-1",
-            started_at=datetime.now(UTC),
-        )
+        held.turn = running_turn(input_id=None, door="engine")
     return holding_until(monkeypatch, Holder(held, continued=True), ends)
 
 

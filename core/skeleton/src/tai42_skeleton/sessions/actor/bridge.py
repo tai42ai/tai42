@@ -10,10 +10,10 @@ runs, else registered with a new task before anything is awaited; the task reads
 answers an id the log already holds from it, so an id is run once; else it writes its ``bridge.call``, runs its
 dispatch and writes its end — its own result, or ``stopped`` where its turn's stop ended it — and the kind's awaiting
 ``call`` returns what the task returns, once that end is written. The caller's own cancel ends its wait and nothing of
-the call. Nothing but ``end_call`` cancels a call's task, and the holder awaits the tasks shielded from its own cancel,
-so a call's end once begun is written and answered to its caller. A call whose hold ends while it runs ends with it,
-its dispatch cancelled and nothing written, the next holder's take-over writing its end; a call whose end the hold
-could not write is answered as that take-over writes it.
+the call. Only ``end_call`` and a second cancel of the hold's end cancel a call's task: the hold's end waits for the
+tasks through its first cancel, so there a call's end once begun is written and answered to its caller. A call whose
+hold ends while it runs ends with it, its dispatch cancelled and nothing written, the next holder's take-over writing
+its end; a call whose end the hold could not write is answered as that take-over writes it.
 """
 
 from __future__ import annotations

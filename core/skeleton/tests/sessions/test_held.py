@@ -5,23 +5,22 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 
 import pytest
 
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
 
-from .conftest import held_session
+from .conftest import held_session, running_turn
 
 
 def _engine_turn() -> RunningTurn:
-    return _turn(input_id=None, door="engine")
+    return running_turn(input_id=None, door="engine")
 
 
 def _input_turn(failure: BaseException | None) -> RunningTurn:
     """An input's turn whose task settles it with ``failure``."""
-    turn = _turn(input_id="in-1", door="api:sessions")
+    turn = running_turn(input_id="in-1", door="api:sessions")
 
     async def run() -> None:
         turn.failure = failure
@@ -46,19 +45,6 @@ async def test_an_input_turn_whose_run_failed_raises_the_failure_to_its_waiter_a
     assert raised.value is failure
     assert turn.task is not None
     assert turn.task.done()
-
-
-def _turn(*, input_id: str | None, door: str) -> RunningTurn:
-    return RunningTurn(
-        number=1,
-        command_id=1,
-        input_id=input_id,
-        door=door,
-        principal="p-1",
-        key=None,
-        run_id="turn-s-1",
-        started_at=datetime(2026, 6, 1, tzinfo=UTC),
-    )
 
 
 async def test_an_engine_turn_ended_returns_its_waiter() -> None:

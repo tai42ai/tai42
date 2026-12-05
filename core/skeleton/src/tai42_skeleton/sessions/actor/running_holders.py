@@ -1,7 +1,8 @@
 """This worker's running holders: each session's holder task, started here, looked up and stopped.
 
 The worker's stop tells each holder, waits for their tasks side by side up to ``TAI_SESSIONS_STOP_SECONDS`` from its
-word, then ends the tasks still running; a holder served while the stop runs is told as it starts.
+word, then cancels the tasks still running and waits for their ends; a holder served while the stop runs is told as
+it starts.
 """
 
 from __future__ import annotations
@@ -66,8 +67,8 @@ def _running() -> dict[asyncio.Task[None], str]:
 async def stop_holders() -> None:
     """Stop every holder of this worker; each lease lapses and the next taker reattaches.
 
-    Each holder ends its hold between its acts; past the bound the task of each one still holding is ended outright,
-    a lost holder.
+    Each holder ends its hold between its acts; past the bound the task of each one still holding is cancelled, a
+    lost holder, its end still waiting for its turn's cleanup, its bridge calls and its acts in flight.
     """
     global _stopping
     _stopping = True

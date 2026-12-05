@@ -52,7 +52,7 @@ from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.bridge import BridgeEndWriter, BridgeEventWriter, CallEnd
-from tai42_skeleton.sessions.actor.held import HeldSession, Hold
+from tai42_skeleton.sessions.actor.held import HeldSession, Hold, RunningTurn
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -320,6 +320,20 @@ class SessionWorld:
         sending = asyncio.create_task(self.send(session_id, text))
         await self.until_kind_called("start held")
         return session_id, sending
+
+
+def running_turn(*, input_id: str | None, door: str) -> RunningTurn:
+    """The first turn of a held session, taken at ``door`` (from ``input_id``, where an input started it)."""
+    return RunningTurn(
+        number=1,
+        command_id=1,
+        input_id=input_id,
+        door=door,
+        principal="p-1",
+        key=None,
+        run_id="turn-s-1-1",
+        started_at=datetime.now(UTC),
+    )
 
 
 def held_session(
@@ -942,6 +956,7 @@ __all__ = [
     "raised_after_failure",
     "release_outcomes",
     "resolved_connection",
+    "running_turn",
     "taken_by_another_worker",
     "taken_by_the_next_holder",
     "the_commands_stream_breaks",

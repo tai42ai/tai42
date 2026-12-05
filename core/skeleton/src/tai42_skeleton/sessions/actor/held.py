@@ -201,10 +201,10 @@ class HeldSession:
 
     @asynccontextmanager
     async def acting(self) -> AsyncIterator[None]:
-        """One act through the hold: refused once the hold has ended, else in the hold's record until it ends.
+        """One act through the hold: an ended hold begins none, and its end returns after every act begun before it.
 
-        The check and the record are one step, so the hold's end, which waits for the acts in its record, returns
-        after every act that passed the check.
+        Each act begun before the end lands or fails. The check and the record are one step, so no act that passed the
+        check is missing from the record the end waits on.
         """
         self.require_hold()
         # The act ends on the hold it began on: a fork-opened view takes a hold of its own at the fork's end.
@@ -219,8 +219,7 @@ class HeldSession:
     async def fenced(self) -> AsyncIterator[SessionWrite]:
         """A write fenced by this holder's lease on the session, and on the other session of a fork it runs.
 
-        An act through the hold (``acting``): once the hold has ended no write begins and no lease is renewed through
-        either view, and the hold's end returns after every write begun before it.
+        Each write is an act through the hold (``acting``).
         """
         async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
             yield write
