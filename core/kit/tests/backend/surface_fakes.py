@@ -23,6 +23,7 @@ from tai42_contract.ownership import (
     OwnershipAct,
     RecordDisabledError,
     RecordOutOfReachError,
+    UpsertDecision,
 )
 
 from tai42_kit.backend.settings import BackendDispatchSettings
@@ -110,12 +111,13 @@ class SurfaceOwnership:
     @asynccontextmanager
     async def owners_upsert[R: OwnedRecord](
         self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
-    ) -> AsyncIterator[R | None]:
+    ) -> AsyncIterator[UpsertDecision[R]]:
         record = await read()
         if record is not None:
             await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
-        self.writes.append(self.acting if record is None else record.owner)
-        yield record
+        owner = self.acting if record is None else record.owner
+        self.writes.append(owner)
+        yield UpsertDecision(owner=owner, record=record)
 
 
 class SurfaceApp:

@@ -17,6 +17,7 @@ from tai42_contract.backend import (
     SCHEDULE_NAME_KEY,
     CallbackSchema,
     IntervalCadence,
+    ScheduleOwnership,
     TaskWaitTimeoutError,
 )
 from tai42_contract.extensions import ExtensionKind
@@ -27,7 +28,6 @@ from tai42_kit.backend import ASYNC_TASK_EXTENSION, BACKEND_TASK_OPTS, SYNC_TASK
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_OWNERSHIP_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
@@ -38,8 +38,6 @@ from tai42_kit.utils.unset import UNSET
 
 from .branch_fakes import BranchApp, BranchSettings, FakeTaskDoor
 from .surface_fakes import OWNERSHIP, FakeStore
-
-_STAMPED = OWNERSHIP.model_dump(mode="json")
 
 _HOURLY = {"kind": "interval", "every": 3600, "relative": False}
 _TOOL_NAME_ARG = BranchSettings().tool_name_arg
@@ -219,7 +217,6 @@ async def test_the_schedule_branch_writes_one_running_record_naming_the_tool(
                 SCHEDULE_RUNS_AS_ARG: "svc-key",
                 SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
                 SCHEDULE_CONTRACT_ARG: contract,
-                SCHEDULE_OWNERSHIP_ARG: _STAMPED,
             },
         )
 
@@ -233,17 +230,18 @@ async def test_the_schedule_branch_writes_one_running_record_naming_the_tool(
     assert record.kwargs[SCHEDULE_RUNS_AS_ARG] == "svc-key"
     assert record.kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] == "fp-1"
     assert record.kwargs[SCHEDULE_CONTRACT_ARG] == contract
-    # The stamped ownership is the new record's own, never a job kwarg.
+    # The new record is owned by the acting principal, its ownership never a job kwarg.
     assert record.ownership == OWNERSHIP
-    assert SCHEDULE_OWNERSHIP_ARG not in record.kwargs
 
 
-async def test_the_schedule_branch_requires_the_stamped_ownership_of_a_new_name(
-    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+async def test_the_schedule_branch_stores_a_new_name_owned_by_the_owner_the_write_decided(
+    app: BranchApp, branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    with platform_schedule_write(), pytest.raises(ValueError, match=f"{SCHEDULE_OWNERSHIP_ARG} is required"):
+    app.ownership.acting = "dora"
+    with platform_schedule_write():
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
-    assert writer.writes == []
+    [record] = writer.writes
+    assert record.ownership == ScheduleOwnership(owner="dora", visibility="private", enabled=True, shared_with=None)
 
 
 async def test_the_schedule_branch_over_a_stored_name_is_its_owner_s_edit_its_ownership_kept(
@@ -252,9 +250,7 @@ async def test_the_schedule_branch_over_a_stored_name_is_its_owner_s_edit_its_ow
     shared = OWNERSHIP.model_copy(update={"visibility": "shared", "shared_with": "*"})
     writer.seed("s", ownership=shared)
     with platform_schedule_write():
-        await branch(SCHEDULE_EXTENSION)(
-            1, backend_schedule_name="s", backend_schedule=_HOURLY, **{SCHEDULE_OWNERSHIP_ARG: _STAMPED}
-        )
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
     assert writer.writes[0].ownership == shared
 
 
@@ -266,9 +262,7 @@ async def test_the_schedule_branch_never_writes_over_another_principal_s_schedul
         platform_schedule_write(),
         pytest.raises(RecordOutOfReachError, match=r"^schedule s is not yours or does not exist$"),
     ):
-        await branch(SCHEDULE_EXTENSION)(
-            1, backend_schedule_name="s", backend_schedule=_HOURLY, **{SCHEDULE_OWNERSHIP_ARG: _STAMPED}
-        )
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
     assert writer.writes == []
 
 
@@ -301,9 +295,7 @@ async def test_the_schedule_branch_takes_a_relative_cadence_a_writer_honours(
     writer.relative_intervals = True
     relative = {"kind": "interval", "every": 60, "relative": True}
     with platform_schedule_write():
-        await branch(SCHEDULE_EXTENSION)(
-            1, backend_schedule_name="s", backend_schedule=relative, **{SCHEDULE_OWNERSHIP_ARG: _STAMPED}
-        )
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)
     assert writer.writes[0].cadence == IntervalCadence(every=60.0, relative=True)
 
 

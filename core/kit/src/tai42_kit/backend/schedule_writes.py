@@ -29,7 +29,6 @@ from tai42_contract.backend.scheduling import (
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
-    SCHEDULE_OWNERSHIP_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
 )
@@ -78,19 +77,15 @@ async def owned_stored_schedule(store: ScheduleStore, name: str) -> OwnedSchedul
 
 
 @asynccontextmanager
-async def written_ownership(store: ScheduleStore, name: str, stamped: Any) -> AsyncIterator[ScheduleOwnership]:
+async def written_ownership(store: ScheduleStore, name: str) -> AsyncIterator[ScheduleOwnership]:
     """Run the ``async with`` body — a write of the schedule ``name`` — and yield the ownership it stores.
 
     The schedule is read under its lock, held through the body. A name already stored is its
-    owner's edit, asked of the one ownership check, and keeps its ownership; a new one takes the
-    ownership the create door stamped, which it must carry.
+    owner's edit, asked of the one ownership check, and keeps its ownership; a new one is a create
+    owned by the owner the write decided, with a create's ownership fields.
     """
     async with tai42_app.ownership.owners_upsert(
         SCHEDULE_KIND, name, feature=SCHEDULE_FEATURE, read=lambda: owned_stored_schedule(store, name)
-    ) as existing:
-        if existing is not None:
-            yield existing.stored_ownership()
-            return
-        if stamped is None:
-            raise ValueError(f"{SCHEDULE_OWNERSHIP_ARG} is required")
-        yield ScheduleOwnership.model_validate(stamped)
+    ) as decided:
+        record = decided.record if decided.record is not None else OwnedSchedule(owner=decided.owner)
+        yield record.stored_ownership()

@@ -24,7 +24,7 @@ from tai42_contract.ownership import OwnerRewrite
 from tai42_skeleton.operations.errors import standing_changed_refusal
 from tai42_skeleton.ownership.end_rows import EndParty, ended_party_on, release_pass_claim_on
 from tai42_skeleton.ownership.holds import new_holder_token
-from tai42_skeleton.ownership.owed_tells import FormerOwnerNotToldError
+from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.record_lock import records_locked_under_share
 from tai42_skeleton.ownership.standing import read_owners_standing
 from tai42_skeleton.ownership.team_things import another_makers_team_thing, transfer_receiver
@@ -71,7 +71,7 @@ async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None)
 
     Refused as the transfer's reach and receiver refuse it; a receiver that has ended, and a caller
     removed or disabled since its bind, are refused under the share, nothing written. Raises
-    :class:`~tai42_skeleton.ownership.owed_tells.FormerOwnerNotToldError` where the
+    :class:`~tai42_skeleton.ownership.owed_completion.FormerOwnerNotToldError` where the
     record landed and its former owner's notification could not be written.
     """
     holder = new_holder_token()

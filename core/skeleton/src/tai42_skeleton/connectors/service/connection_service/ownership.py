@@ -12,6 +12,9 @@ from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from .persist import _persist, slot_of
 
+#: The role-gated feature a connection's reads and acts are asked under.
+CONNECTION_FEATURE = "connections"
+
 
 async def _read_all() -> list[tuple[str, ConnectionRecord]]:
     """Every connection by its id, lapsed ones included; a row that cannot be opened raises."""

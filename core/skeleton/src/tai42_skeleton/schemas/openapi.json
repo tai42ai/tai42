@@ -28274,7 +28274,7 @@
     },
     "/api/auth/member-actions/invoke": {
       "post": {
-        "description": "Invoke one declared member action by its opaque key (admin only).\n\nThe key decodes to ``(provider, action_id)`` and the optional handle to the\n``(provider, target)`` the action acts on; a malformed token or a key/handle naming\ndifferent providers is a loud :class:`BadRequestError`. The per-action ``input`` is\nvalidated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type\nerror is a 422, an unknown key is ignored). The provider's typed failure propagates and\nthe platform reads no field of the opaque result.",
+        "description": "Invoke one declared member action by its opaque key (admin only).\n\nThe key decodes to ``(provider, action_id)`` and the optional handle to the\n``(provider, target)`` the action acts on; a malformed token or a key/handle naming\ndifferent providers is a loud :class:`BadRequestError`. The per-action ``input`` is\nvalidated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type\nerror is a 422, an unknown key is ignored). The provider's typed failure propagates and\nthe platform reads no field of the opaque result. An action that ended a principal and\ncompleted, the end's step failed or a reader of it not yet notified, answers 503 once the\nprovider finished its steps, the principal ended and the ownership completer completing the end.",
         "operationId": "post_api_auth_member_actions_invoke",
         "requestBody": {
           "content": {
@@ -28364,6 +28364,16 @@
               }
             },
             "description": "Request failed validation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -28572,7 +28582,7 @@
     },
     "/api/auth/principals/{user_id}": {
       "delete": {
-        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal whose end's notification cannot be written answers 503,\nthe principal removed and the ownership completer writing the notification. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
+        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal whose end's step fails answers 503, the principal removed\nand the ownership completer completing the end; one whose end's notification cannot be written\nanswers 503, the principal removed and the ownership completer writing the notification. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
         "operationId": "delete_api_auth_principals_user_id",
         "parameters": [
           {
@@ -28666,7 +28676,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A disable whose end's notification cannot be written answers\n503, the principal disabled and the ownership completer writing the notification. A\ndisplay-name edit is accepted for any kind. Returns the updated principal; a missing\nprincipal is a 404.",
+        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A disable whose end's step fails answers 503, the principal\ndisabled and the ownership completer completing the end; one whose end's notification cannot be\nwritten answers 503, the principal disabled and the ownership completer writing the\nnotification. A\ndisplay-name edit is accepted for any kind. Returns the updated principal; a missing\nprincipal is a 404.",
         "operationId": "put_api_auth_principals_user_id",
         "parameters": [
           {

@@ -12,11 +12,14 @@ as it is.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel
+from starlette.requests import Request
 from tai42_contract.access_control.identity import AuthIdentity
 from tai42_contract.accounts import (
     AccountsProvider,
@@ -35,13 +38,19 @@ from tai42_contract.accounts.errors import (
 from tai42_contract.accounts.models import SessionRevocation
 from tai42_contract.errors import OperationError
 from tai42_contract.template import TemplatedText
+from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.access_control import roles
+from tai42_skeleton.access_control.roles import SkeletonAccountsAdminServices
+from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     ValidationRejectedError,
+    operation_metadata_of,
+    register_operation_route,
 )
 from tai42_skeleton.operations import member_actions as member_actions_ops
 from tai42_skeleton.operations import members as members_ops
@@ -50,6 +59,11 @@ from tai42_skeleton.operations.member_actions import (
     _decode_handle,
     _encode_action_key,
     _encode_handle,
+)
+from tai42_skeleton.ownership.owed_completion import (
+    CompletionOwedError,
+    PrincipalEndNotCompleteError,
+    PrincipalEndNotToldError,
 )
 
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
@@ -435,3 +449,141 @@ async def test_join_raises_loud_on_a_dangling_principal_id(
 
     with pytest.raises(OperationFailedError, match="missing-pid"):
         await members_ops.list_members()
+
+
+class _DisablingProvider(_NeutralActionsProvider):
+    """A provider whose row action disables its target through the platform's admin services, then its own steps."""
+
+    def __init__(self, *, then_raise: Exception | None = None) -> None:
+        super().__init__(_empty())
+        self._then_raise = then_raise
+        self.later_steps: list[str] = []
+
+    async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
+        assert target is not None
+        await SkeletonAccountsAdminServices().set_user_disabled(target, True)
+        self.later_steps.append(f"sessions of {target} deleted")
+        if self._then_raise is not None:
+            raise self._then_raise
+        self.later_steps.append(f"{target} marked disabled")
+        return _PokeResult(link=f"disabled:{target}")
+
+
+def _end_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
+    async def landed_owing(user_id: str, disabled: bool) -> None:
+        raise owed(user_id)
+
+    monkeypatch.setattr(roles, "set_principal_disabled", landed_owing)
+
+
+def _end_landed_untold(monkeypatch: pytest.MonkeyPatch) -> None:
+    _end_landed_owing(
+        monkeypatch,
+        lambda user_id: PrincipalEndNotToldError(user_id, "disabled", "administrator A", RuntimeError("feed down")),
+    )
+
+
+_OWED_COMPLETIONS = [
+    pytest.param(
+        lambda user_id: PrincipalEndNotToldError(user_id, "disabled", "administrator A", RuntimeError("feed down")),
+        "principal usr-2 was disabled; administrator A is not yet told: feed down",
+        id="a reader not told",
+    ),
+    pytest.param(
+        lambda user_id: PrincipalEndNotCompleteError(user_id, "disabled", TimeoutError("vendor revocation timed out")),
+        "principal usr-2 was disabled; its end is not yet complete: vendor revocation timed out",
+        id="a step not done",
+    ),
+]
+
+
+@pytest.mark.parametrize(("owed", "text"), _OWED_COMPLETIONS)
+async def test_invoke_answers_503_for_an_end_that_landed_owing_its_completion_after_the_provider_finished_its_steps(
+    monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError], text: str
+) -> None:
+    _as_admin(monkeypatch, member_actions_ops)
+    _end_landed_owing(monkeypatch, owed)
+    provider = _DisablingProvider()
+    _register("neutral", provider)
+
+    with pytest.raises(CompletionOwedError) as raised:
+        await member_actions_ops.invoke_member_action(
+            action_key=_encode_action_key("neutral", "poke"),
+            target_handle=_encode_handle("neutral", "usr-2"),
+            input={"reason": "x"},
+        )
+
+    assert type(raised.value) is type(owed("usr-2"))
+    assert raised.value.status == 503
+    assert str(raised.value) == text
+    assert provider.later_steps == ["sessions of usr-2 deleted", "usr-2 marked disabled"]
+
+
+async def test_invoke_answers_the_provider_s_own_refusal_over_an_end_that_landed_untold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _as_admin(monkeypatch, member_actions_ops)
+    _end_landed_untold(monkeypatch)
+    provider = _DisablingProvider(then_raise=MemberActionConflictError("the row moved"))
+    _register("neutral", provider)
+
+    with pytest.raises(ConflictError, match=r"^the row moved$") as raised:
+        await member_actions_ops.invoke_member_action(
+            action_key=_encode_action_key("neutral", "poke"),
+            target_handle=_encode_handle("neutral", "usr-2"),
+            input={"reason": "x"},
+        )
+
+    assert raised.value.status == 409
+    assert provider.later_steps == ["sessions of usr-2 deleted"]
+
+
+def _invoke_request(body: dict[str, Any]) -> Request:
+    """A minimal ASGI request carrying ``body`` as JSON, for driving the invoke route's handler."""
+    payload = json.dumps(body).encode()
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/auth/member-actions/invoke",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "path_params": {},
+    }
+    return Request(scope, receive)
+
+
+async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_untold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _as_admin(monkeypatch, member_actions_ops)
+    _end_landed_untold(monkeypatch)
+    provider = _DisablingProvider()
+    _register("neutral", provider)
+    handler = register_operation_route(
+        _SpecApp(),
+        operation_metadata_of(member_actions_ops.invoke_member_action),
+        path="/api/auth/member-actions/invoke",
+        method="POST",
+        action="fenced",
+        door=TEST_ROUTES_DOOR.name,
+    )
+
+    response = await handler(
+        _invoke_request(
+            {
+                "action_key": _encode_action_key("neutral", "poke"),
+                "target_handle": _encode_handle("neutral", "usr-2"),
+                "input": {"reason": "x"},
+            }
+        )
+    )
+
+    assert response.status_code == 503
+    assert json.loads(bytes(response.body)) == {
+        "error": "principal usr-2 was disabled; administrator A is not yet told: feed down"
+    }
+    assert provider.later_steps == ["sessions of usr-2 deleted", "usr-2 marked disabled"]

@@ -16,7 +16,7 @@ from tai42_contract.storage import StoragePathConflictError, directory_prefix
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.ownership_acts import created_ownership
-from tai42_skeleton.ownership import check_act, creating_owner, owned_writes, owners_upsert, records_in_reach
+from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.ownership import (
     FILE_FEATURE,
@@ -222,9 +222,10 @@ async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awai
     _refuse_reserved_key(resource_id)
     async with owners_upsert(
         FILE_KIND, resource_id, feature=FILE_FEATURE, read=lambda: stored_file_ownership().get(resource_id)
-    ) as existing:
+    ) as decided:
+        existing = decided.record
         if existing is None:
-            ownership = StoredFileOwnership(**created_ownership(creating_owner(FILE_KIND)))
+            ownership = StoredFileOwnership(**created_ownership(decided.owner))
             try:
                 return await create_stored_file(resource_id, ownership, write_object, standing=nullcontext())
             except StoredFileClaimedError as exc:

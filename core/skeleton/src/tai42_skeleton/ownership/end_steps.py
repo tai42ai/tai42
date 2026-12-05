@@ -46,7 +46,7 @@ from tai42_skeleton.ownership.end_rows import (
     release_end_on,
     write_step_on,
 )
-from tai42_skeleton.ownership.owed_tells import PrincipalEndNotToldError
+from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.tells import tell_administrator, tell_ended_principal
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -310,13 +310,19 @@ async def _tell(end_id: str, holder: str) -> None:
 async def complete_end(row: EndRow, holder: str) -> None:
     """Complete the end ``row`` held by ``holder``: its steps where it is not done, then its notifications.
 
-    A step that fails raises, the record not done and its hold lapsing with the lease; a notification
-    that cannot be written raises
-    :class:`~tai42_skeleton.ownership.owed_tells.PrincipalEndNotToldError`, the record done and its
+    A step that fails raises
+    :class:`~tai42_skeleton.ownership.owed_completion.PrincipalEndNotCompleteError` from its error, the
+    record not done and its hold lapsing with the lease; a notification that cannot be written raises
+    :class:`~tai42_skeleton.ownership.owed_completion.PrincipalEndNotToldError`, the record done and its
     reader owed.
     """
-    if row.done_at is None and await _run_steps(row.id, holder, row.kind) is None:
-        return
+    if row.done_at is None:
+        try:
+            stepped = await _run_steps(row.id, holder, row.kind)
+        except Exception as exc:
+            raise PrincipalEndNotCompleteError(row.principal, row.kind, exc) from exc
+        if stepped is None:
+            return
     await _tell(row.id, holder)
 
 

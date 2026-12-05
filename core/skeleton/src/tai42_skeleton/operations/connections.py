@@ -52,6 +52,7 @@ from tai42_skeleton.connectors.runtime.probe import probe
 from tai42_skeleton.connectors.runtime.refresh import serve_record
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
 from tai42_skeleton.connectors.service import connection_service
+from tai42_skeleton.connectors.service.connection_service.ownership import CONNECTION_FEATURE
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
 from tai42_skeleton.connectors.store.persistence import (
@@ -76,9 +77,6 @@ from tai42_skeleton.operations.response_models.connectors import ConnectorReencr
 from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_permitting
 
 logger = logging.getLogger(__name__)
-
-#: The feature a connection's reads and acts are asked under.
-FEATURE = "connections"
 
 # Hard cap on the connections-list ``limit`` query argument — a guard against an absurd page size,
 # not a default (an absent ``limit`` returns every connection).
@@ -324,7 +322,9 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
     if not component_store_configured(SKELETON_COMPONENT):
         return ConnectionsListResponse(items=[], total=0, unhealthy=0).model_dump(mode="json")
     keyed = [(served, served.record) for served in await load_all_records()]
-    reached = [served for served, _record in await records_permitting(keyed, OwnershipAct.READ, feature=FEATURE)]
+    reached = [
+        served for served, _record in await records_permitting(keyed, OwnershipAct.READ, feature=CONNECTION_FEATURE)
+    ]
     unhealthy = sum(1 for served in reached if served.record.state != "connected")
     matched = [served for served in reached if state_filter is None or served.record.state == state_filter]
     page = matched if limit is None else matched[:limit]
@@ -344,7 +344,7 @@ async def list_connections(state: str | None = None, limit: int | None = None) -
 async def get_connection(connection_id: str) -> dict[str, Any]:
     """One connection's secret-free view, with live sub-service reachability; an unknown id is a 404."""
     served = await _served_or_404(connection_id)
-    await check_act(served.record, OwnershipAct.READ, name=connection_id, feature=FEATURE)
+    await check_act(served.record, OwnershipAct.READ, name=connection_id, feature=CONNECTION_FEATURE)
     unreachable = await _probe_unreachable(served.record)
     return connection_view(served.record, single=served.single, unreachable_sub_services=unreachable).model_dump(
         mode="json"
@@ -422,7 +422,11 @@ async def reconnect(
 ) -> dict[str, Any]:
     """Re-run the connection's recorded way, or re-make it under another; the owner's act."""
     async with owners_write(
-        CONNECTION_KIND, connection_id, OwnershipAct.EDIT, feature=FEATURE, read=lambda: _record_or_404(connection_id)
+        CONNECTION_KIND,
+        connection_id,
+        OwnershipAct.EDIT,
+        feature=CONNECTION_FEATURE,
+        read=lambda: _record_or_404(connection_id),
     ):
         result = await _service_call(
             connection_service.start_reconnect(
@@ -448,7 +452,11 @@ async def patch_sub_services(
 ) -> dict[str, Any]:
     """Toggle a connection's enabled sub-services; the owner's act."""
     async with owners_write(
-        CONNECTION_KIND, connection_id, OwnershipAct.EDIT, feature=FEATURE, read=lambda: _record_or_404(connection_id)
+        CONNECTION_KIND,
+        connection_id,
+        OwnershipAct.EDIT,
+        feature=CONNECTION_FEATURE,
+        read=lambda: _record_or_404(connection_id),
     ):
         result = await _service_call(
             connection_service.patch_sub_services(
@@ -476,7 +484,7 @@ async def disconnect(connection_id: str) -> dict[str, Any]:
         CONNECTION_KIND,
         connection_id,
         OwnershipAct.DELETE,
-        feature=FEATURE,
+        feature=CONNECTION_FEATURE,
         read=lambda: _purgeable_record_or_404(connection_id),
     ):
         result = await _service_call(connection_service.disconnect(connection_id=connection_id))
@@ -495,7 +503,7 @@ async def _share(connection_id: str, share_with: ShareWith | None) -> dict[str, 
         CONNECTION_KIND,
         connection_id,
         share_with,
-        feature=FEATURE,
+        feature=CONNECTION_FEATURE,
         read=lambda: _record_or_404(connection_id),
         write=write,
     )
@@ -563,4 +571,4 @@ async def reencrypt_connector_tokens() -> dict[str, Any]:
         raise NotSupportedError(str(exc), extra={"code": _KEK_MISCONFIGURED_CODE}) from exc
 
 
-__all__ = ["FEATURE", "connection_view", "connector_view"]
+__all__ = ["connection_view", "connector_view"]

@@ -2,7 +2,10 @@
 
 Exchange the code, persist the record (fresh connect), or replace the grant on an existing record
 (reconnect / toggle-on) — a reconnect that names the ``oauth`` way re-makes a ``form`` connection
-under it, its id, owner and visibility kept.
+under it, its id, owner and visibility kept. The write is the owner's: a fresh connect's under its
+owner's standing, a reconnect's or toggle's under the record's lock and its owner's standing, so a
+principal's end and the callback never both write one connection. The exchange runs before the
+write and the revocation of a fresh grant no record holds after it, neither under a lock.
 """
 
 from __future__ import annotations
@@ -14,9 +17,10 @@ import uuid
 from datetime import UTC, datetime
 
 from pydantic import SecretStr
-from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError
+from tai42_contract.ownership import OwnershipAct
 
 from tai42_skeleton.connectors.oauth import authorization, state
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -24,8 +28,10 @@ from tai42_skeleton.connectors.oauth.discovery import same_issuer
 from tai42_skeleton.connectors.providers.registry import not_installed_message
 from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store import client_store
+from tai42_skeleton.ownership import owned_writes, owners_write
 
 from .listing import list_the_acts_entries
+from .ownership import CONNECTION_FEATURE
 from .persist import _persist, slot_of
 
 logger = logging.getLogger(__name__)
@@ -140,9 +146,11 @@ async def complete_connect(
     )
 
     # create_only guards against a duplicate connection_id (fresh UUID, so a collision is a hard
-    # error rather than a silent overwrite); the connector's held slot raises its 409 here.
+    # error rather than a silent overwrite); the connector's held slot raises its 409 here, and an
+    # owner that ended since the start its refusal.
     try:
-        await _persist(record, create_only=True)
+        async with owned_writes(CONNECTION_KIND, (flow_state.owner,)):
+            await _persist(record, create_only=True)
     except Exception:
         # The just-issued grant is brand-new and unshared; the completion failed before it was
         # persisted, so revoke it upstream rather than orphan a live consent. Best-effort, never
@@ -231,13 +239,16 @@ async def _complete_reconnect_or_toggle(
     token_resp: oauth_client.TokenResponse,
     grant: ConnectionGrant,
 ) -> CompleteConnectResult:
-    """Replace the grant, tokens, scopes and enabled sub-services on an existing record, under the connection lock.
+    """Replace the grant, tokens, scopes and enabled sub-services on an existing record, its owner's edit.
 
+    The record is read, the edit asked of the one ownership check and its owner's standing read
+    under the record's lock, then written under the connection lock; an owner that ended, or a
+    record passed to another owner, since the start raises their refusal, nothing written.
     A ``form`` record the reconnect re-makes under the ``oauth`` way takes the way, the kind and the
     grant, its values gone. On an ``oauth`` record the old refresh token is kept, when the answer
     carries none, only if the new grant has the record's issuer and client. The record is
     ``connected`` again and ``scopes_wanted`` cleared. A write refused for the connector's slot
-    revokes the answer's fresh grant (:func:`_revoke_fresh_grant`).
+    revokes the answer's fresh grant (:func:`_revoke_fresh_grant`) once the locks are released.
 
     Once the record is persisted, the entries of the sub-services it enables are listed with it
     (:func:`list_the_acts_entries`).
@@ -246,54 +257,61 @@ async def _complete_reconnect_or_toggle(
     if not cid:
         raise oauth_client.OAuthError(f"flow operation {flow_state.operation} requires reconnect_connection_id")
 
-    async with _svc.connection_lock(cid):
-        record, started_blob = await _svc.load_record_with_blob(cid)
-        refresh_token: SecretStr | None
-        if token_resp.refresh_token:
-            refresh_token = SecretStr(token_resp.refresh_token)
-        elif record.kind == "oauth" and _same_grant(record.grant, grant):
-            refresh_token = record.refresh_token
-        else:
-            refresh_token = None
-        expires_at = token_resp.expires_at
-        if expires_at is None and refresh_token is not None:
-            # An inherited refresh token makes an answer without ``expires_in`` assume the default life.
-            expires_at = oauth_client.expiry_without_expires_in(has_refresh_token=True, guarded=resolved.guarded)
-        new_enabled = sorted(set(flow_state.enabled_sub_services))
-        updated = record.rewritten(
-            {
-                "way": flow_state.way,
-                "kind": "oauth",
-                "config_values": {},
-                "account_identity": record.account_identity or _extract_account_identity(token_resp.raw) or "unknown",
-                "access_token": SecretStr(token_resp.access_token),
-                "refresh_token": refresh_token,
-                "access_token_expires_at": expires_at,
-                "grant": grant,
-                "scopes_wanted": [],
-                # A provider that omits ``scope`` on the exchange is treated as granting exactly what
-                # this flow requested (mirrors the CONNECT path), never as revoking every scope.
-                "granted_scopes": list(token_resp.granted_scopes or flow_state.requested_scopes),
-                "state": "connected",
-                "state_text": None,
-                "enabled_sub_services": new_enabled,
-            }
-        )
-        # Compare-and-set against the ciphertext this operation loaded: the lock is best-effort, so
-        # a peer (e.g. a token refresh that rotated the refresh token) may have written meanwhile —
-        # losing the CAS raises rather than clobbering the peer's record. The write claims the
-        # connector's slot: a replaced record beside its owner's live private one meets the private
-        # 409, and a lapsed one holding the slot is purged by the claim.
-        try:
+    try:
+        async with (
+            owners_write(
+                CONNECTION_KIND, cid, OwnershipAct.EDIT, feature=CONNECTION_FEATURE, read=lambda: _svc.load_record(cid)
+            ),
+            _svc.connection_lock(cid),
+        ):
+            record, started_blob = await _svc.load_record_with_blob(cid)
+            refresh_token: SecretStr | None
+            if token_resp.refresh_token:
+                refresh_token = SecretStr(token_resp.refresh_token)
+            elif record.kind == "oauth" and _same_grant(record.grant, grant):
+                refresh_token = record.refresh_token
+            else:
+                refresh_token = None
+            expires_at = token_resp.expires_at
+            if expires_at is None and refresh_token is not None:
+                # An inherited refresh token makes an answer without ``expires_in`` assume the default life.
+                expires_at = oauth_client.expiry_without_expires_in(has_refresh_token=True, guarded=resolved.guarded)
+            new_enabled = sorted(set(flow_state.enabled_sub_services))
+            updated = record.rewritten(
+                {
+                    "way": flow_state.way,
+                    "kind": "oauth",
+                    "config_values": {},
+                    "account_identity": record.account_identity
+                    or _extract_account_identity(token_resp.raw)
+                    or "unknown",
+                    "access_token": SecretStr(token_resp.access_token),
+                    "refresh_token": refresh_token,
+                    "access_token_expires_at": expires_at,
+                    "grant": grant,
+                    "scopes_wanted": [],
+                    # A provider that omits ``scope`` on the exchange is treated as granting exactly what
+                    # this flow requested (mirrors the CONNECT path), never as revoking every scope.
+                    "granted_scopes": list(token_resp.granted_scopes or flow_state.requested_scopes),
+                    "state": "connected",
+                    "state_text": None,
+                    "enabled_sub_services": new_enabled,
+                }
+            )
+            # Compare-and-set against the ciphertext this operation loaded: the lock is best-effort, so
+            # a peer (e.g. a token refresh that rotated the refresh token) may have written meanwhile —
+            # losing the CAS raises rather than clobbering the peer's record. The write claims the
+            # connector's slot: a replaced record beside its owner's live private one meets the private
+            # 409, and a lapsed one holding the slot is purged by the claim.
             await _persist(updated, expected_blob=started_blob, slot=slot_of(updated))
-        except ConnectionConflictError:
-            await _revoke_fresh_grant(descriptor, resolved, client, token_resp)
-            raise
 
-        # Recovery: an explicit reconnect restores fresh tokens, so drop any refresh-cooldown
-        # breaker a prior failing run armed — otherwise a fresh token already inside the safety
-        # margin would be fast-failed by the still-live cooldown until it expires.
-        await _svc.clear_refresh_cooldown(cid)
+            # Recovery: an explicit reconnect restores fresh tokens, so drop any refresh-cooldown
+            # breaker a prior failing run armed — otherwise a fresh token already inside the safety
+            # margin would be fast-failed by the still-live cooldown until it expires.
+            await _svc.clear_refresh_cooldown(cid)
+    except ConnectionConflictError:
+        await _revoke_fresh_grant(descriptor, resolved, client, token_resp)
+        raise
 
     await list_the_acts_entries(updated, item)
 

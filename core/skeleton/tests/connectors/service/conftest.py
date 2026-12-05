@@ -31,6 +31,7 @@ from tai42_skeleton.connectors.oauth.client import RevokeOutcome, TokenResponse
 from tai42_skeleton.connectors.oauth.state import OAuthFlowState
 from tai42_skeleton.connectors.providers import registry
 
+from ..._fakes.ownership_check import set_ownership_gate
 from ..conftest import (
     ACME_ISSUER,
     OWNER,
@@ -151,6 +152,8 @@ class ListingAdmin:
 
 @pytest.fixture
 def harness(monkeypatch, vendor_app):
+    # The ownership rule as access control off has it: the completion's owner write reads no standing.
+    set_ownership_gate(monkeypatch, enable=False)
     records: dict[str, ConnectionRecord] = {}
     connectors: dict[str, ConnectorDescriptor] = {
         "acme": make_oauth_descriptor(),

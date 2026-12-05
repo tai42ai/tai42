@@ -134,10 +134,13 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
     # reload-gated, so it carries that 503 alone.
     ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
-    # A principal's disable and removal answer a 503 where the end landed and a reader of it is not
-    # yet told; neither is reload-gated, so each carries that 503 alone.
+    # A principal's disable and removal answer a 503 where the end landed and its step failed or a
+    # reader of it is not yet told; neither is reload-gated, so each carries that 503 alone.
     ("PUT", "/api/auth/principals/{user_id}"),
     ("DELETE", "/api/auth/principals/{user_id}"),
+    # A member action whose end landed and its step failed or a reader of it is not yet told answers
+    # that 503 once the provider finished its steps; it is not reload-gated, so it carries that 503 alone.
+    ("POST", "/api/auth/member-actions/invoke"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
     # The send door declares the transient channel-delivery UnavailableError (503,
     # retryable, carrying the medium's retry_after); it is not reload-gated, so it

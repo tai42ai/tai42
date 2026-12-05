@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from tai42_contract.ownership import OwnedKind, OwnedRecord, OwnershipAct
+from tai42_contract.ownership import OwnedKind, OwnedRecord, OwnershipAct, UpsertDecision
 
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.ownership.check import check_act
@@ -52,14 +52,14 @@ async def owners_write[R: OwnedRecord](
 @asynccontextmanager
 async def owners_upsert[R: OwnedRecord](
     kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
-) -> AsyncIterator[R | None]:
+) -> AsyncIterator[UpsertDecision[R]]:
     """Run the ``async with`` body — a write naming ``kind``'s record ``name`` — on the record ``read`` answers.
 
     ``read`` answers ``None`` for a name no record holds: the write is a create, owned by
     :func:`~tai42_skeleton.ownership.standing.creating_owner`. A record: its owner's edit, asked of
     the one check. Raises their refusals and
     :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body never
-    entered; yields the record as read under the lock, or ``None``.
+    entered; yields the owner the write stores and the record as read under the lock, or ``None``.
     """
     async with _record_locked(kind, name) as share:
         record = await read()
@@ -70,7 +70,7 @@ async def owners_upsert[R: OwnedRecord](
             owner = record.owner
         if share is not None:
             await read_owners_standing(share, kind, (owner,))
-        yield record
+        yield UpsertDecision(owner=owner, record=record)
 
 
 __all__ = ["owners_upsert", "owners_write"]

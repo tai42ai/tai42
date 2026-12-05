@@ -11,13 +11,18 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
-from tai42_contract.ownership import OwnedRecord, OwnershipAct, RecordOutOfReachError
+from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.service import FlowOperation
+from tai42_contract.ownership import OwnedRecord, OwnerEndedError, OwnershipAct, RecordOutOfReachError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.connectors.oauth.authorization import ResolvedAuthorization, ResolvedClient
 from tai42_skeleton.operations.ownership_acts import kept_ownership, share_record, upserted_ownership
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.ownership import owners_write, standing, team_thing_transfer, team_things
@@ -25,7 +30,7 @@ from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachErro
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
 from .._fakes.team_kinds import GADGETS, Gadget
-from ._acts_world import ActsWorld, acting_as, acts_world, column, gadget, interleave
+from ._acts_world import ActsWorld, acting_as, acts_world, column, disable_the_maker, gadget, interleave
 from ._held import Held
 
 pytestmark = pytest.mark.integration
@@ -34,6 +39,7 @@ __all__ = ["acts_world"]
 
 _FEATURE = "gadgets"
 _NAME = "g-private"
+_CID = "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.fixture
@@ -189,3 +195,108 @@ async def test_an_owner_s_write_waiting_on_a_disable_keeps_the_record_disabled(
     assert not isinstance(written, BaseException), written
     record = world.gadgets.records[_NAME]
     assert (record.owner, record.enabled) == (world.maker, False)
+
+
+# -- the OAuth completion's write of a connection against its owner's end ----------------------------------
+
+
+def _completing(
+    world: ActsWorld, monkeypatch: pytest.MonkeyPatch, *, held_at_the_write: bool = False
+) -> tuple[Callable[[], Awaitable[Any]], Held]:
+    """The reconnect completion of the maker's private connection over the world's connection store.
+
+    Its store write is held where ``held_at_the_write``.
+    """
+    from tai42_skeleton.connectors.providers import registry
+    from tai42_skeleton.connectors.service import connection_service as service
+    from tai42_skeleton.connectors.service.connection_service import complete
+
+    from ..connectors.conftest import installed, make_oauth_descriptor, make_oauth_record
+    from ..connectors.service.conftest import _flow, _token_response
+
+    registry.reset_registry()
+    registry.register_connector(installed(make_oauth_descriptor()))
+    record = make_oauth_record(connection_id=_CID, owner=world.maker)
+    world.links.records[_CID] = record
+
+    async def load(connection_id: str, **_kwargs: Any) -> OwnedRecord:
+        return world.links.records[connection_id]
+
+    async def load_with_blob(connection_id: str, **_kwargs: Any) -> tuple[OwnedRecord, bytes]:
+        return world.links.records[connection_id], b"as-read"
+
+    @contextlib.asynccontextmanager
+    async def unlocked(_connection_id: str) -> AsyncIterator[None]:
+        yield
+
+    async def persist(updated: OwnedRecord, **_kwargs: Any) -> None:
+        world.links.records[_CID] = updated
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(service, "load_record", load)
+    monkeypatch.setattr(service, "load_record_with_blob", load_with_blob)
+    monkeypatch.setattr(service, "connection_lock", unlocked)
+    monkeypatch.setattr(service, "clear_refresh_cooldown", nothing)
+    held = Held(persist, when=lambda *_args, **_kwargs: held_at_the_write)
+    monkeypatch.setattr(complete, "_persist", held)
+    monkeypatch.setattr(complete, "list_the_acts_entries", nothing)
+    flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=_CID).model_copy(update={"owner": world.maker})
+    assert record.grant is not None
+    grant = record.grant
+
+    async def completion() -> Any:
+        with acting_as(world.maker):
+            return await complete._complete_reconnect_or_toggle(
+                flow_state=flow,
+                item="acme-item",
+                descriptor=make_oauth_descriptor(),
+                # Read only where the answer carries no expiry, or to revoke at the vendor: neither here.
+                resolved=cast("ResolvedAuthorization", SimpleNamespace(guarded=False)),
+                client=cast("ResolvedClient", SimpleNamespace()),
+                token_resp=_token_response(access_token="fresh-at", refresh_token="fresh-rt"),
+                grant=grant,
+            )
+
+    return completion, held
+
+
+def _stored_connection(world: ActsWorld) -> ConnectionRecord:
+    stored = world.links.records[_CID]
+    assert isinstance(stored, ConnectionRecord)
+    return stored
+
+
+async def test_a_disable_waiting_on_an_oauth_completion_revokes_the_connection_it_wrote(
+    owners: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = owners
+    completion, held = _completing(world, monkeypatch, held_at_the_write=True)
+
+    completed, disabled = await interleave(held, completion(), lambda: disable_the_maker(world))
+
+    assert not isinstance(completed, BaseException), completed
+    assert not isinstance(disabled, BaseException), disabled
+    assert world.revoked == [_CID]
+    revoked = _stored_connection(world)
+    assert revoked.state == "revoked"
+    assert revoked.refresh_token is not None
+    assert revoked.refresh_token.get_secret_value() == "fresh-rt"
+
+
+async def test_an_oauth_completion_after_its_owner_s_disable_is_refused_and_the_connection_stays_revoked(
+    owners: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = owners
+    completion, _held = _completing(world, monkeypatch)
+    await disable_the_maker(world)
+
+    with pytest.raises(OwnerEndedError):
+        await completion()
+
+    assert world.revoked == [_CID]
+    revoked = _stored_connection(world)
+    assert revoked.state == "revoked"
+    assert revoked.refresh_token is not None
+    assert revoked.refresh_token.get_secret_value() == "refresh-tok"

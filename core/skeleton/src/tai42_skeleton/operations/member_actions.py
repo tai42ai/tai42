@@ -52,6 +52,11 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.adapter import validation_error_fields
+from tai42_skeleton.ownership.owed_completion import (
+    PrincipalEndNotCompleteError,
+    PrincipalEndNotToldError,
+    owed_completion_answered_at_the_door,
+)
 
 _HANDLE_PROVIDER_KEY = "p"
 _HANDLE_TARGET_KEY = "t"
@@ -160,7 +165,15 @@ async def list_member_actions() -> MemberActionCatalog:
     summary="Invoke a member action",
     tags=["access-control"],
     authority_changing=True,
-    errors=[ForbiddenError, BadRequestError, NotFoundError, ValidationRejectedError, ConflictError],
+    errors=[
+        ForbiddenError,
+        BadRequestError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        PrincipalEndNotCompleteError,
+        PrincipalEndNotToldError,
+    ],
     request_model=InvokeMemberActionRequest,
     response_model=InvokeMemberActionResult,
 )
@@ -176,7 +189,9 @@ async def invoke_member_action(
     different providers is a loud :class:`BadRequestError`. The per-action ``input`` is
     validated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type
     error is a 422, an unknown key is ignored). The provider's typed failure propagates and
-    the platform reads no field of the opaque result.
+    the platform reads no field of the opaque result. An action that ended a principal and
+    completed, the end's step failed or a reader of it not yet notified, answers 503 once the
+    provider finished its steps, the principal ended and the ownership completer completing the end.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -192,10 +207,11 @@ async def invoke_member_action(
         payload = action.input_model.model_validate(input)
     except ValidationError as exc:
         raise ValidationRejectedError("invalid action input", extra={"error": validation_error_fields(exc)}) from exc
-    try:
-        result = await provider.invoke_member_action(action_id, target=target, payload=payload)
-    except MemberActionError as exc:
-        raise _mapped_member_action_error(exc) from exc
+    async with owed_completion_answered_at_the_door():
+        try:
+            result = await provider.invoke_member_action(action_id, target=target, payload=payload)
+        except MemberActionError as exc:
+            raise _mapped_member_action_error(exc) from exc
     return InvokeMemberActionResult(result=result.model_dump(mode="json"))
 
 

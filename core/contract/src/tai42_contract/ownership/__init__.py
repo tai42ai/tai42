@@ -19,6 +19,7 @@ from tai42_contract.ownership.registration import (
     OwnerRewrite,
     existence_listed,
 )
+from tai42_contract.ownership.upsert_decision import UpsertDecision
 
 __all__ = [
     "EVERYONE",
@@ -38,6 +39,7 @@ __all__ = [
     "PrincipalId",
     "RecordDisabledError",
     "RecordOutOfReachError",
+    "UpsertDecision",
     "existence_listed",
     "no_owner_message",
     "sharing_act",

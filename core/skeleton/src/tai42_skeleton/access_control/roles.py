@@ -68,6 +68,7 @@ from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
+from tai42_skeleton.ownership.owed_completion import CompletionOwedError, hold_owed_completion_for_the_door
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -684,12 +685,28 @@ class SkeletonAccountsAdminServices:
         await apply_role(user_id, role)
 
     async def remove_policy(self, user_id: str) -> None:
-        """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""
-        await delete_principal(user_id)
+        """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`.
+
+        An end that landed returns whatever its steps and notifications did, so the provider finishes
+        its own steps; a step not done or a notification not written is held for the door serving the
+        provider's act.
+        """
+        try:
+            await delete_principal(user_id)
+        except CompletionOwedError as owed:
+            hold_owed_completion_for_the_door(owed)
 
     async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
-        """Set/clear the disabled marker on ``user_id``'s principal; see :func:`set_principal_disabled`."""
-        await set_principal_disabled(user_id, disabled)
+        """Set/clear the disabled marker on ``user_id``'s principal; see :func:`set_principal_disabled`.
+
+        An end that landed returns whatever its steps and notifications did, so the provider finishes
+        its own steps; a step not done or a notification not written is held for the door serving the
+        provider's act.
+        """
+        try:
+            await set_principal_disabled(user_id, disabled)
+        except CompletionOwedError as owed:
+            hold_owed_completion_for_the_door(owed)
 
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         """The role each principal holds; see :func:`principal_roles`."""

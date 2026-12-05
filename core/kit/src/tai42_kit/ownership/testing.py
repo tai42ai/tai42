@@ -10,7 +10,9 @@ from tai42_contract.ownership import (
     OwnedKindRegistration,
     OwnedRecord,
     OwnershipAct,
+    PrincipalId,
     RecordDisabledError,
+    UpsertDecision,
 )
 
 __all__ = ["AccessOffOwnership"]
@@ -23,8 +25,9 @@ class AccessOffOwnership:
     every check asked in ``checks`` as its act and the record's name.
     """
 
-    def __init__(self) -> None:
-        """Start with no kind registered and no check asked."""
+    def __init__(self, acting: PrincipalId = "deployment") -> None:
+        """Start with no kind registered and no check asked; ``acting`` owns what a create writes."""
+        self.acting = acting
         self.registered: list[OwnedKindRegistration] = []
         self.checks: list[tuple[OwnershipAct, str]] = []
 
@@ -54,9 +57,9 @@ class AccessOffOwnership:
     @asynccontextmanager
     async def owners_upsert[R: OwnedRecord](
         self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
-    ) -> AsyncIterator[R | None]:
-        """Yield the record ``read`` answers, checked for an edit, or ``None`` for a create."""
+    ) -> AsyncIterator[UpsertDecision[R]]:
+        """Yield the decision: the record ``read`` answers, checked for an edit, or the acting principal's create."""
         record = await read()
         if record is not None:
             await self.check(record, OwnershipAct.EDIT, name=name, feature=feature)
-        yield record
+        yield UpsertDecision(owner=self.acting if record is None else record.owner, record=record)

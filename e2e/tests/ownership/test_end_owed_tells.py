@@ -9,7 +9,9 @@ account ended and the record done, its administrators not told:
   another administrator enables them again, and where another administrator removes them first it is re-pointed to
   the remover, who reads it once;
 - a self-disabled administrator's own record one remaining administrator's feed refused is told by the completer to
-  every remaining administrator once, the ended administrator still disabled.
+  every remaining administrator once, the ended administrator still disabled;
+- a member disabled through the Members door answers the same 503 once its accounts provider finished its own steps:
+  the directory shows the member disabled, the completer tells the administrator, and the door's enable reverses it.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import pytest
 from tai42_e2e import wait_absent_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
+from tai42_e2e.member_admin import handle_for_user, members_directory, update_member, update_member_raw
 from tai42_e2e.notifications_feed import feed_writes_refused
 from tai42_e2e.principals import (
     PRINCIPALS_PATH,
@@ -145,3 +148,31 @@ async def test_a_self_disabled_administrator_s_untold_record_is_told_to_every_re
     for administrator in (told_first.account, refused_first.account, root):
         await told_once_between(administrator, told, told)
     assert (await principal_row(root, ended.principal))["disabled"] is True
+
+
+async def test_a_members_door_disable_whose_tell_fails_answers_503_after_the_provider_s_steps_and_enable_reverses_it(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    by = await keyed_principal(stack, uniq, role="admin")
+    member = await sign_in_person(stack, uniq, role="editor")
+    connection = await form_connection(member.key, "e2e-untold-member-token")
+    member_name = await display_name_of(root, member.principal)
+    handle = await handle_for_user(by.key, member.principal)
+
+    with feed_writes_refused(stack, by.principal):
+        failed = await update_member_raw(by.key, handle, disabled=True)
+        assert failed.status_code == 503, failed.text
+        assert failed.json()["error"].startswith(
+            f"principal {member.principal} was disabled; administrator {by.principal} is not yet told: "
+        ), failed.text
+
+    (row,) = [row for row in (await members_directory(by.key))["members"] if row["handle"] == handle]
+    assert row["disabled"] is True, row
+    assert (await principal_row(root, member.principal))["disabled"] is True
+    told = f"{member_name}'s account was disabled. Revoked: 1 connections ({connection})."
+    await told_once_between(by.key, told, told)
+
+    await update_member(by.key, handle, disabled=False)
+    assert (await principal_row(root, member.principal))["disabled"] is False

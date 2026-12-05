@@ -86,7 +86,6 @@ from tai42_kit.utils.data import text_to_md5
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_OWNERSHIP_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
@@ -111,12 +110,11 @@ from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.ownership_acts import (
     ShareRequest,
     ShareWith,
-    created_ownership,
 )
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
-from tai42_skeleton.ownership import acting_owner
+from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.time import server_time
@@ -353,17 +351,14 @@ def _stamp_recurring_reserved(
     fingerprint: str | None,
     contract: ParkableDoorMixin,
     has_contract: bool,
-    owner: str,
 ) -> None:
     """Stamp the reserved door kwargs a recurring fire's worker ``backend_fire`` pops, from validated fields.
 
     The binding rides the kit's ``schedule_task`` preparer as the plain ``state_binding`` key; the
     subject, the firing identity ``(runs_as, fingerprint)`` pair and the contract are stamped here as
     reserved args — the raw key never enters the queue in any other form, and the subject never rides
-    ``tool_kwargs``. The ownership fields of a new schedule owned by ``owner`` ride beside them, for
-    the branch to store as the record's.
+    ``tool_kwargs``.
     """
-    arguments[SCHEDULE_OWNERSHIP_ARG] = created_ownership(owner)
     if subject is not None:
         arguments[SCHEDULE_SUBJECT_ARG] = subject.model_dump(mode="json")
     if state_binding is not None:
@@ -513,7 +508,7 @@ async def create_schedule(
                 dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
             ),
         )
-    owner, fingerprint = await _owner_and_fingerprint(await resolve_caller(), runs_as)
+    fingerprint = await _fingerprint_for_the_creator(await resolve_caller(), runs_as)
     # Decided here over the exact arguments the dispatch below fires; each recurring fire's tool
     # calls are decided again against the key it runs as.
     await authorize_submitted_tool(dispatch_name, arguments)
@@ -525,7 +520,6 @@ async def create_schedule(
         fingerprint=fingerprint,
         contract=contract,
         has_contract=has_contract,
-        owner=owner,
     )
 
     async def _dispatch() -> Any:
@@ -539,12 +533,10 @@ async def create_schedule(
     return await _dispatch_schedule_creation(dispatch_name, _dispatch)
 
 
-async def _owner_and_fingerprint(caller: Any, runs_as: str | None) -> tuple[str, str | None]:
-    """A create's owner, the acting principal, and the fingerprint of ``runs_as``, a key of it, under the write rule."""
-    owner = acting_owner()
-    if not owner:
-        raise OwnerUnboundError(SCHEDULE_KIND)
-    return owner, await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)
+async def _fingerprint_for_the_creator(caller: Any, runs_as: str | None) -> str | None:
+    """The fingerprint of ``runs_as``, a key of the create's owner, under the write rule; ``None`` for no key."""
+    owner = creating_owner(SCHEDULE_KIND)
+    return await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)
 
 
 @operation(

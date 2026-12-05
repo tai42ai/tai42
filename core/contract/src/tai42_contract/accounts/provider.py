@@ -64,8 +64,11 @@ class AccountsAdminServices(Protocol):
         """Delete the principal's enforced policy and row (and revoke keys it owned).
 
         Guarded: raises :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing
-        written) when the principal is the last enabled admin. Raises ``KeyError`` when the
-        principal or its policy is absent.
+        written) when the principal is the last enabled admin, and
+        :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
+        it holds things nobody can receive. Raises ``KeyError`` when the principal or its policy
+        is absent. An end that landed returns whatever its notifications did; the platform
+        answers its own caller for them.
         """
         ...
 
@@ -74,7 +77,11 @@ class AccountsAdminServices(Protocol):
 
         Guarded for ``disabled=True``: raises
         :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing written) when the
-        principal is the last enabled admin. Raises ``KeyError`` when no principal exists.
+        principal is the last enabled admin, and
+        :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
+        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. An end
+        that landed returns whatever its notifications did; the platform answers its own caller
+        for them.
         """
         ...
 

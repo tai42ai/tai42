@@ -37,6 +37,7 @@ from tai42_contract.connectors.errors import ConnectorClientRequiredError
 from tai42_contract.connectors.models import PatchSubServicesRequest, ReconnectRequest, StartConnectRequest
 from tai42_contract.connectors.service import ConnectionConflictError
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 from tai42_kit.db import component_store_configured
 from tai42_kit.doors import register_door
 
@@ -394,10 +395,13 @@ async def oauth_complete(request: Request) -> Response:
         connection_service.ConcurrentConnectionUpdateError,
         ConnectorClientRequiredError,
         oauth_client.OAuthError,
+        OwnerEndedError,
+        RecordOutOfReachError,
     ) as exc:
         # A completion failure (a held slot, CAS miss, the connection vanished, the login's
-        # client removed or refused since the start, or a connector no longer installed
-        # surfaced as OAuthError) is a 4xx discriminated failure, never a raw 500.
+        # client removed or refused since the start, a connector no longer installed
+        # surfaced as OAuthError, or the owner ended, or the record passed, since the start)
+        # is a 4xx discriminated failure, never a raw 500.
         return JSONResponse({"data": {"kind": "failed", "reason": type(exc).__name__}}, status_code=400)
 
     return JSONResponse(

@@ -62,12 +62,12 @@ def test_the_owned_schedule_joins_the_stored_ownership_and_the_kwargs_key_pair()
     assert record.stored_ownership() == OWNERSHIP
 
 
-async def test_a_write_over_another_s_stored_name_is_refused_and_a_new_name_takes_the_stamp() -> None:
+async def test_a_write_over_another_s_stored_name_is_refused_and_a_new_name_is_the_decided_owner_s() -> None:
     store = FakeStore()
     store.seed("bobs", ownership=OWNERSHIP.model_copy(update={"owner": "bob"}))
     with tai42_app.bound(SurfaceApp()):
         with pytest.raises(RecordOutOfReachError):
-            async with written_ownership(store, "bobs", OWNERSHIP.model_dump(mode="json")):
+            async with written_ownership(store, "bobs"):
                 pass
-        async with written_ownership(store, "new", OWNERSHIP.model_dump(mode="json")) as ownership:
+        async with written_ownership(store, "new") as ownership:
             assert ownership == OWNERSHIP

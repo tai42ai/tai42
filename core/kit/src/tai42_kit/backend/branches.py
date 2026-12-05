@@ -40,7 +40,7 @@ from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.task_options import BACKEND_TASK_OPTS, SCHEDULE_OPTS, split_task_options, take_callback
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.lc.signature_util import add_signature_params
-from tai42_kit.utils.schedule_subject import SCHEDULE_OWNERSHIP_ARG, SCHEDULE_STAMPED_DOOR_OPTS
+from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
 
 #: The extension branching a tool into ``<tool>_sync_task``.
 SYNC_TASK_EXTENSION: Final = "sync_task"
@@ -122,10 +122,9 @@ def register_task_branches(
                 raise ValueError(f"{SCHEDULE_NAME_KEY} is required")
             cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(kwargs.pop(SCHEDULE_CADENCE_KEY))
             check_cadence_supported(schedules, cadence, label)
-            stamped = kwargs.pop(SCHEDULE_OWNERSHIP_ARG, None)
             # The record names the fired tool on its own; the writer stores it under the tool-name argument.
             del kwargs[tool_name_arg]
-            async with written_ownership(schedules, schedule_name, stamped) as ownership:
+            async with written_ownership(schedules, schedule_name) as ownership:
                 record = ScheduleRecord(
                     name=schedule_name,
                     tool=name,

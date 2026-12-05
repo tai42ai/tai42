@@ -174,12 +174,6 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
                 "to": "a",
                 "backend_schedule_name": "nightly",
                 "backend_schedule": _ROW["cadence"],
-                "backend_schedule_ownership": {
-                    "owner": "deployment",
-                    "visibility": "private",
-                    "shared_with": None,
-                    "enabled": True,
-                },
             },
         )
     ]

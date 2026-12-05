@@ -17,6 +17,7 @@ import pytest
 from tai42_skeleton.access_control import roles
 from tai42_skeleton.ownership import end_steps, team_thing_transfer, team_things
 from tai42_skeleton.ownership.completer import complete_once
+from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError
 from tai42_skeleton.ownership.team_thing_refusals import TeamThingOutOfReachError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
@@ -109,7 +110,7 @@ async def test_a_transfer_and_an_end_s_pass_move_one_record_once(
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.second_admin), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
         await roles.set_principal_disabled(world.maker, True)
     world.failing.clear()
     await lapse_ends(world.maker)
@@ -133,7 +134,7 @@ async def test_a_transfer_of_a_removed_owner_s_record_before_the_removal_s_pass_
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.second_admin), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
         await roles.delete_principal(world.maker)
     world.failing.clear()
     await lapse_ends(world.maker)

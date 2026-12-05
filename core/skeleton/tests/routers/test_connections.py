@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.connectors.errors import ConnectorClientRequiredError
-from tai42_contract.connectors.models import ConnectionState
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionState
 from tai42_contract.connectors.service import (
     CompleteConnectResult,
     ConnectionConflictError,
@@ -17,6 +17,7 @@ from tai42_contract.connectors.service import (
     PatchResult,
     StartConnectResult,
 )
+from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 
 import tai42_skeleton.operations.connections as conn_ops
 import tai42_skeleton.routers.connections as router
@@ -393,11 +394,14 @@ async def test_oauth_complete_oauth_error(wiring, monkeypatch):
         lambda: router.connection_service.ConnectionNotFoundError("c1"),
         lambda: router.connection_service.ConcurrentConnectionUpdateError("c1"),
         lambda: ConnectorClientRequiredError("remote", "the client row is gone"),
+        lambda: OwnerEndedError(CONNECTION_KIND, "user:alice"),
+        lambda: RecordOutOfReachError(CONNECTION_KIND, "c1"),
     ],
 )
 async def test_oauth_complete_completion_error_maps_to_failed(wiring, monkeypatch, make_exc):
     """A post-exchange completion failure (alias collision, vanished connection,
-    CAS miss) is a 4xx discriminated {"kind": "failed"} body, not a raw 500."""
+    CAS miss, the owner ended or the record passed since the start) is a 4xx
+    discriminated {"kind": "failed"} body, not a raw 500."""
     monkeypatch.setattr(router.state, "decode", lambda s: state.DecodedState(flow_id="f1", origin="https://app"))
     exc = make_exc()
 

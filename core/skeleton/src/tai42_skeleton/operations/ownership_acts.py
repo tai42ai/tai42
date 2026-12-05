@@ -26,7 +26,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.ownership import creating_owner, owners_upsert, owners_write
+from tai42_skeleton.ownership import owners_upsert, owners_write
 
 #: Whom a record is shared with: named principals, or ``*``, the whole deployment.
 ShareWith = Annotated[list[PrincipalId], Field(min_length=1)] | Literal["*"]
@@ -78,13 +78,17 @@ async def upserted_ownership(
 ) -> AsyncIterator[dict[str, Any]]:
     """Run the ``async with`` body — a write naming ``kind``'s record ``name`` — and yield the ownership it stores.
 
-    No record ``read``: a create, the fields :func:`created_ownership` gives its owner. A record:
+    No record ``read``: a create, the fields :func:`created_ownership` gives the owner the write
+    decided. A record:
     its owner's edit, its fields kept. Read, decided and refused as
     :func:`~tai42_skeleton.ownership.owner_write.owners_upsert` does; the body makes the store
     write.
     """
-    async with owners_upsert(kind, name, feature=feature, read=read) as existing:
-        yield created_ownership(creating_owner(kind)) if existing is None else kept_ownership(existing)
+    async with owners_upsert(kind, name, feature=feature, read=read) as decided:
+        if decided.record is None:
+            yield created_ownership(decided.owner)
+        else:
+            yield kept_ownership(decided.record)
 
 
 async def share_record[R: OwnedRecord](

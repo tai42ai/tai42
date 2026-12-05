@@ -8,7 +8,13 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
 
-    from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct
+    from tai42_contract.ownership import (
+        OwnedKind,
+        OwnedKindRegistration,
+        OwnedRecord,
+        OwnershipAct,
+        UpsertDecision,
+    )
 
 
 @runtime_checkable
@@ -56,13 +62,14 @@ class AppOwnership(Protocol):
 
     def owners_upsert[R: OwnedRecord](
         self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
-    ) -> AbstractAsyncContextManager[R | None]:
-        """Hold a write naming ``kind``'s record ``name``; yield the record ``read`` answers under its lock or ``None``.
+    ) -> AbstractAsyncContextManager[UpsertDecision[R]]:
+        """Hold a write naming ``kind``'s record ``name``; yield what it decided on the record ``read`` answers.
 
-        ``None``: a create by the acting principal, under its standing
-        (:class:`~tai42_contract.ownership.OwnerUnboundError` when no principal acts). A record:
-        its owner's edit, held as :meth:`owners_write` holds it. The ``async with`` body makes the
-        store write.
+        ``read`` answers ``None`` for a name no record holds: a create owned by the acting
+        principal, under its standing (:class:`~tai42_contract.ownership.OwnerUnboundError` when no
+        principal acts). A record: its owner's edit, held as :meth:`owners_write` holds it. The
+        yielded :class:`~tai42_contract.ownership.UpsertDecision` carries the owner the write
+        stores and the record read under the lock. The ``async with`` body makes the store write.
         """
         ...
 

@@ -17,11 +17,14 @@ an administrator ends a principal through the principals door, the member action
 - a repeated disable writes no second record, and a removal after a disable names nothing the disable did;
 - an invite of an email already registered rolls back the principal it created: no record, no notification;
 - a removal whose worker is lost in the middle of its steps is completed by the ownership completer from its record,
-  the notification written once.
+  the notification written once;
+- an OAuth reconnect whose callback completes after its owner's disable is refused as the owner's ended standing, the
+  connection the end revoked staying revoked.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,6 +34,7 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
+from tai42_e2e.connections import authorize, complete
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
@@ -48,6 +52,7 @@ from tai42_e2e.principals import (
     create_principal,
     disable_principal,
     display_name_of,
+    enable_principal,
     remove_principal,
 )
 from tai42_e2e.seeding import SeededKey
@@ -387,6 +392,37 @@ async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_rec
         await wait_absent_async(
             told_twice, window=2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS, message="the administrator was told twice"
         )
+
+
+async def test_an_oauth_reconnect_completed_after_its_owner_s_disable_is_refused_and_the_connection_stays_revoked(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], oauth_idp: OAuthIdp
+) -> None:
+    stack = ownership_stack
+    root = stack.api()
+    admin = await sign_in_person(stack, uniq, role="admin")
+    holder = seed_principal(stack, uniq)
+    holder_api = as_key(stack, holder)
+    async with signin_vendor_app(root):
+        connection = await signed_in_connection(holder_api)
+        started = await holder_api.post(f"/api/connections/{connection}/reconnect", json={})
+        redirect = await authorize(started["authorize_url"])
+        oauth_idp.hold_code_exchanges()
+        try:
+            completing = asyncio.ensure_future(complete(holder_api, redirect))
+
+            async def exchange_waiting() -> bool:
+                return oauth_idp.waiting_code_exchanges > 0
+
+            await wait_for_async(exchange_waiting, deadline=30.0, message="the callback never reached the exchange")
+            await disable_principal(admin.key, holder.owner_id)
+        finally:
+            oauth_idp.release_code_exchanges()
+        status, completed = await completing
+
+        assert (status, completed) == (400, {"kind": "failed", "reason": "OwnerEndedError"})
+        await enable_principal(admin.key, holder.owner_id)
+        stored = await holder_api.get(f"/api/connections/{connection}")
+        assert (stored["state"], stored["vendor_revocation"]) == ("revoked", "revoked"), stored
 
 
 def _ends_written(stack: TaiStack) -> int:

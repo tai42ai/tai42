@@ -141,10 +141,6 @@ SCHEDULE_RUNS_AS_ARG = "backend_schedule_runs_as"
 SCHEDULE_RUNS_AS_FINGERPRINT_ARG = "backend_schedule_runs_as_fingerprint"
 SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 
-# The reserved kwarg the create door stamps a recurring schedule's ownership fields under, for its
-# branch to store as the record's ownership; never stored in the job kwargs.
-SCHEDULE_OWNERSHIP_ARG = "backend_schedule_ownership"
-
 # The reserved job kwarg every scheduled job carries, the plain one's included: the schedule door's
 # signal, the schedule's name. Stamped by the schedule writer from the record it stores
 # (:func:`~tai42_kit.backend.schedule_writes.fired_kwargs`), so the worker's fire deposits the
@@ -158,8 +154,7 @@ SCHEDULE_DOOR_ARG = "backend_schedule_door"
 FORWARDED_STATE_CONTEXT_ARG = "backend_schedule_forwarded_context"
 
 # The reserved schedule-door kwargs the CREATE door stamps onto a recurring fire's arguments before
-# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair, the door contract and
-# the ownership fields).
+# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair and the door contract).
 # They reach the branch as validated dispatch kwargs, so every backend's schedule branch must widen its
 # signature to accept them (each optional, defaulting absent) or the tool binding refuses them as
 # unexpected — the worker's ``backend_fire`` pop reads them back off the stored job. One kit
@@ -171,7 +166,6 @@ SCHEDULE_STAMPED_DOOR_OPTS: dict[str, Any] = {
     SCHEDULE_RUNS_AS_ARG: str | None,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG: str | None,
     SCHEDULE_CONTRACT_ARG: dict[str, Any] | None,
-    SCHEDULE_OWNERSHIP_ARG: dict[str, Any] | None,
 }
 
 

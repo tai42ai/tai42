@@ -16,12 +16,17 @@ from tai42_contract.sessions import ExpiryCause
 
 from tai42_skeleton.access_control import roles
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
+from tai42_skeleton.access_control.roles import SkeletonAccountsAdminServices
 from tai42_skeleton.operations import principals as principals_door
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.ownership import end_steps, tells
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.end_rows import EndRow
-from tai42_skeleton.ownership.owed_tells import PrincipalEndNotToldError
+from tai42_skeleton.ownership.owed_completion import (
+    PrincipalEndNotCompleteError,
+    PrincipalEndNotToldError,
+    owed_completion_answered_at_the_door,
+)
 
 from ._acts_world import (
     ActsWorld,
@@ -202,9 +207,15 @@ async def test_a_failed_step_leaves_the_record_to_the_completer(acts_world: Acts
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.admin), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError) as refused:
         await roles.set_principal_disabled(world.maker, True)
 
+    assert refused.value.status == 503
+    assert (
+        str(refused.value)
+        == f"principal {world.maker} was disabled; its end is not yet complete: vendor down for c-down"
+    )
+    assert isinstance(refused.value.__cause__, RuntimeError)
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
     assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
     assert world.gadgets.records["g-private"].owner == world.maker
@@ -266,6 +277,136 @@ async def test_an_end_whose_tell_fails_answers_503_at_the_principals_door_and_th
     assert await column(
         "SELECT administrator_told_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker
     )
+
+
+async def test_an_end_whose_tell_fails_returns_to_the_accounts_provider_and_answers_503_at_the_door_it_serves(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    recorded = tells.record_notification
+
+    async def down(message: str, **fields: Any) -> dict[str, Any]:
+        raise ConnectionError("feed store down")
+
+    monkeypatch.setattr(tells, "record_notification", down)
+    returned: list[str] = []
+
+    async def provider_act_at_its_door() -> None:
+        async with owed_completion_answered_at_the_door():
+            await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
+            returned.append("the provider's own steps")
+
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotToldError) as refused:
+        await provider_act_at_its_door()
+
+    assert returned == ["the provider's own steps"]
+    assert refused.value.status == 503
+    assert str(refused.value) == (
+        f"principal {world.maker} was disabled; administrator {world.admin} is not yet told: feed store down"
+    )
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column(
+        "SELECT done_at IS NOT NULL AND administrator_told_at IS NULL FROM principal_ends WHERE principal = %s",
+        world.maker,
+    )
+
+    monkeypatch.setattr(tells, "record_notification", recorded)
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert len(world.told_to(world.admin)) == 1
+
+
+async def test_an_end_whose_tell_fails_raises_at_the_accounts_provider_s_call_where_no_door_is_open(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+
+    async def down(message: str, **fields: Any) -> dict[str, Any]:
+        raise ConnectionError("feed store down")
+
+    monkeypatch.setattr(tells, "record_notification", down)
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotToldError, match=r"feed store down$"):
+        await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
+
+    assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
+
+
+@pytest.mark.parametrize("ended", ["disabled", "removed"])
+async def test_an_end_whose_step_fails_answers_503_at_the_principals_door_and_the_completer_completes_it(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch, ended: Literal["disabled", "removed"]
+) -> None:
+    world = acts_world
+    world.links.records["c-down"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.failing.add("c-down")
+
+    async def administrator() -> Caller:
+        return Caller(caller_id=world.admin, policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
+
+    async def unclaimed(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def end_the_maker() -> object:
+        if ended == "disabled":
+            return await principals_door.update_principal(world.maker, disabled=True)
+        return await principals_door.delete_principal(world.maker)
+
+    monkeypatch.setattr(principals_door, "resolve_caller", administrator)
+    monkeypatch.setattr(principals_door, "_refuse_if_claimed", unclaimed)
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError) as refused:
+        await end_the_maker()
+
+    assert refused.value.status == 503
+    assert (
+        str(refused.value)
+        == f"principal {world.maker} was {ended}; its end is not yet complete: vendor down for c-down"
+    )
+    assert world.gadgets.records["g-private"].owner == world.maker
+    assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+    world.failing.clear()
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert world.revoked == ["c-down"]
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column("SELECT done_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+
+async def test_an_end_whose_step_fails_returns_to_the_accounts_provider_and_answers_503_at_the_door_it_serves(
+    acts_world: ActsWorld,
+) -> None:
+    world = acts_world
+    world.links.records["c-down"] = link(world.maker)
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    world.failing.add("c-down")
+    returned: list[str] = []
+
+    async def provider_act_at_its_door() -> None:
+        async with owed_completion_answered_at_the_door():
+            await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
+            returned.append("the provider's own steps")
+
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError) as refused:
+        await provider_act_at_its_door()
+
+    assert returned == ["the provider's own steps"]
+    assert refused.value.status == 503
+    assert (
+        str(refused.value)
+        == f"principal {world.maker} was disabled; its end is not yet complete: vendor down for c-down"
+    )
+    assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+    world.failing.clear()
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert world.revoked == ["c-down"]
+    assert world.gadgets.records["g-private"].owner == world.admin
 
 
 async def test_an_end_lost_after_its_revocations_is_completed_without_asking_the_vendor_again(
@@ -338,7 +479,7 @@ async def test_an_end_whose_connection_is_gone_before_its_revocation_tallies_not
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.admin), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
         await roles.set_principal_disabled(world.maker, True)
     del world.links.records["c-down"]
     await lapse_ends(world.maker)
@@ -417,7 +558,7 @@ async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.admin), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
         await roles.set_principal_disabled(world.maker, True)
     world.failing.clear()
 
@@ -438,7 +579,7 @@ async def test_an_ended_receiver_s_pending_receipts_re_point_to_the_administrato
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.second_admin), pytest.raises(RuntimeError):
+    with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError):
         await roles.set_principal_disabled(world.maker, True)
     with acting_as(world.admin):
         await roles.delete_principal(world.second_admin)
@@ -462,7 +603,7 @@ async def test_an_enable_ends_an_act_not_done_and_its_steps_write_no_more(acts_w
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.admin), pytest.raises(RuntimeError):
+    with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError):
         await roles.set_principal_disabled(world.maker, True)
     with acting_as(world.admin):
         await roles.set_principal_disabled(world.maker, False)
@@ -499,7 +640,7 @@ async def test_a_receiver_who_disabled_itself_reads_the_record_once_enabled_agai
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
-    with acting_as(world.second_admin), pytest.raises(RuntimeError):
+    with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError):
         await roles.set_principal_disabled(world.maker, True)
     with acting_as(world.second_admin):
         await roles.set_principal_disabled(world.second_admin, True)
@@ -525,7 +666,7 @@ async def test_a_removal_while_a_disable_is_not_done_and_the_disable_each_name_t
     world.links.records["c-down"] = link(world.maker)
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
-    with acting_as(disabler), pytest.raises(RuntimeError, match="vendor down"):
+    with acting_as(disabler), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
         await roles.set_principal_disabled(world.maker, True)
     world.failing.clear()
 

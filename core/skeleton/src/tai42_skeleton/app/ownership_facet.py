@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING
 
-from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct
+from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct, UpsertDecision
 
 from tai42_skeleton.ownership.check import check_act, records_in_reach
 from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
@@ -61,7 +61,7 @@ class OwnershipFacet:
 
     def owners_upsert[R: OwnedRecord](
         self, kind: OwnedKind, name: str, *, feature: str, read: Callable[[], Awaitable[R | None]]
-    ) -> AbstractAsyncContextManager[R | None]:
+    ) -> AbstractAsyncContextManager[UpsertDecision[R]]:
         """Hold a write naming ``kind``'s record ``name`` under its lock (:meth:`AppOwnership.owners_upsert`)."""
         self._app._ownership_registry.get(kind.key)
         return owners_upsert(kind, name, feature=feature, read=read)

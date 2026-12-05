@@ -31,13 +31,17 @@ class _OAuthState:
     # While set, each ``/revoke`` waits for it before it answers; the calls waiting on it now.
     revocation_gate: threading.Event | None = None
     waiting_revocations: int = 0
+    # While set, each code exchange at ``/token`` waits for it before it answers; the calls waiting on it now.
+    exchange_gate: threading.Event | None = None
+    waiting_exchanges: int = 0
 
 
 class OAuthIdp:
     """A deterministic in-memory OAuth2 authorization server for the connector suite.
 
     ``/authorize`` redirects back to the connector callback with a code, ``/token``
-    grants and refreshes access tokens, refresh grants are counted for the
+    grants and refreshes access tokens (a code exchange's answer held until released,
+    :meth:`hold_code_exchanges`), refresh grants are counted for the
     refresh-lock test, and ``/revoke`` records each revoked token (its refusal scriptable,
     :meth:`set_refuse_revocation`, or its answer held until released, :meth:`hold_revocations`).
     Access tokens are opaque; the lifetime ``/token`` reports is controllable so a test can
@@ -103,6 +107,21 @@ class OAuthIdp:
         """How many ``/revoke`` calls are held open now."""
         return self._state.waiting_revocations
 
+    def hold_code_exchanges(self) -> None:
+        """Hold every code exchange at ``/token`` from now on open until :meth:`release_code_exchanges`."""
+        self._state.exchange_gate = threading.Event()
+
+    def release_code_exchanges(self) -> None:
+        """Let every held code exchange answer, and stop holding the next."""
+        gate, self._state.exchange_gate = self._state.exchange_gate, None
+        if gate is not None:
+            gate.set()
+
+    @property
+    def waiting_code_exchanges(self) -> int:
+        """How many code exchanges are held open now."""
+        return self._state.waiting_exchanges
+
     def start(self) -> None:
         self._server.start()
 
@@ -127,6 +146,13 @@ class OAuthIdp:
             grant = await _form_or_json(request)
             if grant.get("grant_type") == "refresh_token":
                 self._state.refresh_count += 1
+            gate = self._state.exchange_gate
+            if grant.get("grant_type") == "authorization_code" and gate is not None:
+                self._state.waiting_exchanges += 1
+                try:
+                    await asyncio.to_thread(gate.wait)
+                finally:
+                    self._state.waiting_exchanges -= 1
             access = f"at-{uuid.uuid4().hex}"
             refresh = f"rt-{uuid.uuid4().hex}"
             self._state.issued_access_tokens.append(access)
