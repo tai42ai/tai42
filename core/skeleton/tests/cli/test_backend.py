@@ -475,9 +475,6 @@ def test_main_restarts_through_the_prelude_the_launch_requires_once_the_run_has_
     ]
 
 
-# The boot runs on uvloop here, where a signal handler never ends a blocked test (the loop hands the handler's
-# exception to its exception handler), so the test takes the thread method.
-@pytest.mark.timeout(method="thread")
 @pytest.mark.usefixtures("process_env_restored")
 def test_main_restarts_with_the_deployment_env_not_the_env_the_boot_built(monkeypatch: pytest.MonkeyPatch) -> None:
     """The restarted image starts with the env the deployment started the process with, no key the boot applied."""

@@ -93,6 +93,7 @@ ignore = ["N815", "TRY003"]
 addopts = ["--import-mode=importlib"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 testpaths = ["tests"]
 
 [tool.coverage.run]

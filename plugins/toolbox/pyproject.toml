@@ -119,6 +119,7 @@ addopts = ["--import-mode=importlib"]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 
 [tool.coverage.run]
 source = ["tai42_toolbox"]

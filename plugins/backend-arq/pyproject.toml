@@ -93,6 +93,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 # Turn warnings into errors so a real defect that only surfaces as a warning
 # (e.g. a missing await -> "coroutine was never awaited") fails the suite loudly
 # instead of passing green.

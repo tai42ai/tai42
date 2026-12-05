@@ -92,6 +92,7 @@ addopts = ["--import-mode=importlib"]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 # Warnings are errors so a real defect that only surfaces as a warning fails the
 # suite loudly instead of passing green.
 filterwarnings = ["error"]

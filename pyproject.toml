@@ -58,6 +58,9 @@ asyncio_mode = "auto"
 # tests, and their tests' sibling support modules.
 pythonpath = ["scripts", "scripts/tests"]
 timeout = 120
+# The thread method ends every hung test: a signal's exception is swallowed by a loop
+# that owns the signal, and a thread the test started keeps the process from exiting.
+timeout_method = "thread"
 
 # Lint config for the root-level scripts/ and tests/ — the only Python here not
 # owned by a workspace member. Mirrors every member's ruff regime; src marks the

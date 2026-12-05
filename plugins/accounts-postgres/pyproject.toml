@@ -108,6 +108,7 @@ pythonpath = ["../../scripts"]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [

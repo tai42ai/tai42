@@ -167,6 +167,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 # A flaky e2e is a real race, never masked; warnings are errors so an
 # un-awaited coroutine or resource leak fails the suite loudly.
 filterwarnings = ["error"]

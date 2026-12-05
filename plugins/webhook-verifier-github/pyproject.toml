@@ -96,6 +96,7 @@ pythonpath = ["../../scripts"]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 filterwarnings = ["error"]
 markers = [
     "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",

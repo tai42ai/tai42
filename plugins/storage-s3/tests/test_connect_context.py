@@ -116,12 +116,7 @@ async def _get_object_and_read_its_body(s3: Any) -> None:
 
 @pytest.mark.parametrize(
     "loop_factory",
-    [
-        # A signal handler never ends a test blocked in uvloop (the loop hands the handler's exception to its
-        # exception handler), so a test on uvloop takes the thread method.
-        pytest.param(factory, id=name, marks=pytest.mark.timeout(method="thread") if name == "uvloop" else ())
-        for name, factory in _LOOP_FACTORIES
-    ],
+    [pytest.param(factory, id=name) for name, factory in _LOOP_FACTORIES],
 )
 @pytest.mark.parametrize(
     "call", [_head_bucket, _get_object_and_read_its_body], ids=["head_bucket", "get_object_and_read_its_body"]

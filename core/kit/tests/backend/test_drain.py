@@ -261,7 +261,7 @@ async def test_wiring_survives_an_environment_that_refuses_signal_handlers(
 def _settle() -> None:
     """Give an abandoned daemon body a moment to finish off-loop."""
     for _ in range(100):
-        if threading.active_count() <= 2:
+        if not any(thread.name.startswith("tai-backend-") for thread in threading.enumerate()):
             return
         time.sleep(0.01)
 

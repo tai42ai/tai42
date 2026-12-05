@@ -167,6 +167,7 @@ addopts = ["--import-mode=importlib"]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 # Escalate warnings to errors so a latent defect fails a test loudly instead of
 # surfacing only as a warning the suite ignores. Both filters are load-bearing, and
 # they work as a pair. A discarded coroutine's "never awaited" RuntimeWarning is

@@ -214,6 +214,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+timeout_method = "thread"
 markers = [
     "integration: exercises a real external service (e.g. a live Postgres); skips VISIBLY with a clear reason when the service is not configured, never a silent skip",
     "process_namespace: runs the sandbox exec scripts under a real shell, whose /proc scan must see only the test's own processes, so the tests run in a process namespace of their own (a container); skips VISIBLY with the reason when TAI42_KIT_PROCESS_NAMESPACE is not set; not run in the host gate",
