@@ -10,10 +10,10 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.interactions import AskWithdrawnError, InteractionRequest
+from tai42_contract.interactions import InteractionRequest
 
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
-from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store import AskWithdrawnError, InteractionStore
 from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
 
 from .._interactions_store import configure_interactions_store
@@ -82,6 +82,8 @@ async def test_a_mark_holds_the_cause_until_the_ask_s_expiry(fake_redis):
     assert await store.mark_withdrawn_before_persist(fake_redis, "a1", "stopped", until_ms=_ms(expiry)) is True
 
     assert await fake_redis.get(store.withdrawn_key("a1")) == "stopped"
+    assert await store.withdrawn_mark(fake_redis, "a1") == "stopped"
+    assert await store.withdrawn_mark(fake_redis, "a2") is None
     assert 0 < await fake_redis.pttl(store.withdrawn_key("a1")) <= 60_000
 
 

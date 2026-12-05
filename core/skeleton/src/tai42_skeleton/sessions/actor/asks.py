@@ -20,7 +20,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
 from tai42_contract.conversations import door_channel
-from tai42_contract.interactions import AskAnswer, AskWithdrawnError
+from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
 
@@ -29,6 +29,7 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
+from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession

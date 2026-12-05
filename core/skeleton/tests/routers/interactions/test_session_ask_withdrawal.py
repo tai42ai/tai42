@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -90,6 +91,23 @@ async def test_a_callback_reply_after_the_cancel_meets_the_withdrawal(wired: Any
 
     assert resp.status_code == 409
     assert response_error(resp) == "ask sa1 was withdrawn (cancelled)"
+
+
+async def test_every_act_on_a_session_ask_withdrawn_before_its_persist_meets_the_withdrawal(wired: Any) -> None:
+    until_ms = int((datetime.now(UTC) + timedelta(hours=1)).timestamp() * 1000)
+    assert await wired.store.mark_withdrawn_before_persist(wired.fake, "sa1", "stopped", until_ms=until_ms)
+    react_body = b'{"event": {"kind": "submitted"}, "values": {}}'
+
+    withdrawn, missing = ("sa1", 409, "ask sa1 was withdrawn (stopped)"), ("ghost", 404, "Interaction not found")
+    for iid, status, error in (withdrawn, missing):
+        path = {"interaction_id": iid}
+        for resp in (
+            await router.answer(make_request("POST", path_params=path, body=b'{"answer":"x"}')),
+            await router.react(make_request("POST", path_params=path, body=react_body)),
+            await router.cancel(make_request("POST", path_params=path)),
+        ):
+            assert resp.status_code == status
+            assert response_error(resp) == error
 
 
 async def test_a_session_ask_answered_first_is_not_withdrawn_by_a_cancel(

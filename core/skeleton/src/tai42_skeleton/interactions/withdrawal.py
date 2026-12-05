@@ -46,6 +46,12 @@ def withdrawn_refusal(state: InteractionState) -> str | None:
     return ask_withdrawn_text(state.request.interaction_id, state.withdrawn_cause)
 
 
+async def withdrawn_before_persist_refusal(r: Any, store: InteractionStore, interaction_id: str) -> str | None:
+    """The refusal of an act on an ask the machinery holds withdrawn before its persist; ``None`` where it does not."""
+    cause = await store.withdrawn_mark(r, interaction_id)
+    return ask_withdrawn_text(interaction_id, cause) if cause is not None else None
+
+
 async def lost_claim_refusal(r: Any, store: InteractionStore, interaction_id: str) -> str | None:
     """Read ``interaction_id`` again after an act lost its claim on it: why the act is refused.
 
@@ -119,5 +125,6 @@ __all__ = [
     "cancel_session_ask",
     "lost_claim_refusal",
     "withdraw_session_ask",
+    "withdrawn_before_persist_refusal",
     "withdrawn_refusal",
 ]

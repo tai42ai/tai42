@@ -41,7 +41,7 @@ from .records import (
 )
 from .serde import as_str
 from .settle_dues import _StoreSettleDues
-from .writes import PruneResult, _StoreWrites
+from .writes import AskWithdrawnError, PruneResult, _StoreWrites
 from .writes_answers import _StoreAnswerWrites
 from .writes_kills import KILL_ACT_ON_ANY, KILL_ACT_ON_PENDING, KillEnqueueResult, _StoreKillWrites
 from .writes_outcomes import _StoreOutcomeWrites
@@ -76,6 +76,7 @@ __all__ = [
     "KILL_DROPPED",
     "REMOVED_EVENT",
     "SETTLE_DROPPED",
+    "AskWithdrawnError",
     "ContinuationDue",
     "ContinuationRetryDrop",
     "InteractionStore",

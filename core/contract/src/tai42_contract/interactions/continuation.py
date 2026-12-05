@@ -251,13 +251,6 @@ class ParkRunTakenDownError(Exception):
     __tai_error_kind__ = ErrorKind.CONFLICT
 
 
-class AskWithdrawnError(Exception):
-    """A session's ask was withdrawn before it was persisted: its persist is refused and writes nothing."""
-
-    # A conflict with the ask's state: the ask has ended, the caller's input is not at fault.
-    __tai_error_kind__ = ErrorKind.CONFLICT
-
-
 class ParkDeliveryUnauthorizedError(Exception):
     """A door's delivery-address tool was invoked outside the platform's own delivery fire.
 

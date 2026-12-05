@@ -52,7 +52,12 @@ from tai42_skeleton.interactions.readers import current_reader, refusal
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
-from tai42_skeleton.interactions.withdrawal import cancel_session_ask, lost_claim_refusal, withdrawn_refusal
+from tai42_skeleton.interactions.withdrawal import (
+    cancel_session_ask,
+    lost_claim_refusal,
+    withdrawn_before_persist_refusal,
+    withdrawn_refusal,
+)
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -146,15 +151,25 @@ async def _claim_or_serialization_error(
         return None
 
 
+async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
+    """The state of ``interaction_id``; where none is held, a 409 naming a withdrawal before its persist, else a 404."""
+    state = await store.get_state(r, interaction_id)
+    if state is not None:
+        return state
+    withdrawn = await withdrawn_before_persist_refusal(r, store, interaction_id)
+    if withdrawn is not None:
+        raise ConflictError(withdrawn)
+    raise NotFoundError("Interaction not found")
+
+
 async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
     """Read the interaction state and run the pre-audience guards.
 
-    A missing state is a 404, an EXTERNAL question a 400 (answered via its callback URL), an
-    already-answered or withdrawn question a 409. Returns the answerable state.
+    A missing state is a 404, a session's ask withdrawn before its persist a 409 naming the cause, an EXTERNAL
+    question a 400 (answered via its callback URL), an already-answered or withdrawn question a 409. Returns the
+    answerable state.
     """
-    state = await store.get_state(r, interaction_id)
-    if state is None:
-        raise NotFoundError("Interaction not found")
+    state = await _held_state(store, r, interaction_id)
     if is_caller_ask(state):
         # A caller ask is addressed to the calling run and resolved only by that run
         # resuming; the human answer door never answers it.
@@ -382,9 +397,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
     store = InteractionStore(interactions_settings().key_prefix)
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        state = await store.get_state(r, interaction_id)
-        if state is None:
-            raise NotFoundError("Interaction not found")
+        state = await _held_state(store, r, interaction_id)
         if state.status == "answered":
             raise ConflictError("Interaction already answered")
         withdrawn = withdrawn_refusal(state)

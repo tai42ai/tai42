@@ -380,6 +380,10 @@ class _StoreReads(_StoreKeys):
         status = await cast("Awaitable[str | bytes | None]", r.hget(self.state_key(interaction_id), "status"))
         return serde.as_str(status) == "pending"
 
+    async def withdrawn_mark(self, r: Redis, interaction_id: str) -> str | None:
+        """The cause of ``interaction_id``'s withdrawn mark while the mark stands; ``None`` where none does."""
+        return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.withdrawn_key(interaction_id))))
+
     async def get_state(self, r: Redis, interaction_id: str) -> InteractionState | None:
         # redis-py's async stubs type ``hgetall`` with the sync (non-awaitable)
         # return; it is awaitable at runtime.

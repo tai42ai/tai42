@@ -25,7 +25,7 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
-from tai42_skeleton.operations.errors import ConflictError, NotFoundError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.sessions.actor import ask_ends, asks
@@ -281,30 +281,21 @@ def _deliveries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return delivered
 
 
-async def test_a_close_executed_before_its_ask_persists_leaves_nothing_held_even_where_its_raise_is_then_cancelled(
+async def test_a_close_executed_before_its_ask_persists_refuses_the_persist_and_an_answer_meets_the_withdrawal(
     asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = asks_world
     delivered = _deliveries(monkeypatch)
-    persisted = AskDraft.persist
-
-    async def persisted_then_cancelled(draft: AskDraft) -> Any:
-        await persisted(draft)
-        raise asyncio.CancelledError
-
-    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch, persisted_then_cancelled)
+    session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
     await until_commands_done(world, session_id, "withdraw")
 
     persist.set()
-    await asyncio.wait([raising])
+    ask_id = await raising
 
-    (asked,) = await world.events_named(session_id, "ask")
-    ask_id = str(asked.data["ask_id"])
     assert await interaction_status(ask_id) is None
     assert delivered == []
-    with pytest.raises(NotFoundError, match=r"^Interaction not found$"):
+    with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
         await answer_interaction(ask_id, True)
-    assert raising.result() == ask_id
 
 
 async def test_a_raise_that_fails_after_its_ask_was_withdrawn_logs_no_second_end(

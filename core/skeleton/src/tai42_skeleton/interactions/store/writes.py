@@ -13,7 +13,6 @@ from typing import Any, Literal, cast
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import (
-    AskWithdrawnError,
     DeliveryAddress,
     InteractionRequest,
     InteractionState,
@@ -29,6 +28,10 @@ from .writes_base import AskTo, _StoreWritesBase
 # still-pending question; ``"answered"`` found an answered status (no writes);
 # ``"gone"`` found no state key at all (missing/expired, no writes).
 PruneResult = Literal["pruned", "answered", "withdrawn", "gone"]
+
+
+class AskWithdrawnError(Exception):
+    """A session's ask was withdrawn before it was persisted: the store refuses its persist and writes nothing of it."""
 
 
 def park_subject_candidates(request: InteractionRequest) -> SubjectCandidates | None:
@@ -122,7 +125,7 @@ class _StoreWrites(_StoreWritesBase):
 
         A park for a run that was taken down (its ``run_killed_key`` mark stands) is refused
         with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, a session's ask whose
-        withdrawn mark stands (``withdrawn_key``) with :class:`~tai42_contract.interactions.AskWithdrawnError`:
+        withdrawn mark stands (``withdrawn_key``) with :class:`AskWithdrawnError`:
         nothing of it is written then, and the open slot it reserved is released.
         """
         if run_delivery_id is not None and await r.exists(self.run_killed_key(run_delivery_id)):
@@ -179,7 +182,7 @@ class _StoreWrites(_StoreWritesBase):
                     cause = await pipe.get(withdrawn_key)
                     if cause is not None:
                         await pipe.reset()
-                        return str(cause)
+                        return serde.as_str(cause)
                     pipe.multi()
                     queue(pipe)
                     await pipe.execute()

@@ -151,7 +151,7 @@ async def persist_question(
     Reserves the concurrency slot under ``max_concurrent`` (raising
     ``InteractionLimitError`` at the cap). A park for a run that was taken down is refused by the
     store with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, and a session's ask
-    the machinery holds withdrawn with :class:`~tai42_contract.interactions.AskWithdrawnError`; each
+    the machinery holds withdrawn with :class:`~tai42_skeleton.interactions.store.AskWithdrawnError`; each
     propagates out of the ask. Returns the stored media list (the same items the
     durable record and any channel delivery carry). Reads the interactions settings at each use,
     never keeping an instance across an await.
