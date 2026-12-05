@@ -22,6 +22,7 @@ from tai42_contract.ownership import (
     PrincipalId,
     RecordDisabledError,
     RecordOutOfReachError,
+    created_ownership,
     sharing_act,
 )
 
@@ -62,11 +63,6 @@ class SharedRecordView(BaseModel):
 _KEPT_FIELDS = {"owner", "visibility", "shared_with", "enabled", "transferred_by", "transferred_at"}
 
 
-def created_ownership(owner: str) -> dict[str, Any]:
-    """The ownership fields a create writes for ``owner``: private, enabled, never transferred."""
-    return {"owner": owner, "visibility": "private", "shared_with": None, "enabled": True}
-
-
 def kept_ownership(record: OwnedRecord) -> dict[str, Any]:
     """The ownership fields of ``record`` an owner's edit carries over: all but ``runs_as`` and its fingerprint."""
     return record.model_dump(include=_KEPT_FIELDS)
@@ -78,9 +74,8 @@ async def upserted_ownership(
 ) -> AsyncIterator[dict[str, Any]]:
     """Run the ``async with`` body — a write naming ``kind``'s record ``name`` — and yield the ownership it stores.
 
-    No record ``read``: a create, the fields :func:`created_ownership` gives the owner the write
-    decided. A record:
-    its owner's edit, its fields kept. Read, decided and refused as
+    No record ``read``: a create, the fields :func:`~tai42_contract.ownership.created_ownership`
+    gives the owner the write decided. A record: its owner's edit, its fields kept. Read, decided and refused as
     :func:`~tai42_skeleton.ownership.owner_write.owners_upsert` does; the body makes the store
     write.
     """
@@ -120,7 +115,6 @@ __all__ = [
     "ShareRequest",
     "ShareWith",
     "SharedRecordView",
-    "created_ownership",
     "kept_ownership",
     "share_record",
     "upserted_ownership",

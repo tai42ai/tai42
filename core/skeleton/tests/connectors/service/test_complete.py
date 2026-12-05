@@ -12,7 +12,6 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError, FlowOperation
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -31,8 +30,13 @@ from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from ..._fakes.bus import FakeBus
 from ..._fakes.caller_identity import bound_caller_identity
-from ..._fakes.ownership_check import set_ownership_gate
-from ...access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from ...access_control.conftest import (
+    PRINCIPALS_READ_SQL,
+    RECORD_LOCK_SQL,
+    SHARE_LOCK_SQL,
+    FakeAccessControlPg,
+    install_access_control_on,
+)
 from ..conftest import CID, OWNER, make_form_record, make_oauth_record
 from .conftest import REDIRECT, _flow, _token_response
 
@@ -408,12 +412,6 @@ async def test_an_administrator_remaking_the_shared_connection_lists_with_the_sh
 
 # -- the completion's write is the owner's: under the record's lock and the owner's standing ---------------
 
-_SHARE = "SELECT pg_advisory_xact_lock_shared(%s)"
-_RECORD_LOCK = "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key"
-_PRINCIPALS = (
-    "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals "
-    "WHERE user_id = ANY(%s)"
-)
 _SHARE_RELEASED = "share released"
 
 
@@ -423,13 +421,10 @@ def standing(monkeypatch) -> FakeAccessControlPg:
 
     The end of every share of the principal guard's lock is logged beside the statements.
     """
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    reset_all_settings()
     fake = FakeAccessControlPg()
     fake.add_principal(OWNER)
     fake.add_principal("user:carol")
-    install_access_control_pg(monkeypatch, fake)
-    set_ownership_gate(monkeypatch, enable=True)
+    install_access_control_on(monkeypatch, fake)
     store_type = type(access_control_store())
     shared = store_type.shared_guard_txn
 
@@ -477,7 +472,7 @@ async def test_a_reconnect_or_toggle_completion_for_an_ended_owner_is_refused_an
     records[CID] = as_read
     flow = _flow(operation=operation, reconnect_cid=CID)
     flows[flow.flow_id] = flow
-    _fresh_tokens_and_revocations(monkeypatch)
+    revoked = _fresh_tokens_and_revocations(monkeypatch)
     _end(standing, OWNER)
 
     with bound_caller_identity(OWNER), pytest.raises(OwnerEndedError):
@@ -485,6 +480,7 @@ async def test_a_reconnect_or_toggle_completion_for_an_ended_owner_is_refused_an
 
     assert records[CID] == as_read
     assert store.puts == []
+    assert revoked == []
 
 
 async def test_a_reconnect_completion_of_a_record_passed_to_another_owner_is_refused_and_writes_nothing(
@@ -495,13 +491,14 @@ async def test_a_reconnect_completion_of_a_record_passed_to_another_owner_is_ref
     records[CID] = as_read
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
     flows[flow.flow_id] = flow
-    _fresh_tokens_and_revocations(monkeypatch)
+    revoked = _fresh_tokens_and_revocations(monkeypatch)
 
     with bound_caller_identity(OWNER), pytest.raises(RecordOutOfReachError):
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
     assert records[CID] == as_read
     assert store.puts == []
+    assert revoked == []
 
 
 async def test_a_fresh_connect_s_completion_for_an_ended_owner_creates_nothing_and_revokes_the_fresh_grant(
@@ -540,7 +537,14 @@ async def test_a_reconnect_completion_writes_under_the_record_s_lock_and_the_own
     with bound_caller_identity(OWNER):
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
-    assert standing.executed == ["exchange", _SHARE, _RECORD_LOCK, _PRINCIPALS, "put", _SHARE_RELEASED]
+    assert standing.executed == [
+        "exchange",
+        SHARE_LOCK_SQL,
+        RECORD_LOCK_SQL,
+        PRINCIPALS_READ_SQL,
+        "put",
+        _SHARE_RELEASED,
+    ]
 
 
 async def test_a_fresh_connect_s_refused_completion_revokes_its_grant_after_the_share_is_released(
@@ -555,4 +559,4 @@ async def test_a_fresh_connect_s_refused_completion_revokes_its_grant_after_the_
     with bound_caller_identity(OWNER), pytest.raises(OwnerEndedError):
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
-    assert standing.executed == ["exchange", _SHARE, _PRINCIPALS, _SHARE_RELEASED, "revoke"]
+    assert standing.executed == ["exchange", SHARE_LOCK_SQL, PRINCIPALS_READ_SQL, _SHARE_RELEASED, "revoke"]

@@ -67,8 +67,9 @@ class AccountsAdminServices(Protocol):
         written) when the principal is the last enabled admin, and
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
         it holds things nobody can receive. Raises ``KeyError`` when the principal or its policy
-        is absent. An end that landed returns whatever its notifications did; the platform
-        answers its own caller for them.
+        is absent. A removal that landed returns to the provider: what the platform still owes of
+        it — its owned keys' revocation, its enforcement refresh, a step of its end not done or a
+        reader not told — it answers to its own caller at the door serving the provider's act.
         """
         ...
 
@@ -79,9 +80,10 @@ class AccountsAdminServices(Protocol):
         :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing written) when the
         principal is the last enabled admin, and
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
-        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. An end
-        that landed returns whatever its notifications did; the platform answers its own caller
-        for them.
+        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. A change
+        that landed returns to the provider: what the platform still owes of it — its enforcement
+        refresh, a step of its end not done or a reader not told — it answers to its own caller at
+        the door serving the provider's act.
         """
         ...
 

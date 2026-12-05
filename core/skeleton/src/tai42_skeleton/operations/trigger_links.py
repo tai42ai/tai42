@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import OperationError
-from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
+from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError, created_ownership
 from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.hooks import trigger_links
@@ -28,7 +28,6 @@ from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
     ShareWith,
-    created_ownership,
     share_record,
 )
 from tai42_skeleton.operations.response_models.hooks import (

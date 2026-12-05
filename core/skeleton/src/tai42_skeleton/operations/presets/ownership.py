@@ -25,7 +25,6 @@ from tai42_skeleton.operations.ownership_acts import (
     SharedRecordView,
     ShareRequest,
     ShareWith,
-    created_ownership,
     share_record,
 )
 from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_in_reach, records_permitting
@@ -46,7 +45,7 @@ class PresetOwnershipScope(Protocol):
 async def requested_preset_ownership() -> AsyncIterator[PresetOwnership]:
     """A request's create: owned by the acting principal, private, under the owner-standing read."""
     async with owned_create(PRESET_KIND) as owner:
-        yield PresetOwnership(**created_ownership(owner))
+        yield PresetOwnership(owner=owner)
 
 
 @asynccontextmanager

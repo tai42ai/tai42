@@ -9,7 +9,15 @@ from typing import ClassVar, Literal
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipAct, OwnershipLevel, sharing_act
+from tai42_contract.ownership import (
+    KindNoun,
+    OwnedKind,
+    OwnedRecord,
+    OwnershipAct,
+    OwnershipLevel,
+    created_ownership,
+    sharing_act,
+)
 
 TEAM_KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
 PERSONAL_KIND = OwnedKind(level=OwnershipLevel.PERSONAL, key="lockers", noun=KindNoun(one="locker", many="lockers"))
@@ -179,3 +187,10 @@ def test_a_sharing_its_kind_refuses_raises_value_error_with_the_texts_joined():
 @pytest.mark.parametrize(("share_with", "act"), [(None, OwnershipAct.UNSHARE), ("*", OwnershipAct.SHARE)])
 def test_the_act_of_a_re_share_is_unshare_for_none_and_share_otherwise(share_with: str | None, act: OwnershipAct):
     assert sharing_act(share_with) is act
+
+
+def test_a_create_s_ownership_fields_are_the_owner_and_the_record_model_s_defaults():
+    created = created_ownership("alice")
+
+    assert created == Widget(owner="alice", name="w").model_dump(include=set(created))
+    assert set(created) == {"owner", "visibility", "shared_with", "enabled"}

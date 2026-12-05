@@ -36,7 +36,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.limits import effective_limits, person_count_lock
-from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, created_ownership
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.agent_templates import (
     AgentTemplateDeleted,
     AgentTemplateValidation,
@@ -116,7 +116,7 @@ async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> Non
         if used >= limit:
             raise LimitReachedError(f"you have {used} agents; the limit is {limit}.")
         try:
-            await agent_template_store().create(name, body, AgentTemplateOwnership(**created_ownership(owner)))
+            await agent_template_store().create(name, body, AgentTemplateOwnership(owner=owner))
         except DocumentExistsError as exc:
             raise ConflictError(f"agent {name} already exists") from exc
 

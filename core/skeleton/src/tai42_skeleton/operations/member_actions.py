@@ -53,6 +53,8 @@ from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 from tai42_skeleton.operations.adapter import validation_error_fields
 from tai42_skeleton.ownership.owed_completion import (
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
     PrincipalEndNotCompleteError,
     PrincipalEndNotToldError,
     owed_completion_answered_at_the_door,
@@ -171,6 +173,8 @@ async def list_member_actions() -> MemberActionCatalog:
         NotFoundError,
         ValidationRejectedError,
         ConflictError,
+        EnforcementNotRefreshedError,
+        OwnedKeysNotRevokedError,
         PrincipalEndNotCompleteError,
         PrincipalEndNotToldError,
     ],
@@ -189,9 +193,10 @@ async def invoke_member_action(
     different providers is a loud :class:`BadRequestError`. The per-action ``input`` is
     validated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type
     error is a 422, an unknown key is ignored). The provider's typed failure propagates and
-    the platform reads no field of the opaque result. An action that ended a principal and
-    completed, the end's step failed or a reader of it not yet notified, answers 503 once the
-    provider finished its steps, the principal ended and the ownership completer completing the end.
+    the platform reads no field of the opaque result. An action that changed a principal and
+    completed, what the change still owes not done — its enforcement refresh, its owned keys'
+    revocation, its end's step or a reader's notification — answers 503 once the provider finished
+    its steps, the principal changed and what is owed finished by its owner.
     """
     caller = await resolve_caller()
     require_admin(caller)

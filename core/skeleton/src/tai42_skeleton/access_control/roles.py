@@ -53,6 +53,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
@@ -68,7 +69,11 @@ from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
-from tai42_skeleton.ownership.owed_completion import CompletionOwedError, hold_owed_completion_for_the_door
+from tai42_skeleton.ownership.owed_completion import (
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
+    held_for_the_door,
+)
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -567,8 +572,8 @@ async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
     await ac_policy_store().write(user_id, committed)
 
 
-async def revoke_owned_keys_and_bump(user_id: str) -> None:
-    """Revoke every api key ``user_id`` owns, then bump the policy version.
+async def revoke_owned_keys(user_id: str) -> None:
+    """Revoke every api key ``user_id`` owns.
 
     The post-commit half of a principal delete, shared by the guarded principals door and the
     accounts-services wrapper. Owned keys are walked from the management/listing home
@@ -583,7 +588,6 @@ async def revoke_owned_keys_and_bump(user_id: str) -> None:
         owner = (entry.get("policy_data") or {}).get(OWNER_USER_ID_CLAIM)
         if owner == user_id:
             await api_key_lifecycle.revoke_api_key(entry["user_id"])
-    await policy_version.bump_policy_version()
 
 
 async def set_principal_disabled(user_id: str, disabled: bool) -> None:
@@ -593,12 +597,14 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written; a
     re-enable needs no count. A disable is the principal's end: what it holds is listed under
     the guard and the end refused as :func:`~tai42_skeleton.ownership.principal_end.list_principal_end`
-    refuses it, nothing written; its record is written with the change, and its steps run after the
-    commit, a failing step raised with the account disabled. A disable of a disabled principal lists
-    nothing and writes no record. A re-enable ends every act on the principal not done, each with
-    what its steps are found to have done, in its transaction. The guard writes both the authoritative
-    ``access_control_principals.disabled`` column and its ``policy_data['disabled']``
-    projection in one transaction; enforcement is refreshed after it commits. Raises
+    refuses it, nothing written; its record is written with the change, and the end is completed
+    after the commit (:func:`~tai42_skeleton.ownership.end_steps.complete_end`). A disable of a
+    disabled principal lists nothing and writes no record. A re-enable ends every act on the principal
+    not done, each with what its steps are found to have done, in its transaction. The guard writes
+    both the authoritative ``access_control_principals.disabled`` column and its
+    ``policy_data['disabled']`` projection in one transaction; enforcement is refreshed after it
+    commits. What the change still owes after the commit — its enforcement refresh, its end's
+    completion — is held for the door open around the act, or raised where none is open. Raises
     ``KeyError`` when the principal (or its policy row) is absent.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
@@ -619,7 +625,8 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
         else:
             committed = await guard.set_disabled(user_id, False)
             await close_open_ends(guard.connection, user_id)
-    await refresh_enforcement(user_id, committed)
+    async with held_for_the_door(partial(EnforcementNotRefreshedError, user_id, "disabled" if disabled else "enabled")):
+        await refresh_enforcement(user_id, committed)
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 
@@ -631,12 +638,14 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written. The delete is
     the principal's end: what it holds is listed under the guard and the end refused as
     :func:`~tai42_skeleton.ownership.principal_end.list_principal_end` refuses it, nothing written;
-    its record is written with the delete, and its steps run after the owned keys are revoked, a
-    failing step raised with the principal removed. The guard deletes both rows in one transaction,
-    with ``person``'s per-person settings override where ``person`` is given, so the rows and the
-    override go together or not at all; owned keys are revoked AFTER it commits (see
-    :func:`revoke_owned_keys_and_bump`). The principal is expected to EXIST: a missing policy row or
-    principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding silently.
+    its record is written with the delete. The guard deletes both rows in one transaction, with
+    ``person``'s per-person settings override where ``person`` is given, so the rows and the override
+    go together or not at all. After it commits, the owned keys are revoked (see
+    :func:`revoke_owned_keys`), the policy version is bumped whatever the revocations did, and the end
+    is completed (:func:`~tai42_skeleton.ownership.end_steps.complete_end`); what the removal still
+    owes of them is held for the door open around the act, or raised where none is open. The
+    principal is expected to EXIST: a missing policy row or principal row is an invariant breach and
+    raises ``KeyError`` (loud) rather than proceeding silently.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end
@@ -653,7 +662,10 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
         if person is not None:
             await person_limits_store().remove(person, conn=guard.connection)
         opened = await record_principal_end(guard, listed)
-    await revoke_owned_keys_and_bump(user_id)
+    async with held_for_the_door(partial(OwnedKeysNotRevokedError, user_id)):
+        await revoke_owned_keys(user_id)
+    async with held_for_the_door(partial(EnforcementNotRefreshedError, user_id, "removed")):
+        await policy_version.bump_policy_version()
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 
@@ -685,28 +697,12 @@ class SkeletonAccountsAdminServices:
         await apply_role(user_id, role)
 
     async def remove_policy(self, user_id: str) -> None:
-        """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`.
-
-        An end that landed returns whatever its steps and notifications did, so the provider finishes
-        its own steps; a step not done or a notification not written is held for the door serving the
-        provider's act.
-        """
-        try:
-            await delete_principal(user_id)
-        except CompletionOwedError as owed:
-            hold_owed_completion_for_the_door(owed)
+        """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""
+        await delete_principal(user_id)
 
     async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
-        """Set/clear the disabled marker on ``user_id``'s principal; see :func:`set_principal_disabled`.
-
-        An end that landed returns whatever its steps and notifications did, so the provider finishes
-        its own steps; a step not done or a notification not written is held for the door serving the
-        provider's act.
-        """
-        try:
-            await set_principal_disabled(user_id, disabled)
-        except CompletionOwedError as owed:
-            hold_owed_completion_for_the_door(owed)
+        """Set/clear the disabled marker on ``user_id``'s principal; see :func:`set_principal_disabled`."""
+        await set_principal_disabled(user_id, disabled)
 
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         """The role each principal holds; see :func:`principal_roles`."""

@@ -27,6 +27,7 @@ from tai42_skeleton.access_control.roles import (
     create_principal,
     editor_jq,
     grantable_feature_tags,
+    revoke_owned_keys,
     role_store,
     seed_default_roles,
     viewer_jq,
@@ -570,6 +571,30 @@ async def test_services_remove_policy_revokes_owned_keys(mem, pg: FakeAccessCont
     assert "bob-key" not in provider.identities  # owned key revoked
     assert pg.policy("bob") is None
     assert pg.principal("bob") is None
+
+
+async def test_services_remove_policy_of_a_principal_owning_no_key_bumps_the_policy_version(
+    mem, pg: FakeAccessControlPg, provider, redis
+):
+    pg.add_principal("bob")
+    await access_control_store().create_policy("bob", [])
+    before = redis.policy_version()
+    await SkeletonAccountsAdminServices().remove_policy("bob")
+    assert redis.policy_version() == before + 1
+
+
+async def test_revoke_owned_keys_revokes_every_key_the_principal_owns_and_no_other(
+    mem, pg: FakeAccessControlPg, provider, redis
+):
+    pg.add_principal("bob")
+    pg.add_principal("carol")
+    await api_key_lifecycle.add_user_api_key("bob-key-1", "machine", ["*"], owner_user_id="bob")
+    await api_key_lifecycle.add_user_api_key("bob-key-2", "machine", ["*"], owner_user_id="bob")
+    await api_key_lifecycle.add_user_api_key("carol-key", "machine", ["*"], owner_user_id="carol")
+    await revoke_owned_keys("bob")
+    assert "bob-key-1" not in provider.identities
+    assert "bob-key-2" not in provider.identities
+    assert "carol-key" in provider.identities
 
 
 async def test_services_remove_policy_unknown_user_raises(mem, pg: FakeAccessControlPg, provider, redis):

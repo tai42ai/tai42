@@ -7,30 +7,20 @@ from typing import Any
 
 import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel, OwnerUnboundError
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_writes
 
-from .._deployment_settings import turn_default_database_on
-from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from ..access_control.conftest import (
+    PRINCIPALS_READ_SQL,
+    SHARE_LOCK_SQL,
+    FakeAccessControlPg,
+    install_access_control_pg,
+)
 
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-
-
-@pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
-    """Access control on over a fake access-control database holding ``alice`` and the disabled ``bob``."""
-    turn_default_database_on(monkeypatch)
-    reset_all_settings()
-    fake = FakeAccessControlPg()
-    fake.add_principal("alice")
-    fake.add_principal("bob", disabled=True)
-    install_access_control_pg(monkeypatch, fake)
-    monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    return fake
 
 
 @pytest.fixture
@@ -54,8 +44,7 @@ async def test_a_live_owner_writes_under_a_share_of_the_principal_guard(pg: Fake
         written.append("alice")
 
     assert written == ["alice"]
-    assert pg.executed[0] == "SELECT pg_advisory_xact_lock_shared(%s)"
-    assert pg.executed[1].startswith("SELECT user_id, kind, display_name, created_by, disabled, created_at")
+    assert pg.executed[:2] == [SHARE_LOCK_SQL, PRINCIPALS_READ_SQL]
 
 
 @pytest.mark.parametrize("owner", ["bob", "carol"])
@@ -94,11 +83,7 @@ async def test_a_write_of_many_owners_reads_them_all_under_one_share_in_one_quer
 
     assert entered
     assert share_reads == [["alice", "carol"]]
-    assert pg.executed == [
-        "SELECT pg_advisory_xact_lock_shared(%s)",
-        "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals "
-        "WHERE user_id = ANY(%s)",
-    ]
+    assert pg.executed == [SHARE_LOCK_SQL, PRINCIPALS_READ_SQL]
 
 
 async def test_a_write_of_many_owners_is_refused_for_the_first_ended_owner_in_id_order(pg: FakeAccessControlPg):

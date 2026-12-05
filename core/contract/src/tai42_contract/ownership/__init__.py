@@ -11,7 +11,7 @@ from tai42_contract.ownership.errors import (
     no_owner_message,
 )
 from tai42_contract.ownership.kinds import SHARED_CONNECTION_KIND_KEY, KindNoun, OwnedKind, OwnershipLevel
-from tai42_contract.ownership.record import EVERYONE, OwnedRecord, PrincipalId
+from tai42_contract.ownership.record import EVERYONE, OwnedRecord, PrincipalId, created_ownership
 from tai42_contract.ownership.registration import (
     ExistenceQuery,
     OwnedKindRegistration,
@@ -40,6 +40,7 @@ __all__ = [
     "RecordDisabledError",
     "RecordOutOfReachError",
     "UpsertDecision",
+    "created_ownership",
     "existence_listed",
     "no_owner_message",
     "sharing_act",

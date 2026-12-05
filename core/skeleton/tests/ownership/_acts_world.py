@@ -4,8 +4,8 @@ Principals and the two act tables live in the real database; the owned kinds are
 in-memory ones registered as a plugin registers them — a team kind, a removable personal kind and
 a connection kind — beside the real session kind over the real session table. A connection's
 read through its service, its revocation at its vendor (one gone refused as the store refuses it)
-and its removal, a session's holder, the notification sink and the enforcement refresh are
-recorded: each is proven by its own module's tests.
+and its removal, a session's holder, the notification sink, the enforcement refresh and the owned
+keys' revocation are recorded: each is proven by its own module's tests.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.access_control import roles
+from tai42_skeleton.access_control import policy_version, roles
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -232,7 +232,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
     monkeypatch.setattr(roles, "refresh_enforcement", refreshed)
-    monkeypatch.setattr(roles, "revoke_owned_keys_and_bump", refreshed)
+    monkeypatch.setattr(roles, "revoke_owned_keys", refreshed)
+    monkeypatch.setattr(policy_version, "bump_policy_version", refreshed)
     monkeypatch.setattr(completer, "_complete_lock", lock)
 
 

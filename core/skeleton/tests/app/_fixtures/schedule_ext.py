@@ -26,13 +26,13 @@ from tai42_contract.backend import (
     SCHEDULE_NAME_KEY,
 )
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.ownership import created_ownership
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_STAMPED_DOOR_OPTS,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
 )
 
-from tai42_skeleton.operations.ownership_acts import created_ownership
 from tai42_skeleton.ownership import creating_owner
 
 _BACKEND_MODULE = "tests.app._fixtures.schedule_tools"

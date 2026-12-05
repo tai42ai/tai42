@@ -202,10 +202,11 @@ async def test_an_owner_s_write_waiting_on_a_disable_keeps_the_record_disabled(
 
 def _completing(
     world: ActsWorld, monkeypatch: pytest.MonkeyPatch, *, held_at_the_write: bool = False
-) -> tuple[Callable[[], Awaitable[Any]], Held]:
+) -> tuple[Callable[[], Awaitable[Any]], Held, list[str]]:
     """The reconnect completion of the maker's private connection over the world's connection store.
 
-    Its store write is held where ``held_at_the_write``.
+    Its store write is held where ``held_at_the_write``; each revocation of the answer's fresh grant
+    is recorded in the list returned beside it.
     """
     from tai42_skeleton.connectors.providers import registry
     from tai42_skeleton.connectors.service import connection_service as service
@@ -235,6 +236,11 @@ def _completing(
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
 
+    fresh_grants_revoked: list[str] = []
+
+    async def revoke_fresh_grant(*_args: Any) -> None:
+        fresh_grants_revoked.append(_CID)
+
     monkeypatch.setattr(service, "load_record", load)
     monkeypatch.setattr(service, "load_record_with_blob", load_with_blob)
     monkeypatch.setattr(service, "connection_lock", unlocked)
@@ -242,6 +248,7 @@ def _completing(
     held = Held(persist, when=lambda *_args, **_kwargs: held_at_the_write)
     monkeypatch.setattr(complete, "_persist", held)
     monkeypatch.setattr(complete, "list_the_acts_entries", nothing)
+    monkeypatch.setattr(complete, "_revoke_fresh_grant", revoke_fresh_grant)
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=_CID).model_copy(update={"owner": world.maker})
     assert record.grant is not None
     grant = record.grant
@@ -259,7 +266,7 @@ def _completing(
                 grant=grant,
             )
 
-    return completion, held
+    return completion, held, fresh_grants_revoked
 
 
 def _stored_connection(world: ActsWorld) -> ConnectionRecord:
@@ -272,7 +279,7 @@ async def test_a_disable_waiting_on_an_oauth_completion_revokes_the_connection_i
     owners: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = owners
-    completion, held = _completing(world, monkeypatch, held_at_the_write=True)
+    completion, held, _fresh_grants_revoked = _completing(world, monkeypatch, held_at_the_write=True)
 
     completed, disabled = await interleave(held, completion(), lambda: disable_the_maker(world))
 
@@ -289,12 +296,13 @@ async def test_an_oauth_completion_after_its_owner_s_disable_is_refused_and_the_
     owners: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = owners
-    completion, _held = _completing(world, monkeypatch)
+    completion, _held, fresh_grants_revoked = _completing(world, monkeypatch)
     await disable_the_maker(world)
 
     with pytest.raises(OwnerEndedError):
         await completion()
 
+    assert fresh_grants_revoked == []
     assert world.revoked == [_CID]
     revoked = _stored_connection(world)
     assert revoked.state == "revoked"

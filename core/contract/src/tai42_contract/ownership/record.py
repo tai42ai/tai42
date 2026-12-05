@@ -94,4 +94,13 @@ class OwnedRecord(BaseModel):
             raise ValueError("; ".join(str(error["msg"]) for error in exc.errors())) from exc
 
 
-__all__ = ["EVERYONE", "OwnedRecord", "PrincipalId"]
+# The ownership fields a create writes beside its owner, each at the record model's default.
+_CREATED_FIELDS = ("visibility", "shared_with", "enabled")
+
+
+def created_ownership(owner: str) -> dict[str, Any]:
+    """The ownership fields a create writes for ``owner``: the record model's defaults."""
+    return {"owner": owner, **{name: OwnedRecord.model_fields[name].default for name in _CREATED_FIELDS}}
+
+
+__all__ = ["EVERYONE", "OwnedRecord", "PrincipalId", "created_ownership"]

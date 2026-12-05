@@ -105,7 +105,7 @@ async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None)
     try:
         await tell_former_owner(row, registration.kind.noun.one)
     except Exception as exc:
-        raise FormerOwnerNotToldError(registration.kind, name, receiver, exc) from exc
+        raise FormerOwnerNotToldError(registration.kind, name, receiver, exc)  # noqa: B904
     # Where the completer took the lapsed hold first, this write marks nothing; its tell carries the same id.
     await mark_transfer_told(row.id, holder)
     return TransferredThing(

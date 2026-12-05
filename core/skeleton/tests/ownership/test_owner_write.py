@@ -17,22 +17,20 @@ from tai42_contract.ownership import (
     RecordOutOfReachError,
     UpsertDecision,
 )
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
-from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from ..access_control.conftest import (
+    PRINCIPALS_READ_SQL,
+    RECORD_LOCK_SQL,
+    SHARE_LOCK_SQL,
+    FakeAccessControlPg,
+    install_access_control_pg,
+)
 
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-
-_SHARE = "SELECT pg_advisory_xact_lock_shared(%s)"
-_RECORD_LOCK = "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key"
-_PRINCIPALS = (
-    "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals "
-    "WHERE user_id = ANY(%s)"
-)
 
 
 class _Widget(OwnedRecord):
@@ -53,19 +51,6 @@ def _stored(owner: str) -> Callable[[], Awaitable[_Widget]]:
     return read
 
 
-@pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
-    """Access control on over a fake access-control database holding ``alice`` and the disabled ``bob``."""
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    reset_all_settings()
-    fake = FakeAccessControlPg()
-    fake.add_principal("alice")
-    fake.add_principal("bob", disabled=True)
-    install_access_control_pg(monkeypatch, fake)
-    set_ownership_gate(monkeypatch, enable=True)
-    return fake
-
-
 async def test_the_owner_s_write_reads_the_record_after_the_share_and_the_lock_and_before_the_standing(
     pg: FakeAccessControlPg,
 ):
@@ -80,8 +65,8 @@ async def test_the_owner_s_write_reads_the_record_after_the_share_and_the_lock_a
             written = record.owner
 
     assert written == "alice"
-    assert seen_at_read == [_SHARE, _RECORD_LOCK]
-    assert pg.executed == [_SHARE, _RECORD_LOCK, _PRINCIPALS]
+    assert seen_at_read == [SHARE_LOCK_SQL, RECORD_LOCK_SQL]
+    assert pg.executed == [SHARE_LOCK_SQL, RECORD_LOCK_SQL, PRINCIPALS_READ_SQL]
 
 
 async def test_an_owner_s_write_of_another_s_record_is_refused_before_any_standing_read(pg: FakeAccessControlPg):
@@ -89,7 +74,7 @@ async def test_an_owner_s_write_of_another_s_record_is_refused_before_any_standi
         async with owners_write(KIND, "w1", OwnershipAct.EDIT, feature="widgets", read=_stored("carol")):
             raise AssertionError("a refused write never enters its body")
 
-    assert pg.executed == [_SHARE, _RECORD_LOCK]
+    assert pg.executed == [SHARE_LOCK_SQL, RECORD_LOCK_SQL]
 
 
 @pytest.mark.parametrize("owner", ["bob", "carol"])
@@ -109,7 +94,7 @@ async def test_an_upsert_of_a_new_name_holds_the_creator_s_standing_and_decides_
         async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(None)) as decided:
             assert decided == UpsertDecision(owner="alice", record=None)
 
-    assert pg.executed == [_SHARE, _RECORD_LOCK, _PRINCIPALS]
+    assert pg.executed == [SHARE_LOCK_SQL, RECORD_LOCK_SQL, PRINCIPALS_READ_SQL]
     with pytest.raises(OwnerUnboundError):
         async with owners_upsert(KIND, "w1", feature="widgets", read=_reading(None)):
             raise AssertionError("a refused write never enters its body")

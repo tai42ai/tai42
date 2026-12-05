@@ -32,6 +32,7 @@ from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_kit.clients.impl.postgres import Json, PostgresClient
 from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.access_control_gate import set_access_control
@@ -454,6 +455,12 @@ _PRINCIPAL_SELECT = (
     "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals"
 )
 
+# The statements an owner's write issues, in the store's own words: a share of the principal
+# guard's lock, the named records' lock, and the read of the owners' standing.
+SHARE_LOCK_SQL = "SELECT pg_advisory_xact_lock_shared(%s)"
+RECORD_LOCK_SQL = "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key"
+PRINCIPALS_READ_SQL = f"{_PRINCIPAL_SELECT} WHERE user_id = ANY(%s)"
+
 
 def _principal_tuple(row: dict) -> tuple:
     """A principal row as the ``_PRINCIPAL_COLUMNS`` tuple the store reads."""
@@ -861,6 +868,15 @@ def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessC
 
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
+    return fake
+
+
+def install_access_control_on(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
+    """Turn access control on over ``fake`` as the access-control store's Postgres, the ownership rule enforced."""
+    turn_default_database_on(monkeypatch)
+    reset_all_settings()
+    install_access_control_pg(monkeypatch, fake)
+    set_ownership_gate(monkeypatch, enable=True)
     return fake
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from pydantic import BaseModel
@@ -62,8 +62,11 @@ from tai42_skeleton.operations.member_actions import (
 )
 from tai42_skeleton.ownership.owed_completion import (
     CompletionOwedError,
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
     PrincipalEndNotCompleteError,
     PrincipalEndNotToldError,
+    hold_owed_completion_for_the_door,
 )
 
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
@@ -451,33 +454,45 @@ async def test_join_raises_loud_on_a_dangling_principal_id(
         await members_ops.list_members()
 
 
-class _DisablingProvider(_NeutralActionsProvider):
-    """A provider whose row action disables its target through the platform's admin services, then its own steps."""
+class _EndingProvider(_NeutralActionsProvider):
+    """A provider whose row action ends its target through the platform's admin services, then its own steps."""
 
-    def __init__(self, *, then_raise: Exception | None = None) -> None:
+    def __init__(
+        self, ended: Literal["disabled", "removed"] = "disabled", *, then_raise: Exception | None = None
+    ) -> None:
         super().__init__(_empty())
+        self._ended = ended
         self._then_raise = then_raise
         self.later_steps: list[str] = []
 
     async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
         assert target is not None
-        await SkeletonAccountsAdminServices().set_user_disabled(target, True)
+        if self._ended == "disabled":
+            await SkeletonAccountsAdminServices().set_user_disabled(target, True)
+        else:
+            await SkeletonAccountsAdminServices().remove_policy(target)
         self.later_steps.append(f"sessions of {target} deleted")
         if self._then_raise is not None:
             raise self._then_raise
-        self.later_steps.append(f"{target} marked disabled")
-        return _PokeResult(link=f"disabled:{target}")
+        self.later_steps.append(f"{target} marked {self._ended}")
+        return _PokeResult(link=f"{self._ended}:{target}")
 
 
-def _end_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
-    async def landed_owing(user_id: str, disabled: bool) -> None:
-        raise owed(user_id)
+def _ends_landed_holding(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
+    """Both end acts land and hold what their completion owes for the door, then return."""
 
-    monkeypatch.setattr(roles, "set_principal_disabled", landed_owing)
+    async def disabled_holding(user_id: str, disabled: bool) -> None:
+        hold_owed_completion_for_the_door(owed(user_id))
+
+    async def removed_holding(user_id: str, *, person: str | None = None) -> None:
+        hold_owed_completion_for_the_door(owed(user_id))
+
+    monkeypatch.setattr(roles, "set_principal_disabled", disabled_holding)
+    monkeypatch.setattr(roles, "delete_principal", removed_holding)
 
 
 def _end_landed_untold(monkeypatch: pytest.MonkeyPatch) -> None:
-    _end_landed_owing(
+    _ends_landed_holding(
         monkeypatch,
         lambda user_id: PrincipalEndNotToldError(user_id, "disabled", "administrator A", RuntimeError("feed down")),
     )
@@ -485,26 +500,55 @@ def _end_landed_untold(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _OWED_COMPLETIONS = [
     pytest.param(
+        "disabled",
         lambda user_id: PrincipalEndNotToldError(user_id, "disabled", "administrator A", RuntimeError("feed down")),
         "principal usr-2 was disabled; administrator A is not yet told: feed down",
-        id="a reader not told",
+        id="a disable's reader not told",
     ),
     pytest.param(
+        "disabled",
         lambda user_id: PrincipalEndNotCompleteError(user_id, "disabled", TimeoutError("vendor revocation timed out")),
         "principal usr-2 was disabled; its end is not yet complete: vendor revocation timed out",
-        id="a step not done",
+        id="a disable's step not done",
+    ),
+    pytest.param(
+        "disabled",
+        lambda user_id: EnforcementNotRefreshedError(user_id, "disabled", ConnectionError("redis down")),
+        "principal usr-2 was disabled; its enforcement is not yet refreshed: redis down",
+        id="a disable's enforcement not refreshed",
+    ),
+    pytest.param(
+        "removed",
+        lambda user_id: PrincipalEndNotToldError(user_id, "removed", "administrator A", RuntimeError("feed down")),
+        "principal usr-2 was removed; administrator A is not yet told: feed down",
+        id="a removal's reader not told",
+    ),
+    pytest.param(
+        "removed",
+        lambda user_id: OwnedKeysNotRevokedError(user_id, RuntimeError("identity provider down")),
+        "principal usr-2 was removed; its owned keys are not all revoked: identity provider down",
+        id="a removal's owned keys not revoked",
+    ),
+    pytest.param(
+        "removed",
+        lambda user_id: EnforcementNotRefreshedError(user_id, "removed", ConnectionError("redis down")),
+        "principal usr-2 was removed; its enforcement is not yet refreshed: redis down",
+        id="a removal's enforcement not refreshed",
     ),
 ]
 
 
-@pytest.mark.parametrize(("owed", "text"), _OWED_COMPLETIONS)
+@pytest.mark.parametrize(("ended", "owed", "text"), _OWED_COMPLETIONS)
 async def test_invoke_answers_503_for_an_end_that_landed_owing_its_completion_after_the_provider_finished_its_steps(
-    monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError], text: str
+    monkeypatch: pytest.MonkeyPatch,
+    ended: Literal["disabled", "removed"],
+    owed: Callable[[str], CompletionOwedError],
+    text: str,
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _end_landed_owing(monkeypatch, owed)
-    provider = _DisablingProvider()
-    _register("neutral", provider)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    _ends_landed_holding(monkeypatch, owed)
+    provider = _EndingProvider(ended)
+    record_active_auth_provider("neutral", provider)
 
     with pytest.raises(CompletionOwedError) as raised:
         await member_actions_ops.invoke_member_action(
@@ -516,16 +560,16 @@ async def test_invoke_answers_503_for_an_end_that_landed_owing_its_completion_af
     assert type(raised.value) is type(owed("usr-2"))
     assert raised.value.status == 503
     assert str(raised.value) == text
-    assert provider.later_steps == ["sessions of usr-2 deleted", "usr-2 marked disabled"]
+    assert provider.later_steps == ["sessions of usr-2 deleted", f"usr-2 marked {ended}"]
 
 
 async def test_invoke_answers_the_provider_s_own_refusal_over_an_end_that_landed_untold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
     _end_landed_untold(monkeypatch)
-    provider = _DisablingProvider(then_raise=MemberActionConflictError("the row moved"))
-    _register("neutral", provider)
+    provider = _EndingProvider(then_raise=MemberActionConflictError("the row moved"))
+    record_active_auth_provider("neutral", provider)
 
     with pytest.raises(ConflictError, match=r"^the row moved$") as raised:
         await member_actions_ops.invoke_member_action(
@@ -559,10 +603,10 @@ def _invoke_request(body: dict[str, Any]) -> Request:
 async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_untold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
     _end_landed_untold(monkeypatch)
-    provider = _DisablingProvider()
-    _register("neutral", provider)
+    provider = _EndingProvider()
+    record_active_auth_provider("neutral", provider)
     handler = register_operation_route(
         _SpecApp(),
         operation_metadata_of(member_actions_ops.invoke_member_action),

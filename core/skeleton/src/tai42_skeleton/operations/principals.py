@@ -37,7 +37,13 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
-from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
+from tai42_skeleton.ownership.owed_completion import (
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
+    PrincipalEndNotCompleteError,
+    PrincipalEndNotToldError,
+    owed_completion_answered_at_the_door,
+)
 
 
 class PrincipalCreate(BaseModel):
@@ -145,6 +151,7 @@ async def create_principal(user_id: str | None, kind: str, display_name: str, ro
     errors=[
         BadRequestError,
         ConflictError,
+        EnforcementNotRefreshedError,
         ForbiddenError,
         NotFoundError,
         PrincipalEndNotCompleteError,
@@ -162,10 +169,9 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     otherwise flips both homes through the guarded disabled writer (a principal whose login
     record a provider keeps without holding its credential is disabled here). Disabling the
     last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
-    holds things nobody can receive. A disable whose end's step fails answers 503, the principal
-    disabled and the ownership completer completing the end; one whose end's notification cannot be
-    written answers 503, the principal disabled and the ownership completer writing the
-    notification. A
+    holds things nobody can receive. A change whose enforcement refresh fails, or a disable whose
+    end's completion stops — a step not done, a notification not written — answers 503 after both
+    fields are written, the principal changed and what is owed finished by its owner. A
     display-name edit is accepted for any kind. Returns the updated principal; a missing
     principal is a 404.
     """
@@ -177,18 +183,19 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     principal = await store.get_principal(user_id)
     if principal is None:
         raise NotFoundError(f"principal not found: {user_id!r}")
-    if disabled is not None:
-        await _refuse_if_claimed(user_id, _login_attaching_providers(), change="disable or enable it")
-        try:
-            await roles.set_principal_disabled(user_id, disabled)
-        except LastAdminError as exc:
-            raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
-        except PrincipalEndRefusedError as exc:
-            raise ConflictError(str(exc)) from exc
-        except KeyError as exc:
-            raise NotFoundError(f"principal not found: {user_id!r}") from exc
-    if display_name is not None:
-        await store.update_principal_display_name(user_id, display_name)
+    async with owed_completion_answered_at_the_door():
+        if disabled is not None:
+            await _refuse_if_claimed(user_id, _login_attaching_providers(), change="disable or enable it")
+            try:
+                await roles.set_principal_disabled(user_id, disabled)
+            except LastAdminError as exc:
+                raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
+            except PrincipalEndRefusedError as exc:
+                raise ConflictError(str(exc)) from exc
+            except KeyError as exc:
+                raise NotFoundError(f"principal not found: {user_id!r}") from exc
+        if display_name is not None:
+            await store.update_principal_display_name(user_id, display_name)
     updated = await store.get_principal(user_id)
     if updated is None:
         raise NotFoundError(f"principal not found: {user_id!r}")
@@ -200,7 +207,15 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     tags=["access-control"],
     authority_changing=True,
     destructive=True,
-    errors=[ConflictError, ForbiddenError, NotFoundError, PrincipalEndNotCompleteError, PrincipalEndNotToldError],
+    errors=[
+        ConflictError,
+        EnforcementNotRefreshedError,
+        ForbiddenError,
+        NotFoundError,
+        OwnedKeysNotRevokedError,
+        PrincipalEndNotCompleteError,
+        PrincipalEndNotToldError,
+    ],
     response_model=PrincipalDeleted,
 )
 async def delete_principal(user_id: str) -> dict[str, Any]:
@@ -211,9 +226,9 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
-    things nobody can receive. A removal whose end's step fails answers 503, the principal removed
-    and the ownership completer completing the end; one whose end's notification cannot be written
-    answers 503, the principal removed and the ownership completer writing the notification. A missing
+    things nobody can receive. A removal whose owned keys' revocation, enforcement refresh or end's
+    completion — a step not done, a notification not written — fails answers 503 once the rest of
+    them ran, the principal removed and what is owed finished by its owner. A missing
     principal is a 404. A ``human`` principal no provider claims is its own person: its
     per-person settings override goes with it.
     """
@@ -224,12 +239,13 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     if principal is None:
         raise NotFoundError(f"principal not found: {user_id!r}")
     await _refuse_if_claimed(user_id, _login_owning_providers(), change="remove it")
-    try:
-        await roles.delete_principal(user_id, person=user_id)
-    except LastAdminError as exc:
-        raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
-    except PrincipalEndRefusedError as exc:
-        raise ConflictError(str(exc)) from exc
-    except KeyError as exc:
-        raise NotFoundError(f"principal not found: {user_id!r}") from exc
+    async with owed_completion_answered_at_the_door():
+        try:
+            await roles.delete_principal(user_id, person=user_id)
+        except LastAdminError as exc:
+            raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
+        except PrincipalEndRefusedError as exc:
+            raise ConflictError(str(exc)) from exc
+        except KeyError as exc:
+            raise NotFoundError(f"principal not found: {user_id!r}") from exc
     return {"user_id": user_id, "deleted": True}

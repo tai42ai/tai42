@@ -414,12 +414,16 @@ async def test_an_oauth_reconnect_completed_after_its_owner_s_disable_is_refused
                 return oauth_idp.waiting_code_exchanges > 0
 
             await wait_for_async(exchange_waiting, deadline=30.0, message="the callback never reached the exchange")
+            revoked_before_the_end = len(oauth_idp.revoked_tokens)
             await disable_principal(admin.key, holder.owner_id)
+            revoked_by_the_end = len(oauth_idp.revoked_tokens)
         finally:
             oauth_idp.release_code_exchanges()
         status, completed = await completing
 
         assert (status, completed) == (400, {"kind": "failed", "reason": "OwnerEndedError"})
+        assert revoked_by_the_end == revoked_before_the_end + 1
+        assert len(oauth_idp.revoked_tokens) == revoked_by_the_end
         await enable_principal(admin.key, holder.owner_id)
         stored = await holder_api.get(f"/api/connections/{connection}")
         assert (stored["state"], stored["vendor_revocation"]) == ("revoked", "revoked"), stored
