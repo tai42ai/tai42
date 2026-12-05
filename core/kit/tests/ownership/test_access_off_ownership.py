@@ -37,6 +37,10 @@ async def _reading(record: _Widget | None) -> _Widget | None:
     return record
 
 
+async def _holding(record: _Widget) -> _Widget:
+    return record
+
+
 async def test_every_record_is_in_reach() -> None:
     ownership = AccessOffOwnership()
     keyed = [("a", _Widget(owner="alice")), ("b", _Widget(owner="bob"))]
@@ -47,12 +51,12 @@ async def test_an_owner_s_write_yields_the_record_read_once_its_act_is_checked()
     ownership = AccessOffOwnership()
     widget = _Widget(owner="bob")
     async with ownership.owners_write(
-        _KIND, "a", OwnershipAct.EDIT, feature="f", read=lambda: _reading(widget)
+        _KIND, "a", OwnershipAct.EDIT, feature="f", read=lambda: _holding(widget)
     ) as held:
         assert held is widget
     with pytest.raises(RecordDisabledError):
         async with ownership.owners_write(
-            _KIND, "b", OwnershipAct.USE, feature="f", read=lambda: _reading(_Widget(owner="bob", enabled=False))
+            _KIND, "b", OwnershipAct.USE, feature="f", read=lambda: _holding(_Widget(owner="bob", enabled=False))
         ):
             pytest.fail("a refused write enters no body")
     assert ownership.checks == [(OwnershipAct.EDIT, "a"), (OwnershipAct.USE, "b")]

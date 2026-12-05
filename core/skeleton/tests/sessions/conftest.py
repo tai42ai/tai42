@@ -45,7 +45,6 @@ from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
