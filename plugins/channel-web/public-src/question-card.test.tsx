@@ -150,8 +150,7 @@ describe('QuestionCard', () => {
 
   it.each([
     ['answered', 'Answered'],
-    ['expired', 'Expired'],
-    ['withdrawn', 'Session ended'],
+    ['withdrawn', 'Closed'],
   ] as const)(
     'settles into the %s badge with no controls when the question ended elsewhere',
     (end, badge) => {
@@ -162,7 +161,7 @@ describe('QuestionCard', () => {
     },
   );
 
-  it.each(['answered', 'expired', 'withdrawn'] as const)(
+  it.each(['answered', 'withdrawn'] as const)(
     'offers no Open button on an external question settled %s',
     (end) => {
       renderCard(question('external'), { settled: end });
@@ -342,9 +341,16 @@ describe("QuestionCard draws the send's status wording", () => {
     expect(screen.getByText('Window closed')).toBeInTheDocument();
   });
 
-  it("draws the caller's session-ended badge", () => {
+  it("draws the caller's closed word on a locked page's open card", () => {
     renderCard(question('confirm', { wording: statusWordingCatalogue({ closed: 'Chat over' }) }), {
       locked: true,
+    });
+    expect(screen.getByText('Chat over')).toBeInTheDocument();
+  });
+
+  it("draws the caller's closed word on a card settled withdrawn", () => {
+    renderCard(question('confirm', { wording: statusWordingCatalogue({ closed: 'Chat over' }) }), {
+      settled: 'withdrawn',
     });
     expect(screen.getByText('Chat over')).toBeInTheDocument();
   });

@@ -84,6 +84,8 @@ async def test_post_valid_body_wakes_caller(wired):
 async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wired):
     request = _external_request(wired.store).model_copy(update={"channel": "neutral", "recipient": "r1"})
     await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+    # The delivery already reported its exit, so the door's own completion settles at once.
+    await wired.store.mark_delivery_over(wired.fake, "i1", int(request.timeout_at.timestamp() * 1000))
 
     first = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     second = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))

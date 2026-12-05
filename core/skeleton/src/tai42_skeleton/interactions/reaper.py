@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,7 +23,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, InteractionReque
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.channels.settle import settle_channel_delivery
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.interactions.continuation_dispatch import (
     EXPIRY_ANSWER,
     EXPIRY_ANSWERED_BY,
@@ -39,6 +38,7 @@ from tai42_skeleton.interactions.store import (
     CONTINUATION_DROPPED,
     KILL_ACT_ON_PENDING,
     KILL_DROPPED,
+    SETTLE_DROPPED,
     InteractionStore,
 )
 
@@ -140,88 +140,61 @@ async def _settle_unresolved_expiry(r: Redis, store: InteractionStore, interacti
 
 
 async def reap_expired_parks_once() -> int:
-    """Run one reaper pass, resolving every due async park by expiry; return how many continuations fired.
+    """Run one reaper pass, resolving every due async park by expiry; return how many parks it resolved.
 
-    A no-op (returns 0) when the interactions store is unconfigured — the feature is OFF and
-    no park can exist.
+    A park is resolved by its ``on_expiry``: a ``resume`` claim fires the park's continuation, a kill
+    fires none. An expiry settles no channel: what a channel keeps for a delivered question lapses
+    with the question's deadline. A no-op (returns 0) when the interactions store is unconfigured —
+    the feature is OFF and no park can exist.
     """
     if not interactions_store_configured():
         return 0
     store = InteractionStore(interactions_settings().key_prefix)
-    fired = 0
+    resolved = 0
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
         for interaction_id in await store.due_expiries(r, now):
             # Guard each member: one park that deterministically raises must not abort
-            # the whole pass every interval and starve the others. Log loudly, continue.
-            # A fault before the park's claim is retried by the next pass; one after it
-            # (the channel settle) is not, the park being resolved and off the index.
+            # the whole pass every interval and starve the others. Log loudly, continue;
+            # a park its fault left unresolved is retried by the next pass.
             try:
-                resolved = await _reap_one_expired_park(r, store, interaction_id, now)
-                if resolved is None:
-                    continue
-                # Counted before the settle: the park's continuation already fired.
-                fired += 1
-                if resolved.settle_request is not None:
-                    await settle_channel_delivery(
-                        channel=resolved.settle_request.channel,
-                        recipient=resolved.settle_request.recipient,
-                        interaction_id=interaction_id,
-                        end="expired",
-                    )
+                if await _reap_one_expired_park(r, store, interaction_id, now):
+                    resolved += 1
             except Exception:
                 logger.error(
-                    "interactions expiry reaper failed on park %s; a fault before its claim is retried "
-                    "by the next pass, one after it is not",
+                    "interactions expiry reaper failed on park %s; it is retried by the next pass",
                     interaction_id,
                     exc_info=True,
                 )
-    return fired
+    return resolved
 
 
-@dataclass(frozen=True)
-class _ResolvedExpiry:
-    """A park one reaper call resolved by expiry.
-
-    ``settle_request`` is the claimed ``resume`` park's request, whose channel delivery the pass
-    settles ``expired`` after counting it; ``None`` for a kill, which settles its own.
-    """
-
-    settle_request: InteractionRequest | None
-
-
-async def _reap_one_expired_park(
-    r: Redis, store: InteractionStore, interaction_id: str, now: datetime
-) -> _ResolvedExpiry | None:
-    """Resolve a single due park by expiry; return what this call resolved, ``None`` when it resolved nothing.
+async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
+    """Resolve a single due park by expiry; return whether this call resolved it.
 
     Branches on the park's stored ``on_expiry``: ``"kill"`` (the default) takes the whole run
-    down through ``kill_park`` (the channel delivery withdrawn) and delivers the run's single
-    FAILED — a lapsed deadline is the run failing to finish; ``"resume"`` claims the park
-    and fires its stored continuation with the generic expiry answer. The
-    ``interactions_ask_expired_unanswered`` event is emitted once in BOTH. A boundary member (not
-    yet due) is left for a later pass. Every other exit that resolves nothing — no pending async
-    park behind the member, a kill that finds the park gone, a claim that commits nothing — goes
-    through :func:`_settle_unresolved_expiry`, which surfaces a park that lapsed unresolved and
-    stays quiet for one a racing resolution already closed.
+    down through ``kill_park`` and delivers the run's single FAILED — a lapsed deadline is the run
+    failing to finish; ``"resume"`` claims the park and fires its stored continuation with the
+    generic expiry answer. The ``interactions_ask_expired_unanswered`` event is emitted once in
+    BOTH. A boundary member (not yet due) is left for a later pass. Every other exit that resolves
+    nothing — no pending async park behind the member, a kill that finds the park gone, a claim
+    that commits nothing — goes through :func:`_settle_unresolved_expiry`, which surfaces a park
+    that lapsed unresolved and stays quiet for one a racing resolution already closed.
     """
     state = await store.get_state(r, interaction_id)
     if state is None or state.status != "pending" or state.request.mode != "async" or state.request.expiry_at is None:
         await _settle_unresolved_expiry(r, store, interaction_id)
-        return None
+        return False
     if now < state.request.expiry_at:
         # Indexed but not yet due (a boundary member); leave it for a later pass.
-        return None
+        return False
     if state.request.on_expiry == "kill":
         # Expiry kills the whole run, but claims ONLY a park still pending at claim time: the kill
         # seam's atomic pending-gate (``KILL_ACT_ON_PENDING``) is the claim, so an answer that
         # committed between this read and the claim leaves the park to its own continuation — the
         # kill writes nothing, delivers no FAILED, and returns ``"answered"`` here (not ``"pruned"``),
         # so no expiry event fires either. On a genuine expiry ``kill_park`` prunes the park, fires
-        # the driver teardown, settles the channel delivery and delivers the run's single FAILED,
-        # and the expiry event is emitted. A settle fault of a recorded kill keeps its kill-due
-        # record for the redelivery and the event is still emitted; one after a run-less park's
-        # prune raises before the event and is not retried.
+        # the driver teardown and delivers the run's single FAILED, and the expiry event is emitted.
         result = await kill_park(
             r,
             store,
@@ -233,11 +206,11 @@ async def _reap_one_expired_park(
         )
         if result == "gone":
             await _settle_unresolved_expiry(r, store, interaction_id)
-            return None
+            return False
         if result != "pruned":
-            return None
+            return False
         await _emit_ask_expired_unanswered(state.request, state.group_id, now)
-        return _ResolvedExpiry(settle_request=None)
+        return True
     fingerprint = await store.continuation_fingerprint(r, interaction_id)
     response = InteractionResponse(
         interaction_id=interaction_id,
@@ -267,10 +240,9 @@ async def _reap_one_expired_park(
         # dispatched, so a hooks failure (swallowed inside) can never come between the
         # claim and the continuation fire. Rides alongside; never perturbs the flow.
         await _emit_ask_expired_unanswered(state.request, state.group_id, now)
-        # The pass settles the delivery last, so a fault in it costs the settle alone.
-        return _ResolvedExpiry(settle_request=state.request)
+        return True
     await _settle_unresolved_expiry(r, store, interaction_id)
-    return None
+    return False
 
 
 async def redeliver_due_continuations_once() -> int:
@@ -358,12 +330,11 @@ async def _emit_kill_abandoned(interaction_id: str, run_delivery_id: str | None)
 async def redeliver_due_kills_once() -> int:
     """Run one kill-due redelivery pass, re-firing every due kill-due record; return how many redelivered.
 
-    A kill-due record stands until its driver teardown returned, its channel delivery was withdrawn
-    AND the run's terminal delivery committed — a worker crash between them, or a driver teardown or
-    channel withdrawal that keeps raising (its ancestor not yet torn down, the channel's store
-    unreachable), leaves it. Each due member is claimed with an advancing backoff, then either
-    redelivered (fire the teardown + the withdrawal + the run's recorded terminal, deduped by the
-    run's ``completion_id``) or,
+    A kill-due record stands until its driver teardown returned AND the run's terminal delivery
+    committed — a worker crash between them, or a driver teardown that keeps raising (its ancestor
+    not yet torn down), leaves it. Each due member is claimed with an advancing backoff, then either
+    redelivered (fire the teardown + the run's recorded terminal, deduped by the run's
+    ``completion_id``) or,
     once past its give-up deadline with the teardown still failing, PERMANENTLY abandoned: logged at
     error, ``interactions_kill_abandoned`` emitted once carrying the killed run's
     ``{interaction_id, run_delivery_id}``, the record cleared, and NO door terminal committed (its
@@ -414,6 +385,62 @@ async def redeliver_due_kills_once() -> int:
                     exc_info=True,
                 )
     return redelivered
+
+
+async def redeliver_due_settles_once() -> int:
+    """Run one settle redelivery pass, completing every due settle-due record; return how many it completed.
+
+    A settle-due record stands until the channel accepted the settle: a door's channel fault, a
+    delivery still running when the end committed, or a worker lost before its delivery reported
+    its exit leaves it. Each due member is claimed with an advancing backoff and completed through
+    :func:`complete_owed_settle`, which leaves it to a delivery still running and keeps it on a
+    channel fault. A record past its deadline is cleared: at INFO where the delivery reported its
+    exit, at WARNING where it never did (the hold lapses with the deadline either way); a record
+    that lapsed before a pass reached it leaves an orphan member, reconciled off at WARNING. A no-op
+    (returns 0) when the interactions store is unconfigured.
+    """
+    if not interactions_store_configured():
+        return 0
+    store = InteractionStore(interactions_settings().key_prefix)
+    completed = 0
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        now = datetime.now(UTC)
+        now_ms = int(now.timestamp() * 1000)
+        backoff_base_ms = int(interactions_settings().expiry_reaper_interval_seconds * 1000)
+        backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
+        for interaction_id in await store.due_settles(r, now):
+            # Guard each member: one poison record must not abort the whole pass. Log loudly, continue.
+            try:
+                owed = await store.claim_settle_retry(r, interaction_id, now, backoff_base_ms, backoff_cap_ms)
+                if owed is None:
+                    continue
+                if owed is SETTLE_DROPPED:
+                    logger.warning(
+                        "the channel settle owed for interaction %s lapsed with its deadline before it was "
+                        "completed; the channel's hold lapsed with it",
+                        interaction_id,
+                    )
+                    continue
+                if now_ms >= owed.deadline_ms:
+                    over = await store.delivery_over(r, interaction_id)
+                    await store.clear_settle_due(r, interaction_id)
+                    logger.log(
+                        logging.INFO if over else logging.WARNING,
+                        "the %s settle owed for interaction %s passed its deadline uncompleted%s; cleared",
+                        owed.channel,
+                        interaction_id,
+                        "" if over else " (its delivery never reported its exit)",
+                    )
+                    continue
+                if await complete_owed_settle(r, store, interaction_id):
+                    completed += 1
+            except Exception:
+                logger.error(
+                    "interactions reaper failed completing the settle of %s; skipping it this pass",
+                    interaction_id,
+                    exc_info=True,
+                )
+    return completed
 
 
 async def _emit_outcome_dropped_untaken(
@@ -518,25 +545,29 @@ async def run_expiry_reaper_loop() -> None:
 
     Each pass sleeps the configured interval, then (1) resolves every due async park by
     expiry, (2) redelivers every stale continuation-due record whose ``run_tool``
-    never returned, (3) redelivers every stale kill-due record whose teardown, withdrawal or terminal
-    delivery never committed, and (4) drops every waiting outcome no subject owner took past the
-    retention horizon. A per-pass error is logged loudly and the loop survives to the next
-    interval — a silently dead reaper would strand every async park past its expiry, every
-    crash-orphaned resume, every half-finished kill AND every untaken outcome, the exact failures
-    this loop removes — while a cancellation (shutdown) propagates for a clean exit.
+    never returned, (3) redelivers every stale kill-due record whose teardown or terminal
+    delivery never committed, (4) completes every channel settle still owed, and (5) drops every
+    waiting outcome no subject owner took past the retention horizon. A per-pass error is logged
+    loudly and the loop survives to the next interval — a silently dead reaper would strand every
+    async park past its expiry, every crash-orphaned resume, every half-finished kill, every owed
+    settle AND every untaken outcome, the exact failures this loop removes — while a cancellation
+    (shutdown) propagates for a clean exit.
     """
     while True:
         await asyncio.sleep(interactions_settings().expiry_reaper_interval_seconds)
         try:
-            fired = await reap_expired_parks_once()
-            if fired:
-                logger.info("interactions expiry reaper fired %d continuation(s)", fired)
+            resolved = await reap_expired_parks_once()
+            if resolved:
+                logger.info("interactions expiry reaper resolved %d park(s) by expiry", resolved)
             redelivered = await redeliver_due_continuations_once()
             if redelivered:
                 logger.info("interactions reaper redelivered %d durable continuation(s)", redelivered)
             kills = await redeliver_due_kills_once()
             if kills:
                 logger.info("interactions reaper redelivered %d durable kill(s)", kills)
+            settles = await redeliver_due_settles_once()
+            if settles:
+                logger.info("interactions reaper completed %d owed channel settle(s)", settles)
             outcomes_dropped = await sweep_untaken_outcomes_once()
             if outcomes_dropped:
                 logger.info("interactions reaper dropped %d untaken waiting outcome(s)", outcomes_dropped)

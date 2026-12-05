@@ -16,7 +16,7 @@ def test_settlement_is_exported_from_the_channels_package():
     assert {"ChannelSettlement", "SettlementEnd"} <= set(channels.__all__)
 
 
-@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+@pytest.mark.parametrize("end", ["answered", "withdrawn"])
 def test_settlement_carries_the_id_the_address_and_the_end(end: str):
     from tai42_contract.channels import ChannelSettlement
 
@@ -41,8 +41,8 @@ def test_settlement_refuses_a_blank_recipient(blank: str):
         ChannelSettlement(interaction_id="int-1", recipient=blank, end="answered")
 
 
-@pytest.mark.parametrize("end", ["cancelled", "", None])
-def test_settlement_refuses_an_end_outside_the_three(end: object):
+@pytest.mark.parametrize("end", ["expired", "cancelled", "", None])
+def test_settlement_refuses_an_end_outside_the_two(end: object):
     from tai42_contract.channels import ChannelSettlement
 
     with pytest.raises(ValidationError, match="end"):

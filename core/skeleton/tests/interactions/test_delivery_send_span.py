@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -32,10 +32,11 @@ from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
 from .._fakes.recording_monitoring import RecordingMonitoring
-from .._helpers import set_public_base_url
+from .._helpers import pending_question_store, set_public_base_url
 
 
 class _FlakyChannel(AddressingChannel):
@@ -57,6 +58,11 @@ class _FlakyChannel(AddressingChannel):
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+
+
+@pytest.fixture(autouse=True)
+def _store(monkeypatch, fake_redis, fake_client_ctx):
+    return pending_question_store(monkeypatch, fake_redis, fake_client_ctx, "i-1")
 
 
 @pytest.fixture
@@ -210,7 +216,7 @@ async def _deliver(
     await delivery_module.deliver_with_retry(
         channel_obj,
         DeliveryFrames(first=_frame(window), fallback=None),
-        cast(Any, object()),
+        InteractionStore("tai:interactions"),
         window,
         channel="synthetic",
         recipient="r-1",

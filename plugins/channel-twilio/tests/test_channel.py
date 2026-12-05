@@ -771,7 +771,7 @@ def _pair_holder(fake_redis: FakeRedis, human: str) -> str | None:
     return None if raw is None else Correlation.model_validate_json(raw).interaction_id
 
 
-@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+@pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
 ):

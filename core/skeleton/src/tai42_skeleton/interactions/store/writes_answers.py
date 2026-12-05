@@ -16,7 +16,7 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import InteractionResponse
 
-from . import events, records, serde
+from . import events, records, serde, ttl
 from .address import ADDRESS_FIELDS, AskAddress
 from .writes_base import AskTo, _StoreWritesBase
 
@@ -43,6 +43,9 @@ _ANSWER_CLAIM_FIELDS = (
     "continuation_fingerprint",
     "continuation_state_context",
     "caller_ask_landing",
+    "channel",
+    "recipient",
+    "timeout_at_ms",
 )
 
 
@@ -74,6 +77,9 @@ class _AnswerClaim:
     door_id: str | None
     session: str | None
     deferred_output_stages: str | None
+    channel: str | None
+    recipient: str | None
+    timeout_at_ms: int
     remaining: int
 
 
@@ -315,6 +321,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
         continuation_fingerprint: str | None = None
         continuation_state_context: str | None = None
         caller_ask_landing: str | None = None
+        timeout_at_ms = state["timeout_at_ms"]
+        if timeout_at_ms is None:
+            raise RuntimeError(f"pending state {interaction_id!r} carries no denormalized deadline")
         if continuation_tool is not None:
             continuation_identity = state["continuation_identity"]
             continuation_fingerprint = state["continuation_fingerprint"]
@@ -348,6 +357,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
             door_id=door_id,
             session=state["session"],
             deferred_output_stages=deferred_output_stages,
+            channel=state["channel"],
+            recipient=state["recipient"],
+            timeout_at_ms=int(timeout_at_ms),
             remaining=int(current) - 1,
         )
 
@@ -405,8 +417,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
     ) -> None:
         """Enqueue a resolved ask's state ``mapping``, its leaving every pending index, and its stream ``event``.
 
-        The ``hset``, ``decr``, open/expiry/thread/media index removals, the event and the at-zero
-        group cleanup.
+        The ``hset``, ``decr``, open/expiry/thread/media index removals, the event, the at-zero
+        group cleanup, and the settle the end (``answered`` or ``withdrawn``, the ``mapping``'s
+        status) owes a channel that delivered the question before its deadline.
         """
         state_key = self.state_key(interaction_id)
         count_key = self.count_key(group_id)
@@ -437,6 +450,16 @@ class _StoreAnswerWrites(_StoreWritesBase):
             pipe.zrem(self.pending_key, group_id)
             pipe.zrem(self.pending_deadline_key, group_id)
             pipe.delete(count_key)
+        self._queue_settle_due(
+            pipe,
+            interaction_id,
+            channel=claim.channel,
+            recipient=claim.recipient,
+            to=claim.to,
+            timeout_at_ms=claim.timeout_at_ms,
+            end="answered" if mapping["status"] == "answered" else "withdrawn",
+            now_ms=ttl._now_ms(),
+        )
 
     def _queue_continuation_due(
         self,

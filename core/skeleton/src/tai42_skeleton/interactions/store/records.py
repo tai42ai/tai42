@@ -1,7 +1,9 @@
-"""The durable continuation-due record model.
+"""The store's durable record models.
 
-The consumer-agnostic hash written when an async park resolves and read back for redelivery, plus the
-terminal-drop marker and the waiting-outcome record a resumed run's terminal parks for its subject.
+The consumer-agnostic continuation-due hash written when an async park resolves, the kill-due hash a
+kill writes and the settle-due hash an end owes a delivering channel, each read back for redelivery,
+with their terminal-drop markers; and the waiting-outcome record a resumed run's terminal parks for
+its subject.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from tai42_contract.channels import SettlementEnd
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
@@ -137,6 +140,19 @@ class KillRetryDrop(enum.Enum):
 KILL_DROPPED: Final = KillRetryDrop.DROPPED
 
 
+class SettleRetryDrop(enum.Enum):
+    """The sole non-record outcome of ``claim_settle_retry`` when the settle-due record hash is gone.
+
+    The record lapsed at its deadline before a completion cleared it, leaving an orphan index member,
+    which the claim reconciled off — distinct from ``None`` (not yet / no longer due).
+    """
+
+    DROPPED = "dropped"
+
+
+SETTLE_DROPPED: Final = SettleRetryDrop.DROPPED
+
+
 def _continuation_due_mapping(
     tool: str,
     identity: str,
@@ -223,10 +239,7 @@ class KillTarget:
     tool the park's continuation resumes through (the state hash's request, or the
     continuation-due record's ``tool``), copied onto the kill-due record so the kill knows which
     driver must own the park — ``None`` for an outcome or a park with no continuation.
-    ``channel`` and ``recipient`` are the ask's delivery channel and address, read off the state
-    hash's request so the kill withdraws that channel delivery — ``None`` when the ask surfaced
-    in the inbox only, or when the surviving record is not the state hash (neither a waiting
-    outcome nor a bare continuation-due record can hold a channel reservation). ``identity``,
+    ``identity``,
     ``fingerprint`` and ``state_context`` are the park's continuation identity, its key fingerprint
     and its captured context, copied so the terminal's delivery runs in the park's continuation
     frame — ``None`` for an outcome or a park that captured none.
@@ -238,8 +251,6 @@ class KillTarget:
     run_delivery_id: str | None
     subjects: dict[str, Any] | None
     chain_keys: list[str] = field(default_factory=list)
-    channel: str | None = None
-    recipient: str | None = None
     continuation_tool: str | None = None
     identity: str | None = None
     fingerprint: str | None = None
@@ -251,14 +262,14 @@ class KillDue:
     """A durable kill-due record read back for redelivery — the whole-run kill's outbox.
 
     Written in the kill's teardown MULTI and cleared only when its park id and every chain key were
-    fired and owned, the channel delivery was withdrawn AND the platform's terminal delivery for the
-    killed run committed. Carries the killed run's OWN copied ``delivery`` address and
+    fired and owned AND the platform's terminal delivery for the killed run committed. The settle a
+    pruned park owes its channel is a record of its own (:class:`SettleDue`), never a condition of
+    the terminal. Carries the killed run's OWN copied ``delivery`` address and
     ``run_delivery_id`` (so the terminal delivery and its dedup id survive the prune and a
     redelivery), the ``chain_keys`` the killed interaction is nested under (each fired
     by the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
-    ask's delivery ``channel`` and ``recipient`` (so a redelivery withdraws the same delivery),
-    the park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
+    park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
     delivers the terminal in the same continuation frame), and the hard ``deadline_ms`` past which
     the reaper gives the kill up. It carries no consumer-specific data.
     """
@@ -272,8 +283,6 @@ class KillDue:
     subjects: dict[str, Any] | None = None
     chain_keys: list[str] = field(default_factory=list)
     terminal: str = PARK_COMPLETION_FAILED
-    channel: str | None = None
-    recipient: str | None = None
     continuation_tool: str | None = None
     identity: str | None = None
     fingerprint: str | None = None
@@ -289,8 +298,6 @@ def _kill_due_mapping(
     chain_keys: str | None = None,
     *,
     terminal: str = PARK_COMPLETION_FAILED,
-    channel: str | None = None,
-    recipient: str | None = None,
     continuation_tool: str | None = None,
     identity: str | None = None,
     fingerprint: str | None = None,
@@ -302,20 +309,16 @@ def _kill_due_mapping(
     count, the hard ``deadline_ms`` (created + retention horizon) past which the reaper gives the
     kill up, and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
-    nested under (JSON), the ask's delivery ``channel`` and ``recipient``, its
-    ``continuation_tool`` and the park's continuation ``identity``, ``fingerprint`` and
-    ``state_context`` (JSON), so a detached redelivery fires the same keys, withdraws the same
-    channel delivery and delivers the same terminal without re-reading a state hash the kill
-    already pruned. Written into the kill's teardown MULTI, so the outbox enqueue commits
-    atomically with the prune.
+    nested under (JSON), its ``continuation_tool`` and the park's continuation ``identity``,
+    ``fingerprint`` and ``state_context`` (JSON), so a detached redelivery fires the same keys and
+    delivers the same terminal without re-reading a state hash the kill already pruned. Written
+    into the kill's teardown MULTI, so the outbox enqueue commits atomically with the prune.
     """
     optional = {
         "delivery": delivery,
         "run_delivery_id": run_delivery_id,
         "subjects": subjects,
         "chain_keys": chain_keys,
-        "channel": channel,
-        "recipient": recipient,
         "continuation_tool": continuation_tool,
         "identity": identity,
         "fingerprint": fingerprint,
@@ -324,6 +327,46 @@ def _kill_due_mapping(
     mapping = {"reason": reason, "terminal": terminal, "attempts": "0", "deadline_ms": str(deadline_ms)}
     mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping
+
+
+@dataclass(frozen=True)
+class SettleDue:
+    """The settle a question's end owes the channel that delivered it — the channel settle's outbox.
+
+    Written in the MULTI that ends a channel-delivered question before its deadline: the
+    delivering ``channel``, the ``recipient`` its delivery carried, the ``end`` and the question's
+    deadline ``deadline_ms``, past which nothing is owed. ``attempts`` counts the reaper's claims.
+    """
+
+    interaction_id: str
+    channel: str
+    recipient: str | None
+    end: SettlementEnd
+    attempts: int
+    deadline_ms: int
+
+
+def _settle_due_mapping(channel: str, recipient: str | None, end: SettlementEnd, deadline_ms: int) -> dict[str, str]:
+    """The settle-due record fields: a zeroed attempt count; ``recipient`` absent where the delivery named none."""
+    mapping = {"channel": channel, "end": end, "attempts": "0", "deadline_ms": str(deadline_ms)}
+    if recipient is not None:
+        mapping["recipient"] = recipient
+    return mapping
+
+
+def decode_settle_due(interaction_id: str, fields: dict[str, str]) -> SettleDue:
+    """The :class:`SettleDue` a record's ``fields`` hold; a field a writer always sets is required."""
+    end = fields["end"]
+    if end not in ("answered", "withdrawn"):
+        raise ValueError(f"settle-due record of {interaction_id!r} names no settlement end: {end!r}")
+    return SettleDue(
+        interaction_id=interaction_id,
+        channel=fields["channel"],
+        recipient=fields.get("recipient"),
+        end=end,  # type: ignore[arg-type]
+        attempts=int(fields["attempts"]),
+        deadline_ms=int(fields["deadline_ms"]),
+    )
 
 
 @dataclass(frozen=True)

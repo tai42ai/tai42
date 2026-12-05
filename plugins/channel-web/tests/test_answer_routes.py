@@ -286,13 +286,24 @@ async def test_answer_claim_lost_to_a_duplicate_is_404(
     assert fake_httpx.calls == []
 
 
-async def test_answer_door_reports_already_answered_without_a_false_frame(
+def _settled_frames(fake: FakeRedis) -> list[dict]:
+    return [
+        json.loads(fields["data"])
+        for _, fields in fake.streams.get(_TRANSCRIPT_KEY, [])
+        if fields["event"] == "chat.settled"
+    ]
+
+
+def _frame_events(fake: FakeRedis) -> list[str]:
+    return [fields["event"] for _, fields in fake.streams.get(_TRANSCRIPT_KEY, [])]
+
+
+async def test_a_forward_another_answer_beat_settles_the_card_answered(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # The callback door's lost-claim reply is an idempotent 200, never a 409. The
-    # recorded answer is someone else's, so no chat.answered frame is written — it
-    # would show the visitor a value that was never recorded — and the record stays
-    # dropped.
+    # The callback door's lost-claim reply is an idempotent 200. The recorded answer is someone
+    # else's, so no chat.answered frame is written — it would show the visitor a value that was
+    # never recorded — and the card settles answered; the record stays dropped.
     await _seed_question()
     fake_httpx.responses.append(response(200, json={"data": {"status": "already_answered"}}))
 
@@ -300,18 +311,63 @@ async def test_answer_door_reports_already_answered_without_a_false_frame(
 
     assert resp.status_code == 409
     assert _body(resp)["error"] == "that question was already answered"
-    assert _TRANSCRIPT_KEY not in registered_session.streams
+    assert _frame_events(registered_session) == ["chat.settled"]
+    (frame,) = _settled_frames(registered_session)
+    assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": "answered"}
     assert "channel:web:question:int-1" not in registered_session.store
 
 
-async def test_answer_door_404_is_terminal_not_restored(
+async def test_a_forward_refused_as_withdrawn_settles_the_card_withdrawn_and_restores_nothing(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
+):
+    await _seed_question()
+    fake_httpx.responses.append(response(409, json={"error": "ask int-1 was withdrawn (cancelled)"}))
+
+    resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    assert resp.status_code == 409
+    assert _body(resp)["error"] == "ask int-1 was withdrawn (cancelled)"
+    (frame,) = _settled_frames(registered_session)
+    assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": "withdrawn"}
+    assert "channel:web:question:int-1" not in registered_session.store
+
+
+async def test_answer_door_404_before_the_deadline_settles_the_card_withdrawn_and_is_terminal(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
     fake_httpx.responses.append(response(404, json={"error": "gone"}))
+
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
     assert resp.status_code == 404
     assert "expired or withdrawn" in _body(resp)["error"]
+    (frame,) = _settled_frames(registered_session)
+    assert frame["end"] == "withdrawn"
+    assert "channel:web:question:int-1" not in registered_session.store
+
+
+async def test_answer_door_404_at_the_deadline_leaves_the_card_to_its_own_clock(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from tai42_channel_web.routes import answer_routes
+
+    record = await _seed_question()
+
+    class _PastTheDeadline(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return record.timeout_at.astimezone(UTC) + timedelta(seconds=1)
+
+    monkeypatch.setattr(answer_routes, "datetime", _PastTheDeadline)
+    fake_httpx.responses.append(response(404, json={"error": "gone"}))
+
+    resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    assert resp.status_code == 404
+    assert _settled_frames(registered_session) == []
     assert "channel:web:question:int-1" not in registered_session.store
 
 

@@ -258,6 +258,19 @@ async def test_setup_with_an_owner_in_the_platform_s_provenance_namespace_is_ref
     assert role_spy == []
 
 
+async def test_setup_with_a_key_in_the_platform_s_provenance_namespace_is_refused_and_compensated(
+    pg: FakeAccessControlPg, provider: _SpyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+) -> None:
+    with pytest.raises(ConflictError) as exc:
+        await setup_deployment(
+            setup_token=_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="system:cancel"
+        )
+    assert exc.value.message == "user id 'system:cancel' lies in the platform's reserved 'system:' namespace"
+    assert pg.principal("owner") is None
+    assert pg.principal("system:cancel") is None
+    assert "system:cancel" not in provider.provision_owners
+
+
 async def test_setup_409_once_a_principal_exists(
     pg: FakeAccessControlPg, provider: _SpyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
 ) -> None:

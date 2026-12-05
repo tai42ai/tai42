@@ -325,15 +325,23 @@ async def append_answered(
     return answered_id
 
 
-def queue_settled(pipe: Pipeline, identity: str, address: str, interaction_id: str, end: str) -> str:
-    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id.
+def _settled_data(interaction_id: str, end: str) -> dict[str, Any]:
+    """One ``chat.settled`` frame's data: the question ended elsewhere, so it carries how it ended and no answer."""
+    return {"id": _mint_id(), "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
 
-    The question ended elsewhere, so the frame carries how it ended and no answer.
-    """
-    settled_id = _mint_id()
-    data = {"id": settled_id, "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
+
+def queue_settled(pipe: Pipeline, identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+    data = _settled_data(interaction_id, end)
     _queue_append(pipe, identity, address, SETTLED_EVENT, data)
-    return settled_id
+    return data["id"]
+
+
+async def append_settled(identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+    data = _settled_data(interaction_id, end)
+    await _append(identity, address, SETTLED_EVENT, data)
+    return data["id"]
 
 
 async def append_form(

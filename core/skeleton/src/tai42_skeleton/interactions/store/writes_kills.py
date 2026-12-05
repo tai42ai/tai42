@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable
-from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
 from redis.asyncio import Redis
@@ -16,9 +15,8 @@ from redis.exceptions import WatchError
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
 from tai42_contract.states import StateContext
 
-from . import events, records, serde
-from .address import AskAddress
-from .writes_base import AskTo, _StoreWritesBase
+from . import records, serde
+from .writes_base import _StoreWritesBase
 
 # ``enqueue_kill``'s outcome. The three ``PruneResult`` states plus ``"skipped"``: the target was
 # already resolved (answered/running) and the caller's ``act_on`` precondition excluded it, so the
@@ -33,22 +31,6 @@ KillEnqueueResult = Literal["pruned", "answered", "gone", "skipped"]
 # raced answer that resolved the park in the claim window is left to its own continuation.
 KILL_ACT_ON_ANY: Final[frozenset[str]] = frozenset({"pending", "answered"})
 KILL_ACT_ON_PENDING: Final[frozenset[str]] = frozenset({"pending"})
-
-
-@dataclass(frozen=True)
-class _KillPrune:
-    """The denormalized state-hash fields a kill's pending-park prune MULTI writes from.
-
-    ``remaining`` is the group's post-decrement count (``None`` when the kill carries no group, so
-    the count/pending-index cleanup is skipped — a subject-erase member reached without its group).
-    """
-
-    to: AskTo
-    address: AskAddress
-    media_ids: list[str]
-    park_thread_id: str | None
-    subjects: str | None
-    remaining: int | None
 
 
 class _StoreKillWrites(_StoreWritesBase):
@@ -70,8 +52,6 @@ class _StoreKillWrites(_StoreWritesBase):
         deadline_ms: int,
         act_on: frozenset[str] = KILL_ACT_ON_ANY,
         terminal: str = PARK_COMPLETION_FAILED,
-        channel: str | None = None,
-        recipient: str | None = None,
         continuation_tool: str | None = None,
         identity: str | None = None,
         fingerprint: str | None = None,
@@ -83,7 +63,8 @@ class _StoreKillWrites(_StoreWritesBase):
         target's resolved state is one the caller's ``act_on`` precondition permits, in the SAME MULTI:
 
         * a PENDING park is pruned (state, open/expiry/thread/subject/media indexes, count, removed
-          event), returning ``"pruned"``; an ``answered`` park is not re-pruned (``"answered"``);
+          event, and the ``withdrawn`` settle a channel-delivered park owes before its deadline),
+          returning ``"pruned"``; an ``answered`` park is not re-pruned (``"answered"``);
           a running entry whose state hash aged out while its continuation-due record still stands is
           cleared (the due record deleted, the kill-due written) and returns ``"pruned"`` too, so the
           caller tears it down now rather than deferring to the reaper; a missing state with NO
@@ -97,11 +78,10 @@ class _StoreKillWrites(_StoreWritesBase):
           with the kill-due TTL), so no face resumes the run and no park is written for it;
         * a durable kill-due record + its next-attempt index member are written, carrying the
           killed run's copied ``delivery`` address, ``run_delivery_id``, subject descriptor, the
-          ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, the
-          ask's delivery ``channel`` and ``recipient``, its ``continuation_tool`` and the park's
-          continuation ``identity``, ``fingerprint`` and ``state_context``, so a crash-redelivery
-          fires the same keys, withdraws the same channel delivery and delivers the same terminal
-          in the same continuation frame.
+          ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, its
+          ``continuation_tool`` and the park's continuation ``identity``, ``fingerprint`` and
+          ``state_context``, so a crash-redelivery fires the same keys and delivers the same
+          terminal in the same continuation frame.
 
         ``act_on`` is the door's precondition — the resolved target states the kill may act on. The
         default (:data:`KILL_ACT_ON_ANY`) tears down a pending OR an already-resolved
@@ -134,8 +114,6 @@ class _StoreKillWrites(_StoreWritesBase):
             json.dumps(subjects) if subjects is not None else None,
             json.dumps(chain_keys) if chain_keys else None,
             terminal=terminal,
-            channel=channel,
-            recipient=recipient,
             continuation_tool=continuation_tool,
             identity=identity,
             fingerprint=fingerprint,
@@ -165,13 +143,11 @@ class _StoreKillWrites(_StoreWritesBase):
                         await pipe.reset()
                         return "skipped"
                     prune = (
-                        await self._read_kill_prune_fields(pipe, state_key, group_id, count)
-                        if status == "pending"
-                        else None
+                        await self._read_prune_fields(pipe, state_key, group_id, count) if status == "pending" else None
                     )
                     pipe.multi()
                     if prune is not None:
-                        self._queue_kill_prune(pipe, interaction_id, group_id, prune, reason)
+                        self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason)
                     # UNCONDITIONAL of the pending status: a buffered/answered sibling's live due
                     # record is cleared so nothing redelivers into a torn-down run.
                     pipe.delete(due_key)
@@ -196,65 +172,6 @@ class _StoreKillWrites(_StoreWritesBase):
                     # had that due record cleared and its kill-due written: either way the entry is
                     # now torn down, so the caller delivers the terminal and clears the kill-due at once.
                     return "pruned"
-
-    async def _read_kill_prune_fields(
-        self, pipe: Any, state_key: str, group_id: str | None, count: str | bytes | None
-    ) -> _KillPrune:
-        """Read the denormalized fields a pending park's kill-prune MULTI writes from (pre-MULTI phase).
-
-        ``count`` is the group's pending count, read before the park's status.
-        """
-        address = await self._read_address(pipe, state_key)
-        media_ids_field = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "media_ids")))
-        media_ids = media_ids_field.split(",") if media_ids_field else []
-        park_thread_id = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "thread_id")))
-        to = self._addressed_to(serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "to"))))
-        subjects = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "subjects")))
-        remaining: int | None = None
-        if group_id is not None:
-            if count is None:
-                # count_key is set-or-extended to cover the group's longest-lived state, so a
-                # live (pending) state ALWAYS has a live count: a missing count is a torn index.
-                raise RuntimeError(f"pending count missing for group {group_id!r} with a live state at {state_key!r}")
-            remaining = int(count) - 1
-        return _KillPrune(
-            to=to,
-            address=address,
-            media_ids=media_ids,
-            park_thread_id=park_thread_id,
-            subjects=subjects,
-            remaining=remaining,
-        )
-
-    def _queue_kill_prune(
-        self, pipe: Any, interaction_id: str, group_id: str | None, prune: _KillPrune, reason: str
-    ) -> None:
-        """Enqueue a pending park's prune writes into the kill MULTI — the same writes ``prune_pending`` makes."""
-        pipe.delete(self.state_key(interaction_id))
-        pipe.zrem(self._open_key_for(prune.to), interaction_id)
-        pipe.zrem(self.pending_expiry_key, interaction_id)
-        if prune.park_thread_id is not None:
-            pipe.srem(self.thread_parks_key(prune.park_thread_id), interaction_id)
-        self._queue_subject_leave(pipe, prune.subjects, interaction_id)
-        if prune.media_ids and group_id is not None:
-            pipe.srem(self.media_index_key(group_id), *prune.media_ids)
-        if group_id is not None:
-            pipe.decr(self.count_key(group_id))
-            if prune.remaining is not None and prune.remaining <= 0:
-                pipe.zrem(self.pending_key, group_id)
-                pipe.zrem(self.pending_deadline_key, group_id)
-                pipe.delete(self.count_key(group_id))
-        pipe.xadd(
-            self.events_key,
-            cast(
-                "dict[Any, Any]",
-                events._event_fields(
-                    events.REMOVED_EVENT, interaction_id, group_id or "", prune.address, reason=reason
-                ),
-            ),
-            maxlen=events._EVENTS_MAXLEN,
-            approximate=True,
-        )
 
     async def clear_kill_due(self, r: Redis, interaction_id: str) -> None:
         """Delete the kill-due record and its index member once the kill completed.

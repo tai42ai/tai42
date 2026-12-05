@@ -15,6 +15,7 @@ pipeline honoring the watch/multi transaction shape ``record_answer`` /
 from __future__ import annotations
 
 import asyncio
+import time
 
 from redis.exceptions import WatchError
 
@@ -133,6 +134,9 @@ class _FakePipeline:
 
     def pexpire(self, *a, **k):
         return self._dispatch("pexpire", a, k)
+
+    def pexpireat(self, *a, **k):
+        return self._dispatch("pexpireat", a, k)
 
     def ttl(self, *a, **k):
         return self._dispatch("ttl", a, k)
@@ -283,7 +287,7 @@ class FakeRedis:
         self._expired(key)
         return self._strings.get(key)
 
-    def _set(self, key, value, ex=None, nx=False) -> bool | None:
+    def _set(self, key, value, ex=None, nx=False, pxat=None) -> bool | None:
         self._expired(key)
         if nx and key in self._strings:
             # Mirror ``SET ... NX``: an existing key is left as it stands and the reply is nil.
@@ -292,6 +296,8 @@ class FakeRedis:
         # Mirror ``SET`` without KEEPTTL: a new value discards any prior TTL.
         if ex is not None:
             self._ttls[key] = self.time + ex
+        elif pxat is not None:
+            self._ttls[key] = self._at(pxat)
         else:
             self._ttls.pop(key, None)
         self._bump(key)
@@ -475,8 +481,8 @@ class FakeRedis:
     async def get(self, key):
         return self._get(key)
 
-    async def set(self, key, value, ex=None, nx=False) -> bool | None:
-        return self._set(key, value, ex=ex, nx=nx)
+    async def set(self, key, value, ex=None, nx=False, pxat=None) -> bool | None:
+        return self._set(key, value, ex=ex, nx=nx, pxat=pxat)
 
     async def zadd(self, key, mapping, gt=False) -> int:
         return self._zadd(key, mapping, gt=gt)
@@ -603,6 +609,17 @@ class FakeRedis:
 
     def _pexpire(self, key, ttl_ms, nx=False, gt=False) -> bool:
         return self._expire(key, ttl_ms / 1000, nx=nx, gt=gt)
+
+    async def pexpireat(self, key, when_ms) -> bool:
+        return self._pexpireat(key, when_ms)
+
+    def _pexpireat(self, key, when_ms) -> bool:
+        return self._expire(key, self._at(when_ms) - self.time)
+
+    def _at(self, when_ms: int) -> float:
+        # An absolute wall-clock instant in epoch ms, placed on the injectable clock as the
+        # same distance from now, so ``advance`` drives it like any relative TTL.
+        return self.time + (when_ms / 1000 - time.time())
 
     async def exists(self, *keys) -> int:
         count = 0

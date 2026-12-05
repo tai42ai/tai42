@@ -13,7 +13,8 @@ if TYPE_CHECKING:
 # The one principal with access control off: the deployment's own account.
 DEPLOYMENT_PRINCIPAL = "deployment"
 
-# The namespace of the provenances the platform records on ``answered_by`` for its own acts: no principal id lies in it.
+# Every id the platform itself writes into a field that otherwise holds a principal's or a key's id lies in this
+# namespace, and no principal or key id does.
 PLATFORM_PROVENANCE_PREFIX = "system:"
 
 
@@ -24,7 +25,7 @@ class ReservedPrincipalIdError(ValueError):
 def refuse_provenance_user_id(user_id: str) -> None:
     """Raise :class:`ReservedPrincipalIdError` when ``user_id`` lies in the platform's provenance namespace.
 
-    An answer recorded under such an id would read as the platform's.
+    A record under such an id would read as the platform's own act.
     """
     if user_id.startswith(PLATFORM_PROVENANCE_PREFIX):
         raise ReservedPrincipalIdError(

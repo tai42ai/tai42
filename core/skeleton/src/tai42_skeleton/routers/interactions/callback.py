@@ -38,7 +38,7 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
-from tai42_skeleton.channels.settle import settle_channel_delivery
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
@@ -61,7 +61,7 @@ from tai42_skeleton.interactions.reaction import (
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.interactions.withdrawal import lost_claim_refusal, withdrawn_refusal
+from tai42_skeleton.interactions.withdrawal import withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
@@ -196,21 +196,27 @@ async def _record_callback_answer(
     if claimed is None:
         return callback_json({"error": "answer payload could not be serialized"}, 400)
     if not claimed:
-        try:
-            withdrawn = await lost_claim_refusal(r, store, interaction_id)
-        except LookupError:
-            return callback_json({"error": "not found"}, 404)
-        if withdrawn is not None:
-            return callback_json({"error": withdrawn}, 409)
-        return callback_json({"data": {"status": "already_answered"}}, 200)
+        return _ended_reply(await store.get_state(r, interaction_id))
     # This door claimed the answer: fire an async park's stored continuation ONCE
     # (the shared post-claim seam both answer doors run).
     await fire_continuation_after_claim(r, store, state.request, response)
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
-    await settle_channel_delivery(
-        channel=state.request.channel, recipient=state.request.recipient, interaction_id=interaction_id, end="answered"
-    )
+    await complete_owed_settle(r, store, interaction_id)
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
+
+
+def _ended_reply(state: InteractionState | None) -> JSONResponse:
+    """The reply to an answer whose question ended before it: gone, withdrawn, or answered by someone else.
+
+    The uniform 404 for a state gone, the withdrawn refusal (409) for a withdrawal, the idempotent
+    200 ``already_answered`` for an answer.
+    """
+    if state is None:
+        return callback_json({"error": "not found"}, 404)
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
+    return callback_json({"data": {"status": "already_answered"}}, 200)
 
 
 async def _record_ask_reply(
@@ -434,13 +440,19 @@ async def _claim_channel_typed(
     # The consumer's submit check runs HERE, server-side, before the record: a reacting form that
     # declares ``submitted`` runs its handler through the one reaction chokepoint. Per-field errors
     # refuse the answer re-answerable in place (the ask stands); a handler raise/timeout is a loud
-    # 502; a form no longer open a 409. A channel that ran the check first never lets the server skip it.
+    # 502; a form that ended meanwhile is answered as an ended question. A channel that ran the check first
+    # never lets the server skip it.
     try:
         await enforce_submitted_check(interaction_id, state.request.answer_format, state.request.format_payload, value)
     except SubmittedCheckRejectedError as exc:
         return callback_json({"error": exc.reason, "errors": exc.errors, "retry_in_place": True}, 400)
     except FormReactionClosedError as exc:
-        return callback_json({"error": exc.reason}, 409)
+        # A form that ended since this door read it is answered as every other ended question is,
+        # so the channel learns how it ended; a form still pending is closed to reactions.
+        ended = await store.get_state(r, interaction_id)
+        if ended is not None and ended.status == "pending":
+            return callback_json({"error": exc.reason}, 409)
+        return _ended_reply(ended)
     except FormReactionHandlerError as exc:
         return callback_json({"error": exc.reason}, 502)
     return await _record_callback_answer(

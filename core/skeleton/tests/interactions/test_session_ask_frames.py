@@ -20,7 +20,7 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.ask.validate import validate_ask_arguments
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .._helpers import AddressingChannel, set_public_base_url
+from .._helpers import AddressingChannel, pending_question_store, set_public_base_url
 
 _FLAT = {"type": "object", "properties": {"name": {"type": "string"}}}
 _NESTED = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}
@@ -173,6 +173,11 @@ def test_a_reacting_form_on_a_channel_routing_reactions_goes_rendered() -> None:
 
 
 # -- the send: a typed refusal of the form falls to the link ---------------
+
+
+@pytest.fixture(autouse=True)
+def _store(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx) -> InteractionStore:
+    return pending_question_store(monkeypatch, fake_redis, fake_client_ctx, "i-1")
 
 
 @pytest.fixture

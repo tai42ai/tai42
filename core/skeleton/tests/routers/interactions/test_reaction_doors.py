@@ -10,9 +10,15 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, FormReactionHandlerError, InteractionRequest
+from tai42_contract.interactions import (
+    AnswerFormat,
+    FormReactionHandlerError,
+    InteractionRequest,
+    InteractionResponse,
+)
 
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
 from tai42_skeleton.routers import interactions as router
@@ -227,3 +233,61 @@ async def test_callback_answer_submitted_clean_records_the_answer(wired, fake_cl
     assert state.status == "answered"
     assert state.response is not None
     assert state.response.answer == {"slot": "9am"}
+
+
+async def _end_before_the_submit_check(wired, fake_client_ctx, end) -> None:
+    """Run the door's submit check only after ``end`` resolved the form: the race between its read and its check."""
+    _wire_submitted(wired, fake_client_ctx, returns={}, captured={})
+    real_check = callback_module.enforce_submitted_check
+
+    async def _check(interaction_id, *args):
+        await end(interaction_id)
+        await real_check(interaction_id, *args)
+
+    wired.monkeypatch.setattr(callback_module, "enforce_submitted_check", _check)
+
+
+async def test_callback_answer_whose_form_was_answered_before_its_submit_check_is_already_answered(
+    wired, fake_client_ctx
+):
+    async def _answered(interaction_id: str) -> None:
+        response = InteractionResponse(
+            interaction_id=interaction_id, answer={"slot": "10am"}, answered_by="t", answered_at=datetime.now(UTC)
+        )
+        assert await wired.store.record_answer(
+            wired.fake,
+            response,
+            "g1",
+            reply_ttl=60,
+            continuation_due_ttl=60,
+            continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000) + 3_600_000,
+        )
+
+    await _end_before_the_submit_check(wired, fake_client_ctx, _answered)
+    await _seed_reacting_form(wired, schema=_SUBMITTED_SCHEMA, reactions=_SUBMITTED_REACTIONS)
+    body = json.dumps({"answer": {"slot": "9am"}}).encode()
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+
+    # The reply a channel's answer door settles its card from: someone else's answer won.
+    assert resp.status_code == 200
+    assert _json(resp) == {"data": {"status": "already_answered"}}
+
+
+async def test_callback_answer_whose_form_was_withdrawn_before_its_submit_check_is_the_withdrawn_refusal(
+    wired, fake_client_ctx
+):
+    async def _withdrawn(interaction_id: str) -> None:
+        response = InteractionResponse(
+            interaction_id=interaction_id, answer=None, answered_by="t", answered_at=datetime.now(UTC)
+        )
+        assert await wired.store.record_withdrawal(wired.fake, response, "g1", cause="cancelled")
+
+    await _end_before_the_submit_check(wired, fake_client_ctx, _withdrawn)
+    await _seed_reacting_form(wired, schema=_SUBMITTED_SCHEMA, reactions=_SUBMITTED_REACTIONS)
+    body = json.dumps({"answer": {"slot": "9am"}}).encode()
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+
+    assert resp.status_code == 409
+    assert _json(resp) == {"error": ask_withdrawn_text("i1", "cancelled")}

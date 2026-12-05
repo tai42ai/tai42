@@ -117,7 +117,7 @@ def _settlement(end: str, interaction_id: str = "int-1") -> ChannelSettlement:
     return ChannelSettlement(interaction_id=interaction_id, recipient=f"{IDENTITY}:{VISITOR_ID}", end=end)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+@pytest.mark.parametrize("end", ["answered", "withdrawn"])
 @pytest.mark.parametrize("answer_format", ["external", "text"])
 async def test_settle_appends_one_settled_frame_and_claims_the_record(
     fake_redis: FakeRedis, answer_format: str, end: str
@@ -147,6 +147,31 @@ async def test_settle_of_a_question_never_reserved_appends_nothing(fake_redis: F
     assert _TRANSCRIPT_KEY not in fake_redis.streams
 
 
+async def test_settle_of_a_record_that_does_not_exist_makes_one_read_and_opens_no_transaction(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    reads: list[str] = []
+    transactions: list[object] = []
+    read = fake_redis.get
+    open_pipeline = fake_redis.pipeline
+
+    async def _counted_read(key: str) -> str | None:
+        reads.append(key)
+        return await read(key)
+
+    def _counted_pipeline() -> object:
+        transactions.append(object())
+        return open_pipeline()
+
+    monkeypatch.setattr(fake_redis, "get", _counted_read)
+    monkeypatch.setattr(fake_redis, "pipeline", _counted_pipeline)
+
+    await WebChannel().settle(_settlement("answered", interaction_id="int-never"))
+
+    assert reads == ["channel:web:question:int-never"]
+    assert transactions == []
+
+
 async def test_settle_after_the_plugin_s_own_forward_appends_nothing(fake_redis: FakeRedis):
     await WebChannel().deliver(make_delivery())
     # The plugin's own answer door claims the record before it forwards.
@@ -168,7 +193,7 @@ async def test_a_settle_store_fault_raises_a_retryable_delivery_error(
     monkeypatch.setattr(fake_redis, "get", _down)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await WebChannel().settle(_settlement("expired"))
+        await WebChannel().settle(_settlement("withdrawn"))
     assert excinfo.value.retryable is True
 
 

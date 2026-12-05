@@ -103,6 +103,12 @@ class PreparedAsk:
             sensitive=self.sensitive,
         )
 
+    async def leave_undelivered(self) -> None:
+        """Report the ask's channel delivery over with nothing sent: an end logged before its persist closed it."""
+        if self.channel is None:
+            return
+        await delivery.report_left_undelivered(self.store, self.interaction_id, self.window)
+
 
 @dataclass(frozen=True)
 class AskDraft:

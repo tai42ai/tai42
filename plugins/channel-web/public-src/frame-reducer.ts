@@ -274,7 +274,7 @@ function applyUnavailableFrame(
   };
 }
 
-const SETTLED_ENDS: ReadonlySet<string> = new Set<SettledEnd>(['answered', 'expired', 'withdrawn']);
+const SETTLED_ENDS: ReadonlySet<string> = new Set<SettledEnd>(['answered', 'withdrawn']);
 
 function isSettledEnd(value: unknown): value is SettledEnd {
   return typeof value === 'string' && SETTLED_ENDS.has(value);

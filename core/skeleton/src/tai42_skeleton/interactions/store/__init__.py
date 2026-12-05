@@ -29,14 +29,18 @@ from .reaper_dues import _StoreReaperDues
 from .records import (
     CONTINUATION_DROPPED,
     KILL_DROPPED,
+    SETTLE_DROPPED,
     ContinuationDue,
     ContinuationRetryDrop,
     KillDue,
     KillRetryDrop,
     KillTarget,
+    SettleDue,
+    SettleRetryDrop,
     WaitingOutcome,
 )
 from .serde import as_str
+from .settle_dues import _StoreSettleDues
 from .writes import PruneResult, _StoreWrites
 from .writes_answers import _StoreAnswerWrites
 from .writes_kills import KILL_ACT_ON_ANY, KILL_ACT_ON_PENDING, KillEnqueueResult, _StoreKillWrites
@@ -52,8 +56,9 @@ class InteractionStore(
     _StoreRekeyWrites,
     _StoreReads,
     _StoreReaperDues,
+    _StoreSettleDues,
 ):
-    """The interactions store: the durable question lifecycle (writes), read/query/audit (reads) and reaper claims.
+    """The interactions store: the question lifecycle (writes), read/query/audit (reads), owed settles, reaper claims.
 
     Reassembled over the shared Redis key contract into the one class every ``store.<method>`` call
     site uses. The lifecycle mutations are split across cohesive write mixins (add/slot/prune,
@@ -70,6 +75,7 @@ __all__ = [
     "KILL_ACT_ON_PENDING",
     "KILL_DROPPED",
     "REMOVED_EVENT",
+    "SETTLE_DROPPED",
     "ContinuationDue",
     "ContinuationRetryDrop",
     "InteractionStore",
@@ -78,6 +84,8 @@ __all__ = [
     "KillRetryDrop",
     "KillTarget",
     "PruneResult",
+    "SettleDue",
+    "SettleRetryDrop",
     "WaitingOutcome",
     "as_str",
     "scripts",

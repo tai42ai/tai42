@@ -1,7 +1,8 @@
 """The reaper's work lists and its due-record claims.
 
 Each reaper leg reads its due members by score off one index (the expiry index, the
-continuation-due index, the kill-due index, the waiting-outcome retention index) and claims a
+continuation-due index, the kill-due index, the settle-due index, the waiting-outcome retention
+index) and claims a
 member atomically before acting on it, so two racing reapers never both act on one record.
 """
 
@@ -22,16 +23,20 @@ from .keys import _StoreKeys
 from .records import (
     CONTINUATION_DROPPED,
     KILL_DROPPED,
+    SETTLE_DROPPED,
     ContinuationDue,
     ContinuationRetryDrop,
     KillDue,
     KillRetryDrop,
+    SettleDue,
+    SettleRetryDrop,
     decode_chain_keys,
+    decode_settle_due,
 )
 
 
 class _StoreReaperDues(_StoreKeys):
-    """The reaper's due lists (expiries, continuations, kills, untaken outcomes) and their atomic claims."""
+    """The reaper's due lists (expiries, continuations, kills, settles, untaken outcomes) and their atomic claims."""
 
     async def due_expiries(self, r: Redis, now: datetime) -> list[str]:
         """The interaction ids of async parks whose ``expiry_at`` is at or before ``now``.
@@ -145,7 +150,7 @@ class _StoreReaperDues(_StoreKeys):
         """The interaction ids of kill-due records whose next-attempt time is at or before ``now``.
 
         The kill-due reaper leg's work list, mirroring :meth:`due_continuations`. A member survives
-        until the kill's teardown, channel withdrawal and terminal delivery commit
+        until the kill's teardown and terminal delivery commit
         (``clear_kill_due``), or the reaper gives it up past its deadline.
         """
         cutoff = int(now.timestamp() * 1000)
@@ -198,12 +203,53 @@ class _StoreReaperDues(_StoreKeys):
             run_delivery_id=fields.get("run_delivery_id"),
             subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
             chain_keys=decode_chain_keys(fields),
-            channel=fields.get("channel"),
-            recipient=fields.get("recipient"),
             continuation_tool=fields.get("continuation_tool"),
             identity=fields.get("identity"),
             fingerprint=fields.get("fingerprint"),
             state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
+        )
+
+    async def due_settles(self, r: Redis, now: datetime) -> list[str]:
+        """The interaction ids of settle-due records whose next-attempt time is at or before ``now``.
+
+        The settle reaper leg's work list. A member survives until its settle is completed
+        (``clear_settle_due``), or its record lapses at the question's deadline and the retry-claim
+        reconciles the orphan member off.
+        """
+        cutoff = int(now.timestamp() * 1000)
+        raw = await r.zrangebyscore(self.settle_due_index_key, 0, cutoff)
+        return [serde.as_str(member) for member in raw]
+
+    async def claim_settle_retry(
+        self, r: Redis, interaction_id: str, now: datetime, backoff_base_ms: int, backoff_cap_ms: int
+    ) -> SettleDue | SettleRetryDrop | None:
+        """Atomically claim a due settle-due record, advancing its backoff.
+
+        Reuses the continuation retry-claim script (index + record key generic): returns the record
+        to complete, ``None`` when not (or no longer) due, and :data:`SETTLE_DROPPED` when the
+        record lapsed at its deadline and the orphan index member is reconciled off. redis-py's
+        async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
+        """
+        raw = await cast(
+            "Awaitable[list[Any] | str | bytes | None]",
+            r.eval(
+                scripts._CONTINUATION_RETRY_CLAIM_LUA,
+                2,
+                self.settle_due_index_key,
+                self.settle_due_key(interaction_id),
+                interaction_id,
+                str(int(now.timestamp() * 1000)),
+                str(backoff_base_ms),
+                str(backoff_cap_ms),
+            ),
+        )
+        if not raw:
+            return None
+        if raw in (b"dropped", "dropped"):
+            return SETTLE_DROPPED
+        it = iter(cast("list[Any]", raw))
+        return decode_settle_due(
+            interaction_id, {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
         )
 
     async def due_untaken_outcomes(self, r: Redis, now: datetime, horizon_seconds: int) -> list[str]:

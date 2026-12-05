@@ -1,7 +1,8 @@
 """Channel delivery with bounded retry.
 
 Build the delivery frame, deliver within the ask's budget retrying typed-retryable failures with backoff,
-and on terminal failure prune the question and state the loud abandonment event.
+on terminal failure prune the question and state the loud abandonment event, and on every exit report
+the delivery over and complete the settle an end owes the channel.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.channels.send_span import send_span
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks import cache as hooks_cache
@@ -72,6 +74,50 @@ async def prune(store: InteractionStore, interaction_id: str, group_id: str) -> 
 
     async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
         return await store.prune_pending(conn, interaction_id, group_id)
+
+
+async def prune_and_complete(store: InteractionStore, interaction_id: str, group_id: str) -> PruneResult:
+    """:func:`prune` the question, then complete the settle a prune that withdrew it owes its channel."""
+    from tai42_kit.clients.impl.redis import RedisClient
+
+    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+        result = await store.prune_pending(conn, interaction_id, group_id)
+        if result == "pruned":
+            await complete_owed_settle(conn, store, interaction_id)
+        return result
+
+
+async def report_delivery_over(store: InteractionStore, interaction_id: str, window: DeadlineWindow) -> None:
+    """Mark ``interaction_id``'s channel delivery over, then complete the settle an end owes its channel.
+
+    The mark is written before the owed settle is read, and an end writes what it owes before it
+    reads the mark, so of an end and the delivery's exit at least one sees the other.
+    """
+    from tai42_kit.clients.impl.redis import RedisClient
+
+    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+        await store.mark_delivery_over(conn, interaction_id, int(window.timeout_at.timestamp() * 1000))
+        await complete_owed_settle(conn, store, interaction_id)
+
+
+async def report_left_undelivered(store: InteractionStore, interaction_id: str, window: DeadlineWindow) -> None:
+    """Mark ``interaction_id``'s channel delivery over without a send; clear what is owed, the channel uncalled.
+
+    Nothing was sent, so the channel holds nothing to settle.
+    """
+    from tai42_kit.clients.impl.redis import RedisClient
+
+    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+        await store.mark_delivery_over(conn, interaction_id, int(window.timeout_at.timestamp() * 1000))
+        await store.clear_settle_due(conn, interaction_id)
+
+
+async def _still_pending(store: InteractionStore, interaction_id: str) -> bool:
+    """Whether the question is still pending, read on its own connection."""
+    from tai42_kit.clients.impl.redis import RedisClient
+
+    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+        return await store.question_pending(conn, interaction_id)
 
 
 async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: str | None, error: str) -> None:
@@ -237,8 +283,43 @@ async def deliver_with_retry(
     and any failure of the fallback, is terminal.
 
     The retry policy is read from the interactions settings at each decision, never kept across
-    an await.
+    an await. A backoff that finds the question no longer pending sends nothing more and returns.
+
+    Every exit — a send that succeeded, the fall-through, a terminal failure after its prune, a
+    cancellation's unwind — reports the delivery over and completes the settle an end that
+    committed while the delivery ran owes the channel (:func:`report_delivery_over`).
     """
+    try:
+        await _deliver(
+            channel_obj,
+            frames,
+            store,
+            window,
+            channel=channel,
+            recipient=recipient,
+            interaction_id=interaction_id,
+            group=group,
+            question=question,
+            sensitive=sensitive,
+        )
+    finally:
+        await report_delivery_over(store, interaction_id, window)
+
+
+async def _deliver(
+    channel_obj: Channel,
+    frames: DeliveryFrames,
+    store: InteractionStore,
+    window: DeadlineWindow,
+    *,
+    channel: str,
+    recipient: str | None,
+    interaction_id: str,
+    group: str,
+    question: str,
+    sensitive: bool,
+) -> None:
+    """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
     loop = asyncio.get_running_loop()
     try:
         address = channel_obj.resolve_address(recipient, None)
@@ -261,9 +342,16 @@ async def deliver_with_retry(
     ask = AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive)
     part = AnswerPart(message=question, media=frames.first.media)
 
-    async def send_frame(frame: ChannelDelivery) -> SendOutcome:
+    async def send_frame(frame: ChannelDelivery) -> SendOutcome | None:
         return await _attempt_loop(
-            channel_obj, frame, window, attempts, channel=channel, recipient=recipient, interaction_id=interaction_id
+            channel_obj,
+            frame,
+            store,
+            window,
+            attempts,
+            channel=channel,
+            recipient=recipient,
+            interaction_id=interaction_id,
         )
 
     async def send() -> SendOutcome | None:
@@ -310,16 +398,18 @@ async def deliver_with_retry(
 async def _attempt_loop(
     channel_obj: Channel,
     delivery_frame: ChannelDelivery,
+    store: InteractionStore,
     window: DeadlineWindow,
     attempts: SendAttempts,
     *,
     channel: str,
     recipient: str | None,
     interaction_id: str,
-) -> SendOutcome:
+) -> SendOutcome | None:
     """The retry loop of :func:`deliver_with_retry` over one frame, reporting each attempt to ``attempts``.
 
-    Returns the outcome of the attempt that succeeded; raises the failure no retry is left for.
+    Returns the outcome of the attempt that succeeded, or ``None`` when a backoff found the
+    question no longer pending (an end beat the failure); raises the failure no retry is left for.
     """
     loop = asyncio.get_running_loop()
     attempt = 0
@@ -340,6 +430,13 @@ async def _attempt_loop(
         try:
             if retry_in is not None:
                 await asyncio.sleep(retry_in)
+                if not await _still_pending(store, interaction_id):
+                    logger.info(
+                        "interaction %s ended during the channel %r delivery's backoff; nothing more is sent",
+                        interaction_id,
+                        channel,
+                    )
+                    return None
             # Read after any backoff wait, so a deadline that passed during it is refused too.
             _refuse_expired(delivery_frame, interaction_id)
             # Each attempt is bounded by what is left of the budget: a plugin that

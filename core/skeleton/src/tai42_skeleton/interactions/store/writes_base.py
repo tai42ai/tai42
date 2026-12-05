@@ -1,16 +1,21 @@
-"""Addressing and subject-index write primitives shared by the question-lifecycle mutations.
+"""The write primitives shared by the question-lifecycle mutations.
 
-The open-slot index selector, the denormalized ``to`` reader, and the subject-parks and run-parks
-leave enqueuers that the add, answer, prune and kill mutations all write through.
+The open-slot index selector, the denormalized ``to`` reader, the subject-parks and run-parks leave
+enqueuers, the one prune of a pending question and the owed-settle enqueue that the add, answer,
+prune and kill mutations all write through.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from . import records, serde
+from redis.exceptions import WatchError
+from tai42_contract.channels import SettlementEnd
+
+from . import events, records, serde, ttl
 from .address import ADDRESS_FIELDS, AskAddress
 from .keys import _StoreKeys
 
@@ -21,6 +26,40 @@ from .keys import _StoreKeys
 # terminal claim / prune frees the RIGHT index member from a single ``hget``.
 AskTo = Literal["user", "caller"]
 
+# The state-hash fields a prune of a pending question writes from, in one HMGET.
+_PRUNE_FIELDS = (
+    "status",
+    *ADDRESS_FIELDS,
+    "media_ids",
+    "thread_id",
+    "to",
+    "subjects",
+    "run_delivery_id",
+    "channel",
+    "recipient",
+    "timeout_at_ms",
+)
+
+
+@dataclass(frozen=True)
+class _PruneFields:
+    """The denormalized state-hash fields a pending question's prune writes from (its pre-MULTI read).
+
+    ``remaining`` is the group's post-decrement count (``None`` when the prune carries no group, so
+    the count/pending-index cleanup is skipped — a subject-erase member reached without its group).
+    """
+
+    to: AskTo
+    address: AskAddress
+    media_ids: list[str]
+    park_thread_id: str | None
+    subjects: str | None
+    run_delivery_id: str | None
+    channel: str | None
+    recipient: str | None
+    timeout_at_ms: int
+    remaining: int | None
+
 
 class _StoreWritesBase(_StoreKeys):
     """The addressing and subject-leave write helpers shared by every question-lifecycle mutation."""
@@ -28,14 +67,6 @@ class _StoreWritesBase(_StoreKeys):
     def _open_key_for(self, to: AskTo) -> str:
         """The open-slot ZSET a ``to``-addressed entry reserves from — the two caps are independent."""
         return self.open_caller_key if to == "caller" else self.open_key
-
-    @staticmethod
-    async def _read_address(pipe: Any, state_key: str) -> AskAddress:
-        """Read the ask's denormalized address off its state hash, in one HMGET (pre-MULTI phase)."""
-        values = await cast("Awaitable[list[str | bytes | None]]", pipe.hmget(state_key, ADDRESS_FIELDS))
-        return AskAddress.of_fields(
-            {name: serde.as_str(value) for name, value in zip(ADDRESS_FIELDS, values, strict=True)}
-        )
 
     @staticmethod
     def _addressed_to(value: str | None) -> AskTo:
@@ -53,3 +84,113 @@ class _StoreWritesBase(_StoreKeys):
             return
         for target_kind, target_name, kind, key in records.iter_subject_keys(json.loads(subjects)):
             pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), member)
+
+    def _queue_settle_due(
+        self,
+        pipe: Any,
+        interaction_id: str,
+        *,
+        channel: str | None,
+        recipient: str | None,
+        to: AskTo,
+        timeout_at_ms: int,
+        end: SettlementEnd,
+        now_ms: int,
+    ) -> None:
+        """Enqueue the settle an end owes the question's delivering channel, where it owes one.
+
+        Owed only for a question a channel delivered to a person (``to == "user"``) that ends before
+        its deadline; past the deadline every hold the channel kept has lapsed. The record lapses at
+        the deadline and joins the settle-due index due now.
+        """
+        if channel is None or to != "user" or now_ms >= timeout_at_ms:
+            return
+        key = self.settle_due_key(interaction_id)
+        pipe.hset(key, mapping=records._settle_due_mapping(channel, recipient, end, timeout_at_ms))
+        pipe.pexpireat(key, timeout_at_ms)
+        pipe.zadd(self.settle_due_index_key, {interaction_id: now_ms})
+
+    @staticmethod
+    async def _read_prune_fields(
+        pipe: Any, state_key: str, group_id: str | None, count: str | bytes | None
+    ) -> _PruneFields:
+        """Read the denormalized fields a pending question's prune writes from, in one HMGET (pre-MULTI phase).
+
+        ``count`` is the group's pending count, read before the question's status. A state no
+        longer pending in this read changed under the caller's WATCH since its status read (it
+        lapsed or resolved): raises ``WatchError``, so the caller's transaction loop reads again.
+        """
+        values = await cast("Awaitable[list[str | bytes | None]]", pipe.hmget(state_key, _PRUNE_FIELDS))
+        state = {name: serde.as_str(value) for name, value in zip(_PRUNE_FIELDS, values, strict=True)}
+        if state["status"] != "pending":
+            await pipe.reset()
+            raise WatchError(f"the state at {state_key!r} left pending between the prune's reads")
+        remaining: int | None = None
+        if group_id is not None:
+            if count is None:
+                # count_key is set-or-extended to cover the group's longest-lived state, so a live
+                # (pending) state ALWAYS has a live count: a missing count is a torn index.
+                raise RuntimeError(f"pending count missing for group {group_id!r} with a live state at {state_key!r}")
+            remaining = int(count) - 1
+        timeout_at_ms = state["timeout_at_ms"]
+        if timeout_at_ms is None:
+            raise RuntimeError(f"pending state at {state_key!r} carries no denormalized deadline")
+        media_ids = state["media_ids"]
+        return _PruneFields(
+            to=_StoreWritesBase._addressed_to(state["to"]),
+            address=AskAddress.of_fields(state),
+            media_ids=media_ids.split(",") if media_ids else [],
+            park_thread_id=state["thread_id"],
+            subjects=state["subjects"],
+            run_delivery_id=state["run_delivery_id"],
+            channel=state["channel"],
+            recipient=state["recipient"],
+            timeout_at_ms=int(timeout_at_ms),
+            remaining=remaining,
+        )
+
+    def _queue_prune(
+        self, pipe: Any, interaction_id: str, group_id: str | None, prune: _PruneFields, *, reason: str | None
+    ) -> None:
+        """Enqueue a pending question's prune: its state, every pending index, its removed event, the settle it owes.
+
+        A prune before the deadline withdraws the question, so it owes its delivering channel a
+        ``withdrawn`` settle. The run index is the caller's: a kill leaves it whatever the status.
+        """
+        pipe.delete(self.state_key(interaction_id))
+        pipe.zrem(self._open_key_for(prune.to), interaction_id)
+        # Drop any async-expiry member alongside the state (a no-op for a sync question, never a member).
+        pipe.zrem(self.pending_expiry_key, interaction_id)
+        if prune.park_thread_id is not None:
+            pipe.srem(self.thread_parks_key(prune.park_thread_id), interaction_id)
+        self._queue_subject_leave(pipe, prune.subjects, interaction_id)
+        if prune.media_ids and group_id is not None:
+            pipe.srem(self.media_index_key(group_id), *prune.media_ids)
+        if group_id is not None:
+            count_key = self.count_key(group_id)
+            pipe.decr(count_key)
+            if prune.remaining is not None and prune.remaining <= 0:  # the group's last open question
+                pipe.zrem(self.pending_key, group_id)
+                pipe.zrem(self.pending_deadline_key, group_id)
+                pipe.delete(count_key)
+        pipe.xadd(
+            self.events_key,
+            cast(
+                "dict[Any, Any]",
+                events._event_fields(
+                    events.REMOVED_EVENT, interaction_id, group_id or "", prune.address, reason=reason
+                ),
+            ),
+            maxlen=events._EVENTS_MAXLEN,
+            approximate=True,
+        )
+        self._queue_settle_due(
+            pipe,
+            interaction_id,
+            channel=prune.channel,
+            recipient=prune.recipient,
+            to=prune.to,
+            timeout_at_ms=prune.timeout_at_ms,
+            end="withdrawn",
+            now_ms=ttl._now_ms(),
+        )

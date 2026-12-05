@@ -402,7 +402,7 @@ export type ChatItem =
     };
 
 /** How a question ended, as a `chat.answered` or `chat.settled` frame reports it. */
-export type SettledEnd = 'answered' | 'expired' | 'withdrawn';
+export type SettledEnd = 'answered' | 'withdrawn';
 
 /** The folded stream: the ordered items, a fast id index for the dedupe, and how
  * each settled question ended, by interaction id. */

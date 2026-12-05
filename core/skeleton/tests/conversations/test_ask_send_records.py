@@ -641,8 +641,6 @@ async def _await_the_answer(interactions):
         reply_key=interactions.store.reply_key(_INTERACTION),
         question="proceed?",
         sensitive=False,
-        channel=None,
-        recipient=None,
     )
     return received.answer
 

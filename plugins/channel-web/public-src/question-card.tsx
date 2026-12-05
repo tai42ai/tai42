@@ -38,7 +38,8 @@ const COUNTDOWN_MS = 60_000;
  * or the countdown. */
 const ANSWERED_BADGE = 'Answered';
 const EXPIRED_BADGE = 'Expired';
-const CLOSED_BADGE = 'Session ended';
+const WITHDRAWN_BADGE = 'Closed';
+const SESSION_ENDED_BADGE = 'Session ended';
 const SECONDS_LEFT = '{seconds} seconds left to answer';
 const ONE_SECOND_LEFT = '1 second left to answer';
 const UNDER_MINUTE = 'Less than a minute left to answer';
@@ -86,16 +87,22 @@ export function resolveCountdown(countdown: CountdownWording | null | undefined)
   };
 }
 
-/** Resolve each settled-state badge to the caller's word or the platform's default. */
-function resolveBadges(status: StatusWording | null | undefined): {
+interface BadgeWords {
   readonly answered: string;
   readonly expired: string;
-  readonly closed: string;
-} {
+  readonly withdrawn: string;
+  readonly sessionEnded: string;
+}
+
+/** Resolve each settled-state badge to the caller's word or the platform's default. The
+ * caller's one word for a question closed without an answer reaches both the withdrawn
+ * card and the card an ended session shuts out. */
+function resolveBadges(status: StatusWording | null | undefined): BadgeWords {
   return {
     answered: status?.answered ?? ANSWERED_BADGE,
     expired: status?.expired ?? EXPIRED_BADGE,
-    closed: status?.closed ?? CLOSED_BADGE,
+    withdrawn: status?.closed ?? WITHDRAWN_BADGE,
+    sessionEnded: status?.closed ?? SESSION_ENDED_BADGE,
   };
 }
 
@@ -174,9 +181,9 @@ function useSettleFocus(live: boolean): {
   return { cardRef, hadFocus };
 }
 
-/** The settled-state badge: answered, expired (settled so, or past its deadline on the
- * clock), or closed (withdrawn, or shut out by an ended session). Each word is the
- * caller's or the platform's own. */
+/** The settled-state badge: answered, expired (past its deadline on the card's own
+ * clock), withdrawn, or shut out by an ended session. Each word is the caller's or the
+ * platform's own. */
 function QuestionBadges({
   settled,
   lapsed,
@@ -186,16 +193,15 @@ function QuestionBadges({
   readonly settled: SettledEnd | null;
   readonly lapsed: boolean;
   readonly locked: boolean;
-  readonly words: { readonly answered: string; readonly expired: string; readonly closed: string };
+  readonly words: BadgeWords;
 }): ReactElement {
   const open = settled === null && !lapsed;
   return (
     <>
       {settled === 'answered' ? <Badge variant="success">{words.answered}</Badge> : null}
-      {settled === 'expired' || lapsed ? <Badge variant="warning">{words.expired}</Badge> : null}
-      {settled === 'withdrawn' || (open && locked) ? (
-        <Badge variant="neutral">{words.closed}</Badge>
-      ) : null}
+      {lapsed ? <Badge variant="warning">{words.expired}</Badge> : null}
+      {settled === 'withdrawn' ? <Badge variant="neutral">{words.withdrawn}</Badge> : null}
+      {open && locked ? <Badge variant="neutral">{words.sessionEnded}</Badge> : null}
     </>
   );
 }

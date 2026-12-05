@@ -19,6 +19,7 @@ from tai42_contract.interactions import (
     validate_reply_text,
 )
 
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -59,9 +60,8 @@ COMPLETION_TOOL_NAME = "conversation_deliver"
 # only the route contract.
 DELIVER_TOOL_COMPLETION_NAME = "deliver_tool_completion"
 
-# Recorded as the sending principal on a completion-delivered record — a namespaced system
-# sentinel (no operator answered by hand) that cannot collide with a looked-up user id.
-_COMPLETION_PRINCIPAL = "system:agent-resume"
+# The sending principal of a completion-delivered record: no person sent it.
+_COMPLETION_PRINCIPAL = f"{PLATFORM_PROVENANCE_PREFIX}agent-resume"
 
 
 async def _rebuilt_turn(

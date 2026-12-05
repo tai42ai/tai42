@@ -247,10 +247,9 @@ class _StoreReads(_StoreKeys):
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
         self-contained so the kill's durable record, the keys it fires and its terminal delivery
-        survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
-        the continuation-due record's ``tool``. The state hash also yields the ask's delivery
-        ``channel`` and ``recipient`` off its stored request (a hash without one is a torn record
-        and raises); the other two records hold no channel reservation and carry ``None``.
+        survive the prune. ``continuation_tool`` is the continuation tool of the state hash's stored
+        request (a hash without a request is a torn record and raises) or the continuation-due
+        record's ``tool``.
         """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         if raw_state:
@@ -266,8 +265,6 @@ class _StoreReads(_StoreKeys):
                 run_delivery_id=fields.get("run_delivery_id"),
                 subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
                 chain_keys=decode_chain_keys(fields),
-                channel=request.channel,
-                recipient=request.recipient,
                 continuation_tool=request.continuation_tool,
                 identity=fields.get("continuation_identity"),
                 fingerprint=fields.get("continuation_fingerprint"),
@@ -377,6 +374,11 @@ class _StoreReads(_StoreKeys):
         """
         await r.zremrangebyscore(self.open_key, 0, ttl._now_ms())
         return await cast("Awaitable[int]", r.zcard(self.open_key))
+
+    async def question_pending(self, r: Redis, interaction_id: str) -> bool:
+        """Whether ``interaction_id`` is still pending: one read of its state's status."""
+        status = await cast("Awaitable[str | bytes | None]", r.hget(self.state_key(interaction_id), "status"))
+        return serde.as_str(status) == "pending"
 
     async def get_state(self, r: Redis, interaction_id: str) -> InteractionState | None:
         # redis-py's async stubs type ``hgetall`` with the sync (non-awaitable)

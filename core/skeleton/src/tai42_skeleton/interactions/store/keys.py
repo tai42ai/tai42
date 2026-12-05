@@ -224,10 +224,9 @@ class _StoreKeys:
 
         Written in the kill's MULTI carrying the killed run's own copied ``delivery`` and
         ``run_delivery_id`` (self-contained, so the run's terminal delivery and its dedup id survive
-        the prune and a redelivery). It is cleared only when the driver teardown returned normally,
-        the channel delivery was withdrawn AND the platform's terminal delivery for the killed run
-        committed; while it stands the reaper redelivers the kill, and past its retention horizon
-        it is dropped with a loud give-up.
+        the prune and a redelivery). It is cleared only when the driver teardown returned normally
+        AND the platform's terminal delivery for the killed run committed; while it stands the
+        reaper redelivers the kill, and past its retention horizon it is dropped with a loud give-up.
         """
         return f"{self._p}kill:due:{interaction_id}"
 
@@ -240,3 +239,25 @@ class _StoreKeys:
         the kill's teardown-and-delivery completes or its record TTL-expires past the horizon.
         """
         return f"{self._p}kill:due"
+
+    def settle_due_key(self, interaction_id: str) -> str:
+        """The durable SETTLE-DUE record: the delivering channel is owed one settle of the question's end.
+
+        Written in the MULTI that ends a channel-delivered question before its deadline, and
+        cleared once the channel accepted the settle; it lapses at the question's deadline, past
+        which nothing is owed.
+        """
+        return f"{self._p}settle:due:{interaction_id}"
+
+    @property
+    def settle_due_index_key(self) -> str:
+        """Index over the settle-due records: member = interaction id, score = next-attempt ms."""
+        return f"{self._p}settle:due"
+
+    def delivery_over_key(self, interaction_id: str) -> str:
+        """The mark a question's channel delivery writes on its every exit, before it reads what is owed.
+
+        A settle is completed only once the mark stands, so it never precedes the reservation the
+        delivery makes on the channel.
+        """
+        return f"{self._p}delivery:over:{interaction_id}"

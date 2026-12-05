@@ -58,7 +58,6 @@ from tai42_contract.interactions.models import (
     MediaItem,
     Wording,
 )
-from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds
 
 from tai42_channel_web.store.forms import FormRecord, store_form_record
 from tai42_channel_web.store.questions import (
@@ -407,7 +406,6 @@ class WebChannel:
         """
         target = self.resolve_address(delivery.recipient, None)
         identity, address = target.our_identity, target.address
-        correlation_lifetime_seconds(delivery.timeout_at)
         external = delivery.answer_format == _EXTERNAL_FORMAT
         record = QuestionRecord(
             callback_url=None if external else delivery.callback_url,

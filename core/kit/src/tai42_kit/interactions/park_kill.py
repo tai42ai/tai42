@@ -1,7 +1,7 @@
 """The kill seam: the platform tells every driver about every node of a run it takes down.
 
-A kill ends a run. The platform revokes every park of the run itself (pruned, its ticket cleared,
-its channel delivery withdrawn) BEFORE any driver is told, then fires this seam once per NODE of
+A kill ends a run. The platform revokes every park of the run itself (pruned, its ticket cleared)
+BEFORE any driver is told, then fires this seam once per NODE of
 the run: every park id of the run and every chained-call key any of its parks is nested under.
 Drivers register a handler here at import; each handler ends the super-step the node belongs to in
 its OWN durable state (its checkpoint, its resolution records) and resumes and notifies nobody —

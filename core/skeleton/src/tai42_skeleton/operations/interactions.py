@@ -38,7 +38,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import bound_identity
-from tai42_skeleton.channels.settle import settle_channel_delivery
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
@@ -282,9 +282,7 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
         # stored continuation ONCE (the shared post-claim seam both answer doors run,
         # so the fire happens exactly once regardless of which door claimed).
         await fire_continuation_after_claim(r, store, state.request, response)
-    await settle_channel_delivery(
-        channel=state.request.channel, recipient=state.request.recipient, interaction_id=interaction_id, end="answered"
-    )
+        await complete_owed_settle(r, store, interaction_id)
 
     return {"interaction_id": interaction_id, "status": "answered"}
 
@@ -367,9 +365,9 @@ async def cancel_interaction(interaction_id: str) -> dict:
     answer door it is answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator
     may withdraw, so it is cancellable too.
 
-    The teardown withdraws the channel delivery through the delivering channel's ``withdraw``
-    member, so the channel's hold on the person's address is released and that address is free
-    for the next ask when this door returns; the rest of the run's takedown is durable and
+    The teardown ends the question and, for a question delivered over a channel before its
+    deadline, owes that channel one settle, completed as this door returns where the channel is
+    reachable and behind the door otherwise; the rest of the run's takedown is durable and
     finishes behind the door. The question already sent stays on the medium: a
     participant who still answers it reaches the callback door, finds the state gone and gets a
     ``404``, which the inbound ladder maps to a fresh bridged turn.

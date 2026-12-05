@@ -15,7 +15,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
-from tai42_skeleton.channels.settle import settle_channel_delivery
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.interactions.continuation_dispatch import (
     CANCEL_ANSWERED_BY,
     continuation_due_timing,
@@ -66,7 +66,8 @@ def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
 async def withdraw_session_ask(interaction_id: str, cause: str) -> bool:
     """Close the session's pending ask ``interaction_id`` as withdrawn for ``cause``, firing nothing.
 
-    ``False`` where it was resolved already or is gone: nothing is written or settled then.
+    ``False`` where it was resolved already or is gone: nothing is written or settled then, and a
+    settle another end owes is left to its own completion.
     """
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
@@ -76,8 +77,8 @@ async def withdraw_session_ask(interaction_id: str, cause: str) -> bool:
         withdrawn = await store.record_withdrawal(
             r, _withdrawal(interaction_id, SESSION_WITHDRAWN_BY), state.group_id, cause=cause
         )
-    if withdrawn:
-        await _settle_withdrawn(state)
+        if withdrawn:
+            await complete_owed_settle(r, store, interaction_id)
     return withdrawn
 
 
@@ -99,16 +100,8 @@ async def cancel_session_ask(r: Any, store: InteractionStore, state: Interaction
     )
     if withdrawn:
         await fire_continuation_after_claim(r, store, state.request, response)
-        await _settle_withdrawn(state)
+        await complete_owed_settle(r, store, interaction_id)
     return withdrawn
-
-
-async def _settle_withdrawn(state: InteractionState) -> None:
-    """Settle the channel delivery of ``state``'s ask, withdrawn."""
-    request = state.request
-    await settle_channel_delivery(
-        channel=request.channel, recipient=request.recipient, interaction_id=request.interaction_id, end="withdrawn"
-    )
 
 
 __all__ = [

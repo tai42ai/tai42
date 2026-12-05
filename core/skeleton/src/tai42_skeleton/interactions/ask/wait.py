@@ -14,12 +14,11 @@ from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.channels.settle import settle_channel_delivery
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
-from .delivery import prune
+from .delivery import prune, prune_and_complete
 from .errors import InteractionTimeoutError, no_answer_text
 from .timing import DeadlineWindow
 
@@ -44,8 +43,6 @@ async def await_answer(
     reply_key: str,
     question: str,
     sensitive: bool,
-    channel: str | None,
-    recipient: str | None,
 ) -> ReceivedAnswer:
     """Block on the reply list ``reply_key`` within what is LEFT of the budget after delivery.
 
@@ -55,9 +52,10 @@ async def await_answer(
     conversation thread when the reply quoted a message, else ``None``. Alongside it, the medium
     id of the answering message, for the caller that holds the question open. On timeout or cancel
     the question is pruned (else it inflates the group count and stays claimable by a late
-    callback); a timeout then raises ``InteractionTimeoutError`` naming which of the three end
-    states the question reached. A timeout that pruned the question settles its delivery on
-    ``channel`` to ``recipient`` ``expired`` first; a cancel that pruned it settles ``withdrawn``.
+    callback); a timeout then raises ``InteractionTimeoutError`` naming which end state the
+    question reached. A cancel that pruned the question withdrew it before its deadline and
+    completes the settle that owes its delivering channel; a timeout prunes at the deadline, which
+    owes nothing.
     """
     loop = asyncio.get_running_loop()
     # Redis BLPOP reads its timeout at 1ms resolution and a 0/negative timeout as
@@ -86,10 +84,7 @@ async def await_answer(
             # open index. The status gate makes the cancelled-after-answer race a no-op.
             # A cleanup failure propagates (chained on the CancelledError context).
             mark_parked_question(exc, interaction_id, question, sensitive)
-            if await prune(store, interaction_id, group) == "pruned":
-                await settle_channel_delivery(
-                    channel=channel, recipient=recipient, interaction_id=interaction_id, end="withdrawn"
-                )
+            await prune_and_complete(store, interaction_id, group)
             raise
     if response is None:
         # Timeout: prune first, else the abandoned question inflates the group count
@@ -97,9 +92,6 @@ async def await_answer(
         # names which of the three end states the question reached.
         result = await prune(store, interaction_id, group)
         if result == "pruned":
-            await settle_channel_delivery(
-                channel=channel, recipient=recipient, interaction_id=interaction_id, end="expired"
-            )
             raise InteractionTimeoutError(no_answer_text(window.budget, interaction_id))
         if result == "answered":
             raise InteractionTimeoutError(

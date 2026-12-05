@@ -6,6 +6,7 @@ Applies the callback's reply as the status policy.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -34,13 +35,16 @@ from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _mint_id
 from tai42_channel_web.store.questions import QuestionRecord, claim_question, restore_question
 from tai42_channel_web.store.registrations import SessionRegistration
-from tai42_channel_web.store.transcript import append_answered, transcript_order
+from tai42_channel_web.store.transcript import append_answered, append_settled, transcript_order
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
 _ALREADY_ANSWERED = "that question was already answered"
+# The line answered when the callback door refused a withdrawn question without an error
+# message of its own.
+_QUESTION_WITHDRAWN = "that question was withdrawn"
 # The line answered when the callback door refused an answer without an error message of
 # its own — never the raw body an intermediary may have written.
 _CALLBACK_REFUSED = "the answer was refused"
@@ -155,20 +159,24 @@ async def _apply_forward_result(
 ) -> Response:
     """Apply the callback door's reply to a forwarded answer.
 
-    A 2xx carrying ``already_answered`` recorded someone else's answer, so the record
-    stays dropped and no ``chat.answered`` frame is written; any other 2xx appends the
-    frame under ``answered_id`` (under the write-order gate, like every agent-side append) and
-    acks; a sensitive question's frame carries no answer. A 404 is
-    terminal (the ticket is gone). A 400 rejected THIS answer: the record is restored
-    so the visitor can re-answer (code ``answer_refused``) — until the restore cap is
-    spent, when the question is gone (code ``answer_retries_spent``). The 400's ``error``
-    is the door's OWN error, else the fixed refusal, and its ``reason`` the door's own
-    error when it gave one. Anything else restores the record and raises so the visitor
-    can retry.
+    The record is already claimed. A 2xx carrying ``already_answered`` recorded someone else's
+    answer: no ``chat.answered`` frame, a ``chat.settled`` frame ``answered`` and a 409. Any other
+    2xx appends the ``chat.answered`` frame under ``answered_id`` and acks; a sensitive question's
+    frame carries no answer. A 409 is the door's refusal of a withdrawn question: a
+    ``chat.settled`` frame ``withdrawn``, the record not restored, and a 409 carrying the door's
+    own error. A 404 is terminal (the ticket is gone): before the record's deadline the question
+    was withdrawn, so a ``chat.settled`` frame ``withdrawn``; at or past it the card lapses on its
+    own clock and no frame is written. Every frame is appended under the write-order gate, like
+    every agent-side append. A 400 rejected THIS answer: the record is restored so the visitor
+    can re-answer (code ``answer_refused``) — until the restore cap is spent, when the question
+    is gone (code ``answer_retries_spent``). The 400's ``error`` is the door's OWN error, else the
+    fixed refusal, and its ``reason`` the door's own error when it gave one. Anything else
+    restores the record and raises so the visitor can retry.
     """
     if forwarded.status_code // 100 == 2:
         if _is_already_answered(forwarded):
             logger.info("interaction %s was already answered elsewhere; this forward recorded nothing", interaction_id)
+            await _settle_card(record, interaction_id, "answered")
             return _error(_ALREADY_ANSWERED, 409)
         async with transcript_order(record.identity, record.address):
             await append_answered(
@@ -180,8 +188,14 @@ async def _apply_forward_result(
                 entry_id=answered_id,
             )
         return _ok({"status": "answered"})
+    if forwarded.status_code == 409:
+        logger.info("interaction %s was withdrawn before this forward; the answer was refused", interaction_id)
+        await _settle_card(record, interaction_id, "withdrawn")
+        return _error(_door_error_detail(forwarded) or _QUESTION_WITHDRAWN, 409)
     if forwarded.status_code == 404:
         logger.warning("callback door returned terminal HTTP 404 for %s; dropping the question", interaction_id)
+        if datetime.now(UTC) < record.timeout_at:
+            await _settle_card(record, interaction_id, "withdrawn")
         return _error("question expired or withdrawn", 404)
     if forwarded.status_code == 400:
         reason = _door_error_detail(forwarded)
@@ -192,6 +206,12 @@ async def _apply_forward_result(
     raise AnswerForwardError(
         f"interactions callback rejected the answer: HTTP {forwarded.status_code}: {forwarded.text[:500]}"
     )
+
+
+async def _settle_card(record: QuestionRecord, interaction_id: str, end: str) -> None:
+    """Append the ``chat.settled`` frame of a question this forward lost, under the pair's write-order gate."""
+    async with transcript_order(record.identity, record.address):
+        await append_settled(record.identity, record.address, interaction_id, end)
 
 
 @tai42_app.http.custom_route(

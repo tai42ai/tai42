@@ -228,7 +228,7 @@ describe('applyFrame: chat.question', () => {
     expect(model.settled.get('int-1')).toBe('answered');
   });
 
-  it.each(['answered', 'expired', 'withdrawn'] as const)(
+  it.each(['answered', 'withdrawn'] as const)(
     'records a settled frame with its end against the interaction',
     (end) => {
       const model = fold(
@@ -254,8 +254,12 @@ describe('applyFrame: chat.question', () => {
   });
 
   it.each([
-    ['no interaction id', { id: 's1', end: 'expired' }],
-    ['an end outside the three', { id: 's1', interaction_id: 'int-1', end: 'cancelled' }],
+    ['no interaction id', { id: 's1', end: 'withdrawn' }],
+    [
+      "an expiry, which is the card's own clock",
+      { id: 's1', interaction_id: 'int-1', end: 'expired' },
+    ],
+    ['an end outside the two', { id: 's1', interaction_id: 'int-1', end: 'cancelled' }],
     ['no end', { id: 's1', interaction_id: 'int-1' }],
   ])('marks a settled frame with %s malformed', (_label, payload) => {
     const outcome = applyFrame(EMPTY_MODEL, frame('chat.settled', payload));

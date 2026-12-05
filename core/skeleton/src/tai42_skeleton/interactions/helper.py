@@ -104,10 +104,11 @@ async def cancel_parks_for_thread(
     through the thread reverse index (a thread-bound background park) UNION the subject index for
     ``(kind=THREAD_KIND, key=thread_id)`` (a conversation park on any scope) UNION the subject index of
     every ``(kind, key)`` in ``also_subjects``, and routes each through the ONE whole-run kill seam
-    (:func:`kill_park`): the driver teardown fires, the channel delivery is withdrawn and the run's
-    single ``withdrawn`` terminal is delivered (nothing is said into a thread being erased), never a
-    bare prune. Runs on one connection. A no-op when the interactions store is unconfigured.
-    Idempotent — safe to re-run under a delete's retry. Returns the interaction ids reached.
+    (:func:`kill_park`): the driver teardown fires, the settle the park owes its channel is completed
+    or left to its own record, and the run's single ``withdrawn`` terminal is delivered (nothing is
+    said into a thread being erased), never a bare prune. Runs on one connection. A no-op when the
+    interactions store is unconfigured. Idempotent — safe to re-run under a delete's retry. Returns the
+    interaction ids reached.
     """
     from tai42_skeleton.interactions.kill import kill_members
 
@@ -461,8 +462,6 @@ async def ask(
             reply_key=prepared.reply_key,
             question=question,
             sensitive=sensitive,
-            channel=channel,
-            recipient=recipient,
         )
         answered(received.medium_message_id)
         return received.answer

@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-#: How a delivered question ended.
-SettlementEnd = Literal["answered", "expired", "withdrawn"]
+#: How a delivered question ended before its deadline.
+SettlementEnd = Literal["answered", "withdrawn"]
 
 
 class ChannelSettlement(BaseModel):
@@ -16,7 +16,7 @@ class ChannelSettlement(BaseModel):
     ``interaction_id`` and ``recipient`` are the two facts the channel reserved under at
     delivery: the id of the question and the address the :class:`ChannelDelivery` carried
     (``None`` when the delivery named none, so the channel resolves its own default exactly
-    as its ``deliver`` did). ``end`` is how the question ended.
+    as its ``deliver`` did). ``end`` is how the question ended: ``answered`` or ``withdrawn``.
     """
 
     model_config = ConfigDict(frozen=True)

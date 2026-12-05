@@ -68,7 +68,7 @@ async def _reserve(interaction_id: str) -> None:
     )
 
 
-@pytest.mark.parametrize("end", ["answered", "expired", "withdrawn"])
+@pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
 ):

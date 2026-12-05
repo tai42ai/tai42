@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, SendOutcome
 from tai42_kit.settings import reset_all_settings
-from tests._helpers import AddressingChannel
+from tests._helpers import AddressingChannel, pending_question_store
 
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import deliver_with_retry
@@ -60,6 +60,11 @@ def _window(seconds: float = 30.0) -> DeadlineWindow:
         timeout_at=now + timedelta(seconds=seconds),
         deadline=loop.time() + seconds,
     )
+
+
+@pytest.fixture(autouse=True)
+def _store(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx) -> InteractionStore:
+    return pending_question_store(monkeypatch, fake_redis, fake_client_ctx, "i-1")
 
 
 @pytest.fixture

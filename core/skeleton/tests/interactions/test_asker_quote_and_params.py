@@ -118,8 +118,6 @@ async def _answered_sync(wired, iid: str, response: InteractionResponse, *, sens
         reply_key=wired.store.reply_key(iid),
         question="proceed?",
         sensitive=sensitive,
-        channel=None,
-        recipient=None,
     )
     return received.answer
 

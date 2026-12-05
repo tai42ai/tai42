@@ -181,6 +181,8 @@ async def raise_session_ask(
                 persisted.set()
             if not await close_if_ended(logged):
                 await deliver_session_ask(prepared, held.session_id)
+            else:
+                await prepared.leave_undelivered()
         except Exception:
             async with held.fenced() as write:
                 await withdraw_failed_ask(held, write, logged)

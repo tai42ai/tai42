@@ -207,7 +207,42 @@ function setGeometry(el: HTMLElement, scrollHeight: number, clientHeight: number
   Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
 }
 
+/** A pending confirm question on the transcript, keyed by its entry id. */
+function asked(key: string, interactionId: string): TranscriptEntry {
+  return {
+    kind: 'question',
+    key,
+    ts: new Date(NOW).toISOString(),
+    question: {
+      kind: 'question',
+      id: key,
+      interactionId,
+      question: 'Deploy?',
+      answerFormat: 'confirm',
+      options: null,
+      media: null,
+      callbackUrl: null,
+      schema: null,
+      formData: null,
+      pages: null,
+      timeoutAt: new Date(Date.now() + 600_000).toISOString(),
+      wording: null,
+      ts: new Date(NOW).toISOString(),
+    },
+  };
+}
+
 describe('Transcript', () => {
+  it('settles the card of the question a settled end names, and only that card', () => {
+    renderTranscript([asked('q1', 'int-1'), asked('q2', 'int-2')], {
+      settled: new Map([['int-1', 'answered']]),
+    });
+
+    expect(screen.getByText('Answered')).toBeInTheDocument();
+    // The other question is still live: its controls are drawn, once.
+    expect(screen.getAllByRole('button', { name: 'Yes' })).toHaveLength(1);
+  });
+
   it('shows the opener until there is something to read', () => {
     renderTranscript([]);
 
