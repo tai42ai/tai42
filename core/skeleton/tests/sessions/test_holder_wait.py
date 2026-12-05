@@ -49,7 +49,7 @@ async def test_a_call_waiting_on_a_fork_opened_holder_follows_it_into_its_own_ta
     forked_task = asyncio.create_task(holding_until(monkeypatch, forked, forked_ends).run())
     await asyncio.sleep(0)
     source_ends.set()
-    await source_task
+    await asyncio.wait_for(source_task, 5)
     await asyncio.sleep(0.05)
     assert not waiting.done()
     forked_ends.set()
@@ -66,4 +66,4 @@ async def test_a_call_waiting_on_a_fork_opened_holder_answered_while_it_follows_
     assert await asyncio.wait_for(waiting, 5) is True
     assert not source_task.done()
     source_ends.set()
-    await source_task
+    await asyncio.wait_for(source_task, 5)

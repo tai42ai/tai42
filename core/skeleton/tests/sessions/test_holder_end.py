@@ -348,7 +348,7 @@ async def test_a_kind_s_fenced_event_begun_before_the_hold_s_end_lands_before_it
     assert (pending, gated.landed) == (True, ["append", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await emit()
+        await asyncio.wait_for(emit(), 5)
     assert gated.landed == ["append", "run returned"]
 
 
@@ -365,7 +365,7 @@ async def test_a_kind_s_delta_begun_before_the_hold_s_end_is_published_before_it
     assert (pending, gated.landed) == (True, ["publish", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await emit()
+        await asyncio.wait_for(emit(), 5)
     assert gated.landed == ["publish", "run returned"]
 
 
@@ -380,7 +380,7 @@ async def test_a_kind_s_failure_begun_before_the_hold_s_end_is_written_before_it
     assert (pending, gated.landed) == (True, ["fail", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await gated.holder.fail_from_kind("engine_lost", "the engine broke")
+        await asyncio.wait_for(gated.holder.fail_from_kind("engine_lost", "the engine broke"), 5)
     assert gated.landed == ["fail", "run returned"]
 
 
