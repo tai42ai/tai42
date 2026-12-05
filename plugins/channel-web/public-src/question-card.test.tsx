@@ -416,7 +416,9 @@ describe("QuestionCard draws the send's status wording", () => {
     const user = userEvent.setup();
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(new ChatApiError('That question was already answered.', 409, null));
+      .mockRejectedValue(
+        new ChatApiError('That question was already answered.', 409, 'already_answered'),
+      );
     render(
       <QuestionCard
         question={question('confirm', {

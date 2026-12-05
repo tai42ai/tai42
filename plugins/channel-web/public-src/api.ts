@@ -155,7 +155,6 @@ function statusMember(status: number): TransportMember {
   // top-level navigation, never a fetch from this bundle, so it cannot land here.)
   if (status === 403) return 'wrong_site';
   if (status === 404) return 'not_listening';
-  if (status === 409) return 'already_answered';
   if (status === 429 || status === 503) return 'busy';
   if (status === 501) return 'not_switched_on';
   // The body never reached the door's field rules — it was refused at the size cap

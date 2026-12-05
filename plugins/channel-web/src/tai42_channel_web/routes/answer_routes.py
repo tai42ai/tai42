@@ -229,8 +229,8 @@ async def _restore_after_lost_forward(interaction_id: str, record: QuestionRecor
         outcome = await restore_question(interaction_id, record)
     except Exception:
         logger.warning(
-            "the forward of interaction %s's answer did not land (%s) and its question could not be put back; "
-            "the visitor gets the store's error",
+            "the forward of interaction %s's answer did not land (%s) and putting its question back failed; "
+            "the visitor gets the store's error, which is raised",
             interaction_id,
             failure,
         )

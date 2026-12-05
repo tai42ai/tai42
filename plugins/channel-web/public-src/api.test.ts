@@ -340,12 +340,6 @@ describe('answerQuestion', () => {
     expect(init.body).toBe(JSON.stringify({ answer: true }));
   });
 
-  it('reports a question answered elsewhere in plain language', async () => {
-    fetchMock.mockResolvedValue(reply(409, { error: 'question already answered elsewhere' }));
-
-    await expect(answerQuestion('int-1', true)).rejects.toThrow(/already answered/i);
-  });
-
   it('names the end a lost answer met by its code, never the door text', async () => {
     fetchMock.mockResolvedValueOnce(
       reply(409, { error: 'that question was closed', code: 'question_closed' }),
@@ -525,7 +519,6 @@ describe("the route's refusal words", () => {
       session_ended: 'Session over.',
       wrong_site: 'Wrong site.',
       not_listening: 'Nobody here.',
-      already_answered: 'Done already.',
       busy: 'Hold on.',
       not_switched_on: 'Off.',
       failed: 'Broken.',
@@ -534,7 +527,6 @@ describe("the route's refusal words", () => {
       [401, 'Session over.'],
       [403, 'Wrong site.'],
       [404, 'Nobody here.'],
-      [409, 'Done already.'],
       [429, 'Hold on.'],
       [503, 'Hold on.'],
       [501, 'Off.'],

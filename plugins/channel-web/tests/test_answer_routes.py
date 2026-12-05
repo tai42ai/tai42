@@ -611,7 +611,7 @@ async def test_a_forward_that_failed_and_whose_restore_raised_logs_the_failure_a
     (warning,) = _lost_forward_warnings(caplog)
     assert "int-1" in warning
     assert logged in warning
-    assert "could not be put back" in warning
+    assert "putting its question back failed" in warning
     assert await claim_question("int-1") == held
 
 
