@@ -167,7 +167,8 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
-timeout_method = "thread"
+# The tai42_e2e.timeout_failures hooks wrap the signal method's handler: a timeout fails on the test's own report and names the waits it cut.
+timeout_method = "signal"
 # A flaky e2e is a real race, never masked; warnings are errors so an
 # un-awaited coroutine or resource leak fails the suite loudly.
 filterwarnings = ["error"]
