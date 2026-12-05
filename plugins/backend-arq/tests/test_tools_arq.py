@@ -172,20 +172,71 @@ async def test_scheduled_tasks_leave_out_a_schedule_run_replaced_during_the_read
         name="hourly", tool="t", cadence=IntervalCadence(every=3600), paused=False, ownership=SCHEDULE_OWNERSHIP
     )
     await ArqScheduleStore().write(record)
-    queued_jobs = arq_redis.queued_jobs
+    queue_entries = inspection.queue_entries
     replaced: list[bool] = []
 
-    async def _replace_after_read(**kwargs: Any) -> Any:
-        jobs = await queued_jobs(**kwargs)
+    async def _replace_after_read(redis: Any, queue: str) -> Any:
+        jobs = await queue_entries(redis, queue)
         if not replaced:
             replaced.append(True)
             await ArqScheduleStore().write(record.model_copy(update={"cadence": IntervalCadence(every=7200)}))
         return jobs
 
-    monkeypatch.setattr(arq_redis, "queued_jobs", _replace_after_read)
+    monkeypatch.setattr(inspection, "queue_entries", _replace_after_read)
 
     assert await backend_tools().backend_scheduled_tasks() == {}
     assert replaced == [True]
+
+
+async def test_scheduled_and_reserved_tasks_leave_out_an_entry_whose_definition_expired(arq_redis, caplog) -> None:
+    """A queue entry whose job definition is gone never runs; both views list the live jobs and warn per dead entry."""
+    deferred = await submit_job(countdown=60)
+    due = await submit_job()
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    await arq_redis.zadd(SETTINGS_QUEUE, {"gone-future": now_ms + 3_600_000, "gone-due": now_ms - 3_600_000})
+
+    dead_entry_warnings = sorted(
+        f"queue {SETTINGS_QUEUE}: entry {job_id} has no job definition; arq fails it at the next pick-up"
+        for job_id in ("gone-due", "gone-future")
+    )
+
+    def _warnings() -> list[str]:
+        return sorted(record.getMessage() for record in caplog.records if record.levelname == "WARNING")
+
+    with caplog.at_level("WARNING", logger="tai42_backend_arq.jobs"):
+        assert set(await backend_tools().backend_scheduled_tasks()) == {deferred.job_id}
+        assert _warnings() == dead_entry_warnings
+        caplog.clear()
+        assert (await backend_tools().backend_reserved_tasks())[SETTINGS_QUEUE] == [due.job_id]
+        assert _warnings() == dead_entry_warnings
+
+
+async def test_reserved_tasks_leave_out_a_job_finished_during_the_read_without_a_warning(
+    arq_redis, monkeypatch, caplog
+) -> None:
+    """A job finished between the queue read and its definition read left the queue: not listed, no warning."""
+    finished = await submit_job()
+    kept = await submit_job()
+    zrange = arq_redis.zrange
+    removed: list[bool] = []
+
+    async def _finish_after_read(*args: Any, **kwargs: Any) -> Any:
+        entries = await zrange(*args, **kwargs)
+        if not removed:
+            removed.append(True)
+            async with arq_redis.pipeline(transaction=True) as tr:
+                tr.delete(f"arq:job:{finished.job_id}")
+                tr.zrem(SETTINGS_QUEUE, finished.job_id)
+                await tr.execute()
+        return entries
+
+    monkeypatch.setattr(arq_redis, "zrange", _finish_after_read)
+
+    with caplog.at_level("WARNING", logger="tai42_backend_arq.jobs"):
+        assert (await backend_tools().backend_reserved_tasks())[SETTINGS_QUEUE] == [kept.job_id]
+
+    assert removed == [True]
+    assert [record for record in caplog.records if record.levelname == "WARNING"] == []
 
 
 async def test_list_failed_tasks_rows_carry_stored_failure_detail(bind_pool) -> None:

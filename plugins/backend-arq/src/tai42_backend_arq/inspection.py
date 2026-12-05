@@ -20,7 +20,7 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.backend.job_context import in_job
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues
+from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues, queue_entries
 from tai42_backend_arq.scheduler import task_scheduler, wait_job_result
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
@@ -235,7 +235,7 @@ class ArqInspection(BackendInspection):
             for queue in await known_queues(arq_redis):
                 reserved[queue] = [
                     job.job_id
-                    for job in await arq_redis.queued_jobs(queue_name=queue)
+                    for job in await queue_entries(arq_redis, queue)
                     if job.job_id is not None and job.score is not None and job.score <= now_ms
                 ]
             return reserved
@@ -252,7 +252,7 @@ class ArqInspection(BackendInspection):
                 scheduled.update(
                     {
                         job.job_id: job.score / 1000
-                        for job in await arq_redis.queued_jobs(queue_name=queue)
+                        for job in await queue_entries(arq_redis, queue)
                         if job.job_id is not None
                         and job.score is not None
                         and job.score > now_ms

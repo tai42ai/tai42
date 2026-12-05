@@ -14,11 +14,16 @@ sync and async shapes, while the asyncio client always returns an awaitable.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
-from arq.jobs import Job
+from arq.constants import job_key_prefix
+from arq.jobs import Job, JobDef, deserialize_job
 
 from tai42_backend_arq.settings import arq_settings, job_deserializer
+
+logger = logging.getLogger(__name__)
 
 
 async def register_queue(redis: Any, queue: str) -> None:
@@ -50,6 +55,32 @@ async def holding_queue(redis: Any, job_id: str) -> str:
     if len(hits) > 1:
         raise RuntimeError(f"job {job_id} is queued on more than one queue: {hits}")
     return hits[0] if hits else queues[0]
+
+
+async def queue_entries(redis: Any, queue: str) -> list[JobDef]:
+    """Each job waiting on ``queue``, with its zset score and id set.
+
+    arq runs a job only while its definition key exists, so an entry whose definition is
+    gone is no waiting job and is left out. A worker finishing a job deletes its definition
+    and its queue entry together, so an entry no longer queued has left the queue and needs
+    no warning; one still queued never runs and is left out with a warning.
+    """
+    entries = await redis.zrange(queue, 0, -1, withscores=True)
+    raws = await asyncio.gather(*(redis.get(job_key_prefix + member.decode()) for member, _ in entries))
+    jobs: list[JobDef] = []
+    for (member, score), raw in zip(entries, raws, strict=True):
+        job_id = member.decode()
+        if raw is None:
+            if await redis.zscore(queue, job_id) is not None:
+                logger.warning(
+                    "queue %s: entry %s has no job definition; arq fails it at the next pick-up", queue, job_id
+                )
+            continue
+        job = deserialize_job(raw, deserializer=job_deserializer)
+        job.score = int(score)
+        job.job_id = job_id
+        jobs.append(job)
+    return jobs
 
 
 async def job_handle(redis: Any, job_id: str, queue: str | None = None) -> Job:
