@@ -3,9 +3,10 @@
 A claim is a token and an expiry, taken ``SET NX PX`` for the claim's timeout and renewed every
 third of it by its holder while it holds; every write of the holder is fenced by the token. A
 hold names what holds it — a create, a prepare, an act or the retention — and every hold is over
-work in flight, ended by its holder's fenced write or, where its work raised, its abort. The exit,
-from the work's end to its own end, finishes though the holder is cancelled, for at most the
-claim's timeout, past which what still runs is cancelled and the exit's outcome is unknown; the
+work in flight, ended by its holder's fenced write or, where its work raised, its abort. The exit
+finishes though the holder is cancelled, for at most the claim's timeout from the work's end or,
+where the holder is cancelled while its work runs, from that cancel, the dying work and the exit
+sharing that time; past it what still runs is cancelled and the exit's outcome is unknown; the
 cancellation is then raised, the errors met noted on it. A caller that meets
 a hold it does not take waits and reads again; only a hold nobody renews lapses.
 """
@@ -91,9 +92,10 @@ async def run_held[T](
 
     The exit is ``release`` of the work's result or, where the work failed, was cancelled or its
     claim was lost, ``abort``. A release that changed nothing ``discard``s the result and is a
-    :class:`ClaimLostError`. A cancellation of the caller cancels the work once; from the work's
-    end to the exit's end every cancellation is held back for at most ``timeout_seconds``, past
-    which what still runs is cancelled and the exit's outcome is unknown
+    :class:`ClaimLostError`. A cancellation of the caller cancels the work once; from that
+    cancellation, or with none from the work's end, to the exit's end every cancellation is held
+    back for at most ``timeout_seconds``, the dying work and the exit sharing that time, past which
+    what still runs is cancelled and the exit's outcome is unknown
     (:class:`ClaimExitUnansweredError`). The first cancellation is then raised, the work's error and
     the exit's noted on it; with none, the exit's error is raised, the work's as its context, or
     else the work's error.

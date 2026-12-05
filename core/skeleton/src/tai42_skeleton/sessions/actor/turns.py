@@ -274,14 +274,15 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
     """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
 
     A work's ``usage`` is added to its turn's row in the same write. A delta is published unlogged,
-    outside the fence, so an ended hold refuses it here as the fence refuses the rest.
+    outside the fence, in an act through the hold as a fenced write is: refused once the hold has
+    ended, and one begun before is published before the hold's end returns.
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
     if event.event == "message.delta":
-        held.require_hold()
-        delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id)
-        await publish_delta(delta, await newest_event_seq(held.session_id))
+        async with held.acting():
+            delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id)
+            await publish_delta(delta, await newest_event_seq(held.session_id))
         return None
     async with held.fenced() as write:
         record = await held.reread(write)

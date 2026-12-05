@@ -35,6 +35,7 @@ class _Frame:
         self.log: list[str] = []
         self.work_started = asyncio.Event()
         self.exit_started = asyncio.Event()
+        self.may_die = asyncio.Event()
 
     async def renew(self) -> bool:
         return True
@@ -57,6 +58,17 @@ class _Frame:
         except asyncio.CancelledError:
             self.log.append("work-dying")
             await asyncio.sleep(0.03)
+            self.log.append("work-dead")
+            raise
+        raise AssertionError("the work was never cancelled")
+
+    async def dies_once_let(self) -> str:
+        self.work_started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            self.log.append("work-dying")
+            await self.may_die.wait()
             self.log.append("work-dead")
             raise
         raise AssertionError("the work was never cancelled")
@@ -361,10 +373,12 @@ async def test_a_cancel_during_a_release_whose_discard_raises_names_the_discard_
 
 async def test_a_cancel_while_a_lost_claim_s_work_dies_is_raised_with_the_lost_claim_noted() -> None:
     frame = _Frame()
-    held = _held(frame, frame.slow_to_die, renew=frame.lost, timeout_seconds=0.03)
+    held = _held(frame, frame.dies_once_let, renew=frame.lost, timeout_seconds=0.03)
     while "work-dying" not in frame.log:
         await asyncio.sleep(0.001)
     held.cancel()
+    # Let die in the cancel's own step, so the work's death never races the deadline the cancel starts.
+    frame.may_die.set()
 
     with pytest.raises(asyncio.CancelledError) as raised:
         await held

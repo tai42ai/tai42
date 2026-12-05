@@ -13,8 +13,9 @@ no row stops it at once, dropping the exec handle and writing nothing more but o
 failure met once the lease is no longer this holder's, the lease read once as the hold ends; the worker's stop, read
 where the holder reads the queue — the drain's head, each kind call's exit, the write that would start a turn —, ends
 the hold the same way; a renewal, a listener, a bridge call's task, a turn whose run or end fails, or a failure of the
-drain itself otherwise ends the hold with that failure. A hold that has ended writes nothing more and acts on no
-compute, so its lease lapses and the next holder finishes from the log and the queue what this one left. A session a
+drain itself otherwise ends the hold with that failure. A hold that has ended begins no write and no act on its
+compute; an act begun through it before its end lands whole, the hold's end returning after it, so its lease, renewed
+by no later act, lapses and the next holder finishes from the log and the queue what this one left. A session a
 fork of this one is opening is held as a part of this hold until the fork ends. An input route of this worker is told at
 once where the drain acts on other work: its input is queued behind that act; a route or a kind's call waiting on this
 holder is answered from its task's end where nothing answered it.
@@ -171,9 +172,10 @@ class Holder:
         """End the hold: its tasks, turn and bridge calls told to end, its failure read against the lease, then awaited.
 
         Everything is ended before the first wait. A cancel during the lease's read or the wait reaches the tasks and
-        the turn, and is honoured once they and the bridge calls have ended: nothing but ``end_call`` cancels a call, so
-        no call's end is cut. The renewal's and the listener's failures reach the hold through ``child_ended``; the
-        turn's run records its own (``fail_turn``), and a failure its task ends on other than its cancel is the hold's.
+        the turn, and is honoured once they, the bridge calls and the acts in flight through the hold have ended:
+        nothing but ``end_call`` cancels a call, so no call's end is cut, and an act on a stack the holder does not own
+        lands whole. The renewal's and the listener's failures reach the hold through ``child_ended``; the turn's run
+        records its own (``fail_turn``), and a failure its task ends on other than its cancel is the hold's.
         """
         self.held.hold.ended = True
         turn = self.held.turn
@@ -184,11 +186,13 @@ class Holder:
         calls = asyncio.gather(*end_calls_with_the_hold(self.held.bridge_calls), return_exceptions=True)
         try:
             await self._read_failure_against_the_lease()
-            await asyncio.gather(*tasks, asyncio.shield(calls), return_exceptions=True)
+            await asyncio.gather(
+                *tasks, asyncio.shield(calls), asyncio.shield(self.held.hold.acts_done()), return_exceptions=True
+            )
         except asyncio.CancelledError:
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, calls, return_exceptions=True)
+            await asyncio.gather(*tasks, calls, asyncio.shield(self.held.hold.acts_done()), return_exceptions=True)
             raise
         finally:
             if turn_task is not None and turn_task.done() and not turn_task.cancelled():

@@ -1005,7 +1005,8 @@ async def test_a_hold_that_ended_on_its_renewal_s_failure_refuses_every_later_wr
     assert isinstance(await hold_ended(task), ConnectionError)
     held_until = await lease_until(session_id)
     with pytest.raises(HoldEndedError):
-        holder.held.fenced()
+        async with holder.held.fenced():
+            pass
     assert renewals == [holder.held.token]
     assert await lease_until(session_id) == held_until
 

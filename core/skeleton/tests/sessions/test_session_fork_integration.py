@@ -239,7 +239,8 @@ async def test_a_source_hold_stopped_while_its_fork_opens_writes_nothing_more_an
     assert await hold_ended(task) is stopping
     (forked_holder,) = forks
     with pytest.raises(HoldEndedError):
-        forked_holder.held.fenced()
+        async with forked_holder.held.fenced():
+            pass
     assert await lease_until(source) == held_until
     assert "session.forked" not in await world.event_names(source)
     assert not await _commands_done(source)

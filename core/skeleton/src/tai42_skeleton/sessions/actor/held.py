@@ -7,6 +7,8 @@ compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kin
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -89,7 +91,7 @@ class RunningTurn:
 
 @dataclass
 class Hold:
-    """One holder's hold on what it holds: who holds, and whether the hold has ended.
+    """One holder's hold on what it holds: who holds, whether the hold has ended, and the acts in flight through it.
 
     It ends when released, stopped by a fence that changed no row, by its worker's stop, or on a failure of the hold's
     work. ``stop_told`` is set when the worker stops; the holder reads it where it reads the queue. A fork-opened
@@ -99,6 +101,29 @@ class Hold:
     token: str
     ended: bool = False
     stop_told: bool = False
+    _acts_in_flight: int = field(default=0, init=False, repr=False, compare=False)
+    _acts_done: asyncio.Future[None] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def begin_act(self) -> None:
+        """Record one more act in flight through the hold."""
+        self._acts_in_flight += 1
+
+    def end_act(self) -> None:
+        """Record the end of an act in flight, settling ``acts_done`` at the last one's."""
+        self._acts_in_flight -= 1
+        if self._acts_in_flight == 0 and self._acts_done is not None and not self._acts_done.done():
+            self._acts_done.set_result(None)
+
+    def acts_done(self) -> asyncio.Future[None]:
+        """A future settled once no act begun through the hold is in flight.
+
+        Taken once the hold has ended, when no act begins any more, it settles at the last act's end.
+        """
+        if self._acts_done is None:
+            self._acts_done = asyncio.get_running_loop().create_future()
+        if self._acts_in_flight == 0 and not self._acts_done.done():
+            self._acts_done.set_result(None)
+        return self._acts_done
 
 
 @dataclass
@@ -174,13 +199,31 @@ class HeldSession:
         if self.hold.stop_told:
             raise WorkerStoppedError(self.session_id)
 
-    def fenced(self) -> Any:
-        """A write fenced by this holder's lease on the session, and on the other session of a fork it runs.
+    @asynccontextmanager
+    async def acting(self) -> AsyncIterator[None]:
+        """One act through the hold: refused once the hold has ended, else in the hold's record until it ends.
 
-        Refused once the hold has ended, so a stopped holder writes and renews nothing through either view.
+        The check and the record are one step, so the hold's end, which waits for the acts in its record, returns
+        after every act that passed the check.
         """
         self.require_hold()
-        return fenced_write(self.token, self.fence_ids)
+        # The act ends on the hold it began on: a fork-opened view takes a hold of its own at the fork's end.
+        hold = self.hold
+        hold.begin_act()
+        try:
+            yield
+        finally:
+            hold.end_act()
+
+    @asynccontextmanager
+    async def fenced(self) -> AsyncIterator[SessionWrite]:
+        """A write fenced by this holder's lease on the session, and on the other session of a fork it runs.
+
+        An act through the hold (``acting``): once the hold has ended no write begins and no lease is renewed through
+        either view, and the hold's end returns after every write begun before it.
+        """
+        async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
+            yield write
 
     async def lease_is_lost(self) -> bool:
         """Whether the lease on the session is no longer this holder's, read from the store and nothing written.

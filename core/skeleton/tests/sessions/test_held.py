@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -80,30 +82,37 @@ def _opened_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[object, list[tuple[
     write = object()
     opened: list[tuple[str, tuple[str, ...]]] = []
 
-    def fenced_write(token: str, fence_ids: tuple[str, ...]) -> object:
+    @asynccontextmanager
+    async def fenced_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[object]:
         opened.append((token, fence_ids))
-        return write
+        yield write
 
     monkeypatch.setattr(held_module, "fenced_write", fenced_write)
     return write, opened
 
 
-def test_a_held_session_whose_hold_ended_refuses_a_write_before_any_write(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_held_session_whose_hold_ended_refuses_a_write_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _, opened = _opened_writes(monkeypatch)
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
-        held_session(Hold("t-1", ended=True)).fenced()
+        async with held_session(Hold("t-1", ended=True)).fenced():
+            pass
     assert opened == []
 
 
-def test_a_held_session_whose_hold_goes_on_opens_its_write_fenced_by_its_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_held_session_whose_hold_goes_on_opens_its_write_fenced_by_its_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     write, opened = _opened_writes(monkeypatch)
     held = held_session(Hold("t-1"))
     assert held.token == "t-1"
-    assert held.fenced() is write
+    async with held.fenced() as opened_write:
+        assert opened_write is write
     assert opened == [("t-1", ("s-1",))]
 
 
-def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_ended(
+async def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, opened = _opened_writes(monkeypatch)
@@ -111,11 +120,12 @@ def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_end
     forked = held_session(source.hold, session_id="frk", held_under="src")
     source.hold.ended = True
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
-        forked.fenced()
+        async with forked.fenced():
+            pass
     assert opened == []
 
 
-def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_its_source_s(
+async def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_its_source_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     write, opened = _opened_writes(monkeypatch)
@@ -124,8 +134,17 @@ def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_its_sou
     forked.held_under = None
     forked.hold = Hold(forked.token)
     source.hold.ended = True
-    assert forked.fenced() is write
+    async with forked.fenced() as opened_write:
+        assert opened_write is write
     assert opened == [("t-1", ("frk",))]
+
+
+async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> None:
+    hold = Hold("t-1", ended=True)
+    with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
+        async with held_session(hold).acting():
+            pass
+    assert hold.acts_done().done()
 
 
 def test_a_held_session_whose_hold_ended_refuses_an_act() -> None:
