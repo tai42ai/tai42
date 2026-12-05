@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tai42_e2e.session_driving import refusal_of
 from tai42_e2e.waiting import wait_for_async
 
 _TERMINAL = {"succeeded", "failed"}
@@ -21,8 +22,7 @@ async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
 
 async def run_refused(api: Any, tool_name: str, **arguments: Any) -> tuple[int, str]:
     """The status and the text ``api:tools`` answers a run of ``tool_name`` with."""
-    answer = await api.request_raw("POST", _RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
-    return answer.status_code, answer.json()["error"]
+    return await refusal_of(api, "POST", _RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
 
 
 async def submit(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> str:
