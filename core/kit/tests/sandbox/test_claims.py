@@ -371,11 +371,20 @@ async def test_a_cancel_during_a_release_whose_discard_raises_names_the_discard_
     ]
 
 
+async def _logged(frame: _Frame, entry: str) -> None:
+    """Return once ``frame`` has logged ``entry``; fail after five seconds."""
+
+    async def logged() -> None:
+        while entry not in frame.log:
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(logged(), 5)
+
+
 async def test_a_cancel_while_a_lost_claim_s_work_dies_is_raised_with_the_lost_claim_noted() -> None:
     frame = _Frame()
     held = _held(frame, frame.dies_once_let, renew=frame.lost, timeout_seconds=0.03)
-    while "work-dying" not in frame.log:
-        await asyncio.sleep(0.001)
+    await _logged(frame, "work-dying")
     held.cancel()
     # Let die in the cancel's own step, so the work's death never races the deadline the cancel starts.
     frame.may_die.set()
@@ -453,8 +462,7 @@ async def test_a_discard_that_never_answers_under_cancels_ends_once_the_timeout_
         discard=frame.discard_never_answers,
         timeout_seconds=0.2,
     )
-    while "discard-start" not in frame.log:
-        await asyncio.sleep(0.001)
+    await _logged(frame, "discard-start")
     for _ in range(3):
         held.cancel()
         await asyncio.sleep(0.02)
@@ -492,8 +500,7 @@ async def test_a_cancel_while_a_lost_claim_s_work_fails_as_it_stops_notes_that_e
         await exit_held.wait()
 
     held = _held(frame, frame.fails_as_it_dies, renew=frame.lost, abort=abort, timeout_seconds=0.03)
-    while "abort" not in frame.log:
-        await asyncio.sleep(0.001)
+    await _logged(frame, "abort")
     held.cancel()
     exit_held.set()
 
