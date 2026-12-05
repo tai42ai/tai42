@@ -375,8 +375,9 @@ async def cancel_interaction(interaction_id: str) -> dict:
     other question whose state is GONE — expired, already cancelled, or never existed (all
     leave no distinguishable tombstone, the same limit the answer door has) — is a ``404``.
     Idempotent at the store seam: the teardown re-run on a withdrawn question is a
-    clean no-op, so a re-cancel simply reports the question gone (``404``) rather than
-    double-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer
+    clean no-op, so a re-cancel of a run chain's ask simply reports the question gone
+    (``404``) rather than double-tearing anything down; a re-cancel of a session's ask meets
+    the withdrawal's ``409``. It is a TEARDOWN door, so unlike the user-facing answer
     door it accepts a CALLER ask (``to="caller"``) as well as a user ask, and unlike the
     answer door it is answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator
     may withdraw, so it is cancellable too.
