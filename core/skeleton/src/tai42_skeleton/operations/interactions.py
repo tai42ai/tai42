@@ -372,11 +372,12 @@ async def cancel_interaction(interaction_id: str) -> dict:
     Status-gated exactly like the answer door: only a PENDING (or parked) question cancels.
     A question already ``answered`` (its state retained) is a loud ``409`` conflict. A session's
     ask keeps its state once withdrawn, and an ask withdrawn before it was persisted leaves its
-    withdrawn mark, so every later act on either — a re-cancel among them — meets the
-    withdrawal's ``409`` above. A run chain's ask whose state is GONE — expired, already
-    cancelled, or never existed (all leave no distinguishable tombstone, the same limit the
-    answer door has) — is a ``404``: the teardown re-run on a withdrawn question is a clean
-    no-op, so a re-cancel simply reports the question gone rather than double-tearing anything
+    withdrawn mark, each until the ask's retention lapses; every later act on either meanwhile —
+    a re-cancel among them — meets the withdrawal's ``409`` above. A question whose state is
+    GONE — a run chain's ask expired or already cancelled, any ask past its retention, or an id
+    never held (all leave no distinguishable tombstone, the same limit the answer door has) — is
+    a ``404``: the teardown re-run on a withdrawn run chain's ask is a clean no-op, so its
+    re-cancel simply reports the question gone rather than double-tearing anything
     down. It is a TEARDOWN door, so unlike the user-facing answer door it accepts a CALLER ask
     (``to="caller"``) as well as a user ask, and unlike the answer door it is
     answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator may withdraw, so it is
@@ -386,9 +387,9 @@ async def cancel_interaction(interaction_id: str) -> dict:
     deadline, owes that channel one settle, completed as this door returns where the channel is
     reachable and behind the door otherwise; the rest of the run's takedown is durable and
     finishes behind the door. The question already sent stays on the medium: a
-    participant who still answers it reaches the callback door, which answers a run chain's ask
-    whose state is gone with a ``404`` — the inbound ladder maps it to a fresh bridged turn —
-    and a session's withdrawn ask with the withdrawal's ``409``.
+    participant who still answers it reaches the callback door, which answers a question whose
+    state is gone with a ``404`` — the inbound ladder maps it to a fresh bridged turn — and a
+    session's withdrawn ask it still retains with the withdrawal's ``409``.
 
     The gate is ``answer_interaction``'s (after the existence/status guards): only a caller who
     reads the ask cancels it; every other caller is a loud ``403``.
