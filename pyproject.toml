@@ -29,6 +29,7 @@ constraint-dependencies = [
 # ``--package <member> --extra dev`` CI leg.
 dev = [
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "pyyaml>=6",
     "packaging>=24",
     "fakeredis[lua]>=2.21",
@@ -56,6 +57,7 @@ asyncio_mode = "auto"
 # The root check scripts, imported by their tests and by the members' import-graph
 # tests, and their tests' sibling support modules.
 pythonpath = ["scripts", "scripts/tests"]
+timeout = 120
 
 # Lint config for the root-level scripts/ and tests/ — the only Python here not
 # owned by a workspace member. Mirrors every member's ruff regime; src marks the

@@ -43,6 +43,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/contract/CHANGELOG.
 # can resolve the TYPE_CHECKING-only annotations; they are never runtime deps.
 dev = [
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
@@ -91,6 +92,7 @@ ignore = ["N815", "TRY003"]
 # scoped rootdir here and the repo-root rootdir of a whole-repo run.
 addopts = ["--import-mode=importlib"]
 xfail_strict = true
+timeout = 120
 testpaths = ["tests"]
 
 [tool.coverage.run]

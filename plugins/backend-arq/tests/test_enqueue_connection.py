@@ -58,7 +58,15 @@ async def _marker_alive_after_an_enqueue() -> bool:
 
 
 @pytest.mark.usefixtures("redis_url")
-@pytest.mark.parametrize("loop_factory", [f for _, f in _LOOP_FACTORIES], ids=[n for n, _ in _LOOP_FACTORIES])
+@pytest.mark.parametrize(
+    "loop_factory",
+    [
+        # A signal handler never ends a test blocked in uvloop (the loop hands the handler's exception to its
+        # exception handler), so a test on uvloop takes the thread method.
+        pytest.param(factory, id=name, marks=pytest.mark.timeout(method="thread") if name == "uvloop" else ())
+        for name, factory in _LOOP_FACTORIES
+    ],
+)
 def test_an_enqueue_connection_keeps_no_context_of_the_request_that_opened_it(
     loop_factory: Callable[[], asyncio.AbstractEventLoop],
 ) -> None:

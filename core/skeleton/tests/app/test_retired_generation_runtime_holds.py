@@ -112,10 +112,14 @@ class _SdkIdleTimerLoop(asyncio.SelectorEventLoop):
         return isinstance(obj, asyncio.TimerHandle) and obj.cancelled() and self._sdk_idle_timers.get(id(obj)) is obj
 
 
+# A signal handler never ends a test blocked in uvloop (the loop hands the handler's exception to its
+# exception handler), so a test on uvloop takes the thread method.
 _LOOPS = pytest.mark.parametrize(
     "loop_factory",
-    [_SdkIdleTimerLoop, uvloop.new_event_loop],
-    ids=["asyncio", "uvloop"],
+    [
+        pytest.param(_SdkIdleTimerLoop, id="asyncio"),
+        pytest.param(uvloop.new_event_loop, id="uvloop", marks=pytest.mark.timeout(method="thread")),
+    ],
 )
 
 
