@@ -22,7 +22,7 @@ class Correlation(BaseModel):
     ``ttl_deadline`` is the tz-aware instant past which the pending ask is stale
     and the key may be reclaimed. One pending ask per address: a channel
     reserves the key before delivering and drops it once the reply is
-    forwarded, withdrawn or expired.
+    forwarded, the question is answered elsewhere or withdrawn, or it expires.
     """
 
     model_config = ConfigDict(frozen=True)
