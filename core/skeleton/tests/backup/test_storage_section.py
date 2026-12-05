@@ -30,6 +30,7 @@ from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
+from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.caller_reach import bound_caller
@@ -37,6 +38,7 @@ from .._fakes.listing import keys_under
 from .._fakes.memory_storage import PathTypedStorage
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
+    FailingClaimLandings,
     HeldMemoryRecords,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
@@ -418,6 +420,28 @@ async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritte
         assert (report.details["skipped_existing"], report.created, report.errors) == (1, 1, [])
         assert target.objects == {"a.txt": b"bob's", "b.txt": b"b"}
         assert records.records == {"a.txt": StoredFileOwnership(owner="bob"), "b.txt": backed_up}
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "skip"])
+async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails_the_section_naming_the_key(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(_MemoryStorage())
+    records = install_stored_file_ownership(monkeypatch, FailingClaimLandings())
+
+    with (
+        _bound(_manager(target)),
+        import_mode(mode),
+        pytest.raises(StoredFileRecordLandingError) as caught,
+    ):
+        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+
+    assert str(caught.value) == (
+        "stored a.txt; its record failed to land, so the key holds an object that is no stored file to the "
+        f"doors: {FailingClaimLandings.LANDING_ERROR}"
+    )
+    assert target.objects == {"a.txt": b"a"}
+    assert records.records == {}
 
 
 def _shared_row(**content: object) -> dict[str, object]:

@@ -23,13 +23,14 @@ from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_registration
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
-from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError
+from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError, StoredFileRecordsRemovalError
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files
 from .._fakes.owner_share import record_held_checks, record_key_checks, record_share_and_publish
 from .._fakes.stored_file_ownership import (
+    FailingClaimLandings,
     HeldMemoryRecords,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
@@ -549,6 +550,25 @@ async def test_a_create_whose_object_write_fails_leaves_no_record_and_raises(
         await _upload("alice", "a.txt")
 
     assert files.records == {}
+
+
+@_WRITE_DOORS
+async def test_a_create_whose_record_fails_to_land_after_its_object_write_raises_naming_the_key_and_the_fault(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Awaitable[Any]]
+) -> None:
+    unlanded = install_stored_file_ownership(monkeypatch, FailingClaimLandings())
+
+    with pytest.raises(StoredFileRecordLandingError) as caught:
+        await door("alice", "a.txt")
+
+    assert caught.value.resource_id == "a.txt"
+    assert str(caught.value) == (
+        "stored a.txt; its record failed to land, so the key holds an object that is no stored file to the "
+        f"doors: {FailingClaimLandings.LANDING_ERROR}"
+    )
+    assert isinstance(caught.value.__cause__, ConnectionError)
+    assert await _stored().list() == ["a.txt"]
+    assert unlanded.records == {}
 
 
 class _SlowWrite:
