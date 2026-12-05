@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 # Flow before the participant is told it could not be processed and the ask is left to
 # time out. Each re-send spends a slot of the callback door's own rate limit
 # (keyed on this server's egress IP, shared across every channel), so the loop is
-# bounded — matching the web channel's answer-restore cap in spirit.
+# bounded.
 _MAX_FORM_REJECTIONS = 5
 
 # The lead-in prefixed to the door's own rejection message in a re-sent Flow body.

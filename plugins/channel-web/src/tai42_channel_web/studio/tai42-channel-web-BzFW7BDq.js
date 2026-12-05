@@ -6070,6 +6070,16 @@ var Ql = $({
 		description: "The question was withdrawn (409)."
 	},
 	{
+		name: "question_expired",
+		label: "Question expired",
+		description: "The question's deadline passed before the answer landed (409)."
+	},
+	{
+		name: "question_gone",
+		label: "Question gone",
+		description: "No pending question answers to the id for this visitor (404): unknown, ended, or another conversation's."
+	},
+	{
 		name: "busy",
 		label: "Busy",
 		description: "The assistant is shedding load (HTTP 429 or 503)."
@@ -6117,7 +6127,7 @@ var Ql = $({
 	{
 		name: "answer_retries_spent",
 		label: "Answer retries spent",
-		description: "An answer was refused and the question can no longer be answered, when the send set no sentence. Token: {reason}."
+		description: "The question's answers were refused or lost as often as a visitor may re-answer it; this answer was not forwarded. Drawn when the send set no sentence."
 	},
 	{
 		name: "subject_message",

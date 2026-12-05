@@ -74,6 +74,14 @@ class TransportWords(_Words):
     not_listening: ReplyText | None = Field(default=None, description="No route answers this chat (HTTP 404).")
     already_answered: ReplyText | None = Field(default=None, description="The question was already answered (409).")
     question_closed: ReplyText | None = Field(default=None, description="The question was withdrawn (409).")
+    question_expired: ReplyText | None = Field(
+        default=None, description="The question's deadline passed before the answer landed (409)."
+    )
+    question_gone: ReplyText | None = Field(
+        default=None,
+        description="No pending question answers to the id for this visitor (404): unknown, ended, or another "
+        "conversation's.",
+    )
     busy: ReplyText | None = Field(default=None, description="The assistant is shedding load (HTTP 429 or 503).")
     not_switched_on: ReplyText | None = Field(default=None, description="The deployment runs no chat store (501).")
     too_long: ReplyText | None = Field(
@@ -98,8 +106,8 @@ class TransportWords(_Words):
     )
     answer_retries_spent: ReplyText | None = Field(
         default=None,
-        description="An answer was refused and the question can no longer be answered, when the send set no "
-        "sentence. Token: {reason}.",
+        description="The question's answers were refused or lost as often as a visitor may re-answer it; this "
+        "answer was not forwarded. Drawn when the send set no sentence.",
     )
     subject_message: ReplyText | None = Field(default=None, description="The {subject} of a chat message.")
     subject_answer: ReplyText | None = Field(default=None, description="The {subject} of a question's answer.")

@@ -360,6 +360,25 @@ describe('answerQuestion', () => {
     expect((answered as ChatApiError).message).toBe('That question was already answered.');
   });
 
+  it('names an expired question by its code, never the door text', async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question expired', code: 'question_expired' }),
+    );
+    const expired = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((expired as ChatApiError).message).toBe('That question expired.');
+  });
+
+  it("names a gone question by the question doors' not-found code, not as a missing chat", async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(404, {
+        error: 'question not found (unknown, expired, or already answered)',
+        code: 'question_gone',
+      }),
+    );
+    const gone = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((gone as ChatApiError).message).toBe('That question is no longer open.');
+  });
+
   it('names the answer, not a message, when the door refuses the value', async () => {
     fetchMock.mockResolvedValue(reply(422, { error: 'answer must be a finite number' }));
 
@@ -555,6 +574,22 @@ describe("the route's refusal words", () => {
     expect((closed as ChatApiError).message).toBe('Closed by the agent.');
   });
 
+  it('draws an expired and a gone question from their own members', async () => {
+    mountShellWithWords({ question_expired: 'Too late now.', question_gone: 'Not open any more.' });
+
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question expired', code: 'question_expired' }),
+    );
+    const expired = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((expired as ChatApiError).message).toBe('Too late now.');
+
+    fetchMock.mockResolvedValueOnce(
+      reply(404, { error: 'question not found', code: 'question_gone' }),
+    );
+    const gone = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((gone as ChatApiError).message).toBe('Not open any more.');
+  });
+
   it('draws the attachment and entry-gate codes from their members', async () => {
     mountShellWithWords({
       attachment_gone: 'Attach it again.',
@@ -578,7 +613,7 @@ describe("the route's refusal words", () => {
   it("fills {reason} with the answer door's reason and carries the reason on the error", async () => {
     mountShellWithWords({
       answer_refused: 'Not taken: {reason}',
-      answer_retries_spent: 'Closed now: {reason}',
+      answer_retries_spent: 'Closed now.',
     });
 
     fetchMock.mockResolvedValueOnce(
@@ -590,10 +625,13 @@ describe("the route's refusal words", () => {
     expect((refused as ChatApiError).code).toBe('answer_refused');
 
     fetchMock.mockResolvedValueOnce(
-      reply(400, { error: 'pick a date', code: 'answer_retries_spent', reason: 'pick a date' }),
+      reply(400, {
+        error: 'that question can no longer be answered',
+        code: 'answer_retries_spent',
+      }),
     );
     const spent = await answerQuestion('int-1', 'x').catch((err: unknown) => err);
-    expect((spent as ChatApiError).message).toBe('Closed now: pick a date');
+    expect((spent as ChatApiError).message).toBe('Closed now.');
   });
 
   it("draws the built-in refusal sentences when the route set none, never the door's error", async () => {
@@ -605,11 +643,14 @@ describe("the route's refusal words", () => {
     expect((refused as ChatApiError).reason).toBeNull();
 
     fetchMock.mockResolvedValueOnce(
-      reply(400, { error: 'too late', code: 'answer_retries_spent', reason: 'too late' }),
+      reply(400, {
+        error: 'that question can no longer be answered',
+        code: 'answer_retries_spent',
+      }),
     );
     const spent = await answerQuestion('int-1', 'x').catch((err: unknown) => err);
     expect((spent as ChatApiError).message).toBe(
-      'That answer was not accepted, and that question can no longer be answered. too late',
+      'That answer was not accepted, and that question can no longer be answered.',
     );
 
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'entry refused', code: 'entry_refused' }));

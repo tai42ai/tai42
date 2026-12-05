@@ -31,7 +31,7 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
-from .._helpers import record_settles, settle_deadline
+from .._helpers import delivery_window, record_settles, settle_deadline
 from ._continuation_support import async_req, await_continuation_tasks, configure_interactions_store, make_captured
 from ._continuation_support import make_wired as _make_wired
 
@@ -500,12 +500,6 @@ async def test_a_sync_wait_that_times_out_on_a_gone_question_names_it(wired, set
     assert settles == []
 
 
-def _open_window() -> DeadlineWindow:
-    now = datetime.now(UTC)
-    deadline = asyncio.get_running_loop().time() + 60
-    return DeadlineWindow(budget=60, created_at=now, timeout_at=now + timedelta(seconds=60), deadline=deadline)
-
-
 async def _cancelled_while_waiting(monkeypatch, store, iid: str, *, before_cancel=None) -> asyncio.Task:
     """Start a sync wait on ``iid`` that blocks on its reply, run ``before_cancel``, cancel it; the finished task."""
     waiting = asyncio.Event()
@@ -518,7 +512,7 @@ async def _cancelled_while_waiting(monkeypatch, store, iid: str, *, before_cance
     task = asyncio.create_task(
         wait_module.await_answer(
             store,
-            _open_window(),
+            delivery_window(60),
             interaction_id=iid,
             group="sg",
             reply_key=store.reply_key(iid),

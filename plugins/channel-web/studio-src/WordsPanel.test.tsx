@@ -38,7 +38,7 @@ describe('WordsPanel — loading', () => {
   it('offers one input per page heading, page text and sentence', async () => {
     renderWordsPanel({ getWords: vi.fn().mockImplementation(NO_WORDS) });
     await screen.findByLabelText('Busy');
-    expect(screen.getAllByRole('textbox')).toHaveLength(4 * 2 + 19);
+    expect(screen.getAllByRole('textbox')).toHaveLength(4 * 2 + 21);
   });
 
   it('says no words are set when the door answers 404, and offers no clear', async () => {

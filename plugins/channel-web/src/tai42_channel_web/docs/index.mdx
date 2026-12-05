@@ -45,7 +45,7 @@ stream, and entry-gate caps are the tunables.
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | `4` | Concurrent SSE streams admitted for one visitor. |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | `500` | Concurrent SSE streams admitted across one process. |
 | `CHANNEL_WEB_MAX_BODY_BYTES` | `65536` | Bounded read cap on the POST doors (over-cap is a loud 413). |
-| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | `5` | How many times a visitor may re-answer one question whose answer was refused. |
+| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | `5` | How many times a visitor may re-answer one question after a refused or failed forward. |
 | `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | `10` | Entry-code guesses one client may make against a gated route per window. |
 | `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | `300` | Length of that throttle window. |
 
@@ -179,7 +179,8 @@ and the widget's own English where it is not:
 - `answer.rejected` replaces the line shown when an answer is refused and may be given
   again, and `answer.rejected_final` the line shown when the question can no longer be
   answered; each fills `{reason}` with the interactions door's own reason, empty when it
-  gave none.
+  gave none. The web door draws `answer.rejected_final` for `answer_retries_spent`, which
+  it answers before any forward, so its `{reason}` fills empty on this channel.
 
 The widget draws no `form.error_line` and no `length_hint`: it shows each field's own
 error next to the field.
@@ -207,7 +208,7 @@ sent, and the door answers `500`.
 
 When the interactions door refuses a forwarded answer (`400`), the web door answers
 `400` with `code` `answer_refused` and the question may be answered again — up to
-`max_answer_retries` re-answers. Past that, the web door answers `400` with `code`
+`max_answer_retries` re-answers after a refused or failed forward. Past that, the web door answers `400` with `code`
 `answer_retries_spent` before forwarding anything, and the question stays until it ends
 or expires. When the interactions door refuses a forwarded reaction, the web door
 answers the same status. Either refusal body carries `reason`, the interactions door's
@@ -216,7 +217,10 @@ own error, when that door gave one; the widget fills it into the caller's senten
 
 An answer that loses to another end is answered `409` with the `code` of that end:
 `already_answered` for a question answered elsewhere, `question_closed` for one
-withdrawn.
+withdrawn, `question_expired` for one whose deadline passed before the answer landed.
+Both question doors answer a question the visitor may not act on — unknown, ended, or
+another conversation's — with one not-found: `404` with `code` `question_gone`, which
+tells no cause.
 
 For a question asked as sensitive, the `chat.answered` frame records that the question
 was answered and carries no answer.
@@ -342,11 +346,11 @@ member is optional; a member left unset draws the built-in English.
   `entry_refused` (a gated route and no live entry code) and `page_unavailable` (the
   page bundle cannot be served).
 - `transport` holds the sentences the widget draws when one of its requests is refused:
-  `session_ended`, `wrong_site`, `not_listening`, `already_answered`, `question_closed`, `busy`,
-  `not_switched_on`, `too_long` and `not_sent` (each with `{subject}`), `failed`,
-  `attachment_gone`, `attachment_already_sent`, `entry_refused`, and `answer_refused`
-  and `answer_retries_spent` (each with `{reason}`, used when the question set no
-  `answer.rejected` / `answer.rejected_final`). The `subject_message`,
+  `session_ended`, `wrong_site`, `not_listening`, `already_answered`, `question_closed`,
+  `question_expired`, `question_gone`, `busy`, `not_switched_on`, `too_long` and `not_sent`
+  (each with `{subject}`), `failed`, `attachment_gone`, `attachment_already_sent`,
+  `entry_refused`, and `answer_refused` (with `{reason}`) and `answer_retries_spent`
+  (used when the question set no `answer.rejected` / `answer.rejected_final`). The `subject_message`,
   `subject_answer`, `subject_form` and `subject_request` members are the words
   `{subject}` is filled with. The attachment tray's upload sentences are fixed and are
   not route words.

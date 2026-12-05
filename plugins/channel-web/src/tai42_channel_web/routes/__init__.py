@@ -65,10 +65,13 @@ refusals a caller must tell apart from their status alone — ``session_missing`
 ``media_too_large`` (413), ``media_type_not_allowed`` (415),
 ``media_store_unavailable`` (503), ``media_read_failed`` (400) and ``invalid_upload``
 (400), the message door's attachment-bind refusals ``media_unbindable`` (400) and
-``media_already_bound`` (409), and the answer door's refusals of a forwarded answer
+``media_already_bound`` (409), the answer door's refusals of a forwarded answer
 ``answer_refused`` (400, the question may be answered again), ``answer_retries_spent``
 (400, it can no longer be answered here), ``already_answered`` (409, it was answered
-elsewhere) and ``question_closed`` (409, it was withdrawn). A refusal the interactions door gave a reason for —
+elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired`` (409, its
+deadline passed before the answer landed), and the question doors' one not-found
+``question_gone`` (404, unknown, ended or another conversation's — the cause is not
+told). A refusal the interactions door gave a reason for —
 the answer door's 400 and the react door's 400/409/413/502 — also carries that reason as
 ``reason``, so a client can fill it into a sentence of its own; ``error`` is never more
 than that reason or the door's fixed line.

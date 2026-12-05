@@ -2,7 +2,8 @@
 
 The restore puts the record back with its remaining TTL and one more restore counted, then reads the end
 the settle left: an end found settles the card with one frame; past the deadline nothing is written; its own
-record met by a re-sent batch counts as put back; another record standing under the id raises.
+record met by a re-sent batch counts as put back; another record standing under the id, or an end mark
+holding no settlement end, raises.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from dataclasses import replace
 import pytest
 
 from tai42_channel_web.store import settlement as settlement_module
-from tai42_channel_web.store.questions import QuestionRecord, claim_question, reserve_question
+from tai42_channel_web.store.questions import QuestionRecord, claim_question, question_end_key, reserve_question
 from tai42_channel_web.store.settlement import restore_question, settle_question
 
 from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, _deadline
@@ -138,3 +139,16 @@ async def test_a_restore_over_a_record_already_held_raises_and_leaves_it(fake_re
         await restore_question("int-1", claimed)
 
     assert await claim_question("int-1") == held
+
+
+async def test_a_restore_that_reads_an_end_mark_holding_no_settlement_end_raises_and_leaves_the_record(
+    fake_redis: FakeRedis,
+):
+    claimed = await _claimed(_record())
+    fake_redis.store[question_end_key("int-1")] = "expired"
+
+    with pytest.raises(ValueError, match="'expired'"):
+        await restore_question("int-1", claimed)
+
+    assert await claim_question("int-1") == replace(claimed, restores=1)
+    assert _settled_frames(fake_redis) == []

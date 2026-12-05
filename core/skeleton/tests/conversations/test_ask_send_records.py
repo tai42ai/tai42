@@ -45,7 +45,7 @@ from tai42_skeleton.operations import interactions as interaction_ops
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_identity import bound_caller_identity
-from .._helpers import set_public_base_url
+from .._helpers import delivery_window, set_public_base_url
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming
 
 _IDENTITY = "+15550001111"
@@ -126,16 +126,6 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake_redis)
 
 
-def _window(seconds: float) -> DeadlineWindow:
-    now = datetime.now(UTC)
-    return DeadlineWindow(
-        budget=seconds,
-        created_at=now,
-        timeout_at=now + timedelta(seconds=seconds),
-        deadline=asyncio.get_running_loop().time() + seconds,
-    )
-
-
 async def _park(interactions, window: DeadlineWindow, *, expires: bool = False) -> None:
     resumed_on_expiry = {
         "mode": "async",
@@ -172,7 +162,7 @@ async def _ask(
 ):
     if lua_env is not None:
         await lua_env.manager.put_route(_channel_route())
-    window = _window(seconds)
+    window = delivery_window(seconds)
     if parked:
         await _park(interactions, window, expires=expires)
     if before is not None:
@@ -635,7 +625,7 @@ async def _quoting_answer_recorded(interactions) -> None:
 async def _await_the_answer(interactions):
     received = await wait_module.await_answer(
         interactions.store,
-        _window(5),
+        delivery_window(5),
         interaction_id=_INTERACTION,
         group=_GROUP,
         reply_key=interactions.store.reply_key(_INTERACTION),

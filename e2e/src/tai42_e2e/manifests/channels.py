@@ -70,8 +70,8 @@ WEB_IDENTITY = "e2e-web-site"
 WEB_MAX_STREAMS_PER_VISITOR = 4
 
 
-# How many times a visitor may re-answer ONE web question whose answer was refused. No leg
-# drives a refused forward, so this only has to stay clear of an accidental re-answer;
+# How many times a visitor may re-answer ONE web question whose forward was refused or
+# failed. No leg drives a lost forward, so this only has to stay clear of an accidental re-answer;
 # pinned rather than inherited so the number the suite runs on is the harness's.
 WEB_MAX_ANSWER_RETRIES = 50
 

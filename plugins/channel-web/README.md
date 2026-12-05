@@ -227,11 +227,12 @@ is optional, and a member left unset draws the built-in English:
   `page_unavailable`.
 - `transport` — the sentences the widget draws when one of its own requests is
   refused: `session_ended` (401), `wrong_site` (403), `not_listening` (404),
-  `already_answered` (409), `question_closed` (409), `busy` (429 or 503), `not_switched_on` (501), `too_long`
-  (413) and `not_sent` (400 or 422), each of these two with `{subject}`, `failed`
-  (anything else), `attachment_gone`, `attachment_already_sent`, `entry_refused`, and
-  `answer_refused` / `answer_retries_spent` (each with `{reason}`, drawn when the
-  question set no `answer.rejected` / `answer.rejected_final`). `subject_message`,
+  `already_answered` (409), `question_closed` (409), `question_expired` (409),
+  `question_gone` (404, the question doors), `busy` (429 or 503), `not_switched_on` (501),
+  `too_long` (413) and `not_sent` (400 or 422), each of these two with `{subject}`,
+  `failed` (anything else), `attachment_gone`, `attachment_already_sent`, `entry_refused`,
+  and `answer_refused` (with `{reason}`) / `answer_retries_spent`, drawn when the
+  question set no `answer.rejected` / `answer.rejected_final`. `subject_message`,
   `subject_answer`, `subject_form` and `subject_request` are the words `{subject}` is
   filled with. The attachment tray's upload sentences are fixed and are not route words.
 
@@ -279,7 +280,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_MAX_BODY_BYTES` | no (65536) | Bounded-read cap on the message and answer doors; over-cap is a `413` |
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | no (4) | Concurrent SSE streams one visitor may hold; over is a `503` |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | no (500) | Concurrent SSE streams this process may hold, across all visitors |
-| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question whose answer the callback door refused |
+| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question after a refused or failed forward |
 | `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` | no (1000) | Exact XADD `MAXLEN` cap on a conversation's replay stream |
 | `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` | no (2592000) | Idle-transcript TTL, refreshed on every append |
 | `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES` | no (200) | Transcript entries read per page when a stream replays its backlog |
@@ -441,13 +442,18 @@ unknown token.
   answer. An answer that loses to another end → `409`, no `chat.answered` frame (the
   recorded answer is not this visitor's) and a `chat.settled` frame for that end, its
   `"code"` naming it: `already_answered` (answered elsewhere) or `question_closed`
-  (withdrawn). A callback door that refuses the answer → `400` with `"code":
-  "answer_refused"`, and the record is put back so the visitor can re-answer — up to
-  `MAX_ANSWER_RETRIES` times; past that the door answers `400` with `"code":
-  "answer_retries_spent"` before forwarding anything, and the question stays until it
-  ends or expires. A refusal carries `"reason"`, the callback door's own error, when
-  that door gave one (the widget fills it into the question's `answer.rejected` /
-  `answer.rejected_final` sentence as `{reason}`). Before
+  (withdrawn); one whose deadline passed before it landed → `409` with `"code":
+  "question_expired"` and no frame (the card lapses on its own clock). A question the
+  caller may not act on — unknown, ended, or another conversation's — is the question
+  doors' one not-found, `404` with `"code": "question_gone"`, which tells no cause. A
+  callback door that refuses the answer → `400` with `"code": "answer_refused"`, and
+  the record is put back so the visitor can re-answer — up to `MAX_ANSWER_RETRIES`
+  re-answers after a refused or failed forward; past that the door answers `400` with
+  `"code": "answer_retries_spent"` before forwarding anything, and the question stays
+  until it ends or expires. An `answer_refused` refusal carries `"reason"`, the callback
+  door's own error, when that door gave one (the widget fills it into the question's
+  `answer.rejected` sentence as `{reason}`); `answer_retries_spent` carries none, so
+  `answer.rejected_final`'s `{reason}` fills empty on this channel. Before
   the forward, the record's stored callback URL is pinned against the platform's
   callback prefix (`tai42_app.interactions.callback_url_prefix()`); a record outside
   it, or a deployment with no `TAI_PUBLIC_BASE_URL`, is refused — an `ERROR`
@@ -493,8 +499,9 @@ Success bodies are `{"data": {...}}`; failures are `{"error": "<message>"}`, plu
 `"code"` on the ones a caller must tell apart from the status alone:
 `session_missing` (401), `origin_mismatch` (403), `not_a_navigation` (403),
 `entry_refused` (403, the rotate door on a gated identity), `answer_refused` and
-`answer_retries_spent` (400, the answer door), `already_answered` and `question_closed`
-(409, the answer door) and `web_transcript_store_off` (501). The chat page door is the exception — its caller is
+`answer_retries_spent` (400, the answer door), `already_answered`, `question_closed` and
+`question_expired` (409, the answer door), `question_gone` (404, the answer and reaction
+doors) and `web_transcript_store_off` (501). The chat page door is the exception — its caller is
 a browser navigation, so it answers those refusals as HTML pages (above).
 
 The gate's and the words' management doors are authed, and listed under
@@ -606,13 +613,15 @@ notification is refused loudly — a template is a vendor construct this channel
   mints and rotates their own visitor id, the messages door keys that cap on the
   request's network client bucket (the same value the public-route limiter derives), not
   on the resettable visitor id.
-- An answer forward the callback door refuses restores the question so the visitor
-  can re-answer, but only `MAX_ANSWER_RETRIES` times: each forward spends a slot of
-  that door's own rate limit, which is keyed on this server's egress IP and shared
-  with every other channel's answer forwards. What the visitor is told about a
-  refusal is the callback door's own error message and nothing else — a reply that is
-  not this platform's error envelope (a proxy or WAF page, a traceback) is logged for
-  the operator and replaced.
+- An answer forward that did not land — refused, failed or lost in transport — puts
+  the question back, however often, so every end still reaches the card; the visitor
+  may re-answer it only `MAX_ANSWER_RETRIES` times, checked before the claim: each
+  forward spends a slot of the callback door's own rate limit, which is keyed on this
+  server's egress IP and shared with every other channel's answer forwards. What the
+  visitor is told of a refusal is the callback door's own error, and of a lost forward
+  this plugin's own line keyed by its code (`already_answered`, `question_closed`,
+  `question_expired`) — a reply that is not this platform's error envelope (a proxy or
+  WAF page, a traceback) is logged for the operator and replaced.
 
 ## Limits
 

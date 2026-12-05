@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,11 +15,10 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames, deliver_with_retry
 from tai42_skeleton.interactions.ask.session_frames import link_frame, question_card_url, session_ask_frames
-from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.ask.validate import validate_ask_arguments
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .._helpers import AddressingChannel, pending_question_store, set_public_base_url
+from .._helpers import AddressingChannel, delivery_window, pending_question_store, set_public_base_url
 
 _FLAT = {"type": "object", "properties": {"name": {"type": "string"}}}
 _NESTED = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}
@@ -196,22 +194,12 @@ def pruned(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _window() -> DeadlineWindow:
-    now = datetime.now(UTC)
-    return DeadlineWindow(
-        budget=300,
-        created_at=now,
-        timeout_at=now + timedelta(minutes=5),
-        deadline=asyncio.get_running_loop().time() + 300,
-    )
-
-
 async def _deliver(channel: _Channel, frames: DeliveryFrames) -> None:
     await deliver_with_retry(
         channel,
         frames,
         InteractionStore("tai:interactions"),
-        _window(),
+        delivery_window(300),
         channel="c",
         recipient="r-1",
         interaction_id="i-1",

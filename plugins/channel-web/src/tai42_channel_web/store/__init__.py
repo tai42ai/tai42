@@ -45,8 +45,9 @@ through the shared connection helpers in :mod:`connection`:
   one WATCH/MULTI transaction under the pair's ``transcript_order``, so a fault leaves
   the record for a retry and a claim the answer door takes first leaves nothing to
   settle. ``restore_question`` puts a lost forward's record back with ``SET NX``, then
-  reads the end mark and settles the card with an end it finds; a record already
-  standing under the id raises.
+  reads the end mark and settles the card with an end it finds; a record standing under
+  the id counts as put back where it is this restore's own write, and raises where it is
+  another.
 * :mod:`forms` — an ask-less form's submission record, the string key
   ``channel:web:form:{token}`` holding the transcript pair its card was appended to,
   the form's answer schema, and the prompt message. Unlike a question record it is

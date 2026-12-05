@@ -21,7 +21,7 @@ from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import AnswerResultResponse, _answer_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
-from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND, peek_forwardable_question
+from tai42_channel_web.routes.question_access import peek_forwardable_question, question_gone
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
@@ -47,14 +47,16 @@ _ALREADY_ANSWERED = "that question was already answered"
 _ALREADY_ANSWERED_CODE = "already_answered"
 _QUESTION_CLOSED = "that question was closed"
 _QUESTION_CLOSED_CODE = "question_closed"
-_QUESTION_GONE = "question expired or withdrawn"
+_QUESTION_EXPIRED = "that question expired"
+_QUESTION_EXPIRED_CODE = "question_expired"
 # The line answered when the callback door refused an answer without an error message of
 # its own — never the raw body an intermediary may have written.
 _CALLBACK_REFUSED = "the answer was refused"
 # The 400's code for a refused answer whose question was put back to be answered again.
 _ANSWER_REFUSED_CODE = "answer_refused"
-# The 400 answered, before any forward, once a question's answers were refused as often as a
-# visitor may re-answer; the question itself stays until it ends or expires.
+# The 400 answered, before any forward, once a question's forwards were put back as often as a
+# visitor may re-answer — each refused, failed or lost in transport; the question itself stays
+# until it ends or expires.
 _ANSWER_RETRIES_SPENT = "that question can no longer be answered"
 _ANSWER_RETRIES_SPENT_CODE = "answer_retries_spent"
 
@@ -141,19 +143,19 @@ async def _claim_owned_question(
     """Claim the pending question for this caller with its forward target, or the refusal.
 
     The record is READ first and refused as not-found unless the caller may forward to it
-    (``peek_forwardable_question``). A question whose answers were already refused more than
+    (``peek_forwardable_question``). A question whose forwards were already put back more than
     ``max_answer_retries`` times is refused before the claim, so its record stays for the
     platform's settle. Otherwise it is claimed with ``GETDEL`` (a claim a racing duplicate or
-    the question's settle already took is the same 404).
+    the question's settle already took is the same not-found).
     """
     forwardable = await peek_forwardable_question(registration, interaction_id)
     if forwardable is None:
-        return _error(QUESTION_NOT_FOUND, 404)
+        return question_gone()
     if forwardable.record.restores > max_answer_retries:
         return _error(_ANSWER_RETRIES_SPENT, 400, _ANSWER_RETRIES_SPENT_CODE)
     record = await claim_question(interaction_id)
     if record is None:
-        return _error(QUESTION_NOT_FOUND, 404)
+        return question_gone()
     return record, forwardable.callback_url
 
 
@@ -173,11 +175,12 @@ async def _apply_forward_result(
     withdrawn question: a ``chat.settled`` frame ``withdrawn``, the record not restored, and a 409
     coded ``question_closed`` with this plugin's own line, the door's detail logged only. A 404 is
     terminal (the ticket is gone): before the record's deadline the question was withdrawn, so a
-    ``chat.settled`` frame ``withdrawn``; at or past it the card lapses on its own clock and no
-    frame is written. Every frame is appended under the write-order gate, like every agent-side
-    append. A 400 rejected THIS answer and anything else failed the forward: the record is put
-    back before its deadline (past it, a 404), and where the platform's end landed during the
-    forward the restore meets it and settles the card with it, answered as that end
+    ``chat.settled`` frame ``withdrawn`` and a 409 coded ``question_closed``; at or past it the card
+    lapses on its own clock, no frame is written, and the 409 is coded ``question_expired``. Every
+    frame is appended under the write-order gate, like every agent-side append. A 400 rejected THIS
+    answer and anything else failed the forward: the record is put back before its deadline (past
+    it, a 409 coded ``question_expired``), and where the platform's end landed during the forward
+    the restore meets it and settles the card with it, answered as that end
     (:func:`_lost_forward_reply`). Otherwise a 400 lets the
     visitor re-answer (code ``answer_refused``), its ``error`` the door's OWN error, else the fixed
     refusal, and its ``reason`` the door's own error when it gave one; anything else raises so the
@@ -207,37 +210,57 @@ async def _apply_forward_result(
         await _settle_card(record, interaction_id, "withdrawn")
         return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
     if forwarded.status_code == 404:
-        logger.warning("callback door returned terminal HTTP 404 for %s; dropping the question", interaction_id)
         if datetime.now(UTC) < record.timeout_at:
+            logger.info(
+                "callback door returned terminal HTTP 404 for %s before its deadline; the question was withdrawn",
+                interaction_id,
+            )
             await _settle_card(record, interaction_id, "withdrawn")
-        return _error(_QUESTION_GONE, 404)
+            return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
+        logger.info(
+            "callback door returned terminal HTTP 404 for %s at or past its deadline; the question expired",
+            interaction_id,
+        )
+        return _error(_QUESTION_EXPIRED, 409, _QUESTION_EXPIRED_CODE)
     if forwarded.status_code == 400:
         reason = _door_error_detail(forwarded)
-        lost = _lost_forward_reply(await restore_question(interaction_id, record), interaction_id)
+        lost = _lost_forward_reply(
+            await restore_question(interaction_id, record),
+            interaction_id,
+            f"HTTP 400: {reason or '(no error of its own)'}",
+        )
         if lost is not None:
             return lost
         return _error(reason or _CALLBACK_REFUSED, 400, _ANSWER_REFUSED_CODE, reason=reason)
-    lost = _lost_forward_reply(await restore_question(interaction_id, record), interaction_id)
+    failure = f"HTTP {forwarded.status_code}: {forwarded.text[:500]}"
+    lost = _lost_forward_reply(await restore_question(interaction_id, record), interaction_id, failure)
     if lost is not None:
         return lost
-    raise AnswerForwardError(
-        f"interactions callback rejected the answer: HTTP {forwarded.status_code}: {forwarded.text[:500]}"
-    )
+    raise AnswerForwardError(f"interactions callback rejected the answer: {failure}")
 
 
-def _lost_forward_reply(outcome: QuestionRestore, interaction_id: str) -> Response | None:
+def _lost_forward_reply(outcome: QuestionRestore, interaction_id: str, failure: str) -> Response | None:
     """The reply to a failed or refused forward whose restore did not put the question back to be answered again.
 
-    ``None`` where it did: the caller's own reply follows. Past the deadline the question is gone; where the
-    platform's end landed during the forward, the restore settled the card with it and the reply names that end.
+    ``None`` where it did: the caller's own reply follows and carries ``failure`` itself. Otherwise the reply names
+    the state the card shows — expired past the deadline, or the end the platform's settle left, with which the
+    restore settled the card — and the forward's own ``failure``, which that reply does not carry, is logged here.
     """
     if outcome == "restored":
         return None
     if outcome == "lapsed":
-        return _error(_QUESTION_GONE, 404)
-    logger.info(
-        "interaction %s ended during this forward (%s); its card was settled as the record was put back",
+        logger.warning(
+            "the forward of interaction %s's answer did not land (%s) and the question's deadline passed during it; "
+            "the visitor is told it expired",
+            interaction_id,
+            failure,
+        )
+        return _error(_QUESTION_EXPIRED, 409, _QUESTION_EXPIRED_CODE)
+    logger.warning(
+        "the forward of interaction %s's answer did not land (%s) and the question ended during it (%s); "
+        "its card was settled as the record was put back",
         interaction_id,
+        failure,
         outcome,
     )
     if outcome == "answered":
@@ -276,11 +299,13 @@ async def web_answer(request: Request) -> Response:
     found. Only then is it claimed with ``GETDEL``. The callback door's reply drives
     the status policy (see ``_apply_forward_result``); a transport failure puts the
     record back so the visitor's retry still resolves it, then re-raises — unless the
-    question's deadline passed during the forward (404) or the platform's end landed
-    during it, which the restore meets and settles the card with, answered as that end.
+    question's deadline passed during the forward (409 ``question_expired``) or the
+    platform's end landed during it, which the restore meets and settles the card with,
+    answered as that end. A lost forward's own failure is logged where the reply does not
+    carry it.
 
-    A visitor may re-answer a refused question only ``max_answer_retries`` times, checked
-    before the claim: a forward spends a slot of the interactions callback door's own rate
+    A visitor may re-answer a question whose forward did not land only ``max_answer_retries``
+    times, checked before the claim: a forward spends a slot of the interactions callback door's own rate
     limit, which is keyed on this server's egress IP and shared with every other channel's
     answer forwards, so an unbounded re-answer loop here drains a bucket the whole
     deployment rides. The record is never dropped before its deadline, so every end still
@@ -327,9 +352,11 @@ async def web_answer(request: Request) -> Response:
     answered_id = _mint_id()
     try:
         forwarded = await _forward_answer(callback_url, answer, answered_id, params)
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
         # Transport failure — restore so the visitor's retry still resolves it.
-        lost = _lost_forward_reply(await restore_question(interaction_id, record), interaction_id)
+        lost = _lost_forward_reply(
+            await restore_question(interaction_id, record), interaction_id, f"transport failure: {exc!r}"
+        )
         if lost is not None:
             return lost
         raise

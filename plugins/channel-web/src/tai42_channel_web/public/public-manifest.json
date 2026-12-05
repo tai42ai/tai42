@@ -1,13 +1,14 @@
 {
   "name": "tai42_channel_web",
   "version": "16.1.3",
-  "entry": "tai42-channel-web-yUAEf5sr.js",
+  "entry": "tai42-channel-web-BVgcfXAr.js",
   "styles": [
     "tai42-channel-web-BDjUmhK8.css"
   ],
   "integrity": {
     "tai42-channel-web-BDjUmhK8.css": "sha384-mgx/qrpX0Ga3ATMCdR1x/1LcJF1Wzltb7GYKHdpFi0mea2T0zBkavdG1hgG5zili",
     "tai42-channel-web-BOeWTOD4.woff2": "sha384-swBecAL27qLsDDPbdyf4m+eOb3hVqthbGOSWWsQAWGQRrC7Mv26pPhoNQD/pG+fc",
+    "tai42-channel-web-BVgcfXAr.js": "sha384-f3n9W5/HBgYQ+qKDiuqKVkKAGrt6BHQrrYwRGrDCboco2PxdfeUA9pJRC9p9yw8X",
     "tai42-channel-web-Bwz-egvJ.woff2": "sha384-jD+2tV8PS0ZpEIfiAhBqoCBwVMpmiMHRKP4tlQ4zx8YgACGy5A+J+UQlKh0a+z65",
     "tai42-channel-web-CBcvBZtf.woff2": "sha384-Add/AMGDcvhLuCRrQsVxY4SzrdqLkUv2MC9f/lB3IYYM5dCHI0PdX2L2YQmKtcb0",
     "tai42-channel-web-CO5SzqOn.woff2": "sha384-aX5Q+/q04jYtOh47yjtEY5w8d3foriFN9lBrZRkfXy5gg96QYD8KOcCKL4PlH4iX",
@@ -19,7 +20,6 @@
     "tai42-channel-web-DqGufNeO.woff2": "sha384-0TIui+vzWhVZMl7iUvLEvfLe0BvgafwfPJsBipXepNH7XIVkp1kGdXEZmLw5x82g",
     "tai42-channel-web-Dx4kXJAl.woff2": "sha384-l0ql7Q1zqvX5klAVRwYjcMVCkCxg5dMTdghsIlC3pYkX6wwEHerh2bP/4yAao3Im",
     "tai42-channel-web-XN7g48iV.woff2": "sha384-RVJo9B5Jc+P3Ui7wi5DRbBmgJIXrBsLbQY3LzTpIDB4qGB2vU9eFtN0B0zWEu/JL",
-    "tai42-channel-web-X_5orZeX.woff2": "sha384-x3pMS/kFlfJtrz2jhnRb6GvbzD1uhPRdFuhWMa3dIa941ckaWEQ/+L1W1HWcwvaU",
-    "tai42-channel-web-yUAEf5sr.js": "sha384-6xdzDOQvIx3Kt25N92RLDXtsRCR8zcSG1/DLrwmQLsK6xz8YJuOynv0BRfNdoNZ5"
+    "tai42-channel-web-X_5orZeX.woff2": "sha384-x3pMS/kFlfJtrz2jhnRb6GvbzD1uhPRdFuhWMa3dIa941ckaWEQ/+L1W1HWcwvaU"
   }
 }

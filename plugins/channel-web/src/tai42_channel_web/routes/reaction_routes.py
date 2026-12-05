@@ -25,7 +25,7 @@ from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import ReactionResultResponse, _reaction_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
-from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND, peek_forwardable_question
+from tai42_channel_web.routes.question_access import peek_forwardable_question, question_gone
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
@@ -116,8 +116,9 @@ def _apply_reaction_result(forwarded: httpx.Response) -> Response:
     <update>}}`` envelope; the update is returned to the visitor as this door's own
     ``{"data": <update>}`` body — the bare form update the browser's form widget applies
     (an absent/malformed update is a server fault, raised). A 404 is terminal (the ticket is
-    gone). A 400/409/413 relays the door's OWN error at the same status (a malformed event, a
-    closed interaction, an over-cap body). A 502 — the handler raised or missed its deadline
+    gone): the question doors' one not-found, coded ``question_gone``. A 400/409/413 relays
+    the door's OWN error at the same status (a malformed event, a closed interaction, an
+    over-cap body). A 502 — the handler raised or missed its deadline
     — is surfaced LOUDLY as the door's error, never a stale/silent value. Each of these
     answers the door's error as ``error`` and again as ``reason`` (the widget fills it into
     the caller's could-not-update line), or the fixed refusal and no ``reason`` when the
@@ -136,7 +137,7 @@ def _apply_reaction_result(forwarded: httpx.Response) -> Response:
             )
         return _ok(update)
     if forwarded.status_code == 404:
-        return _error("question expired or withdrawn", 404)
+        return question_gone()
     if forwarded.status_code in (400, 409, 413, 502):
         reason = _door_error_detail(forwarded)
         return _error(reason or _REACTION_REFUSED, forwarded.status_code, reason=reason)
@@ -195,7 +196,7 @@ async def web_react(request: Request) -> Response:
     # The record is READ, never claimed: a reaction leaves the question open.
     forwardable = await peek_forwardable_question(registration, interaction_id)
     if forwardable is None:
-        return _error(QUESTION_NOT_FOUND, 404)
+        return question_gone()
     # The STORED value is pinned, never the derived ``/react`` URL (the pin refuses a second segment).
     pin_stored_callback(forwardable.callback_url, interaction_id=interaction_id, forwarded="reaction")
 

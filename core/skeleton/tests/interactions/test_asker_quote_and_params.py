@@ -10,7 +10,6 @@ handed the answer.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -29,12 +28,12 @@ from tai42_contract.secrets import SecretValue
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.ask import wait as wait_module
-from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, fire_continuation_after_claim
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._helpers import delivery_window
 from ._continuation_support import (
     async_req,
     await_continuation_tasks,
@@ -97,22 +96,12 @@ def _sync_req(store, iid: str, *, sensitive: bool = False) -> InteractionRequest
     )
 
 
-def _window() -> DeadlineWindow:
-    now = datetime.now(UTC)
-    return DeadlineWindow(
-        budget=5,
-        created_at=now,
-        timeout_at=now + timedelta(seconds=5),
-        deadline=asyncio.get_running_loop().time() + 5,
-    )
-
-
 async def _answered_sync(wired, iid: str, response: InteractionResponse, *, sensitive: bool = False):
     await wired.store.add(wired.fake, _sync_req(wired.store, iid, sensitive=sensitive), idle_ttl=100)
     assert await wired.store.record_answer(wired.fake, response, "sg", reply_ttl=60) is True
     received = await wait_module.await_answer(
         wired.store,
-        _window(),
+        delivery_window(5),
         interaction_id=iid,
         group="sg",
         reply_key=wired.store.reply_key(iid),

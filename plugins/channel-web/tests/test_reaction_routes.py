@@ -18,6 +18,7 @@ from tai42_kit.interactions import CallbackUrlRefusedError
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
+from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND
 from tai42_channel_web.routes.reaction_routes import ReactionForwardError
 
 from .conftest import (
@@ -46,6 +47,8 @@ _REACT = "/questions/{interaction_id}/react"
 _REACT_URL = f"{CALLBACK}/react"
 _EVENT = {"kind": "field_changed", "field": "colour"}
 _VALUES = {"colour": "red"}
+# The question doors' one refusal for a question the visitor may not act on, whatever the cause.
+_QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
 
 
 def _react_request(
@@ -133,13 +136,14 @@ async def test_react_from_another_conversation_is_404_and_does_not_forward(
     await _seed_question(address="other-visitor-id")
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert "question not found" in _body(resp)["error"]
+    assert _body(resp) == _QUESTION_GONE
     assert fake_httpx.calls == []
 
 
 async def test_react_unknown_question_is_404(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
+    assert _body(resp) == _QUESTION_GONE
     assert fake_httpx.calls == []
 
 
@@ -151,7 +155,7 @@ async def test_a_reaction_on_an_external_question_is_404_and_forwards_nothing(
     with caplog.at_level("ERROR"):
         resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert "question not found" in _body(resp)["error"]
+    assert _body(resp) == _QUESTION_GONE
     assert fake_httpx.calls == []
     assert "channel:web:question:int-1" in registered_session.store
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
@@ -201,14 +205,14 @@ async def test_react_relays_the_ticket_door_refusal(
     assert _body(resp) == {"error": "nope", "reason": "nope"}
 
 
-async def test_react_terminal_404_from_the_ticket_door(
+async def test_react_terminal_404_from_the_ticket_door_is_the_uniform_404(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
     fake_httpx.responses.append(response(404, json={"error": "not found"}))
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert "expired or withdrawn" in _body(resp)["error"]
+    assert _body(resp) == _QUESTION_GONE
 
 
 async def test_react_invalid_json_body_is_400(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):

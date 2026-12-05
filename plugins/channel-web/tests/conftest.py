@@ -953,9 +953,14 @@ async def _seed_question(
     address: str = VISITOR_ID,
     identity: str = IDENTITY,
     sensitive: bool = False,
+    deadline_seconds: float = 300,
 ) -> QuestionRecord:
     record = QuestionRecord(
-        callback_url=callback_url, identity=identity, address=address, timeout_at=_deadline(), sensitive=sensitive
+        callback_url=callback_url,
+        identity=identity,
+        address=address,
+        timeout_at=_deadline(deadline_seconds),
+        sensitive=sensitive,
     )
     await reserve_question(interaction_id, record)
     return record

@@ -1,18 +1,28 @@
 """The pending question a visitor's answer or reaction may go to: their own, and one this plugin forwards.
 
-Both question doors read it before they act, so a foreign question, an unknown one and one completed at its
-own page answer the same not-found, and nothing is consumed.
+Both question doors read it before they act, and refuse every question the visitor may not act on with one
+not-found, uniform in text and code — a foreign question, an unknown one, one completed at its own page, one
+gone since — so nothing is revealed of a foreign question, and nothing is consumed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from starlette.responses import JSONResponse
+
+from tai42_channel_web.routes.envelope import _error
 from tai42_channel_web.routes.session_access import _serves
 from tai42_channel_web.store.questions import QuestionRecord, peek_question
 from tai42_channel_web.store.registrations import SessionRegistration
 
 QUESTION_NOT_FOUND = "question not found (unknown, expired, or already answered)"
+QUESTION_GONE_CODE = "question_gone"
+
+
+def question_gone() -> JSONResponse:
+    """The question doors' one refusal of a question the visitor may not act on, whatever the cause."""
+    return _error(QUESTION_NOT_FOUND, 404, QUESTION_GONE_CODE)
 
 
 @dataclass(frozen=True)

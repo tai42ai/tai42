@@ -34,7 +34,7 @@ class QuestionRecord:
 
     ``restores`` counts how often a failed forward has already put this record back.
     It rides the record itself so the count expires exactly with the question, and it
-    is what bounds a visitor looping an answer the callback door keeps refusing.
+    is what bounds a visitor looping an answer whose forwards keep failing or being refused.
     """
 
     callback_url: str | None
