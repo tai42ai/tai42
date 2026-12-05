@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.interaction_records import stored_address
 from tai42_e2e.keys import create_service_owner, mint_admin_key, mint_key_for, provision_operator, provision_owner
 from tai42_e2e.pending_asks import find_pending, pending_items, streamed_ask, visible_pending
@@ -29,7 +30,6 @@ from tai42_e2e.session_driving import (
     lose_the_holder,
     opened,
     person,
-    refusal_of,
     respawn_after_the_engine_ended_it,
     state,
     template,

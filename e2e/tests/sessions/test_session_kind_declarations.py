@@ -12,8 +12,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, event_names, opened, person, refusal_of, state, template
+from tai42_e2e.session_driving import close, event, event_names, opened, person, state, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import (
     HOSTLESS_KIND,

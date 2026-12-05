@@ -10,7 +10,8 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import person, refusal_of, template
+from tai42_e2e.httpapi import refusal_of
+from tai42_e2e.session_driving import person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import TRANSIENT_KIND, TRANSIENT_KIND_LOADED
 

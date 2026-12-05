@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_MEDIA_DOCUMENT_MAX_BYTES, SESSIONS_PUT_FILE_MAX_BYTES
-from tai42_e2e.session_driving import close, event, media_upload, opened, person, refusal_of, template
+from tai42_e2e.session_driving import close, event, media_upload, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

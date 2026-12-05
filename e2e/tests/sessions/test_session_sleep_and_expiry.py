@@ -11,6 +11,7 @@ from datetime import datetime
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
 from tai42_e2e.session_driving import (
     close,
@@ -20,7 +21,6 @@ from tai42_e2e.session_driving import (
     listed_row,
     opened,
     person,
-    refusal_of,
     session_file,
     state,
     template,

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     close,
@@ -23,7 +24,6 @@ from tai42_e2e.session_driving import (
     lose_the_holder,
     opened,
     person,
-    refusal_of,
     state,
     template,
 )

@@ -236,20 +236,6 @@ async def attach_acknowledged(api: ApiClient, session_id: str) -> dict[str, Any]
     return await wait_for_async(written, deadline=TAKE_OVER_DEADLINE, message=f"session {session_id} never attached")
 
 
-async def refusal_of(
-    api: ApiClient,
-    method: str,
-    path: str,
-    *,
-    json: Any = None,
-    content: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, str]:
-    """The status and the error the API answers a request with."""
-    answer = await api.request_raw(method, path, json=json, content=content, headers=headers)
-    return answer.status_code, answer.json()["error"]
-
-
 async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSION_DEADLINE) -> None:
     """Wait up to ``deadline`` seconds for the ask ``ask_id`` to leave the pending list: the machinery closed it."""
 
@@ -415,7 +401,6 @@ __all__ = [
     "pending_commands",
     "person",
     "person_key",
-    "refusal_of",
     "respawn_after_the_engine_ended_it",
     "respawn_the_worker",
     "sandbox_probe",

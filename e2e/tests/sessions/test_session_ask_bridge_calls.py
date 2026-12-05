@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
@@ -26,7 +26,6 @@ from tai42_e2e.session_driving import (
     lose_the_holder,
     opened,
     person_key,
-    refusal_of,
     state,
     template,
     turn_reply,

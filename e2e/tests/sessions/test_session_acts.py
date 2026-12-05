@@ -12,6 +12,7 @@ from collections.abc import Callable
 import pytest
 from tai42_contract.sandbox import SESSION_MARKER_NAME
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_driving import (
     close,
     event,
@@ -22,7 +23,6 @@ from tai42_e2e.session_driving import (
     media_upload,
     opened,
     person,
-    refusal_of,
     session_file,
     state,
     template,

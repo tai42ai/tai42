@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_e2e.session_driving import refusal_of
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.waiting import wait_for_async
 
 _TERMINAL = {"succeeded", "failed"}

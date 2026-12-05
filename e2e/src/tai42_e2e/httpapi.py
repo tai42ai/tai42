@@ -342,3 +342,17 @@ class ApiClient:
             retry_on_reloading=retry_on_reloading,
             ready_deadline=ready_deadline,
         )
+
+
+async def refusal_of(
+    api: ApiClient,
+    method: str,
+    path: str,
+    *,
+    json: Any = None,
+    content: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """The status and the error the API answers a request with."""
+    answer = await api.request_raw(method, path, json=json, content=content, headers=headers)
+    return answer.status_code, answer.json()["error"]

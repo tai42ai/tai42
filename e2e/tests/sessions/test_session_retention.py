@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS, SESSIONS_SHORT_RETENTION_SECONDS
 from tai42_e2e.session_driving import (
     event,
@@ -27,7 +27,6 @@ from tai42_e2e.session_driving import (
     media_upload,
     opened,
     person,
-    refusal_of,
     session_file,
     state,
     switch_image,

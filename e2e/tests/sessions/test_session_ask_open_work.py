@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
@@ -22,7 +22,6 @@ from tai42_e2e.session_driving import (
     left_the_inbox,
     opened,
     person,
-    refusal_of,
     state,
     template,
 )

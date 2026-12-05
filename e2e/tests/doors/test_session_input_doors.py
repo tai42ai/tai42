@@ -10,7 +10,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.accounts_flow import invite_accept_login
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.member_admin import handle_for_user, update_member
 from tai42_e2e.session_driving import (
     ACCOUNT_PASSWORD,
@@ -21,7 +21,6 @@ from tai42_e2e.session_driving import (
     events,
     opened,
     person,
-    refusal_of,
     stored_state,
     template,
 )

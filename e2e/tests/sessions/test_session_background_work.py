@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_EVENT_RESULT_MAX_BYTES
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
@@ -19,7 +20,6 @@ from tai42_e2e.session_driving import (
     events,
     opened,
     person,
-    refusal_of,
     session_compute,
     session_file,
     state,

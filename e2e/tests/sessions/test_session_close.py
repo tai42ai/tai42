@@ -10,6 +10,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     close,
@@ -17,7 +18,6 @@ from tai42_e2e.session_driving import (
     events,
     opened,
     person,
-    refusal_of,
     respawn_after_the_engine_ended_it,
     state,
     template,
