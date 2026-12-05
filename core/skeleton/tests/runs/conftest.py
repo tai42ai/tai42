@@ -16,7 +16,8 @@ the store leans on:
   restricted key's own, an unrestricted reader's own) and, for an unrestricted reader, the
   rows of the presets it reads; a filter on a field only a whole read shows matches only a
   row read whole; newest-first with a ``run_id`` tiebreak;
-* ``UPDATE ... attempts = COALESCE(%s::jsonb, attempts)`` likewise sets the attempts.
+* ``UPDATE ... attempts = COALESCE(%s::jsonb, attempts)`` likewise sets the attempts;
+* each usage figure of the terminal write is added to the row's, a NULL on either side keeping the other.
 
 Timestamps written as ISO strings are parsed to ``datetime`` so range filters, order,
 and the prune cutoff compare as the real ``timestamptz`` column would; reads yield
@@ -67,6 +68,13 @@ _COLUMNS = (
     "connections",
     "resumed_interactions",
 )
+
+
+def _added(figure: Any, reported: Any) -> Any:
+    """``COALESCE(figure + reported, figure, reported)``."""
+    if figure is None:
+        return reported
+    return figure if reported is None else figure + reported
 
 
 def _reads_whole(row: dict, params: dict) -> bool:
@@ -174,7 +182,9 @@ class _FakeCursor:
                         r["attempts"] = attempts.obj
                     if connections is not None:
                         r["connections"] = connections.obj
-                    r["cost_usd"], r["input_tokens"], r["output_tokens"] = cost_usd, input_tokens, output_tokens
+                    r["cost_usd"] = _added(r["cost_usd"], cost_usd)
+                    r["input_tokens"] = _added(r["input_tokens"], input_tokens)
+                    r["output_tokens"] = _added(r["output_tokens"], output_tokens)
                     self.rowcount = 1
         elif norm.startswith("SELECT run_id, kind, door") and norm.endswith("FROM run_index WHERE run_id = %s"):
             (run_id,) = params

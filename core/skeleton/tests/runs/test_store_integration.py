@@ -5,7 +5,8 @@ and keeps a captured id; ``interaction_id`` is first-set-wins), the inclusive
 ``timestamptz`` range filters with real tz-aware bounds, the deterministic newest-first
 paging with the ``run_id`` tiebreak on equal ``started_at``, the reader's scope and its
 whole-or-facts read in the one list statement, the trace read through its row, the
-``run_index_kind_check`` CHECK, the read of one run's row by its id, and the prune-by-cutoff — SQL behavior a fake only
+``run_index_kind_check`` CHECK, the read of one run's row by its id, the prune-by-cutoff, and
+a usage's figures added to a row's under SQL NULL semantics — SQL behavior a fake only
 approximates.
 
 It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -286,14 +288,27 @@ async def test_the_usage_figures_round_trip(store: tuple[PostgresRunIndexStore, 
     assert (row.input_tokens, row.output_tokens, row.cost_usd) == (40, 9, 0.5)
 
 
-async def _appended(s: PostgresRunIndexStore, run_id: str, entry: dict[str, Any]) -> None:
-    """Append ``entry`` to run ``run_id``'s ``calls`` in a transaction of its own."""
+@asynccontextmanager
+async def _transaction() -> AsyncIterator[Any]:
+    """A connection in a transaction of its own."""
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,
         conn.transaction(),
     ):
+        yield conn
+
+
+async def _appended(s: PostgresRunIndexStore, run_id: str, entry: dict[str, Any]) -> None:
+    """Append ``entry`` to run ``run_id``'s ``calls`` in a transaction of its own."""
+    async with _transaction() as conn:
         await s.append_call_in(conn, run_id, entry)
+
+
+async def _usage_added(s: PostgresRunIndexStore, run_id: str, usage: TokenUsage) -> None:
+    """Add ``usage`` to run ``run_id``'s figures in a transaction of its own."""
+    async with _transaction() as conn:
+        await s.add_usage_in(conn, run_id, usage)
 
 
 async def test_a_call_entry_is_appended_before_and_after_the_terminal_write(
@@ -310,6 +325,33 @@ async def test_a_call_entry_is_appended_before_and_after_the_terminal_write(
     assert row.calls == [{"call_id": "c-1", "ok": True}, {"call_id": "c-2", "ok": False}]
     with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
         await _appended(s, f"{token}-unknown", {"call_id": "c-3"})
+
+
+async def test_a_usage_is_added_to_the_figures_before_and_after_the_terminal_write(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    await _usage_added(s, run, TokenUsage(input_tokens=1, output_tokens=2, cost_usd=0.5))
+    await s.update_outcome(run, "success", _iso(1), usage=TokenUsage(input_tokens=3, output_tokens=5, cost_usd=0.25))
+    await _usage_added(s, run, TokenUsage(input_tokens=10, output_tokens=20))
+    row = await s.get(run)
+    assert row is not None
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (14, 27, 0.75)
+    with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
+        await _usage_added(s, f"{token}-unknown", TokenUsage(input_tokens=1))
+
+
+async def test_a_figure_no_usage_reported_stays_null(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    await s.update_outcome(run, "success", _iso(1), usage=TokenUsage(input_tokens=3))
+    await _usage_added(s, run, TokenUsage(output_tokens=2))
+    row = await s.get(run)
+    assert row is not None
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (3, 2, None)
 
 
 async def test_a_terminal_write_of_a_run_the_index_does_not_hold_is_refused(

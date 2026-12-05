@@ -4,7 +4,8 @@ Mirrors the versioned-document store's transport idiom: Postgres is reached thro
 the app-pooled ``PostgresClient`` bound to the skeleton component, so it shares one
 pool per DSN with the other durable stores and is closed centrally at shutdown. It is
 a flat, append-then-terminally-update log — no versioning, no cache — since a run row
-is written once at dispatch start (a session turn's in its session's write) and updated once at completion.
+is written once at dispatch start (a session turn's in its session's write) and updated once at completion; a
+session turn's row also takes its open work's calls and usage before and after that.
 
 The list query carries the reader's scope and uses the STATIC optional-filter idiom
 ``(%s IS NULL OR col = %s)`` for every filter, so the SQL text is invariant regardless of
@@ -60,6 +61,28 @@ _LIST_SQL = (
 )
 
 _GET_SQL = f"SELECT {_COLUMNS} FROM run_index WHERE run_id = %s"  # noqa: S608 -- constant fragment
+
+# A usage's figures added to the row's, read from ``f``: a figure the usage lacks leaves the row's as it is, and a
+# figure the row lacks takes the usage's.
+_ADDED_FIGURES = (
+    "cost_usd = COALESCE(run_index.cost_usd + f.cost_usd, run_index.cost_usd, f.cost_usd), "
+    "input_tokens = COALESCE(run_index.input_tokens + f.input_tokens, run_index.input_tokens, f.input_tokens), "
+    "output_tokens = COALESCE(run_index.output_tokens + f.output_tokens, run_index.output_tokens, f.output_tokens)"
+)
+_FIGURES_FROM = (
+    "FROM (SELECT %s::double precision AS cost_usd, %s::bigint AS input_tokens, %s::bigint AS output_tokens) AS f"
+)
+
+_OUTCOME_SQL = (
+    "UPDATE run_index SET outcome = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "  # noqa: S608 -- constant fragments
+    "interaction_id = COALESCE(interaction_id, %s), "
+    "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
+    "attempts = COALESCE(%s::jsonb, attempts), "
+    "connections = COALESCE(%s::jsonb, connections), "
+    f"{_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"
+)
+
+_ADD_USAGE_SQL = f"UPDATE run_index SET {_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"  # noqa: S608 -- constant fragments
 
 # Whether a row naming the trace is one the reader reads whole.
 _TRACE_READ_SQL = f"SELECT 1 FROM run_index WHERE trace_id = %(trace_id)s AND {_WHOLE} LIMIT 1"  # noqa: S608 -- constant fragment
@@ -247,21 +270,15 @@ class PostgresRunIndexStore:
         attempt's outcome and ``connections`` the connections it used; a ``None`` argument leaves
         its column at its START default (``[]``)
         via ``COALESCE``, so the terminal write only ever sets it, never nulls the NOT NULL column.
-        ``usage`` is the run's reported usage, written to ``cost_usd``, ``input_tokens`` and
-        ``output_tokens``; a figure it lacks, or no ``usage``, is written NULL. A run the index does not
-        hold is refused: its outcome would be lost.
+        ``usage`` is the run's reported usage, added to ``cost_usd``, ``input_tokens`` and
+        ``output_tokens`` as ``add_usage_in`` adds it; a figure no usage reported stays NULL. A run the
+        index does not hold is refused: its outcome would be lost.
         """
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
         recorded_connections = Json(connections) if connections is not None else None
-        figures = usage if usage is not None else TokenUsage()
         cur = await conn.execute(
-            "UPDATE run_index SET outcome = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "
-            "interaction_id = COALESCE(interaction_id, %s), "
-            "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
-            "attempts = COALESCE(%s::jsonb, attempts), "
-            "connections = COALESCE(%s::jsonb, connections), "
-            "cost_usd = %s, input_tokens = %s, output_tokens = %s WHERE run_id = %s",
+            _OUTCOME_SQL,
             (
                 outcome,
                 ended_at,
@@ -270,12 +287,18 @@ class PostgresRunIndexStore:
                 resumed,
                 recorded_attempts,
                 recorded_connections,
-                figures.cost_usd,
-                figures.input_tokens,
-                figures.output_tokens,
+                *_figures(usage),
                 run_id,
             ),
         )
+        _refuse_missing_run(cur, run_id)
+
+    async def add_usage_in(self, conn: Any, run_id: str, usage: TokenUsage) -> None:
+        """Add ``usage``'s figures to run ``run_id``'s in ``conn``'s transaction, before or after its terminal write.
+
+        A run the index does not hold is refused: the usage would be lost.
+        """
+        cur = await conn.execute(_ADD_USAGE_SQL, (*_figures(usage), run_id))
         _refuse_missing_run(cur, run_id)
 
     async def append_call_in(self, conn: Any, run_id: str, entry: dict[str, Any]) -> None:
@@ -338,6 +361,12 @@ class PostgresRunIndexStore:
                 (cutoff,),
             )
             return cur.rowcount
+
+
+def _figures(usage: TokenUsage | None) -> tuple[float | None, int | None, int | None]:
+    """``usage``'s figures in ``_FIGURES_FROM``'s order; none where no usage was reported."""
+    figures = usage if usage is not None else TokenUsage()
+    return figures.cost_usd, figures.input_tokens, figures.output_tokens
 
 
 def _refuse_missing_run(cur: Any, run_id: str) -> None:

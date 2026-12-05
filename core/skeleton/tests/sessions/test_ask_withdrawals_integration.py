@@ -36,6 +36,7 @@ from tai42_skeleton.sessions.store import sessions_read
 
 from .conftest import (
     SessionWorld,
+    asks_stored,
     call_held_between,
     commands_taken_and_done,
     holder_failures,
@@ -136,14 +137,8 @@ async def _ask_pending(world: SessionWorld) -> tuple[str, str]:
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await world.until_event(session_id, "ask")
-    ask_id = str(asked.data["ask_id"])
-
-    async def persisted() -> bool:
-        return await interaction_status(ask_id) == ("pending", None)
-
-    await world.until(persisted)
-    return session_id, ask_id
+    (asked,) = await asks_stored(world, session_id)
+    return session_id, str(asked.data["ask_id"])
 
 
 def _close_lost(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:

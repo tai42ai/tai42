@@ -15,11 +15,10 @@ from tai42_contract.secrets import SecretValue
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
-from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
-from .conftest import SessionWorld, command_payloads, notifications_on_the_real_redis, until_commands_done
+from .conftest import SessionWorld, asks_stored, command_payloads, notifications_on_the_real_redis, until_commands_done
 
 pytestmark = pytest.mark.integration
 
@@ -56,17 +55,8 @@ async def test_a_bridge_call_s_sensitive_ask_returns_its_answer_wrapped_and_its_
         world.kind.bridge_calls = [("c1", _ASKS, {"question": "API token?"})]
         session_id = await world.opened()
         await world.turn_held(session_id, "connect")
-        (asked,) = await world.until_event(session_id, "ask")
-
-        async def answered() -> bool:
-            # The log holds the ask before the machinery does: the answer waits for its persist.
-            try:
-                await answer_interaction(asked.data["ask_id"], "s3cr3t")
-            except NotFoundError:
-                return False
-            return True
-
-        await world.until(answered)
+        (asked,) = await asks_stored(world, session_id)
+        await answer_interaction(asked.data["ask_id"], "s3cr3t")
 
         async def returned() -> bool:
             return bool(world.kind.bridge_results)

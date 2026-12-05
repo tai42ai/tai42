@@ -31,6 +31,7 @@ from tai42_skeleton.sessions.queue import pending_commands
 
 from .conftest import (
     SessionWorld,
+    asks_stored,
     call_held_between,
     command_payloads,
     commands_taken_and_done,
@@ -54,10 +55,6 @@ async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> As
     tai42_app.tools.remove_tool(SESSION_ANSWER_TOOL)
 
 
-async def _asked(world: SessionWorld, session_id: str, *, count: int = 1) -> list[Any]:
-    return await world.until_event(session_id, "ask", count=count)
-
-
 async def _end_fired(session_id: str, ask_id: str, answered_by: str, answer: Any = None) -> None:
     """Run the ask's ``session_answer`` continuation as the machinery runs it: in the context the ask was raised in."""
     with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
@@ -69,7 +66,7 @@ async def test_the_kind_s_ask_is_logged_waiting_and_its_answer_reaches_the_kind(
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     assert asked.frame_id is not None
     assert {key: asked.data[key] for key in ("question", "answer_format", "on_expiry")} == {
         "question": "go on?",
@@ -109,7 +106,7 @@ async def test_a_redelivered_end_writes_one_answer_command(asks_world: SessionWo
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "text", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     ask_id = asked.data["ask_id"]
 
     await _end_fired(session_id, ask_id, "alice", "yes")
@@ -125,7 +122,7 @@ async def test_a_person_s_answer_equal_to_a_marker_is_an_answer(asks_world: Sess
     world.kind.ask_in_turn = {"question": "status?", "answer_format": "text", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
 
     await _end_fired(session_id, asked.data["ask_id"], "alice", "withdrawn")
 
@@ -139,7 +136,7 @@ async def test_an_expiry_with_resume_hands_the_kind_expired(asks_world: SessionW
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     ask_id = asked.data["ask_id"]
 
     await _end_fired(session_id, ask_id, EXPIRY_ANSWERED_BY, "__expired__")
@@ -160,7 +157,7 @@ async def test_an_expiry_with_kill_stops_the_turn_and_withdraws_its_other_asks(a
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "kill"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     second = await world.runtime.ask("and then?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-second")
 
     await _end_fired(session_id, asked.data["ask_id"], EXPIRY_ANSWERED_BY)
@@ -182,7 +179,7 @@ async def test_a_person_s_cancel_withdraws_the_ask_and_hands_the_kind_the_withdr
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     ask_id = asked.data["ask_id"]
 
     assert (await cancel_interaction(ask_id))["status"] == "cancelled"
@@ -205,7 +202,7 @@ async def test_a_stop_withdraws_the_turn_s_pending_asks(asks_world: SessionWorld
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
 
     await stop_session(session_id)
 
@@ -228,7 +225,7 @@ async def test_an_ask_of_open_work_with_kill_is_refused(asks_world: SessionWorld
         await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="kill", frame_id="fw")
 
     ask_id = await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="fw")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     assert asked.data["ask_id"] == ask_id
     assert asked.data["work_id"] == "w1"
     assert await world.state(session_id) == "idle"
@@ -239,7 +236,7 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened(keep_running=True)
     await world.turn_held(session_id, "deploy")
-    (asked,) = await _asked(world, session_id)
+    (asked,) = await asks_stored(world, session_id)
     ask_id = asked.data["ask_id"]
     handed = asyncio.Event()
 
@@ -296,7 +293,7 @@ async def test_a_bridge_call_s_ask_waits_for_its_answer(
         world.kind.bridge_calls = [("c1", _ASKS, {"question": "which one?"})]
         session_id = await world.opened()
         await world.turn_held(session_id, "pick")
-        (asked,) = await _asked(world, session_id)
+        (asked,) = await asks_stored(world, session_id)
         assert asked.data["call_id"] == "c1"
         assert asked.frame_id is None
 
@@ -326,7 +323,7 @@ async def _bridge_ask_ended_while_delivering(
         session_id = await world.opened()
         await world.turn_held(session_id, "pick")
         await asyncio.wait_for(delivering.wait(), 10)
-        (asked,) = await _asked(world, session_id)
+        (asked,) = await asks_stored(world, session_id)
         ask_id = str(asked.data["ask_id"])
 
         await end(ask_id)

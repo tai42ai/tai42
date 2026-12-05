@@ -271,7 +271,10 @@ def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
 
 
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
-    """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any."""
+    """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
+
+    A work's ``usage`` is added to its turn's row in the same write.
+    """
     held = holder.held
     data = event.data.model_dump(mode="json")
     if event.event == "message.delta":
@@ -281,6 +284,10 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
     async with held.fenced() as write:
         record = await held.reread(write)
         await write.append(held.session_id, turn, event.event, data, event.frame_id)
+        if event.event == "usage" and work_id is not None:
+            await get_run_index_store().add_usage_in(
+                write.conn, turn_run_id(held.session_id, turn), reported_usage(data)
+            )
         if event.event == "background.started":
             await write.set(held.session_id, open_work={**record.open_work, data["work_id"]: turn})
         elif event.event == "background.finished":

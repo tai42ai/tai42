@@ -1,4 +1,5 @@
-"""A turn's row on a REAL Postgres and Redis: opened with its ``turn.started``, at both doors a turn starts through.
+"""A turn's row on a REAL Postgres and Redis: opened with its ``turn.started``, at both doors a turn starts through, and
+its figures the turn's usage with its works' added.
 
 A holder lost while a turn opens leaves the log and the runs index agreeing: no ``turn.started`` without its row,
 no row without its ``turn.started``.
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
+from tai42_contract.agent_kinds import BackgroundFinishedEvent, TurnUsage, UsageEvent, WorkFinished
 
 from tai42_skeleton.operations.sessions import get_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
@@ -21,7 +23,14 @@ from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .conftest import ENGINE_ORIGIN, SessionWorld, holder_lost, turn_row, wrap_the_run_index_store
+from .conftest import (
+    ENGINE_ORIGIN,
+    SessionWorld,
+    call_held_between,
+    holder_lost,
+    turn_row,
+    wrap_the_run_index_store,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -108,3 +117,47 @@ async def test_a_holder_lost_while_an_engine_turn_opens_leaves_no_turn_without_i
     assert await _turn_rows(session_id) == []
     (error,) = await world.events_named(session_id, "error")
     assert error.data == {"code": "engine_turn_refused", "message": "engine turn fe1 was lost with its worker"}
+
+
+_WORK_USAGE = UsageEvent(frame_id="fw-usage", data=TurnUsage(input_tokens=1, output_tokens=2, cost_usd=0.5))
+_WORK_FINISHED = BackgroundFinishedEvent(frame_id="fw-end", data=WorkFinished(work_id="w1", ok=True, result="done"))
+
+
+async def _figures(session_id: str) -> tuple[int | None, int | None, float | None]:
+    row = await turn_row(session_id, 1)
+    return row.input_tokens, row.output_tokens, row.cost_usd
+
+
+async def test_a_work_s_usage_after_its_turn_ended_is_added_to_the_turn_s_row(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    world.kind.start_work = "w1"
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "turn.ended")
+    assert await _figures(session_id) == (3, 5, 0.25)
+
+    await world.runtime.work("w1").emit(_WORK_USAGE)
+
+    assert await _figures(session_id) == (4, 7, 0.75)
+    usage = (await get_session(session_id))["usage"]
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cost_usd"]) == (4, 7, 0.75)
+    await world.runtime.work("w1").emit(_WORK_FINISHED)
+    await world.released(session_id)
+
+
+async def test_a_work_s_usage_before_its_turn_ended_is_kept_on_the_turn_s_row(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending, end_released = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(turns, "write_turn_end", call_held_between(ending, end_released, turns.write_turn_end))
+    session_id = await world.opened()
+    world.kind.start_work = "w1"
+    await world.send(session_id, "work")
+    await asyncio.wait_for(ending.wait(), 10)
+
+    await world.runtime.work("w1").emit(_WORK_USAGE)
+    end_released.set()
+
+    await world.until_event(session_id, "turn.ended")
+    assert await _figures(session_id) == (4, 7, 0.75)
+    await world.runtime.work("w1").emit(_WORK_FINISHED)
+    await world.released(session_id)

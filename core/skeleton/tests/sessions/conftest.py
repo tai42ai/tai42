@@ -572,6 +572,20 @@ async def interaction_status(interaction_id: str) -> tuple[str, str | None] | No
     return None if state is None else (state.status, state.withdrawn_cause)
 
 
+async def asks_stored(world: SessionWorld, session_id: str, *, count: int = 1) -> list[LoggedEvent]:
+    """``session_id``'s ``ask`` events, ``count`` or more, once the machinery holds each.
+
+    The raise logs an ask before it persists it, so an ask the log holds may not be answerable yet.
+    """
+    asked = await world.until_event(session_id, "ask", count=count)
+
+    async def stored() -> bool:
+        return all([await interaction_status(str(ask.data["ask_id"])) is not None for ask in asked])
+
+    await world.until(stored)
+    return asked
+
+
 async def turn_row(session_id: str, number: int) -> RunRow:
     """Turn ``number``'s row of ``session_id`` in the runs index; the row is written."""
     row = await get_run_index_store().get(turns.turn_run_id(session_id, number))
