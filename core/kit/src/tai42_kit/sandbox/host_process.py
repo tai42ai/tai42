@@ -356,8 +356,7 @@ class HostProcess:
             failure = await read_to_eof(report)
             broken = None if failure else await feed.closed()
         except BaseException:
-            # The abort closes the env pipe only at the next loop pass, and the kill signals the
-            # group before its first await: the bootstrap is stopped before its env pipe ends.
+            # A bootstrap whose env pipe ends early never runs the command; the kill reaps its group.
             feed.abort()
             await process.kill()
             raise

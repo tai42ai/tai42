@@ -178,7 +178,7 @@ class PipeFeed:
         self._unwritten = memoryview(data)
         # Resolved once ``fd`` is closed: ``None`` when the feed wrote everything, else why it stopped.
         self._closed: asyncio.Future[Exception | None] = loop.create_future()
-        # Set once the feed stopped writing; ``fd`` is closed then, or at the next loop pass after an abort.
+        # Set once the feed stopped writing and closed ``fd``.
         self._stopped = False
 
     @classmethod
@@ -188,14 +188,15 @@ class PipeFeed:
         ``fd`` is closed exactly once: once all of ``data`` was written, once the reader closed its
         end, on :meth:`abort`, or when the start itself fails.
         """
-        feed = cls(asyncio.get_running_loop(), fd, data)
+        feed: PipeFeed | None = None
         try:
+            feed = cls(asyncio.get_running_loop(), fd, data)
             os.set_blocking(fd, False)
             feed._write()
             if not feed._stopped:
                 feed._loop.add_writer(fd, feed._write)
         except BaseException:
-            if not feed._stopped:
+            if feed is None or not feed._stopped:
                 os.close(fd)
             raise
         return feed
@@ -232,16 +233,14 @@ class PipeFeed:
         return await asyncio.shield(self._closed)
 
     def abort(self) -> None:
-        """Drop what is left unwritten and close the write end at the next loop pass; a stopped feed stays as it is.
+        """Drop what is left unwritten and close the write end now; a stopped feed stays as it is.
 
         A feed that still had data to write closes with a :class:`ConnectionAbortedError`; one
         that had written everything closed with ``None`` when it did.
         """
         if self._stopped:
             return
-        self._stopped = True
-        self._loop.remove_writer(self._fd)
-        self._loop.call_soon(self._close, ConnectionAbortedError("the feed was aborted before it wrote everything"))
+        self._stop(ConnectionAbortedError("the feed was aborted before it wrote everything"))
 
 
 def spawn_failure(report: bytes, argv0: str) -> OSError | SandboxError:

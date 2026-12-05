@@ -460,13 +460,24 @@ async def test_a_cancelled_report_read_closes_its_end_while_the_writer_still_hol
         os.close(writer)
 
 
+def test_a_feed_started_with_no_running_loop_raises_and_closes_its_end() -> None:
+    reader, env_feed = os.pipe()
+    try:
+        with pytest.raises(RuntimeError):
+            anchored_exec.PipeFeed.start(env_feed, b"x")
+        assert not _is_open(env_feed)
+    finally:
+        os.close(reader)
+
+
 async def test_an_aborted_feed_closes_its_end_at_once_with_its_abort_while_the_reader_still_holds_its_own() -> None:
     reader, env_feed = os.pipe()
     try:
         # More than the pipe holds, with nobody reading: the write stays pending.
         feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
+        feed.abort()
+        assert not _is_open(env_feed)
         async with asyncio.timeout(PROMPT_SECONDS):
-            feed.abort()
             closed = await feed.closed()
         assert isinstance(closed, ConnectionAbortedError)
         assert str(closed) == "the feed was aborted before it wrote everything"
