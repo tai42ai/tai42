@@ -15,6 +15,7 @@ lookup functions.
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager
 
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_kit.registry import StagedGeneration
@@ -68,6 +69,11 @@ def reset_registry() -> None:
     one), else the committed map (boot, test isolation).
     """
     _GENERATION.write_target().clear()
+
+
+def registrations_fresh() -> AbstractContextManager[None]:
+    """Run the block on no installed connectors and no staging; on exit those of entry are back."""
+    return _GENERATION.fresh()
 
 
 def not_installed_message(connector_id: str) -> str:

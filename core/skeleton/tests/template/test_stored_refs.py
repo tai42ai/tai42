@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.hooks import HookParams, HookSubject
@@ -19,7 +21,7 @@ from tai42_skeleton.template.stored_refs import (
     templated_settings,
 )
 
-from .._fakes.templated_setting import OTHER_PROMPT_ENV, PARENT_ENV, PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import OTHER_PROMPT_ENV, PARENT_ENV, PROMPT_ENV, prompted_settings_registered
 
 _DOOR_SITES = ["start_expr", "cancel_expr", "resume_expr", "extras_expr"]
 
@@ -103,8 +105,9 @@ def test_the_condition_reader_raises_over_a_malformed_mapping() -> None:
 
 
 @pytest.fixture
-def _prompted(monkeypatch: pytest.MonkeyPatch) -> None:
-    register_prompted_settings(monkeypatch)
+def _prompted() -> Iterator[None]:
+    with prompted_settings_registered():
+        yield
 
 
 def _prompt_refs(env: dict[str, str]) -> list[tuple[str, list[TemplateRef]]]:

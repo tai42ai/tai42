@@ -200,9 +200,6 @@ def test_reload_with_connector_plugin_is_reload_safe():
     connector_id = "fixture_conn"
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.connector_plugin"]})
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(manifest):
             assert conn_registry.get_connector(connector_id).connector.id == connector_id
@@ -211,11 +208,8 @@ def test_reload_with_connector_plugin_is_reload_safe():
             await reload_with(app, manifest)
             assert conn_registry.get_connector(connector_id).connector.id == connector_id
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
 def _oauth_descriptor(connector_id: str = "acme"):
@@ -264,19 +258,13 @@ def test_manifest_connectors_registered_at_boot():
 
     manifest = Manifest.model_validate({"connectors": [_oauth_descriptor("iota").model_dump(mode="json")]})
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(manifest):
             assert conn_registry.get_connector("iota").connector.id == "iota"
             assert "iota" in {entry.connector.id for entry in conn_registry.list_connectors()}
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
 def test_reload_dropping_connector_unregisters_it():
@@ -287,9 +275,6 @@ def test_reload_dropping_connector_unregisters_it():
     with_conn = Manifest.model_validate({"connectors": [_oauth_descriptor("iota").model_dump(mode="json")]})
     empty = Manifest.model_validate({})
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(with_conn):
             assert conn_registry.get_connector("iota").connector.id == "iota"
@@ -297,11 +282,8 @@ def test_reload_dropping_connector_unregisters_it():
             with pytest.raises(KeyError):
                 conn_registry.get_connector("iota")
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
 def test_duplicate_connector_ids_fail_boot():
@@ -312,19 +294,12 @@ def test_duplicate_connector_ids_fail_boot():
 
     manifest = Manifest.model_construct(connectors=[_oauth_descriptor("iota"), _oauth_descriptor("iota")])
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(manifest):
             pass  # pragma: no cover — boot aborts before the body runs
 
-    try:
-        with pytest.raises(ValueError, match="already registered"):
-            asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
+    with conn_registry.registrations_fresh(), pytest.raises(ValueError, match="already registered"):
+        asyncio.run(run())
 
 
 def test_manifest_rejects_duplicate_connector_ids_on_validate():

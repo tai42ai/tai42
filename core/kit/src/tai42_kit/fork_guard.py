@@ -87,7 +87,8 @@ class ForkHooks:
 
     ``os.register_at_fork`` cannot be undone, so the hooks are registered once per gate and
     read the guard at fork time; a gate whose guard is dropped (``guard = None``) forks
-    unguarded. Every field is read and written under the gate's lock.
+    unguarded. Every field is written under the gate's lock, except by :meth:`forget_forks` in a
+    forked child, which runs single-threaded; the fork hooks read ``guard`` without the lock.
     """
 
     def __init__(self, gate: ForkGate) -> None:

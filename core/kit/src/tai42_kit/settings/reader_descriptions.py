@@ -17,7 +17,8 @@ listeners.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, TypeAdapter
@@ -158,6 +159,17 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
             member = _settings_member(field_info.annotation)
             if member is not None:
                 pending.append(member)
+
+
+@contextmanager
+def declarations_kept() -> Iterator[None]:
+    """Run the block; on exit the declared env readers are again those of entry — for tests only."""
+    saved = dict(_DECLARED)
+    try:
+        yield
+    finally:
+        _DECLARED.clear()
+        _DECLARED.update(saved)
 
 
 def on_env_reader_described(listener: Callable[[EnvReader], None]) -> Callable[[EnvReader], None]:

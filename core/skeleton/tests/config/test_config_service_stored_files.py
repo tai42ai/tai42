@@ -35,7 +35,7 @@ from .._fakes.configuration_race import Pause, lower_to_private, race_lowering
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
 from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, prompted_settings_registered
 from .._worker_bus import disable_bus
 from .fake_pipeline import FakeConfigStore, _service
 
@@ -53,8 +53,7 @@ def _refusal(env_var: str, resource_id: str) -> str:
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
     disable_bus(monkeypatch)
-    register_prompted_settings(monkeypatch)
-    with tai42_app.bound(instance.build_app()):
+    with prompted_settings_registered(), tai42_app.bound(instance.build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/private", ".", owner="x")
         stage_stored_file(records, "x/named", ".", owner="x", visibility="shared", shared_with=["q"])
@@ -205,12 +204,12 @@ async def test_a_save_beside_a_setting_the_deployment_sets_to_a_private_file_is_
 async def test_a_deployment_s_start_with_a_setting_naming_a_private_file_is_not_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    register_prompted_settings(monkeypatch)
-    monkeypatch.setenv(PROMPT_ENV, _PRIVATE)
-    recapture_deployment_env()
+    with prompted_settings_registered():
+        monkeypatch.setenv(PROMPT_ENV, _PRIVATE)
+        recapture_deployment_env()
 
-    async with instance.app.app_context(Manifest.model_validate({"mcp": []})):
-        assert os.environ[PROMPT_ENV] == _PRIVATE
+        async with instance.app.app_context(Manifest.model_validate({"mcp": []})):
+            assert os.environ[PROMPT_ENV] == _PRIVATE
 
 
 _MALFORMED = "hello"

@@ -176,51 +176,50 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
 ) -> None:
     _write_plugin_package(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
-    monkeypatch.setattr(settings_registry, "_BOUND_ENV", None)
     # Set through monkeypatch before any build writes it, so the key is put back as it was found.
     monkeypatch.setenv(_PLUG_KEY, "1")
-    install_boot("boot-app")
-    bind_respawn_class_env()
+    with settings_registry.registrations_kept():
+        install_boot("boot-app")
+        bind_respawn_class_env()
 
-    def _import_plugin() -> None:
-        import_or_reload_package("epochplug.provider")
+        def _import_plugin() -> None:
+            import_or_reload_package("epochplug.provider")
 
-    async def _failing_rebuild(_epoch: Epoch) -> None:
-        _import_plugin()
-        raise RuntimeError("deliberate build failure")
+        async def _failing_rebuild(_epoch: Epoch) -> None:
+            _import_plugin()
+            raise RuntimeError("deliberate build failure")
 
-    async def _rebuild(_epoch: Epoch) -> None:
-        _import_plugin()
+        async def _rebuild(_epoch: Epoch) -> None:
+            _import_plugin()
 
-    try:
-        with pytest.raises(RuntimeError, match="deliberate build failure"):
+        try:
+            with pytest.raises(RuntimeError, match="deliberate build failure"):
+                await build_and_swap_epoch(
+                    {_PLUG_KEY: "4"},
+                    rebuild=_failing_rebuild,
+                    build_serving_app=serve_sentinel("should-not-build"),
+                    ownership=DeploymentOwnership(),
+                )
+            # The discarded build's binding is dropped: nothing reports a key it never served under.
+            assert awaiting_respawn() == []
+            assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+
             await build_and_swap_epoch(
                 {_PLUG_KEY: "4"},
-                rebuild=_failing_rebuild,
-                build_serving_app=serve_sentinel("should-not-build"),
+                rebuild=_rebuild,
+                build_serving_app=serve_sentinel("new-app"),
                 ownership=DeploymentOwnership(),
             )
-        # The discarded build's binding is dropped: nothing reports a key it never served under.
-        assert awaiting_respawn() == []
-        assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+            # The cached settings sibling never registers again; the swap binds it under the
+            # env the live generation was built under.
+            assert awaiting_respawn() == []
+            assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
 
-        await build_and_swap_epoch(
-            {_PLUG_KEY: "4"},
-            rebuild=_rebuild,
-            build_serving_app=serve_sentinel("new-app"),
-            ownership=DeploymentOwnership(),
-        )
-        # The cached settings sibling never registers again; the swap binds it under the
-        # env the live generation was built under.
-        assert awaiting_respawn() == []
-        assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
-
-        monkeypatch.setenv(_PLUG_KEY, "9")
-        assert awaiting_respawn() == [_PLUG_KEY]
-    finally:
-        for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
-            del sys.modules[name]
+            monkeypatch.setenv(_PLUG_KEY, "9")
+            assert awaiting_respawn() == [_PLUG_KEY]
+        finally:
+            for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
+                del sys.modules[name]
 
 
 async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:

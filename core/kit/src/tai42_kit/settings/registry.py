@@ -553,21 +553,34 @@ def _clear_registry() -> None:
 
 
 @contextmanager
+def registrations_kept() -> Iterator[None]:
+    """Run the block; on exit the registered settings groups are again those of entry — for tests only.
+
+    The entry registrations come back without a listener being called.
+    """
+    saved = dict(_REGISTRY)
+    try:
+        yield
+    finally:
+        _REGISTRY.clear()
+        _REGISTRY.update(saved)
+
+
+@contextmanager
 def registered_only(*settings_classes: type[BaseSettings]) -> Iterator[None]:
     """Hold a registry of ``settings_classes`` alone for the block, then put the earlier one back — for tests only.
 
     The registry is cleared before the block and after it, each time with the bound respawn-class
     env; the earlier registrations come back without a listener being called.
     """
-    saved = dict(_REGISTRY)
-    _clear_registry()
-    for cls in settings_classes:
-        _register(cls)
-    try:
-        yield
-    finally:
+    with registrations_kept():
         _clear_registry()
-        _REGISTRY.update(saved)
+        for cls in settings_classes:
+            _register(cls)
+        try:
+            yield
+        finally:
+            _clear_registry()
 
 
 def _registered_infos() -> list[SettingsClassInfo]:

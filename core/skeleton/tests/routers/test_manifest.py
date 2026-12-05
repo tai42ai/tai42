@@ -406,7 +406,7 @@ async def test_secret_env_generated_key_never_lands_under_an_owned_prefix(fake, 
     assert fake.cm._manifest["mcp"][0]["config"]["headers"]["Authorization"] == f"!ENV ${{{minted}}}"
 
 
-async def test_secret_env_generated_key_refuses_when_its_root_is_owned(fake, monkeypatch):
+async def test_secret_env_generated_key_refuses_when_its_root_is_owned(fake):
     # With ``SECRET_`` itself owned no generated name can be written: a loud 400 asks for an
     # explicit key instead of minting a name the env write refuses.
     from typing import ClassVar
@@ -415,21 +415,21 @@ async def test_secret_env_generated_key_refuses_when_its_root_is_owned(fake, mon
     from tai42_kit.settings import TaiBaseSettings
     from tai42_kit.settings import registry as settings_registry
 
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
+    with settings_registry.registrations_kept():
 
-    class _SecretRootSettings(TaiBaseSettings):
-        model_config = SettingsConfigDict(env_prefix="SECRET_")
-        env_prefix_owned: ClassVar[bool] = True
+        class _SecretRootSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="SECRET_")
+            env_prefix_owned: ClassVar[bool] = True
 
-        knob: int = 1
+            knob: int = 1
 
-    fake.cm._env = {}
-    fake.cm._manifest = {"mcp": [{"title": "gh", "config": {"url": "https://x", "headers": {}}}]}
-    resp = await router.set_mcp_secret_env(
-        json_body_stand_in(
-            {"value": "s", "key_hint": "CHANNELS_TOKEN", "manifest_pointer": "mcp/0/config/headers/Authorization"}
+        fake.cm._env = {}
+        fake.cm._manifest = {"mcp": [{"title": "gh", "config": {"url": "https://x", "headers": {}}}]}
+        resp = await router.set_mcp_secret_env(
+            json_body_stand_in(
+                {"value": "s", "key_hint": "CHANNELS_TOKEN", "manifest_pointer": "mcp/0/config/headers/Authorization"}
+            )
         )
-    )
     assert resp.status_code == 400
     assert "explicit 'key'" in response_error(resp)
     assert fake.cm._env == {}

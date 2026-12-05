@@ -35,14 +35,12 @@ def _isolated_registry():
     defines never stays registered.
     """
     saved = (cache_registry._CACHE_CLEARS, cache_registry._RESET_HOOKS, cache_registry._stamp_roster)
-    saved_groups = dict(registry._REGISTRY)
     cache_registry._CACHE_CLEARS = dict(saved[0])
     cache_registry._RESET_HOOKS = dict(saved[1])
     cache_registry._stamp_roster = list(saved[2])
-    yield
+    with registry.registrations_kept():
+        yield
     cache_registry._CACHE_CLEARS, cache_registry._RESET_HOOKS, cache_registry._stamp_roster = saved
-    registry._REGISTRY.clear()
-    registry._REGISTRY.update(saved_groups)
 
 
 def test_settings_cache_caches_and_resets():

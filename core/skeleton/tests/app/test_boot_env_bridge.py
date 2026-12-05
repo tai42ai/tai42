@@ -235,9 +235,9 @@ def _settings_module_unregistered(monkeypatch: pytest.MonkeyPatch, module: str) 
 
     from tai42_kit.settings import registry as settings_registry
 
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
     monkeypatch.delitem(sys.modules, module, raising=False)
-    yield
+    with settings_registry.registrations_kept():
+        yield
     sys.modules.pop(module, None)
 
 

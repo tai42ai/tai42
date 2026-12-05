@@ -35,7 +35,7 @@ from tai42_skeleton.tools.holder_kinds import HolderKind
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._process_app import run_in_app_context
 from ..template._manager_fixtures import _manager
 
@@ -469,27 +469,27 @@ async def test_the_role_referee_propagates_a_store_fault(monkeypatch: pytest.Mon
 async def test_the_setting_referee_reads_every_templated_text_setting_the_store_holds_unapplied(
     monkeypatch: pytest.MonkeyPatch, value: Any, expected: list[ReferenceHolder]
 ) -> None:
-    register_prompted_settings(monkeypatch)
-    serve_stored_settings(monkeypatch, {} if value is None else {PROMPT_ENV: json.dumps(value)})
-    assert await template_delete_referees._settings_referee(GATE) == expected
+    with prompted_settings_registered():
+        serve_stored_settings(monkeypatch, {} if value is None else {PROMPT_ENV: json.dumps(value)})
+        assert await template_delete_referees._settings_referee(GATE) == expected
 
 
 async def test_the_setting_referee_reads_a_setting_the_hosting_layer_set(monkeypatch: pytest.MonkeyPatch) -> None:
     from .._deployment_env import recapture_deployment_env
 
-    register_prompted_settings(monkeypatch)
-    monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "jq/gate"}))
-    recapture_deployment_env()
-    serve_stored_settings(monkeypatch, {})
-    assert await template_delete_referees._settings_referee(GATE) == [
-        _holder(holder_kinds.SETTING, PROMPT_ENV, "prompt")
-    ]
+    with prompted_settings_registered():
+        monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "jq/gate"}))
+        recapture_deployment_env()
+        serve_stored_settings(monkeypatch, {})
+        assert await template_delete_referees._settings_referee(GATE) == [
+            _holder(holder_kinds.SETTING, PROMPT_ENV, "prompt")
+        ]
 
 
 async def test_the_setting_referee_propagates_a_malformed_value_naming_the_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    register_prompted_settings(monkeypatch)
-    serve_stored_settings(monkeypatch, {PROMPT_ENV: json.dumps({"id": "jq/gate", "content": ".a"})})
-    with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
-        await template_delete_referees._settings_referee(GATE)
+    with prompted_settings_registered():
+        serve_stored_settings(monkeypatch, {PROMPT_ENV: json.dumps({"id": "jq/gate", "content": ".a"})})
+        with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
+            await template_delete_referees._settings_referee(GATE)

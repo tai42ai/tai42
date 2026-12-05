@@ -42,13 +42,11 @@ def _restore_process_env_and_registry() -> Iterator[None]:
     """Restore ``os.environ``, the epoch's loaded-key tracker and the settings registry around each test."""
     env = dict(os.environ)
     loaded = set(applied_env._loaded_env_keys)
-    registered = dict(settings_registry._REGISTRY)
-    yield
+    with settings_registry.registrations_kept():
+        yield
     os.environ.clear()
     os.environ.update(env)
     applied_env._loaded_env_keys = loaded
-    settings_registry._REGISTRY.clear()
-    settings_registry._REGISTRY.update(registered)
     reset_all_settings()
 
 

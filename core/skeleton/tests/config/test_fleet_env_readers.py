@@ -56,13 +56,8 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture
 def isolated_registry() -> Iterator[None]:
     """Registrations and reader declarations a test makes are dropped at its end."""
-    saved = dict(settings_registry._REGISTRY)
-    declared = dict(env_readers_mod._DECLARED)
-    yield
-    settings_registry._REGISTRY.clear()
-    settings_registry._REGISTRY.update(saved)
-    env_readers_mod._DECLARED.clear()
-    env_readers_mod._DECLARED.update(declared)
+    with settings_registry.registrations_kept(), env_readers_mod.declarations_kept():
+        yield
 
 
 def _define_plugin_groups() -> tuple[type[BaseSettings], type[BaseSettings]]:
@@ -114,19 +109,18 @@ def _row_readers() -> dict[str, tuple[EnvReader, ...]]:
 def test_a_worker_without_a_plugin_s_settings_owns_what_the_worker_with_them_owns(
     monkeypatch: pytest.MonkeyPatch, isolated_registry: None, deployment: dict[str, str]
 ) -> None:
-    plugin, conn = _define_plugin_groups()
-    for key, value in deployment.items():
-        monkeypatch.setenv(key, value)
-    recapture_deployment_env()
-    universe = _UNIVERSE + _every_registered_name()
-    written = dict.fromkeys(universe, "stored")
-    with_plugin = DeploymentOwnership()
-    a_owns = with_plugin.owned(universe)
-    a_refuses = with_plugin.changed_writes(written, {})
-    a_keys, a_readers = published_deployment_keys(), _row_readers()
+    with settings_registry.registrations_kept():
+        _define_plugin_groups()
+        for key, value in deployment.items():
+            monkeypatch.setenv(key, value)
+        recapture_deployment_env()
+        universe = _UNIVERSE + _every_registered_name()
+        written = dict.fromkeys(universe, "stored")
+        with_plugin = DeploymentOwnership()
+        a_owns = with_plugin.owned(universe)
+        a_refuses = with_plugin.changed_writes(written, {})
+        a_keys, a_readers = published_deployment_keys(), _row_readers()
 
-    for cls in (plugin, conn):
-        del settings_registry._REGISTRY[f"{cls.__module__}.{cls.__qualname__}"]
     for key in deployment:
         monkeypatch.delenv(key)
     recapture_deployment_env()

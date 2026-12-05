@@ -6,15 +6,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from tai42_contract.doors import DoorDeclaration
-from tai42_kit.doors import register_door
-from tai42_kit.doors import registry as door_registry
+from tai42_kit.doors import register_door, registrations_kept
 
 
 @contextmanager
 def held_door(declaration: DoorDeclaration) -> Iterator[None]:
-    """Register ``declaration`` for the block and drop it from the committed generation after."""
-    register_door(declaration)
-    try:
+    """Register ``declaration`` for the block; the committed doors are those of entry after it."""
+    with registrations_kept():
+        register_door(declaration)
         yield
-    finally:
-        door_registry._DOORS.committed().pop(declaration.name, None)  # pyright: ignore[reportPrivateUsage]

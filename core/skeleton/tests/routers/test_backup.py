@@ -43,7 +43,7 @@ from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._fakes.write_span import ExclusiveWriteStore
 from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
@@ -1453,11 +1453,11 @@ _EVERYONE_SHARED = StoredFileOwnership(owner="deployment", visibility="shared", 
 @pytest.fixture
 def stored_env(monkeypatch) -> Iterator[dict[str, str]]:
     """The settings the hold reads, as stored; no policy or role store; an admin restores."""
-    register_prompted_settings(monkeypatch)
-    store = serve_stored_settings(monkeypatch)
-    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
-    with bound_caller(monkeypatch, admin=True):
-        yield store.env
+    with prompted_settings_registered():
+        store = serve_stored_settings(monkeypatch)
+        monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+        with bound_caller(monkeypatch, admin=True):
+            yield store.env
 
 
 def _shared_file(monkeypatch, records: MemoryStoredFileOwnership, *, registry=None) -> _FakeResourceManager:

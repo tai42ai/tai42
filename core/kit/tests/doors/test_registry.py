@@ -24,13 +24,8 @@ def _door(name: str = "api:presets", **overrides: object) -> DoorDeclaration:
 
 @pytest.fixture(autouse=True)
 def _isolated_registry() -> Iterator[None]:
-    doors.abort_staging()
-    saved = dict(door_registry._DOORS.committed())  # pyright: ignore[reportPrivateUsage]
-    doors.reset_registry()
-    yield
-    doors.abort_staging()
-    doors.reset_registry()
-    door_registry._DOORS.committed().update(saved)  # pyright: ignore[reportPrivateUsage]
+    with doors.registrations_fresh():
+        yield
 
 
 def test_a_registered_declaration_is_looked_up_by_name() -> None:
@@ -86,3 +81,33 @@ def test_a_failed_build_leaves_the_promoted_generation_as_it_was() -> None:
     doors.register_door(_door("plugin:acme/relay"))
     doors.abort_staging()
     assert [declaration.name for declaration in doors.declared_doors()] == ["api:presets"]
+
+
+def _door_names() -> list[str]:
+    return [declaration.name for declaration in doors.declared_doors()]
+
+
+def test_registrations_kept_drops_a_door_registered_in_the_block_and_gives_entry_back() -> None:
+    doors.register_door(_door("api:presets"))
+
+    with doors.registrations_kept():
+        doors.register_door(_door("plugin:acme/relay"))
+        assert _door_names() == ["api:presets", "plugin:acme/relay"]
+
+    assert _door_names() == ["api:presets"]
+
+
+def test_registrations_fresh_runs_the_block_on_no_door_and_no_staging_and_gives_entry_back() -> None:
+    doors.register_door(_door("api:presets"))
+    doors.begin_staging()
+    doors.register_door(_door("plugin:acme/relay"))
+
+    with doors.registrations_fresh():
+        assert _door_names() == []
+        with pytest.raises(UndeclaredDoorError):
+            doors.lookup_door_staged("plugin:acme/relay")
+        doors.register_door(_door("plugin:acme/inside"))
+
+    assert doors.lookup_door_staged("plugin:acme/relay") == _door("plugin:acme/relay")
+    doors.abort_staging()
+    assert _door_names() == ["api:presets"]

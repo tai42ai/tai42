@@ -38,6 +38,7 @@ from tai42_kit.settings.registry import (
     _resolve_default,
     changes_only_by_respawn,
     registered_only,
+    registrations_kept,
 )
 
 from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
@@ -1174,4 +1175,23 @@ def test_registered_only_puts_the_earlier_registrations_back_without_calling_a_l
         pass
 
     assert calls == []
+    assert _registered_names() == {"BoundPoolSettings"}
+
+
+@pytest.mark.usefixtures("_no_registration_listeners")
+def test_registrations_kept_drops_a_group_registered_in_the_block_and_restores_the_entry_ones_without_a_listener():
+    _bound_group()
+    calls: list[str] = []
+    on_settings_registered(lambda info: calls.append(info.name))
+
+    with registrations_kept():
+
+        class KeptOutSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="KEPTOUT_")
+
+            name: str = ""
+
+        assert _registered_names() == {"BoundPoolSettings", "KeptOutSettings"}
+
+    assert calls == ["KeptOutSettings"]
     assert _registered_names() == {"BoundPoolSettings"}

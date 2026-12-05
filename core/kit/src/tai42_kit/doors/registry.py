@@ -11,6 +11,7 @@ A lookup is a dict read in process: no store is touched.
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager
 
 from tai42_contract.doors import DoorConflictError, DoorDeclaration, UndeclaredDoorError
 
@@ -63,6 +64,16 @@ def declared_doors() -> list[DoorDeclaration]:
 def reset_registry() -> None:
     """Clear the generation under construction."""
     _DOORS.write_target().clear()
+
+
+def registrations_kept() -> AbstractContextManager[None]:
+    """Run the block; on exit the committed doors are again those registered on entry."""
+    return _DOORS.committed_kept()
+
+
+def registrations_fresh() -> AbstractContextManager[None]:
+    """Run the block on no doors and no staging; on exit those of entry are back."""
+    return _DOORS.fresh()
 
 
 def begin_staging() -> None:

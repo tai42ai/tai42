@@ -45,7 +45,7 @@ from .._fakes.owner_share import record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
-from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 
 NAMED = "x/named"
 PRIVATE = "x/private"
@@ -78,13 +78,13 @@ def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership
 
 
 @pytest.fixture
-def configurations(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> _Configurations:
-    register_prompted_settings(monkeypatch)
-    configured = _Configurations(files)
-    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
-    monkeypatch.setattr(roles_module, "role_store", lambda: configured)
-    monkeypatch.setattr(ac_store_module, "access_control_store", lambda: configured)
-    return configured
+def configurations(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership) -> Iterator[_Configurations]:
+    with prompted_settings_registered():
+        configured = _Configurations(files)
+        monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
+        monkeypatch.setattr(roles_module, "role_store", lambda: configured)
+        monkeypatch.setattr(ac_store_module, "access_control_store", lambda: configured)
+        yield configured
 
 
 @pytest.fixture

@@ -8,6 +8,8 @@ from tai42_kit.doors.registry import (
     lookup_door,
     lookup_door_staged,
     register_door,
+    registrations_fresh,
+    registrations_kept,
     reset_registry,
 )
 
@@ -19,5 +21,7 @@ __all__ = [
     "lookup_door",
     "lookup_door_staged",
     "register_door",
+    "registrations_fresh",
+    "registrations_kept",
     "reset_registry",
 ]

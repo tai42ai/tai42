@@ -17,8 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tai42_kit.doors import declared_doors
-from tai42_kit.doors import registry as door_registry
+from tai42_kit.doors import declared_doors, registrations_kept
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -60,11 +59,8 @@ def _fixture_plugins_on_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Put the fixture plugins on ``sys.path``; restore the doors after."""
     monkeypatch.syspath_prepend(str(_DIST_ROOT))
     _forget_fixture_packages()
-    committed_doors = dict(door_registry._DOORS.committed())  # pyright: ignore[reportPrivateUsage]
-    yield
-    restored = door_registry._DOORS.committed()  # pyright: ignore[reportPrivateUsage]
-    restored.clear()
-    restored.update(committed_doors)
+    with registrations_kept():
+        yield
     _forget_fixture_packages()
 
 

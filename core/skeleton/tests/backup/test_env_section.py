@@ -20,7 +20,7 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._worker_bus import disable_bus
 from ..config.fake_pipeline import FakeConfigStore, _service
 
@@ -38,8 +38,7 @@ class _Restore:
 @pytest.fixture
 def target(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Restore]:
     disable_bus(monkeypatch)
-    register_prompted_settings(monkeypatch)
-    with tai42_app.bound(instance.build_app()):
+    with prompted_settings_registered(), tai42_app.bound(instance.build_app()):
         restore = _Restore(stage_gated_stored_files(monkeypatch))
 
         def from_app(cls: type[ConfigService]) -> ConfigService:

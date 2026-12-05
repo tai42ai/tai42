@@ -46,7 +46,7 @@ from .._fakes.stored_file_ownership import (
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
-from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
@@ -670,11 +670,11 @@ async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemorySt
 @pytest.fixture
 def stored_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
     """The settings the configuration referees read, as stored; no policy or role store; an admin restores."""
-    register_prompted_settings(monkeypatch)
-    store = serve_stored_settings(monkeypatch)
-    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
-    with bound_caller(monkeypatch, admin=True):
-        yield store.env
+    with prompted_settings_registered():
+        store = serve_stored_settings(monkeypatch)
+        monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+        with bound_caller(monkeypatch, admin=True):
+            yield store.env
 
 
 def _owned(shared_with: list[str] | Literal["*"] | None, owner: str = "alice") -> StoredFileOwnership:

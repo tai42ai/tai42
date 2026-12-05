@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 import pytest
 from tai42_kit.db import discover_migrations
@@ -27,13 +28,10 @@ def load_ddl() -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    """Snapshot and restore the module-global registry around each test."""
-    reg = dict(registry._GENERATION.committed())
-    registry._GENERATION.committed().clear()
-    yield
-    registry._GENERATION.committed().clear()
-    registry._GENERATION.committed().update(reg)
+def _isolate_registry() -> Iterator[None]:
+    """Run each test on no installed connectors; those of entry are back after it."""
+    with registry.registrations_fresh():
+        yield
 
 
 def test_register_and_get():
@@ -66,6 +64,17 @@ def test_reset_registry_clears():
     registry.reset_registry()
     with pytest.raises(KeyError):
         get_connector("acme")
+
+
+def test_registrations_fresh_runs_the_block_on_no_connector_and_gives_entry_back():
+    entry = installed(make_oauth_descriptor())
+    register_connector(entry)
+
+    with registry.registrations_fresh():
+        assert list_connectors() == []
+        register_connector(installed(make_oauth_descriptor(connector_id="inside")))
+
+    assert list_connectors() == [entry]
 
 
 def _seed_category_ids_from_ddl() -> set[str]:
