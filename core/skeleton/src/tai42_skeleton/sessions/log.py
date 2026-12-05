@@ -13,8 +13,11 @@ from typing import Any, Final
 
 from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.sessions.actor.ask_end_events import ASK_END_EVENTS
+from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
 from tai42_skeleton.sessions.store import sessions_read
+
+#: The most events one read of the log brings.
+READ_LIMIT: Final = 500
 
 _NEXT_SEQ_SQL: Final = "UPDATE sessions SET event_seq = event_seq + 1 WHERE id = %s RETURNING event_seq"
 
@@ -155,7 +158,7 @@ async def insert_event(
     return LoggedEvent(session_id, seq, turn, at, event, data, frame_id)
 
 
-async def read_events_after(session_id: str, after: int, *, limit: int = 500) -> list[LoggedEvent]:
+async def read_events_after(session_id: str, after: int, *, limit: int = READ_LIMIT) -> list[LoggedEvent]:
     """The log's events after ``seq`` ``after``, oldest first, at most ``limit``."""
     async with sessions_read() as conn:
         cursor = await conn.execute(_AFTER_SQL, (session_id, after, limit))
@@ -163,7 +166,7 @@ async def read_events_after(session_id: str, after: int, *, limit: int = 500) ->
 
 
 async def read_input_events_after(
-    session_id: str, input_id: str, turn: int | None, after: int, *, limit: int = 500
+    session_id: str, input_id: str, turn: int | None, after: int, *, limit: int = READ_LIMIT
 ) -> list[LoggedEvent]:
     """The input ``input_id``'s events after ``seq`` ``after`` and its turn ``turn``'s, oldest first, at most ``limit``.
 
@@ -265,6 +268,7 @@ async def log_holds(session_id: str, seq: int) -> bool:
 
 
 __all__ = [
+    "READ_LIMIT",
     "LoggedEvent",
     "ask_ended",
     "ask_raised",

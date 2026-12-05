@@ -26,14 +26,11 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
-from tai42_skeleton.sessions.actor.ask_end_events import ASK_END_EVENTS
+from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
 from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, wait_on_session_log
 from tai42_skeleton.sessions.inputs import read_input
-from tai42_skeleton.sessions.log import LoggedEvent, read_input_events_after
+from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent, read_input_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
-
-#: The most events one read of the log brings.
-_BATCH = 500
 
 
 class TurnWaitBoundError(OperationError):
@@ -94,13 +91,15 @@ class _TurnRead:
         turn's own events then read with it.
         """
         while True:
-            events = await read_input_events_after(self.session_id, self.input_id, self.turn, self.after, limit=_BATCH)
+            events = await read_input_events_after(
+                self.session_id, self.input_id, self.turn, self.after, limit=READ_LIMIT
+            )
             started = False
             for event in events:
                 if self.take(event):
                     started = True
                     break
-            if not started and len(events) < _BATCH:
+            if not started and len(events) < READ_LIMIT:
                 return
 
     def end(self) -> dict[str, Any]:

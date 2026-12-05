@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 
-from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
+from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent, read_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import events_key, read_stream, stream_position
@@ -59,12 +59,15 @@ async def first_event_after(session_id: str, after: int, ends: Callable[[LoggedE
 
     async def read() -> LoggedEvent | None:
         nonlocal after
-        for event in await read_events_after(session_id, after):
-            if ends(event):
-                return event
-            if event.seq is not None:
-                after = event.seq
-        return None
+        while True:
+            events = await read_events_after(session_id, after, limit=READ_LIMIT)
+            for event in events:
+                if ends(event):
+                    return event
+                if event.seq is not None:
+                    after = event.seq
+            if len(events) < READ_LIMIT:
+                return None
 
     return await wait_on_session_log(session_id, read)
 

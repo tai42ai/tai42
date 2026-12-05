@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from tai42_skeleton.sessions import event_wait
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, wait_on_session_log
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, first_event_after, wait_on_session_log
+from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent
 
 _LOGGED = {"seq": "4", "frame": "{}"}
 _DELTA = {"seq": "4", "delta": "1", "frame": "{}"}
@@ -92,3 +94,19 @@ async def test_a_bounded_wait_ends_once_its_bound_passed(monkeypatch: pytest.Mon
         await wait_on_session_log("s1", _Reads(answers_on=None), bound_seconds=0.05)
     assert blocks
     assert all(0 < block <= 0.05 for block in blocks)
+
+
+async def test_an_ending_event_past_one_page_of_the_log_is_answered_without_a_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    at = datetime.now(UTC)
+    log = [LoggedEvent("s1", seq, 1, at, "passed", {}, None) for seq in range(1, READ_LIMIT + 1)]
+    log.append(LoggedEvent("s1", READ_LIMIT + 1, 1, at, "ending", {}, None))
+
+    async def read_events_after(session_id: str, after: int, *, limit: int = READ_LIMIT) -> list[LoggedEvent]:
+        return [event for event in log if event.seq is not None and event.seq > after][:limit]
+
+    stream = _Stream(monkeypatch)
+    monkeypatch.setattr(event_wait, "read_events_after", read_events_after)
+    answer = await first_event_after("s1", 0, lambda event: event.event == "ending")
+    assert (answer.seq, stream.positions) == (READ_LIMIT + 1, [])
