@@ -24,7 +24,7 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, permissive_policy
+from tai42_kit.sandbox import KitSandboxSession, kit_session, permissive_policy
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
     held_runtime,
@@ -164,6 +164,23 @@ async def test_a_directory_verb_at_a_file_is_refused() -> None:
         with pytest.raises(SandboxRefusedError, match=r"^path 'afile' is not a directory$"):
             await call()
     assert await session.get_file("afile") == b"x"
+
+
+@pytest.mark.parametrize(
+    ("path", "refusal"),
+    [("afile/inner", "lies under a file"), ("afile", "is not a directory")],
+    ids=["under-a-file", "not-a-directory"],
+)
+async def test_a_directory_put_at_a_bad_path_is_refused_before_its_body_is_scanned(
+    monkeypatch: pytest.MonkeyPatch, path: str, refusal: str
+) -> None:
+    _, session = await _session("bad-path-unscanned")
+    await session.put_file("afile", b"x")
+    scanned: list[bytes] = []
+    monkeypatch.setattr(kit_session, "check_tar_stream", scanned.append)
+    with pytest.raises(SandboxRefusedError, match=f"^path '{path}' {refusal}$"):
+        await session.put_file(path, tar_of(("file", "kept.txt", b"x")), directory=True)
+    assert scanned == []
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["file", "tar"])

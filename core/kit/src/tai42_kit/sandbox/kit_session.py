@@ -212,13 +212,12 @@ class KitSandboxSession(SandboxSession):
             runtime.check_verb("put_directory")
         async with self._transfer_timeout(verb="put_file", path=path):
             walked = await self._walked(runtime, path)
-            if directory:
-                await asyncio.to_thread(check_tar_stream, data)
             if walked.existing_directory is None:
                 raise SandboxRefusedError(f"path {path!r} lies under a file")
             if directory:
                 if walked.entry is not None and walked.entry.kind != "directory":
                     raise _not_a_directory(path)
+                await asyncio.to_thread(check_tar_stream, data)
                 await _named(runtime.put_directory(walked.path, data), path=path)
                 return
             if walked.entry is not None:
