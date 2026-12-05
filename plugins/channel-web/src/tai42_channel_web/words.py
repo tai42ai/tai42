@@ -73,6 +73,7 @@ class TransportWords(_Words):
     wrong_site: ReplyText | None = Field(default=None, description="The request came from another site (HTTP 403).")
     not_listening: ReplyText | None = Field(default=None, description="No route answers this chat (HTTP 404).")
     already_answered: ReplyText | None = Field(default=None, description="The question was already answered (409).")
+    question_closed: ReplyText | None = Field(default=None, description="The question was withdrawn (409).")
     busy: ReplyText | None = Field(default=None, description="The assistant is shedding load (HTTP 429 or 503).")
     not_switched_on: ReplyText | None = Field(default=None, description="The deployment runs no chat store (501).")
     too_long: ReplyText | None = Field(

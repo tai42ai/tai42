@@ -283,7 +283,8 @@ async def deliver_with_retry(
     and any failure of the fallback, is terminal.
 
     The retry policy is read from the interactions settings at each decision, never kept across
-    an await. A backoff that finds the question no longer pending sends nothing more and returns.
+    an await. Every attempt after the delivery's first reads whether the question is still pending
+    and sends nothing more where it is not.
 
     Every exit — a send that succeeded, the fall-through, a terminal failure after its prune, a
     cancellation's unwind — reports the delivery over and completes the settle an end that
@@ -408,8 +409,9 @@ async def _attempt_loop(
 ) -> SendOutcome | None:
     """The retry loop of :func:`deliver_with_retry` over one frame, reporting each attempt to ``attempts``.
 
-    Returns the outcome of the attempt that succeeded, or ``None`` when a backoff found the
-    question no longer pending (an end beat the failure); raises the failure no retry is left for.
+    Returns the outcome of the attempt that succeeded, or ``None`` when an attempt after the
+    delivery's first found the question no longer pending (an end beat it); raises the failure no
+    retry is left for.
     """
     loop = asyncio.get_running_loop()
     attempt = 0
@@ -430,13 +432,14 @@ async def _attempt_loop(
         try:
             if retry_in is not None:
                 await asyncio.sleep(retry_in)
-                if not await _still_pending(store, interaction_id):
-                    logger.info(
-                        "interaction %s ended during the channel %r delivery's backoff; nothing more is sent",
-                        interaction_id,
-                        channel,
-                    )
-                    return None
+            # The delivery's first attempt follows the persist that made the question pending.
+            if attempts.count and not await _still_pending(store, interaction_id):
+                logger.info(
+                    "interaction %s ended before the channel %r delivery's next attempt; nothing more is sent",
+                    interaction_id,
+                    channel,
+                )
+                return None
             # Read after any backoff wait, so a deadline that passed during it is refused too.
             _refuse_expired(delivery_frame, interaction_id)
             # Each attempt is bounded by what is left of the budget: a plugin that

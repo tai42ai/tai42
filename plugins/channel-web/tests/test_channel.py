@@ -35,12 +35,13 @@ from tai42_contract.interactions.models import (
 from tai42_channel_web import channel as channel_module
 from tai42_channel_web.channel import WebChannel
 
-from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, make_delivery, make_notification
+from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakePipeline, FakeRedis, make_delivery, make_notification
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
 _TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 _QUESTION_KEY = "channel:web:question:int-1"
+_END_KEY = "channel:web:question-end:int-1"
 
 
 def _only_entry(fake: FakeRedis) -> dict:
@@ -113,8 +114,16 @@ def _settled_frames(fake: FakeRedis) -> list[dict]:
     ]
 
 
+_DEADLINE = datetime.now(UTC) + timedelta(hours=1)
+
+
 def _settlement(end: str, interaction_id: str = "int-1") -> ChannelSettlement:
-    return ChannelSettlement(interaction_id=interaction_id, recipient=f"{IDENTITY}:{VISITOR_ID}", end=end)  # type: ignore[arg-type]
+    return ChannelSettlement(
+        interaction_id=interaction_id,
+        recipient=f"{IDENTITY}:{VISITOR_ID}",
+        timeout_at=_DEADLINE,
+        end=end,  # type: ignore[arg-type]
+    )
 
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
@@ -130,6 +139,9 @@ async def test_settle_appends_one_settled_frame_and_claims_the_record(
     assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": end}
     assert "answer" not in frame
     assert _QUESTION_KEY not in fake_redis.store
+    # The end is left to the deadline for a forward of the plugin's own door still in flight.
+    assert fake_redis.store[_END_KEY] == end
+    assert fake_redis.expire_at_ms[_END_KEY] == int(_DEADLINE.timestamp() * 1000)
 
 
 async def test_a_second_settle_appends_nothing(fake_redis: FakeRedis):
@@ -147,29 +159,26 @@ async def test_settle_of_a_question_never_reserved_appends_nothing(fake_redis: F
     assert _TRANSCRIPT_KEY not in fake_redis.streams
 
 
-async def test_settle_of_a_record_that_does_not_exist_makes_one_read_and_opens_no_transaction(
+async def test_settle_of_a_record_that_does_not_exist_writes_the_end_and_reads_in_one_batch_and_opens_no_transaction(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
-    reads: list[str] = []
-    transactions: list[object] = []
-    read = fake_redis.get
-    open_pipeline = fake_redis.pipeline
+    batches: list[tuple[bool, list[tuple[str, str]]]] = []
 
-    async def _counted_read(key: str) -> str | None:
-        reads.append(key)
-        return await read(key)
+    class _LoggedPipeline(FakePipeline):
+        async def execute(self) -> list[object]:
+            batches.append((self._transaction, [(name, args[0]) for name, args, _ in self._queued]))
+            return await super().execute()
 
-    def _counted_pipeline() -> object:
-        transactions.append(object())
-        return open_pipeline()
-
-    monkeypatch.setattr(fake_redis, "get", _counted_read)
-    monkeypatch.setattr(fake_redis, "pipeline", _counted_pipeline)
+    monkeypatch.setattr(
+        fake_redis, "pipeline", lambda transaction=True: _LoggedPipeline(fake_redis, transaction=transaction)
+    )
 
     await WebChannel().settle(_settlement("answered", interaction_id="int-never"))
 
-    assert reads == ["channel:web:question:int-never"]
-    assert transactions == []
+    assert batches == [
+        (False, [("set", "channel:web:question-end:int-never"), ("get", "channel:web:question:int-never")])
+    ]
+    assert fake_redis.expire_at_ms["channel:web:question-end:int-never"] == int(_DEADLINE.timestamp() * 1000)
 
 
 async def test_settle_after_the_plugin_s_own_forward_appends_nothing(fake_redis: FakeRedis):

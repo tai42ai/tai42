@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -265,7 +266,9 @@ def test_settle_is_optional_and_does_not_tighten_the_check():
     assert getattr(no_settle, "settle", None) is None
     member = getattr(with_settle, "settle", None)
     assert member is not None
-    settlement = ChannelSettlement(interaction_id="int-1", recipient="alice", end="answered")
+    settlement = ChannelSettlement(
+        interaction_id="int-1", recipient="alice", timeout_at=datetime(2030, 1, 1, tzinfo=UTC), end="answered"
+    )
     asyncio.run(member(settlement))
     assert with_settle.settled == [settlement]
     assert not hasattr(Channel, "settle")

@@ -31,7 +31,7 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
-from .._helpers import record_settles
+from .._helpers import record_settles, settle_deadline
 from ._continuation_support import async_req, await_continuation_tasks, configure_interactions_store, make_captured
 from ._continuation_support import make_wired as _make_wired
 
@@ -68,8 +68,15 @@ def _delivered(request: InteractionRequest) -> InteractionRequest:
     return request.model_copy(update={"channel": "neutral", "recipient": "r1"})
 
 
-def _settled(interaction_id: str, end: str) -> tuple[str, ChannelSettlement]:
-    return ("neutral", ChannelSettlement(interaction_id=interaction_id, recipient="r1", end=end))  # type: ignore[arg-type]
+def _settled(request: InteractionRequest, end: str) -> tuple[str, ChannelSettlement]:
+    """The settle the channel that delivered ``request`` is handed for ``end``."""
+    settlement = ChannelSettlement(
+        interaction_id=request.interaction_id,
+        recipient="r1",
+        timeout_at=settle_deadline(request.timeout_at),
+        end=end,  # type: ignore[arg-type]
+    )
+    return ("neutral", settlement)
 
 
 async def _add_delivered(wired, request: InteractionRequest, *, over: bool = True) -> None:
@@ -160,10 +167,12 @@ async def test_a_caller_addressed_ask_owes_nothing(wired):
 # --- the completion ------------------------------------------------------------------------------
 
 
-async def _owe(wired, interaction_id: str, *, over: bool = True) -> None:
-    """A delivered question withdrawn before its deadline, its settle owed."""
-    await _add_delivered(wired, async_req(wired.store, iid=interaction_id), over=over)
+async def _owe(wired, interaction_id: str, *, over: bool = True) -> InteractionRequest:
+    """A delivered question withdrawn before its deadline, its settle owed; the question's request."""
+    request = async_req(wired.store, iid=interaction_id)
+    await _add_delivered(wired, request, over=over)
     await _end(wired, "withdrawal", interaction_id)
+    return request
 
 
 async def test_the_completion_returns_where_nothing_is_owed(wired, settles):
@@ -172,19 +181,33 @@ async def test_the_completion_returns_where_nothing_is_owed(wired, settles):
     assert settles == []
 
 
-async def test_the_completion_clears_a_settle_past_its_deadline_and_calls_nothing(wired, settles):
+async def _past_deadline_record(wired, interaction_id: str, *, over: bool) -> None:
+    """A settle owed past its deadline, due now; ``over``: its delivery reported its exit."""
     await wired.fake.hset(
-        wired.store.settle_due_key("late"),
+        wired.store.settle_due_key(interaction_id),
         mapping={"channel": "neutral", "recipient": "r1", "end": "withdrawn", "attempts": "0", "deadline_ms": "1"},
     )
-    await wired.fake.zadd(wired.store.settle_due_index_key, {"late": 0})
-    await wired.store.mark_delivery_over(wired.fake, "late", _ms(datetime.now(UTC) + timedelta(hours=1)))
+    await wired.fake.zadd(wired.store.settle_due_index_key, {interaction_id: 0})
+    if over:
+        await wired.store.mark_delivery_over(wired.fake, interaction_id, _ms(datetime.now(UTC) + timedelta(hours=1)))
 
-    await complete_owed_settle(wired.fake, wired.store, "late")
+
+def _levels(caplog, interaction_id: str) -> list[int]:
+    return [r.levelno for r in caplog.records if interaction_id in r.getMessage()]
+
+
+@pytest.mark.parametrize(("over", "level"), [(True, logging.INFO), (False, logging.WARNING)])
+async def test_the_completion_clears_a_settle_past_its_deadline_and_calls_nothing(wired, settles, caplog, over, level):
+    await _past_deadline_record(wired, "late", over=over)
+
+    with caplog.at_level(logging.INFO, logger=settle_module.__name__):
+        assert await complete_owed_settle(wired.fake, wired.store, "late") is False
 
     assert settles == []
     assert await _owed(wired, "late") is None
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "late") is None
+    # A delivery that never reported its exit is the lapse the contract states, logged louder.
+    assert _levels(caplog, "late") == [level]
 
 
 async def test_the_completion_leaves_the_settle_to_a_delivery_still_running(wired, settles):
@@ -196,24 +219,24 @@ async def test_the_completion_leaves_the_settle_to_a_delivery_still_running(wire
     assert await _owed(wired, "run") is not None
 
 
-async def test_the_completion_settles_the_channel_and_clears_the_record(wired, settles):
-    await _owe(wired, "done")
+async def test_the_completion_settles_the_channel_with_the_question_s_deadline_and_clears_the_record(wired, settles):
+    request = await _owe(wired, "done")
 
     await complete_owed_settle(wired.fake, wired.store, "done")
 
-    assert settles == [_settled("done", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     assert await _owed(wired, "done") is None
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "done") is None
 
 
 async def test_a_channel_fault_leaves_the_record_for_the_reaper_and_is_logged(wired, monkeypatch, caplog):
     settles = record_settles(monkeypatch, faults=1)
-    await _owe(wired, "fault")
+    request = await _owe(wired, "fault")
 
     with caplog.at_level(logging.ERROR, logger=settle_module.__name__):
         await complete_owed_settle(wired.fake, wired.store, "fault")
 
-    assert settles == [_settled("fault", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     assert await _owed(wired, "fault") is not None
     assert any("fault" in record.getMessage() for record in caplog.records if record.levelno == logging.ERROR)
 
@@ -241,22 +264,24 @@ async def test_a_channel_that_declares_no_settle_member_clears_the_record(wired,
 
 
 async def test_an_answer_at_the_inbox_settles_the_delivery_answered(wired, captured, settles):
-    await _add_delivered(wired, async_req(wired.store, iid="a1"))
+    request = async_req(wired.store, iid="a1")
+    await _add_delivered(wired, request)
 
     await _answered_at_the_inbox("a1", "yes")
 
-    assert settles == [_settled("a1", "answered")]
+    assert settles == [_settled(request, "answered")]
     assert await _owed(wired, "a1") is None
 
 
 async def test_an_answer_that_lost_its_claim_settles_nothing_more(wired, captured, settles):
-    await _add_delivered(wired, async_req(wired.store, iid="a2"))
+    request = async_req(wired.store, iid="a2")
+    await _add_delivered(wired, request)
     await _answered_at_the_inbox("a2", "first")
 
     with pytest.raises(ConflictError):
         await _answered_at_the_inbox("a2", "second")
 
-    assert settles == [_settled("a2", "answered")]
+    assert settles == [_settled(request, "answered")]
 
 
 async def test_a_question_no_channel_delivered_settles_nothing(wired, captured, settles):
@@ -279,40 +304,43 @@ async def test_a_door_that_ends_a_question_whose_delivery_still_runs_leaves_its_
 async def test_a_person_s_cancel_of_a_session_s_ask_settles_the_delivery_withdrawn_where_it_won(
     wired, captured, settles
 ):
-    await _add_delivered(wired, async_req(wired.store, iid="c1"))
+    request = async_req(wired.store, iid="c1")
+    await _add_delivered(wired, request)
     state = await wired.store.get_state(wired.fake, "c1")
     assert state is not None
 
     assert await cancel_session_ask(wired.fake, wired.store, state) is True
     assert await cancel_session_ask(wired.fake, wired.store, state) is False
 
-    assert settles == [_settled("c1", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
 
 
 async def test_a_session_s_own_withdrawal_settles_the_delivery_withdrawn_where_it_won(wired, settles):
-    await _add_delivered(wired, async_req(wired.store, iid="w1"))
+    request = async_req(wired.store, iid="w1")
+    await _add_delivered(wired, request)
 
     assert await withdraw_session_ask("w1", "stopped") is True
     assert await withdraw_session_ask("w1", "stopped") is False
 
-    assert settles == [_settled("w1", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
 
 
 async def test_a_withdrawal_whose_settle_faults_is_completed_by_the_reaper(wired, monkeypatch):
     settles = record_settles(monkeypatch, faults=1)
-    await _add_delivered(wired, async_req(wired.store, iid="w2"))
+    request = async_req(wired.store, iid="w2")
+    await _add_delivered(wired, request)
 
     assert await withdraw_session_ask("w2", "stopped") is True
     # The command's re-execution finds the ask resolved: nothing is written or settled by it.
     assert await withdraw_session_ask("w2", "stopped") is False
-    assert settles == [_settled("w2", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     owed = await _owed(wired, "w2")
     assert owed is not None
     assert owed.attempts == 0
 
     assert await reaper_module.redeliver_due_settles_once() == 1
 
-    assert settles == [_settled("w2", "withdrawn")] * 2
+    assert settles == [_settled(request, "withdrawn")] * 2
     assert await _owed(wired, "w2") is None
 
 
@@ -354,11 +382,11 @@ async def _due_now(wired, interaction_id: str) -> None:
 
 
 async def test_the_settle_leg_completes_a_due_record_whose_delivery_is_over(wired, settles):
-    await _owe(wired, "r1")
+    request = await _owe(wired, "r1")
 
     assert await reaper_module.redeliver_due_settles_once() == 1
 
-    assert settles == [_settled("r1", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     assert await _owed(wired, "r1") is None
 
 
@@ -374,38 +402,19 @@ async def test_the_settle_leg_leaves_a_record_whose_delivery_still_runs_to_its_b
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "r2") > _ms(datetime.now(UTC))
 
 
-async def _past_deadline_record(wired, interaction_id: str) -> None:
-    await wired.fake.hset(
-        wired.store.settle_due_key(interaction_id),
-        mapping={"channel": "neutral", "recipient": "r1", "end": "answered", "attempts": "0", "deadline_ms": "1"},
-    )
-    await _due_now(wired, interaction_id)
-
-
-async def test_the_settle_leg_clears_a_record_past_its_deadline_whose_delivery_never_ended_with_a_warning(
-    wired, settles, caplog
+@pytest.mark.parametrize(("over", "level"), [(True, logging.INFO), (False, logging.WARNING)])
+async def test_the_settle_leg_clears_a_record_past_its_deadline_through_the_completion(
+    wired, settles, caplog, over, level
 ):
-    await _past_deadline_record(wired, "r3")
+    await _past_deadline_record(wired, "r3", over=over)
 
-    with caplog.at_level(logging.INFO, logger=reaper_module.__name__):
+    with caplog.at_level(logging.INFO):
         assert await reaper_module.redeliver_due_settles_once() == 0
 
     assert settles == []
     assert await _owed(wired, "r3") is None
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "r3") is None
-    assert [r.levelno for r in caplog.records if "r3" in r.getMessage()] == [logging.WARNING]
-
-
-async def test_the_settle_leg_clears_a_record_past_its_deadline_whose_delivery_ended_at_info(wired, settles, caplog):
-    await _past_deadline_record(wired, "r4")
-    await wired.store.mark_delivery_over(wired.fake, "r4", _ms(datetime.now(UTC) + timedelta(hours=1)))
-
-    with caplog.at_level(logging.INFO, logger=reaper_module.__name__):
-        assert await reaper_module.redeliver_due_settles_once() == 0
-
-    assert settles == []
-    assert await _owed(wired, "r4") is None
-    assert [r.levelno for r in caplog.records if "r4" in r.getMessage()] == [logging.INFO]
+    assert [(r.name, r.levelno) for r in caplog.records if "r3" in r.getMessage()] == [(settle_module.__name__, level)]
 
 
 async def test_the_settle_leg_reconciles_an_orphan_member_off_with_a_warning(wired, settles, caplog):
@@ -530,12 +539,13 @@ def _open_sync_request(store, iid: str) -> InteractionRequest:
 
 
 async def test_a_sync_wait_cancelled_while_pending_settles_the_delivery_withdrawn(monkeypatch, wired, settles):
-    await _add_delivered(wired, _open_sync_request(wired.store, "s3"))
+    request = _open_sync_request(wired.store, "s3")
+    await _add_delivered(wired, request)
 
     task = await _cancelled_while_waiting(monkeypatch, wired.store, "s3")
 
     assert task.cancelled()
-    assert settles == [_settled("s3", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     assert await _owed(wired, "s3") is None
 
 
@@ -555,12 +565,13 @@ async def test_a_settle_fault_in_a_cancelled_sync_wait_is_logged_and_the_cancell
     monkeypatch, wired, caplog
 ):
     settles = record_settles(monkeypatch, faults=1)
-    await _add_delivered(wired, _open_sync_request(wired.store, "s5"))
+    request = _open_sync_request(wired.store, "s5")
+    await _add_delivered(wired, request)
 
     with caplog.at_level(logging.ERROR, logger=settle_module.__name__):
         task = await _cancelled_while_waiting(monkeypatch, wired.store, "s5")
 
     assert task.cancelled()
-    assert settles == [_settled("s5", "withdrawn")]
+    assert settles == [_settled(request, "withdrawn")]
     assert await _owed(wired, "s5") is not None
     assert any(record.levelno == logging.ERROR for record in caplog.records)

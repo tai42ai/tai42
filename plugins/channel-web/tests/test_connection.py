@@ -12,9 +12,9 @@ from tai42_channel_web.store.questions import (
     claim_question,
     release_question,
     reserve_question,
-    restore_question,
 )
 from tai42_channel_web.store.registrations import drop_session, register_session, resolve_session
+from tai42_channel_web.store.settlement import restore_question, settle_question
 from tai42_channel_web.store.transcript import append_answered, append_media, append_message, append_question
 
 from .conftest import CALLBACK, IDENTITY, SESSION_TOKEN, VISITOR_ID, FakeRedis, _deadline
@@ -41,7 +41,8 @@ async def test_every_store_op_raises_when_redis_url_unset(fake_redis: FakeRedis,
         reserve_question("int-1", record),
         release_question("int-1"),
         claim_question("int-1"),
-        restore_question("int-1", record, 5),
+        restore_question("int-1", record),
+        settle_question("int-1", "answered", _deadline()),
     ):
         with pytest.raises(ValueError, match="CHANNEL_WEB_REDIS_URL"):
             await call

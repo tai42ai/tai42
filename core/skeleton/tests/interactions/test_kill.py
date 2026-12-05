@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import SendOutcome
+from tai42_contract.channels import ChannelSettlement, SendOutcome
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     AnswerFormat,
@@ -27,7 +27,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.interactions import park_kill as kit_park_kill
 from tai42_kit.interactions.park_kill import register_park_kill_handler
-from tests._helpers import AddressingChannel
+from tests._helpers import AddressingChannel, settle_deadline
 
 from tai42_skeleton.interactions import authorization
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -134,7 +134,7 @@ async def _add_park(
     chain_keys: list[str] | None = None,
     continuation_tool: str = "resume_tool",
     park_context: StateContext | None = None,
-) -> None:
+) -> InteractionRequest:
     now = datetime.now(UTC)
     deadline = now + timedelta(hours=1)
     request = InteractionRequest(
@@ -174,6 +174,17 @@ async def _add_park(
     if channel is not None:
         # The channel's delivery of the ask has ended.
         await wired.store.mark_delivery_over(wired.fake, iid, int(deadline.timestamp() * 1000))
+    return request
+
+
+def _withdrawn(request: InteractionRequest) -> ChannelSettlement:
+    """The settle the channel that delivered ``request`` is handed when a kill withdraws it."""
+    return ChannelSettlement(
+        interaction_id=request.interaction_id,
+        recipient=request.recipient,
+        timeout_at=settle_deadline(request.timeout_at),
+        end="withdrawn",
+    )
 
 
 def _recording_handler(record: list[tuple[str, str]]):
@@ -1051,33 +1062,29 @@ _ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 async def test_kill_settles_the_channel_delivery_withdrawn_before_firing_the_terminal(
     wired, monkeypatch, kill_handlers
 ):
-    from tai42_contract.channels import ChannelSettlement
-
     ledger: list[tuple[Any, ...]] = []
     stub = _StubChannel(ledger)
     _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     _register(_recording_handler([]))
-    await _add_park(wired, iid="k1", delivery=_ADDRESS, run_delivery_id="rd-w1", channel="stub", recipient="r1")
+    k1 = await _add_park(wired, iid="k1", delivery=_ADDRESS, run_delivery_id="rd-w1", channel="stub", recipient="r1")
 
     assert await kill_park(wired.fake, wired.store, "k1", "kg", reason="cancelled") == "pruned"
 
-    assert stub.settled == [ChannelSettlement(interaction_id="k1", recipient="r1", end="withdrawn")]
+    assert stub.settled == [_withdrawn(k1)]
     # The channel's hold is free before the door's terminal is fired.
     assert [entry[0] for entry in ledger] == ["settle", "deliver"]
     assert not await _kill_due_present(wired, "k1")
 
 
 async def test_kill_of_a_run_less_park_settles_the_channel_delivery(wired, monkeypatch, kill_handlers):
-    from tai42_contract.channels import ChannelSettlement
-
     ledger: list[tuple[Any, ...]] = []
     stub = _StubChannel(ledger)
     _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
-    await _add_park(wired, iid="rl1", delivery=None, run_delivery_id=None, channel="stub", recipient="r1")
+    rl1 = await _add_park(wired, iid="rl1", delivery=None, run_delivery_id=None, channel="stub", recipient="r1")
 
     assert await kill_park(wired.fake, wired.store, "rl1", "kg", reason="cancelled") == "pruned"
 
-    assert stub.settled == [ChannelSettlement(interaction_id="rl1", recipient="r1", end="withdrawn")]
+    assert stub.settled == [_withdrawn(rl1)]
     assert await wired.store.get_state(wired.fake, "rl1") is None
     # A run-less park has no run to deliver a terminal to.
     assert ledger == [("settle", "rl1", "withdrawn")]
@@ -1122,14 +1129,13 @@ async def test_kill_of_an_unknown_channel_delivers_its_terminal_and_leaves_the_s
 
 
 async def test_a_kill_whose_settle_faults_completes_and_the_settle_leg_settles_again(wired, monkeypatch, kill_handlers):
-    from tai42_contract.channels import ChannelSettlement
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     ledger: list[tuple[Any, ...]] = []
     stub = _StubChannel(ledger, fail_first=True)
     _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     _register(_recording_handler([]))
-    await _add_park(wired, iid="wr", delivery=_ADDRESS, run_delivery_id="rd-wr", channel="stub", recipient="r1")
+    wr = await _add_park(wired, iid="wr", delivery=_ADDRESS, run_delivery_id="rd-wr", channel="stub", recipient="r1")
 
     result = await kill_park(
         wired.fake, wired.store, "wr", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN
@@ -1143,7 +1149,7 @@ async def test_a_kill_whose_settle_faults_completes_and_the_settle_leg_settles_a
     await wired.fake.zadd(wired.store.settle_due_index_key, {"wr": 0})
     assert await reaper_module.redeliver_due_settles_once() == 1
 
-    assert stub.settled == [ChannelSettlement(interaction_id="wr", recipient="r1", end="withdrawn")] * 2
+    assert stub.settled == [_withdrawn(wr)] * 2
     assert ledger == [
         ("settle", "wr", "withdrawn"),
         ("deliver", PARK_COMPLETION_WITHDRAWN),
@@ -1380,7 +1386,6 @@ def _deliver_statuses(tools: _Tools) -> list[str]:
 async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_nothing(
     wired, monkeypatch, kill_handlers
 ):
-    from tai42_contract.channels import ChannelSettlement
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     ledger: list[tuple[Any, ...]] = []
@@ -1389,7 +1394,7 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
     seen: list[str] = []
     _register(_owning_handler({"p1", _K1}, seen), tool="agent_resume")
     # p1 is the run's own ask; A is the ask of the run nested under the call p1's run waits on (K1).
-    await _add_park(
+    p1 = await _add_park(
         wired,
         iid="p1",
         delivery=_ADDRESS,
@@ -1398,7 +1403,7 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
         recipient="r1",
         continuation_tool="agent_resume",
     )
-    await _add_park(
+    a = await _add_park(
         wired,
         iid="A",
         delivery=_ADDRESS,
@@ -1415,8 +1420,8 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
     assert await wired.store.get_state(wired.fake, "p1") is None
     assert (await _removed_events(wired))["p1"]["reason"] == "cancelled"
     assert stub.settled == [
-        ChannelSettlement(interaction_id="A", recipient="r2", end="withdrawn"),
-        ChannelSettlement(interaction_id="p1", recipient="r1", end="withdrawn"),
+        _withdrawn(a),
+        _withdrawn(p1),
     ]
     # A's own completion first, then the caller waiting on its call, then the run's other park.
     assert seen == ["A", _K1, "p1"]
@@ -1466,7 +1471,6 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
 async def test_a_member_not_ready_does_not_fail_the_door(wired, monkeypatch, kill_handlers, caplog):
     import logging
 
-    from tai42_contract.channels import ChannelSettlement
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     ledger: list[tuple[Any, ...]] = []
@@ -1474,7 +1478,7 @@ async def test_a_member_not_ready_does_not_fail_the_door(wired, monkeypatch, kil
     tools = _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     not_ready = {"A"}
     _register(_owning_handler({"p1", "A", _K1}, [], not_ready=not_ready))
-    await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-m", channel="stub", recipient="r1")
+    p1 = await _add_park(wired, iid="p1", delivery=_ADDRESS, run_delivery_id="rd-m", channel="stub", recipient="r1")
     await _add_park(wired, iid="A", delivery=_ADDRESS, run_delivery_id="rd-m", chain_keys=[_K1])
 
     with caplog.at_level(logging.WARNING):
@@ -1484,7 +1488,7 @@ async def test_a_member_not_ready_does_not_fail_the_door(wired, monkeypatch, kil
 
     assert result == "pruned"
     assert await wired.store.get_state(wired.fake, "p1") is None
-    assert stub.settled == [ChannelSettlement(interaction_id="p1", recipient="r1", end="withdrawn")]
+    assert stub.settled == [_withdrawn(p1)]
     assert _deliver_statuses(tools) == [PARK_COMPLETION_WITHDRAWN]
     assert not await _kill_due_present(wired, "p1")
     assert await _kill_due_present(wired, "A")

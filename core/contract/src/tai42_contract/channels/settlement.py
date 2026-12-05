@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Literal, TypeIs, get_args
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -10,19 +11,26 @@ from pydantic import BaseModel, ConfigDict, field_validator
 SettlementEnd = Literal["answered", "withdrawn"]
 
 
+def is_settlement_end(value: str) -> TypeIs[SettlementEnd]:
+    """Whether ``value`` is one of the ends a :class:`ChannelSettlement` carries."""
+    return value in get_args(SettlementEnd)
+
+
 class ChannelSettlement(BaseModel):
     """One delivered question that ended: release what the channel kept for it and settle what its medium shows.
 
-    ``interaction_id`` and ``recipient`` are the two facts the channel reserved under at
-    delivery: the id of the question and the address the :class:`ChannelDelivery` carried
+    ``interaction_id``, ``recipient`` and ``timeout_at`` are the three facts the channel was
+    handed at delivery: the id of the question, the address the :class:`ChannelDelivery` carried
     (``None`` when the delivery named none, so the channel resolves its own default exactly
-    as its ``deliver`` did). ``end`` is how the question ended: ``answered`` or ``withdrawn``.
+    as its ``deliver`` did) and the question's deadline. ``end`` is how the question ended:
+    ``answered`` or ``withdrawn``.
     """
 
     model_config = ConfigDict(frozen=True)
 
     interaction_id: str
     recipient: str | None = None  # the address the ChannelDelivery carried; None -> the channel's own default
+    timeout_at: datetime  # tz-aware; the deadline the ChannelDelivery carried
     end: SettlementEnd
 
     @field_validator("recipient")
@@ -31,3 +39,11 @@ class ChannelSettlement(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("recipient must be a non-empty address when present")
         return value
+
+    @field_validator("timeout_at")
+    @classmethod
+    def _ensure_tz_aware(cls, value: datetime) -> datetime:
+        # A naive deadline compared against an aware ``now()`` raises TypeError at use time.
+        if value.tzinfo is None:
+            raise ValueError("timeout_at must be timezone-aware (UTC)")
+        return value.astimezone(UTC)

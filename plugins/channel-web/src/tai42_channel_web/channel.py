@@ -472,13 +472,14 @@ class WebChannel:
     async def settle(self, settlement: ChannelSettlement) -> None:
         """Settle a delivered question that ended elsewhere: claim its record and append one ``chat.settled`` frame.
 
-        Nothing held — the question was forwarded by this plugin's own door, lapsed, or settled
-        already — appends nothing. The frame lands on the transcript pair ``deliver`` stored in the
-        record, together with the claim. A store fault raises a retryable
-        :class:`ChannelDeliveryError` and leaves the record for the retry.
+        The end is left first, to the question's deadline, for a forward of this plugin's own door
+        still in flight: the restore after a lost forward settles the card with it. Nothing held —
+        forwarded by that door, in such a forward, or settled already — appends nothing here. The frame lands
+        on the transcript pair ``deliver`` stored in the record, together with the claim. A store
+        fault raises a retryable :class:`ChannelDeliveryError` and leaves the record for the retry.
         """
         try:
-            record = await settle_question(settlement.interaction_id, settlement.end)
+            record = await settle_question(settlement.interaction_id, settlement.end, settlement.timeout_at)
         except RedisError as exc:
             raise ChannelDeliveryError(
                 f"could not settle the question {settlement.interaction_id}: {exc}", retryable=True

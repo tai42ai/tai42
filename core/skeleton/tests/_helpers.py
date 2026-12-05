@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.channels import (
@@ -20,6 +21,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.app import bus_settings as bus_settings_module
 from tai42_skeleton.channels import settle as settle_module
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
+from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 
@@ -118,6 +120,11 @@ class _SettlingChannel:
             raise ChannelDeliveryError("settle store unreachable", retryable=True)
 
 
+def settle_deadline(timeout_at: datetime) -> datetime:
+    """The deadline a settle hands the channel for a question due at ``timeout_at``, kept by the store to the ms."""
+    return datetime.fromtimestamp(int(timeout_at.timestamp() * 1000) / 1000, UTC)
+
+
 def record_settles(monkeypatch: pytest.MonkeyPatch, *, faults: int = 0) -> list[tuple[str, ChannelSettlement]]:
     """Resolve every channel the platform settles a delivery on to a neutral settling channel; its ledger.
 
@@ -155,3 +162,29 @@ async def await_add_event(fake_redis, store, timeout: float = 2.0) -> tuple[str,
                 return fields["interaction_id"], fields["group_id"]
         await asyncio.sleep(0.01)
     raise AssertionError("no interaction.add event was written")
+
+
+def delivery_window(seconds: float) -> DeadlineWindow:
+    """An ask's time window of ``seconds`` from now, on the running loop's clock."""
+    now = datetime.now(UTC)
+    return DeadlineWindow(
+        budget=seconds,
+        created_at=now,
+        timeout_at=now + timedelta(seconds=seconds),
+        deadline=asyncio.get_running_loop().time() + seconds,
+    )
+
+
+def delivery_frame(
+    window: DeadlineWindow, *, interaction_id: str = "i-1", recipient: str | None = None, question: str = "?"
+) -> ChannelDelivery:
+    """A text question's delivery frame due at ``window``'s deadline."""
+    return ChannelDelivery(
+        interaction_id=interaction_id,
+        recipient=recipient,
+        question=question,
+        answer_format="text",
+        sensitive=False,
+        callback_url="https://h.example/api/interactions/callback/tk",
+        timeout_at=window.timeout_at,
+    )

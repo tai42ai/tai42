@@ -7,14 +7,14 @@ the retry backoff.
 
 from __future__ import annotations
 
-import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, SendOutcome
 from tai42_kit.settings import reset_all_settings
-from tests._helpers import AddressingChannel, pending_question_store
+from tests._helpers import AddressingChannel, delivery_frame, delivery_window, pending_question_store
 
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import deliver_with_retry
@@ -40,28 +40,6 @@ class _RecordingChannel(AddressingChannel):
         return self.outcome(notification, [])
 
 
-def _frame(timeout_at: datetime) -> ChannelDelivery:
-    return ChannelDelivery(
-        interaction_id="i-1",
-        question="?",
-        answer_format="text",
-        sensitive=False,
-        callback_url="https://h.example/api/interactions/callback/tk",
-        timeout_at=timeout_at,
-    )
-
-
-def _window(seconds: float = 30.0) -> DeadlineWindow:
-    now = datetime.now(UTC)
-    loop = asyncio.get_running_loop()
-    return DeadlineWindow(
-        budget=seconds,
-        created_at=now,
-        timeout_at=now + timedelta(seconds=seconds),
-        deadline=loop.time() + seconds,
-    )
-
-
 @pytest.fixture(autouse=True)
 def _store(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx) -> InteractionStore:
     return pending_question_store(monkeypatch, fake_redis, fake_client_ctx, "i-1")
@@ -83,12 +61,17 @@ def pruned(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-async def _deliver(channel: _RecordingChannel, frame: ChannelDelivery) -> None:
+def _window_due(timeout_at: datetime) -> DeadlineWindow:
+    """A window with the budget left on the loop's clock whose stored deadline is ``timeout_at``."""
+    return replace(delivery_window(30), timeout_at=timeout_at)
+
+
+async def _deliver(channel: _RecordingChannel, window: DeadlineWindow) -> None:
     await deliver_with_retry(
         channel,
-        DeliveryFrames(first=frame, fallback=None),
+        DeliveryFrames(first=delivery_frame(window), fallback=None),
         InteractionStore("tai:interactions"),
-        _window(),
+        window,
         channel="probe",
         recipient=None,
         interaction_id="i-1",
@@ -103,7 +86,7 @@ async def test_a_delivery_past_its_deadline_is_never_sent_and_the_question_is_pr
     # A sync frame whose timeout passed, or an async park whose expiry passed: same refusal.
     channel = _RecordingChannel()
     with pytest.raises(ChannelDeliveryError, match="already timed out") as caught:
-        await _deliver(channel, _frame(datetime.now(UTC) - past))
+        await _deliver(channel, _window_due(datetime.now(UTC) - past))
     assert channel.delivered == []
     assert caught.value.retryable is False
     assert "nothing was sent" in str(caught.value)
@@ -126,15 +109,15 @@ async def test_a_deadline_passing_during_the_backoff_is_refused_before_the_next_
             return start + timedelta(seconds=2 if channel.delivered else 0)
 
     monkeypatch.setattr(delivery_module, "datetime", _Clock)
-    frame = _frame(start + timedelta(seconds=1))
+    window = _window_due(start + timedelta(seconds=1))
     with pytest.raises(ChannelDeliveryError, match="already timed out"):
-        await _deliver(channel, frame)
+        await _deliver(channel, window)
     assert len(channel.delivered) == 1
     assert pruned == ["i-1", "event:i-1"]
 
 
 async def test_a_live_delivery_is_sent(pruned):
     channel = _RecordingChannel()
-    await _deliver(channel, _frame(datetime.now(UTC) + timedelta(minutes=5)))
+    await _deliver(channel, _window_due(datetime.now(UTC) + timedelta(minutes=5)))
     assert len(channel.delivered) == 1
     assert pruned == []

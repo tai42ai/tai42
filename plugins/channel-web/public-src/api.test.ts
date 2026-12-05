@@ -346,6 +346,20 @@ describe('answerQuestion', () => {
     await expect(answerQuestion('int-1', true)).rejects.toThrow(/already answered/i);
   });
 
+  it('names the end a lost answer met by its code, never the door text', async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was closed', code: 'question_closed' }),
+    );
+    const closed = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((closed as ChatApiError).message).toBe('That question was closed.');
+
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was already answered', code: 'already_answered' }),
+    );
+    const answered = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((answered as ChatApiError).message).toBe('That question was already answered.');
+  });
+
   it('names the answer, not a message, when the door refuses the value', async () => {
     fetchMock.mockResolvedValue(reply(422, { error: 'answer must be a finite number' }));
 
@@ -529,6 +543,16 @@ describe("the route's refusal words", () => {
     fetchMock.mockResolvedValueOnce(reply(422, { error: 'answer must be a finite number' }));
     const refused = await answerQuestion('int-1', Infinity).catch((err: unknown) => err);
     expect((refused as ChatApiError).message).toBe('Your reply was refused.');
+  });
+
+  it("draws a lost answer's end from its own member", async () => {
+    mountShellWithWords({ question_closed: 'Closed by the agent.' });
+
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was closed', code: 'question_closed' }),
+    );
+    const closed = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((closed as ChatApiError).message).toBe('Closed by the agent.');
   });
 
   it('draws the attachment and entry-gate codes from their members', async () => {

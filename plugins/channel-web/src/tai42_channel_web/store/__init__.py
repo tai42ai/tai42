@@ -37,14 +37,16 @@ through the shared connection helpers in :mod:`connection`:
   answer door checks ownership first); ``claim_question`` claims it with ``GETDEL``
   for the answer door's forward (atomic — a duplicate answer POST gets ``None``);
   ``watch_question`` and ``queue_question_claim`` read and remove it inside a
-  caller's WATCH/MULTI transaction; ``restore_question`` puts it back
-  with ``SET NX`` after a failed forward, refused with a loud log rather than
-  clobbering a newer reservation, and refused again once the record has already been
-  restored ``max_restores`` times.
-* :mod:`settlement` — a question's settle: its record claimed and its ``chat.settled``
-  frame appended in one WATCH/MULTI transaction under the pair's ``transcript_order``,
-  so a fault leaves the record for a retry and a claim the answer door takes first
-  leaves nothing to settle.
+  caller's WATCH/MULTI transaction. Beside it, the end mark
+  ``channel:web:question-end:{id}``, living to the question's deadline, holds the end
+  the platform's settle left.
+* :mod:`settlement` — a question's end meeting its record. The settle writes the end
+  mark, then reads the record, and claims it and appends its ``chat.settled`` frame in
+  one WATCH/MULTI transaction under the pair's ``transcript_order``, so a fault leaves
+  the record for a retry and a claim the answer door takes first leaves nothing to
+  settle. ``restore_question`` puts a lost forward's record back with ``SET NX``, then
+  reads the end mark and settles the card with an end it finds; a record already
+  standing under the id raises.
 * :mod:`forms` — an ask-less form's submission record, the string key
   ``channel:web:form:{token}`` holding the transcript pair its card was appended to,
   the form's answer schema, and the prompt message. Unlike a question record it is

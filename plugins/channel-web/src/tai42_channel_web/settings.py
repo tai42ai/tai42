@@ -61,12 +61,12 @@ class WebSettings(TaiBaseSettings):
     # resolves it, so a cookie-less GET loop leaves short-lived keys behind instead
     # of one full-TTL registration per request.
     session_pending_ttl_seconds: int = Field(default=600, gt=0)
-    # How often ONE question's record may be put back after a refused or failed
-    # forward before it is left dropped. Each restore buys another forward, so an
-    # uncapped one is an unauthenticated loop over the interactions callback door's
-    # own rate limit, which is keyed on this server's egress IP and shared with every
-    # other channel's answer forwards.
-    max_answer_restores: int = Field(default=5, gt=0)
+    # How many times a visitor may re-answer ONE question whose answer the callback door
+    # refused. Each re-answer is another forward, so an uncapped one is an unauthenticated
+    # loop over the interactions callback door's own rate limit, which is keyed on this
+    # server's egress IP and shared with every other channel's answer forwards. The
+    # question's record stays for the platform's settle however often it was refused.
+    max_answer_retries: int = Field(default=5, gt=0)
     # Bytes; the bounded read cap on the POST doors that take a visitor body.
     # Counted as ACTUAL bytes read, never a declared ``Content-Length``; over-cap is
     # a loud 413, never a truncated body.

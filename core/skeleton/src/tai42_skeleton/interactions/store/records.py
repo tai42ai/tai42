@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
-from tai42_contract.channels import SettlementEnd
+from tai42_contract.channels import SettlementEnd, is_settlement_end
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
@@ -357,13 +357,13 @@ def _settle_due_mapping(channel: str, recipient: str | None, end: SettlementEnd,
 def decode_settle_due(interaction_id: str, fields: dict[str, str]) -> SettleDue:
     """The :class:`SettleDue` a record's ``fields`` hold; a field a writer always sets is required."""
     end = fields["end"]
-    if end not in ("answered", "withdrawn"):
+    if not is_settlement_end(end):
         raise ValueError(f"settle-due record of {interaction_id!r} names no settlement end: {end!r}")
     return SettleDue(
         interaction_id=interaction_id,
         channel=fields["channel"],
         recipient=fields.get("recipient"),
-        end=end,  # type: ignore[arg-type]
+        end=end,
         attempts=int(fields["attempts"]),
         deadline_ms=int(fields["deadline_ms"]),
     )

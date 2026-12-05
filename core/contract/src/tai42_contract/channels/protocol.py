@@ -143,29 +143,32 @@ class Channel(Protocol):
     :class:`ChannelDeliveryError` ONLY on a genuine send failure the caller logs, never
     for a transient it can ignore.
 
-    A channel that keeps something per delivered question, or whose medium shows a question's
-    state, MAY also declare one OPTIONAL method, ``async def settle(self, settlement:
-    ChannelSettlement) -> None`` — the same documented-member convention, NOT a Protocol method,
-    read defensively with ``getattr(channel, "settle", None)``. The platform calls it for every
-    end of a delivered question before the question's ``timeout_at`` that is not the channel's own
-    forwarded reply — an answer at another door or at the question's own page, a cancel, a
-    withdrawal, an erase of the question's thread, route or person — with ``settlement.end`` naming
-    the end, ``answered`` or ``withdrawn``. The platform records what it owes in the write that ends
-    the question and calls until the channel accepted the call or the deadline passed, so the call
-    MUST be idempotent and a no-op when nothing is held (already forwarded, settled, never
-    reserved). The channel releases EVERYTHING it reserved or cached for
+    A channel that keeps something per delivered question, or whose medium shows a question's state,
+    MAY also declare one OPTIONAL method, ``async def settle(self, settlement: ChannelSettlement) ->
+    None`` — the same documented-member convention, NOT a Protocol method, read defensively with
+    ``getattr(channel, "settle", None)``. The platform calls it for every end of a delivered
+    question before the question's ``timeout_at`` that is not the channel's own forwarded reply — an
+    answer at another door or at the question's own page, a cancel, a withdrawal, an erase of the
+    question's thread, route or person — with ``settlement.end`` naming the end, ``answered`` or
+    ``withdrawn``, and ``settlement.timeout_at`` the question's deadline, the clock everything the
+    channel keeps or writes for the question lapses with. The platform records what it owes in the
+    write that ends the question and, once the delivery that reserved it has returned, calls until
+    the channel accepted the call or the deadline passed, so the call MUST be idempotent and a no-op
+    when nothing is held (already forwarded, settled, never reserved). A delivery that never returns
+    — its worker lost inside the send — is never settled: what it reserved lapses with the
+    question's ``timeout_at``. The channel releases EVERYTHING it reserved or cached for
     ``settlement.interaction_id`` at delivery — the per-address pending correlation, any
     per-interaction sidecar or record — resolving the address from ``settlement.recipient`` exactly
     as its ``deliver`` resolved ``delivery.recipient``, and settles what its medium shows of the
-    question. It MUST compare the stored interaction id and never drop a hold another ask now has
-    on the same address. What a channel keeps for a delivered question lapses with the question's
+    question. It MUST compare the stored interaction id and never drop a hold another ask now has on
+    the same address. What a channel keeps for a delivered question lapses with the question's
     ``timeout_at``, within the second (a hold is reserved for the whole seconds left, rounded up),
     so an expiry is each side's own clock: at or past the deadline nothing is owed and nothing is
     called. It touches no message already sent on the medium: the question sent stays where it is,
     and a late reply to it takes the inbound answer ladder's no-longer-pending path. It raises
     :class:`ChannelDeliveryError` (``retryable=True`` for a transient store fault) only on a fault,
-    never for "nothing to release". A channel that keeps nothing and
-    shows nothing of a question omits the member.
+    never for "nothing to release". A channel that keeps nothing and shows nothing of a question
+    omits the member.
 
     A channel whose medium allows a free-form reply only within a window after the client's
     last message MAY also declare one OPTIONAL method, ``async def reply_window(self, *,

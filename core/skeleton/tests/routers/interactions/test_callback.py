@@ -19,7 +19,7 @@ from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_D
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
 from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _render_confirm_page
 
-from ..._helpers import await_add_event
+from ..._helpers import await_add_event, settle_deadline
 from ._harness import (
     _BINDING,
     _answer_bound,
@@ -92,7 +92,10 @@ async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wi
 
     assert _json(first)["data"]["status"] == "answered"
     assert _json(second)["data"]["status"] == "already_answered"
-    assert wired.settles == [("neutral", ChannelSettlement(interaction_id="i1", recipient="r1", end="answered"))]
+    settlement = ChannelSettlement(
+        interaction_id="i1", recipient="r1", timeout_at=settle_deadline(request.timeout_at), end="answered"
+    )
+    assert wired.settles == [("neutral", settlement)]
 
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):

@@ -6065,6 +6065,11 @@ var Ql = $({
 		description: "The question was already answered (409)."
 	},
 	{
+		name: "question_closed",
+		label: "Question closed",
+		description: "The question was withdrawn (409)."
+	},
+	{
 		name: "busy",
 		label: "Busy",
 		description: "The assistant is shedding load (HTTP 429 or 503)."

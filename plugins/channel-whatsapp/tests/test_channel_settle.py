@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -30,6 +31,8 @@ from .conftest import (
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
+# The deadline the settled questions were delivered with.
+_DEADLINE = datetime.now(UTC) + timedelta(minutes=5)
 _WABA_ID = "WABA-100"
 _FORM_SCHEMA = {
     "type": "object",
@@ -80,7 +83,14 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     with pytest.raises(PendingQuestionExistsError):
         await channel.deliver(_form_delivery("int-B"))
 
-    await channel.settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end=end))  # type: ignore[arg-type]
+    await channel.settle(
+        ChannelSettlement(
+            interaction_id="int-A",
+            recipient=ALLOWED_A,
+            timeout_at=_DEADLINE,
+            end=end,  # type: ignore[arg-type]
+        )
+    )
 
     fake_httpx.responses.append(_accepted("wamid.B"))
     await channel.deliver(_form_delivery("int-B"))
@@ -92,15 +102,21 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
 async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis):
     await _reserve("int-A")
 
-    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-X", recipient=ALLOWED_A, end="withdrawn"))
+    await WhatsAppChannel().settle(
+        ChannelSettlement(interaction_id="int-X", recipient=ALLOWED_A, timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert _held_by(fake_redis) == "int-A"
 
 
 async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
-    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
+    await WhatsAppChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, timeout_at=_DEADLINE, end="withdrawn")
+    )
     # A second settle of the same ask is the same no-op.
-    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
+    await WhatsAppChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert fake_redis.store == {}
 
@@ -110,7 +126,7 @@ async def test_settle_without_a_recipient_touches_nothing(fake_redis: FakeRedis)
     before = dict(fake_redis.store)
     events_before = list(fake_redis.events)
 
-    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", end="withdrawn"))
+    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", timeout_at=_DEADLINE, end="withdrawn"))
 
     # ``deliver`` refuses a missing recipient before any reservation, so there is nothing to release.
     assert fake_redis.store == before
@@ -126,7 +142,9 @@ async def test_settle_drops_the_endpoint_form_sidecar(fake_redis: FakeRedis):
     await cache_endpoint_form("int-A", form, delivery.timeout_at)
     assert await get_endpoint_form("int-A") is not None
 
-    await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
+    await WhatsAppChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert await get_endpoint_form("int-A") is None
     assert _held_by(fake_redis) is None
@@ -141,5 +159,7 @@ async def test_settle_store_fault_raises_a_retryable_delivery_error(
     monkeypatch.setattr(fake_redis, "eval", _down)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await WhatsAppChannel().settle(ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, end="withdrawn"))
+        await WhatsAppChannel().settle(
+            ChannelSettlement(interaction_id="int-A", recipient=ALLOWED_A, timeout_at=_DEADLINE, end="withdrawn")
+        )
     assert excinfo.value.retryable is True

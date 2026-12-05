@@ -36,7 +36,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
 from .._fakes.recording_monitoring import RecordingMonitoring
-from .._helpers import pending_question_store, set_public_base_url
+from .._helpers import delivery_frame, delivery_window, pending_question_store, set_public_base_url
 
 
 class _FlakyChannel(AddressingChannel):
@@ -187,35 +187,13 @@ class _AlwaysRetryableFailure(AddressingChannel):
         return self.outcome(notification, [])
 
 
-def _window(seconds: float) -> DeadlineWindow:
-    now = datetime.now(UTC)
-    return DeadlineWindow(
-        budget=seconds,
-        created_at=now,
-        timeout_at=now + timedelta(seconds=seconds),
-        deadline=asyncio.get_running_loop().time() + seconds,
-    )
-
-
-def _frame(window: DeadlineWindow) -> ChannelDelivery:
-    """A delivery frame due at the window's own deadline, so the dispatcher's expiry guard passes it."""
-    return ChannelDelivery(
-        interaction_id="i-1",
-        question="proceed?",
-        answer_format="text",
-        sensitive=False,
-        callback_url="https://h.example/api/interactions/callback/tk",
-        timeout_at=window.timeout_at,
-    )
-
-
 async def _deliver(
     monkeypatch: pytest.MonkeyPatch, channel_obj: Any, settings: InteractionsSettings, window: DeadlineWindow
 ) -> None:
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
     await delivery_module.deliver_with_retry(
         channel_obj,
-        DeliveryFrames(first=_frame(window), fallback=None),
+        DeliveryFrames(first=delivery_frame(window, question="proceed?"), fallback=None),
         InteractionStore("tai:interactions"),
         window,
         channel="synthetic",
@@ -250,7 +228,7 @@ async def test_the_last_delivery_attempt_says_not_retryable(monkeypatch, backend
     channel_obj = _AlwaysRetryableFailure()
 
     with pytest.raises(ChannelDeliveryError):
-        await _deliver(monkeypatch, channel_obj, settings, _window(30))
+        await _deliver(monkeypatch, channel_obj, settings, delivery_window(30))
 
     assert channel_obj.attempts == 2
     assert _retryable_flags(backend) == [True, False]
@@ -263,7 +241,7 @@ async def test_a_window_too_short_for_the_backoff_says_not_retryable_and_stops(m
     channel_obj = _AlwaysRetryableFailure()
 
     with pytest.raises(ChannelDeliveryError):
-        await _deliver(monkeypatch, channel_obj, settings, _window(5))
+        await _deliver(monkeypatch, channel_obj, settings, delivery_window(5))
 
     assert channel_obj.attempts == 1
     assert _retryable_flags(backend) == [False]
@@ -292,7 +270,7 @@ async def test_the_retry_decision_is_made_once_per_failed_attempt_and_drives_the
     monkeypatch.setattr(delivery_module.asyncio, "sleep", recording_sleep)
 
     with pytest.raises(ChannelDeliveryError):
-        await _deliver(monkeypatch, _AlwaysRetryableFailure(), settings, _window(30))
+        await _deliver(monkeypatch, _AlwaysRetryableFailure(), settings, delivery_window(30))
 
     assert calls == [1, 2, 3]
     assert sleeps == [0.01, 0.02]

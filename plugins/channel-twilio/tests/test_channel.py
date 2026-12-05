@@ -3,6 +3,8 @@ payload, tier split, reservation ordering, and the correlation-free notify path.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import httpx
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, ChannelNotification, Correlation
@@ -23,6 +25,8 @@ from .conftest import FakeHttpx, FakeRedis, make_delivery, response
 
 pytestmark = pytest.mark.usefixtures("twilio_env")
 
+# The deadline the settled questions were delivered with.
+_DEADLINE = datetime.now(UTC) + timedelta(minutes=5)
 _ACCOUNT_SID = "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 _MESSAGES_URL = f"https://api.twilio.com/2010-04-01/Accounts/{_ACCOUNT_SID}/Messages.json"
 
@@ -783,7 +787,14 @@ async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
     with pytest.raises(PendingQuestionExistsError):
         await channel.deliver(make_delivery(interaction_id="int-B", recipient="+15550000003"))
 
-    await channel.settle(ChannelSettlement(interaction_id="int-A", recipient="+15550000003", end=end))  # type: ignore[arg-type]
+    await channel.settle(
+        ChannelSettlement(
+            interaction_id="int-A",
+            recipient="+15550000003",
+            timeout_at=_DEADLINE,
+            end=end,  # type: ignore[arg-type]
+        )
+    )
 
     fake_httpx.responses.append(_accepted())
     await channel.deliver(make_delivery(interaction_id="int-B", recipient="+15550000003"))
@@ -796,7 +807,9 @@ async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis
     fake_httpx.responses.append(_accepted())
     await TwilioChannel().deliver(make_delivery(interaction_id="int-A", recipient="+15550000003"))
 
-    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-X", recipient="+15550000003", end="withdrawn"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-X", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert _pair_holder(fake_redis, "+15550000003") == "int-A"
 
@@ -804,8 +817,12 @@ async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis
 async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
     from tai42_contract.channels import ChannelSettlement
 
-    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", recipient="+15550000003", end="withdrawn"))
-    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", recipient="+15550000003", end="withdrawn"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert fake_redis.store == {}
 
@@ -820,7 +837,7 @@ async def test_settle_with_no_recipient_releases_the_default_recipients_hold(
     await TwilioChannel().deliver(make_delivery(interaction_id="int-A"))
     assert _pair_holder(fake_redis, "+15550000002") == "int-A"
 
-    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", end="withdrawn"))
+    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", timeout_at=_DEADLINE, end="withdrawn"))
 
     assert _pair_holder(fake_redis, "+15550000002") is None
 
@@ -837,7 +854,9 @@ async def test_settle_of_a_recipient_no_longer_allowlisted_still_releases(
     monkeypatch.setenv("CHANNEL_TWILIO_ALLOWED_RECIPIENTS", "whatsapp:+15550000004")
     reset_all_settings()
 
-    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", recipient="+15550000003", end="withdrawn"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert _pair_holder(fake_redis, "+15550000003") is None
 
@@ -855,6 +874,6 @@ async def test_settle_store_fault_raises_a_retryable_delivery_error(
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
         await TwilioChannel().settle(
-            ChannelSettlement(interaction_id="int-A", recipient="+15550000003", end="withdrawn")
+            ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
         )
     assert excinfo.value.retryable is True

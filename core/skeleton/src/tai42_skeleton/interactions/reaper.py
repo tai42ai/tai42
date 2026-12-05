@@ -393,11 +393,10 @@ async def redeliver_due_settles_once() -> int:
     A settle-due record stands until the channel accepted the settle: a door's channel fault, a
     delivery still running when the end committed, or a worker lost before its delivery reported
     its exit leaves it. Each due member is claimed with an advancing backoff and completed through
-    :func:`complete_owed_settle`, which leaves it to a delivery still running and keeps it on a
-    channel fault. A record past its deadline is cleared: at INFO where the delivery reported its
-    exit, at WARNING where it never did (the hold lapses with the deadline either way); a record
-    that lapsed before a pass reached it leaves an orphan member, reconciled off at WARNING. A no-op
-    (returns 0) when the interactions store is unconfigured.
+    :func:`complete_owed_settle`, which decides a record past its deadline, leaves it to a delivery
+    still running and keeps it on a channel fault; a record that lapsed before a pass reached it
+    leaves an orphan member, reconciled off at WARNING. A no-op (returns 0) when the interactions
+    store is unconfigured.
     """
     if not interactions_store_configured():
         return 0
@@ -405,7 +404,6 @@ async def redeliver_due_settles_once() -> int:
     completed = 0
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
-        now_ms = int(now.timestamp() * 1000)
         backoff_base_ms = int(interactions_settings().expiry_reaper_interval_seconds * 1000)
         backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
         for interaction_id in await store.due_settles(r, now):
@@ -419,17 +417,6 @@ async def redeliver_due_settles_once() -> int:
                         "the channel settle owed for interaction %s lapsed with its deadline before it was "
                         "completed; the channel's hold lapsed with it",
                         interaction_id,
-                    )
-                    continue
-                if now_ms >= owed.deadline_ms:
-                    over = await store.delivery_over(r, interaction_id)
-                    await store.clear_settle_due(r, interaction_id)
-                    logger.log(
-                        logging.INFO if over else logging.WARNING,
-                        "the %s settle owed for interaction %s passed its deadline uncompleted%s; cleared",
-                        owed.channel,
-                        interaction_id,
-                        "" if over else " (its delivery never reported its exit)",
                     )
                     continue
                 if await complete_owed_settle(r, store, interaction_id):

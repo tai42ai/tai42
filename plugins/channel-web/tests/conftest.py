@@ -356,10 +356,12 @@ class FakePipeline:
     A transaction follows redis-py's shape: ``watch`` and a ``get`` before ``multi`` run at
     once; ``execute`` raises ``WatchError`` when a watched key's value changed since its
     ``watch``, and applies the queued commands all or none — a command that raises leaves
-    the fake as it was before ``execute``."""
+    the fake as it was before ``execute``. A pipeline opened with ``transaction=False`` only
+    batches: the commands before one that raises stay applied."""
 
-    def __init__(self, redis: FakeRedis) -> None:
+    def __init__(self, redis: FakeRedis, *, transaction: bool = True) -> None:
         self._redis = redis
+        self._transaction = transaction
         self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self._watched: dict[str, str | None] = {}
         self._in_multi = False
@@ -404,7 +406,8 @@ class FakePipeline:
         try:
             results = [await getattr(self._redis, name)(*args, **kwargs) for name, args, kwargs in self._queued]
         except BaseException:
-            self._redis.store, self._redis.streams, self._redis.ttls = saved
+            if self._transaction:
+                self._redis.store, self._redis.streams, self._redis.ttls = saved
             raise
         finally:
             await self.reset()
@@ -416,22 +419,28 @@ class FakeRedis:
     question, and entry-gate stores use: strings (set nx/ex, get, getex, getdel,
     delete, incr), key TTLs (expire), a glob-honoring ``scan_iter``, streams (xadd
     with MAXLEN, xrange, xrevrange, xread), and pipelines. Responses are decoded
-    strings, matching the ``decode_responses=True`` the store connects with."""
+    strings, matching the ``decode_responses=True`` the store connects with. ``ttls`` holds a
+    key's ``EX`` seconds, ``expire_at_ms`` its ``PXAT`` instant."""
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
         self.store: dict[str, str] = {}
         self.streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
         self.ttls: dict[str, int] = {}
+        self.expire_at_ms: dict[str, int] = {}
         self._seq: dict[str, int] = {}
         self.events = events if events is not None else []
 
-    async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool | None:
+    async def set(
+        self, key: str, value: str, nx: bool = False, ex: int | None = None, pxat: int | None = None
+    ) -> bool | None:
         self.events.append(("redis_set", key))
         if nx and key in self.store:
             return None
         self.store[key] = value
         if ex is not None:
             self.ttls[key] = ex
+        if pxat is not None:
+            self.expire_at_ms[key] = pxat
         return True
 
     async def get(self, key: str) -> str | None:
@@ -466,8 +475,8 @@ class FakeRedis:
             if match is None or _redis_glob_match(match, key):
                 yield key
 
-    def pipeline(self) -> FakePipeline:
-        return FakePipeline(self)
+    def pipeline(self, transaction: bool = True) -> FakePipeline:
+        return FakePipeline(self, transaction=transaction)
 
     async def xadd(self, key: str, fields: dict[str, str], maxlen: int | None = None, approximate: bool = True) -> str:
         self.events.append(("redis_xadd", key))
@@ -535,7 +544,7 @@ _ENV_VARS = (
     "CHANNEL_WEB_SESSION_COOKIE_SECURE",
     "CHANNEL_WEB_SESSION_TTL_SECONDS",
     "CHANNEL_WEB_SESSION_PENDING_TTL_SECONDS",
-    "CHANNEL_WEB_MAX_ANSWER_RESTORES",
+    "CHANNEL_WEB_MAX_ANSWER_RETRIES",
     "CHANNEL_WEB_MAX_BODY_BYTES",
     "CHANNEL_WEB_MAX_STREAMS_PER_VISITOR",
     "CHANNEL_WEB_MAX_STREAMS_TOTAL",

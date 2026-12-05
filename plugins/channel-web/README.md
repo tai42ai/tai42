@@ -227,7 +227,7 @@ is optional, and a member left unset draws the built-in English:
   `page_unavailable`.
 - `transport` — the sentences the widget draws when one of its own requests is
   refused: `session_ended` (401), `wrong_site` (403), `not_listening` (404),
-  `already_answered` (409), `busy` (429 or 503), `not_switched_on` (501), `too_long`
+  `already_answered` (409), `question_closed` (409), `busy` (429 or 503), `not_switched_on` (501), `too_long`
   (413) and `not_sent` (400 or 422), each of these two with `{subject}`, `failed`
   (anything else), `attachment_gone`, `attachment_already_sent`, `entry_refused`, and
   `answer_refused` / `answer_retries_spent` (each with `{reason}`, drawn when the
@@ -279,7 +279,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_MAX_BODY_BYTES` | no (65536) | Bounded-read cap on the message and answer doors; over-cap is a `413` |
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | no (4) | Concurrent SSE streams one visitor may hold; over is a `503` |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | no (500) | Concurrent SSE streams this process may hold, across all visitors |
-| `CHANNEL_WEB_MAX_ANSWER_RESTORES` | no (5) | How often one question's record is put back after a refused forward before it is left dropped |
+| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question whose answer the callback door refused |
 | `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` | no (1000) | Exact XADD `MAXLEN` cap on a conversation's replay stream |
 | `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` | no (2592000) | Idle-transcript TTL, refreshed on every append |
 | `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES` | no (200) | Transcript entries read per page when a stream replays its backlog |
@@ -438,15 +438,16 @@ unknown token.
   "exists, but not yours"); the answer is then forwarded to the interactions callback
   and a `chat.answered` frame appended on success. For a question asked as sensitive,
   the `chat.answered` frame records that the question was answered and carries no
-  answer. A callback door that reports the
-  question already answered elsewhere → `409`, with no frame appended (the recorded
-  answer is not this visitor's). A callback door that refuses the answer → `400`, and
-  the record is put back so the visitor can re-answer — up to `MAX_ANSWER_RESTORES`
-  times, after which the question is left dropped. The `400` carries `"code":
-  "answer_refused"` while the question may be answered again and
-  `"code": "answer_retries_spent"` once it is gone, and `"reason"`, the callback
-  door's own error, when that door gave one (the widget fills it into the question's
-  `answer.rejected` / `answer.rejected_final` sentence as `{reason}`). Before
+  answer. An answer that loses to another end → `409`, no `chat.answered` frame (the
+  recorded answer is not this visitor's) and a `chat.settled` frame for that end, its
+  `"code"` naming it: `already_answered` (answered elsewhere) or `question_closed`
+  (withdrawn). A callback door that refuses the answer → `400` with `"code":
+  "answer_refused"`, and the record is put back so the visitor can re-answer — up to
+  `MAX_ANSWER_RETRIES` times; past that the door answers `400` with `"code":
+  "answer_retries_spent"` before forwarding anything, and the question stays until it
+  ends or expires. A refusal carries `"reason"`, the callback door's own error, when
+  that door gave one (the widget fills it into the question's `answer.rejected` /
+  `answer.rejected_final` sentence as `{reason}`). Before
   the forward, the record's stored callback URL is pinned against the platform's
   callback prefix (`tai42_app.interactions.callback_url_prefix()`); a record outside
   it, or a deployment with no `TAI_PUBLIC_BASE_URL`, is refused — an `ERROR`
@@ -492,7 +493,8 @@ Success bodies are `{"data": {...}}`; failures are `{"error": "<message>"}`, plu
 `"code"` on the ones a caller must tell apart from the status alone:
 `session_missing` (401), `origin_mismatch` (403), `not_a_navigation` (403),
 `entry_refused` (403, the rotate door on a gated identity), `answer_refused` and
-`answer_retries_spent` (400, the answer door) and `web_transcript_store_off` (501). The chat page door is the exception — its caller is
+`answer_retries_spent` (400, the answer door), `already_answered` and `question_closed`
+(409, the answer door) and `web_transcript_store_off` (501). The chat page door is the exception — its caller is
 a browser navigation, so it answers those refusals as HTML pages (above).
 
 The gate's and the words' management doors are authed, and listed under
@@ -605,7 +607,7 @@ notification is refused loudly — a template is a vendor construct this channel
   request's network client bucket (the same value the public-route limiter derives), not
   on the resettable visitor id.
 - An answer forward the callback door refuses restores the question so the visitor
-  can re-answer, but only `MAX_ANSWER_RESTORES` times: each forward spends a slot of
+  can re-answer, but only `MAX_ANSWER_RETRIES` times: each forward spends a slot of
   that door's own rate limit, which is keyed on this server's egress IP and shared
   with every other channel's answer forwards. What the visitor is told about a
   refusal is the callback door's own error message and nothing else — a reply that is
@@ -620,7 +622,7 @@ notification is refused loudly — a template is a vendor construct this channel
 | Media cards + option lists | A `notify` carries text + media items (absolute-`https` images and outbound links, each optionally captioned) and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a `data:` image or a template notification is refused loudly (an image is https-only; a template is a vendor construct this channel does not send) |
 | Bounded replay | The transcript keeps the newest `TRANSCRIPT_MAX_ENTRIES` entries; older ones are trimmed (the bridge holds the durable record) |
 | Single forward attempt | A failed answer forward restores the pending question so the visitor can retry; the door never blind-retries the callback |
-| Bounded re-answering | One question is restored at most `MAX_ANSWER_RESTORES` times; after that it is left dropped and resolves by its own timeout |
+| Bounded re-answering | One question may be re-answered at most `MAX_ANSWER_RETRIES` times; after that the door refuses its answers before forwarding, and the question stays until it ends or expires |
 | Cookie-bound conversation | A visitor who clears cookies (or opens another browser) starts a new conversation; there is no account to resume from — an invite link (`?tai_pair=`) re-pairs them in one load |
 | Invite links | The chat URL accepts `?tai_pair=<LINK-code>`; the page submits it once as the first message and strips it. A `tai_pair` value that is not a well-formed code is ignored |
 | Link parameters | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store |

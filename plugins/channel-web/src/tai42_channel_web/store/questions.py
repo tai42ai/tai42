@@ -1,21 +1,23 @@
-"""Pending-question records: the plugin's one-shot hold per delivered question."""
+"""Pending-question records: the plugin's one-shot hold per delivered question, and its end mark.
+
+The record is the hold. The end mark is what the platform's settle leaves for a forward that claimed
+the record before that settle and puts it back after it: it lives to the question's deadline.
+"""
 
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds, remaining_lifetime_seconds
+from tai42_contract.channels import SettlementEnd, is_settlement_end
+from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds
 
-from tai42_channel_web.store.connection import _redis
+from tai42_channel_web.store.connection import _as_str, _redis
 
 if TYPE_CHECKING:
     from redis.asyncio.client import Pipeline
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,11 @@ def _question_key(interaction_id: str) -> str:
     return f"channel:web:question:{interaction_id}"
 
 
+def question_end_key(interaction_id: str) -> str:
+    """The key of ``interaction_id``'s end mark."""
+    return f"channel:web:question-end:{interaction_id}"
+
+
 def _encode_record(record: QuestionRecord) -> str:
     return json.dumps(
         {
@@ -58,6 +65,11 @@ def _encode_record(record: QuestionRecord) -> str:
             "restores": record.restores,
         }
     )
+
+
+def decode_question(raw: str | bytes | None) -> QuestionRecord | None:
+    """The record a read of the record key returned; ``None`` when there is none."""
+    return None if raw is None else _decode_record(raw)
 
 
 def _decode_record(raw: str | bytes) -> QuestionRecord:
@@ -128,37 +140,43 @@ def queue_question_claim(pipe: Pipeline, interaction_id: str) -> None:
     pipe.delete(_question_key(interaction_id))
 
 
-async def restore_question(interaction_id: str, record: QuestionRecord, max_restores: int) -> bool:
-    """Put a claimed record back with its remaining TTL after a failed forward, reporting if it is answerable.
+def queue_question_get(pipe: Pipeline, interaction_id: str) -> None:
+    """Queue the read of the pending record on ``pipe``; its result decodes with :func:`decode_question`."""
+    pipe.get(_question_key(interaction_id))
 
-    A ``SET NX``: if a NEW question reserved the id in the gap it is not clobbered
-    (refused with a loud log); a record past its deadline is not restored.
 
-    ``max_restores`` bounds the loop: every restore is one more forward a visitor can
-    make the server pay for, and the callback door's own rate limit is keyed on this
-    server's egress IP and shared with every other channel. Past the cap the record
-    stays dropped — loudly — and the interaction resolves by its own timeout.
+def queue_question_end(pipe: Pipeline, interaction_id: str, end: SettlementEnd, timeout_at: datetime) -> None:
+    """Queue on ``pipe`` the write of ``interaction_id``'s end mark, living to the question's deadline."""
+    pipe.set(question_end_key(interaction_id), end, pxat=int(timeout_at.timestamp() * 1000))
+
+
+def queue_question_end_get(pipe: Pipeline, interaction_id: str) -> None:
+    """Queue the read of the end mark on ``pipe``; its result decodes with :func:`decode_question_end`."""
+    pipe.get(question_end_key(interaction_id))
+
+
+def decode_question_end(raw: str | bytes | None) -> SettlementEnd | None:
+    """The end a read of the end mark returned; ``None`` when there is none."""
+    if raw is None:
+        return None
+    end = _as_str(raw)
+    if not is_settlement_end(end):
+        raise ValueError(f"the question end mark holds no settlement end: {end!r}")
+    return end
+
+
+def queue_question_restore(pipe: Pipeline, interaction_id: str, record: QuestionRecord, seconds_left: int) -> str:
+    """Queue on ``pipe`` a ``SET NX`` of the claimed ``record`` back, one more restore counted, for ``seconds_left``.
+
+    Returns the value queued, so a refused ``SET NX`` can tell this restore's own earlier write from another record.
     """
-    if record.restores >= max_restores:
-        logger.error(
-            "not restoring the pending question %s: its answer has already been refused %d times "
-            "(cap %d); the question is dropped and will resolve by its own timeout",
-            interaction_id,
-            record.restores,
-            max_restores,
-        )
-        return False
-    remaining = remaining_lifetime_seconds(record.timeout_at)
-    if remaining <= 0:
-        return False
-    restored = replace(record, restores=record.restores + 1)
+    restored = _encode_record(replace(record, restores=record.restores + 1))
+    pipe.set(_question_key(interaction_id), restored, nx=True, ex=seconds_left)
+    return restored
+
+
+async def read_question_raw(interaction_id: str) -> str | None:
+    """The pending record's stored value as it is, undecoded; ``None`` when there is none."""
     async with _redis() as redis:
-        stored = await redis.set(_question_key(interaction_id), _encode_record(restored), nx=True, ex=remaining)
-    if not stored:
-        logger.error(
-            "could not restore the pending question %s: a new reservation has since taken the id; "
-            "the old ask will resolve by its own timeout",
-            interaction_id,
-        )
-        return False
-    return True
+        raw = await redis.get(_question_key(interaction_id))
+    return None if raw is None else _as_str(raw)

@@ -1,6 +1,7 @@
 """The answer door — the forward-and-append happy path, link-param enrichment, the
-transport bounds on the forwarded value, the callback status policy, the restore cap,
-and the write-order gate on the answered frame."""
+transport bounds on the forwarded value, the callback status policy, the restore that
+meets an end landed during the forward, the re-answer cap, and the write-order gate on
+the answered frame."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 
 import httpx
 import pytest
+from tai42_contract.channels import ChannelSettlement
 from tai42_kit.interactions import CallbackUrlRefusedError
 from tai42_kit.settings import reset_all_settings
 
@@ -16,6 +18,8 @@ import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.answer_routes import AnswerForwardError
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
+from tai42_channel_web.store import settlement as settlement_module
+from tai42_channel_web.store.questions import QuestionRecord
 from tai42_channel_web.store.transcript import transcript_order
 
 from .conftest import (
@@ -310,7 +314,7 @@ async def test_a_forward_another_answer_beat_settles_the_card_answered(
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="mine"))
 
     assert resp.status_code == 409
-    assert _body(resp)["error"] == "that question was already answered"
+    assert _body(resp) == {"error": "that question was already answered", "code": "already_answered"}
     assert _frame_events(registered_session) == ["chat.settled"]
     (frame,) = _settled_frames(registered_session)
     assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": "answered"}
@@ -318,15 +322,18 @@ async def test_a_forward_another_answer_beat_settles_the_card_answered(
 
 
 async def test_a_forward_refused_as_withdrawn_settles_the_card_withdrawn_and_restores_nothing(
-    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     await _seed_question()
     fake_httpx.responses.append(response(409, json={"error": "ask int-1 was withdrawn (cancelled)"}))
 
-    resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+    with caplog.at_level("INFO"):
+        resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
 
     assert resp.status_code == 409
-    assert _body(resp)["error"] == "ask int-1 was withdrawn (cancelled)"
+    # The door's own text is the operator's: it goes to the log, never to the anonymous visitor.
+    assert _body(resp) == {"error": "that question was closed", "code": "question_closed"}
+    assert any("was withdrawn (cancelled)" in r.getMessage() for r in caplog.records)
     (frame,) = _settled_frames(registered_session)
     assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": "withdrawn"}
     assert "channel:web:question:int-1" not in registered_session.store
@@ -411,19 +418,19 @@ async def test_answer_door_400_json_without_the_error_envelope_is_never_relayed(
     assert _body(resp) == {"error": "the answer was refused", "code": "answer_refused"}
 
 
-async def test_a_refused_answer_is_only_restored_so_many_times(
-    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch, caplog
+async def test_a_question_refused_past_its_re_answers_is_refused_before_any_forward_and_keeps_its_record(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch
 ):
     # A visitor looping an out-of-enum answer would otherwise forward for as long as
     # the question lives, draining that shared callback bucket for every channel.
-    monkeypatch.setenv("CHANNEL_WEB_MAX_ANSWER_RESTORES", "2")
+    monkeypatch.setenv("CHANNEL_WEB_MAX_ANSWER_RETRIES", "2")
     reset_all_settings()
-    await _seed_question()
+    record = await _seed_question()
     handler = _handler(stub_app, _ANSWER)
     for _ in range(3):
         fake_httpx.responses.append(response(400, json={"error": "answer does not match a select question"}))
 
-    for _ in range(2):
+    for _ in range(3):
         refused = await handler(_answer_request(answer="nope"))
         assert refused.status_code == 400
         assert _body(refused) == {
@@ -431,23 +438,88 @@ async def test_a_refused_answer_is_only_restored_so_many_times(
             "code": "answer_refused",
             "reason": "answer does not match a select question",
         }
+        assert "channel:web:question:int-1" in registered_session.store
 
-    with caplog.at_level("ERROR"):
-        spent = await handler(_answer_request(answer="nope"))
+    spent = await handler(_answer_request(answer="nope"))
 
     assert spent.status_code == 400
-    # The spent cap is a code, never an English tail on the door's reason.
-    assert _body(spent) == {
-        "error": "answer does not match a select question",
-        "code": "answer_retries_spent",
-        "reason": "answer does not match a select question",
-    }
-    # The record is left dropped — a sane state: the ask resolves by its own timeout.
-    assert "channel:web:question:int-1" not in registered_session.store
-    assert any("already been refused" in r.getMessage() for r in caplog.records)
-    # And the loop stops there: the next attempt never reaches the callback door.
-    assert (await handler(_answer_request(answer="nope"))).status_code == 404
+    assert _body(spent) == {"error": "that question can no longer be answered", "code": "answer_retries_spent"}
     assert len(fake_httpx.calls) == 3
+    # The record stands, so an end elsewhere still settles the card.
+    assert "channel:web:question:int-1" in registered_session.store
+    await WebChannel().settle(_settlement(record, "answered"))
+    (frame,) = _settled_frames(registered_session)
+    assert frame["end"] == "answered"
+    assert "channel:web:question:int-1" not in registered_session.store
+
+
+def _settlement(record: QuestionRecord, end: str) -> ChannelSettlement:
+    return ChannelSettlement(
+        interaction_id="int-1",
+        recipient=f"{IDENTITY}:{VISITOR_ID}",
+        timeout_at=record.timeout_at,
+        end=end,  # type: ignore[arg-type]
+    )
+
+
+def _ended_during_the_forward(
+    monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx, record: QuestionRecord, end: str
+) -> None:
+    """The platform's end lands, and settles the channel, while the forward is in flight."""
+    post = fake_httpx.post
+
+    async def _post(url: str, **kwargs: object) -> httpx.Response:
+        await WebChannel().settle(_settlement(record, end))
+        return await post(url, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(fake_httpx, "post", _post)
+
+
+_LOST_FORWARD_REPLIES = [
+    ("answered", {"error": "that question was already answered", "code": "already_answered"}),
+    ("withdrawn", {"error": "that question was closed", "code": "question_closed"}),
+]
+
+
+@pytest.mark.parametrize(("end", "body"), _LOST_FORWARD_REPLIES)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        response(400, json={"error": "pick a date"}),
+        response(500, text="upstream boom"),
+        httpx.ConnectError("no route to host"),
+    ],
+    ids=["refused", "other-status", "transport"],
+)
+async def test_a_forward_that_failed_while_an_end_landed_settles_the_card_with_that_end(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch, failure, end, body
+):
+    record = await _seed_question()
+    fake_httpx.responses.append(failure)
+    _ended_during_the_forward(monkeypatch, fake_httpx, record, end)
+
+    resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    assert resp.status_code == 409
+    assert _body(resp) == body
+    (frame,) = _settled_frames(registered_session)
+    assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": end}
+    assert "channel:web:question:int-1" not in registered_session.store
+
+
+async def test_a_refused_forward_past_the_deadline_restores_nothing_and_is_gone(
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch
+):
+    await _seed_question()
+    fake_httpx.responses.append(response(400, json={"error": "pick a date"}))
+    monkeypatch.setattr(settlement_module, "_seconds_left", lambda timeout_at: 0)
+
+    resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    assert resp.status_code == 404
+    assert _body(resp) == {"error": "question expired or withdrawn"}
+    assert "channel:web:question:int-1" not in registered_session.store
+    assert _settled_frames(registered_session) == []
 
 
 async def test_the_answered_frame_takes_the_write_order_gate(

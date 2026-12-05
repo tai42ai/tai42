@@ -70,10 +70,10 @@ WEB_IDENTITY = "e2e-web-site"
 WEB_MAX_STREAMS_PER_VISITOR = 4
 
 
-# How often ONE web question's record may be put back after a refused or failed answer
-# forward. No leg drives a refused forward, so this only has to stay clear of an accidental
-# re-answer; pinned rather than inherited so the number the suite runs on is the harness's.
-WEB_MAX_ANSWER_RESTORES = 50
+# How many times a visitor may re-answer ONE web question whose answer was refused. No leg
+# drives a refused forward, so this only has to stay clear of an accidental re-answer;
+# pinned rather than inherited so the number the suite runs on is the harness's.
+WEB_MAX_ANSWER_RETRIES = 50
 
 
 # Bytes read from a web POST body before the door refuses with 413, pinned for the same
@@ -179,13 +179,13 @@ def _web_channel_env(res: StackResources) -> dict[str, str]:
     window. The stock 120/min + 30/10s are not comfortably above that, so the windows are
     pinned high exactly as the interactions-callback family's are — the limiter stays ON,
     and no leg's determinism rests on the operator defaults. The per-visitor stream cap, the
-    answer-restore cap and the POST body cap are pinned so their legs read them back off this
+    answer-retry cap and the POST body cap are pinned so their legs read them back off this
     env instead of restating the plugin's defaults."""
     return {
         "CHANNEL_WEB_REDIS_URL": res.redis_url,
         "CHANNEL_WEB_SESSION_COOKIE_SECURE": "false",
         "CHANNEL_WEB_MAX_STREAMS_PER_VISITOR": str(WEB_MAX_STREAMS_PER_VISITOR),
-        "CHANNEL_WEB_MAX_ANSWER_RESTORES": str(WEB_MAX_ANSWER_RESTORES),
+        "CHANNEL_WEB_MAX_ANSWER_RETRIES": str(WEB_MAX_ANSWER_RETRIES),
         "CHANNEL_WEB_MAX_BODY_BYTES": str(WEB_MAX_BODY_BYTES),
         "TAI_RATE_LIMIT_FAMILIES__CHANNELS_WEB__LIMIT": "100000",
         "TAI_RATE_LIMIT_FAMILIES__CHANNELS_WEB__BURST": "100000",

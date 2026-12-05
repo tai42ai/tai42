@@ -137,6 +137,9 @@ const CODE_MEMBERS: ReadonlyMap<string, TransportMember> = new Map(
     // The answer door refused the answer's content; the door's reason fills `{reason}`.
     [ANSWER_REFUSED_CODE]: 'answer_refused',
     [ANSWER_RETRIES_SPENT_CODE]: 'answer_retries_spent',
+    // The answer lost to another end: the sentence names the end the card's badge shows.
+    already_answered: 'already_answered',
+    question_closed: 'question_closed',
   } satisfies Record<string, TransportMember>),
 );
 
