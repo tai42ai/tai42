@@ -343,6 +343,21 @@ def held_session(
     )
 
 
+def holding_until(monkeypatch: pytest.MonkeyPatch, holder: Holder, ends: asyncio.Event) -> Holder:
+    """``holder`` whose hold runs no store work: it renews and listens on nothing and drains until ``ends`` is set."""
+
+    async def forever() -> None:
+        await asyncio.Event().wait()
+
+    async def drain() -> None:
+        await ends.wait()
+
+    monkeypatch.setattr(holder, "_renew", forever)
+    monkeypatch.setattr(holder, "_listen", forever)
+    monkeypatch.setattr(holder, "_drain", drain)
+    return holder
+
+
 async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[str, Holder, asyncio.Task[None]]:
     """A session opened with ``body`` whose input ``text`` has its turn held running; its holder and the holder's
     task."""
@@ -899,6 +914,7 @@ __all__ = [
     "holder_lost",
     "holding_the_bridge_call",
     "holding_the_bridge_event",
+    "holding_until",
     "input_pending",
     "lease_lapsed",
     "lease_lost_lines",

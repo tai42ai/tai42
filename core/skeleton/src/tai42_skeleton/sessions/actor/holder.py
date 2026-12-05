@@ -170,22 +170,31 @@ class Holder:
     async def _end_hold(self, renewal: asyncio.Task[None], listener: asyncio.Task[None]) -> None:
         """End the hold: its tasks, turn and bridge calls told to end, its failure read against the lease, then awaited.
 
-        Everything is ended before the first wait. A cancel during the lease's read or the children's wait is honoured
-        once the bridge calls have ended too: nothing but ``end_call`` cancels a call, so no call's end is cut.
+        Everything is ended before the first wait. A cancel during the lease's read or the wait reaches the tasks and
+        the turn, and is honoured once they and the bridge calls have ended: nothing but ``end_call`` cancels a call, so
+        no call's end is cut. The renewal's and the listener's failures reach the hold through ``child_ended``; the
+        turn's run records its own (``fail_turn``), and a failure its task ends on other than its cancel is the hold's.
         """
         self.held.hold.ended = True
-        renewal.cancel()
-        listener.cancel()
         turn = self.held.turn
-        if turn is not None and turn.task is not None and not turn.task.done():
-            turn.task.cancel()
+        turn_task = turn.task if turn is not None else None
+        tasks: list[asyncio.Future[Any]] = [renewal, listener] if turn_task is None else [renewal, listener, turn_task]
+        for task in tasks:
+            task.cancel()
         calls = asyncio.gather(*end_calls_with_the_hold(self.held.bridge_calls), return_exceptions=True)
         try:
             await self._read_failure_against_the_lease()
-            await asyncio.gather(renewal, listener, asyncio.shield(calls), return_exceptions=True)
+            await asyncio.gather(*tasks, asyncio.shield(calls), return_exceptions=True)
         except asyncio.CancelledError:
-            await calls
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, calls, return_exceptions=True)
             raise
+        finally:
+            if turn_task is not None and turn_task.done() and not turn_task.cancelled():
+                failure = turn_task.exception()
+                if failure is not None:
+                    self.stop_on(failure)
 
     async def _read_failure_against_the_lease(self) -> None:
         """Make the hold's failure the lost lease's stop where the lease is no longer this holder's, its cause kept.

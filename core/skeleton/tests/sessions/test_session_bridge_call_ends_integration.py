@@ -481,7 +481,6 @@ async def test_a_call_in_flight_when_its_holder_stops_ends_with_its_turn_and_is_
     turn_task = holder.held.turn.task
     assert turn_task is not None
     await stop_holders()
-    await asyncio.gather(turn_task, return_exceptions=True)
     assert turn_task.cancelled()
     assert world.kind.bridge_results == []
     names = await world.event_names(session_id)
